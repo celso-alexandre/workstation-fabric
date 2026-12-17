@@ -339,6 +339,38 @@ So VideoToolbox's own work is the 9 ms of the first session; ScreenCaptureKit's
 delivery and the wait add less than a millisecond on average. Speed over
 quality was not measured.
 
+## Glass to glass (not measured)
+
+`capture_to_present` leaves out the capture's own delay, the GPU's decoding,
+the scan-out and the panel. The real delay, from light on one screen to light
+on the other, has not been measured. Software on either machine cannot measure
+it, because the last steps happen in the monitor.
+
+What it needs:
+
+- A camera that films at 240 frames per second or more. A recent phone in
+  slow-motion mode does: 4.2 ms per camera frame.
+- Both screens in one shot: the source's own panel (the MacBook's) and the
+  viewer's monitor, side by side, at the same distance, without glare.
+- A clock that both show: a page or app that draws a millisecond counter in
+  every frame, open twice on the source, one window on its own panel and one on
+  the display that `wsf` streams. Both windows read the same clock on one
+  machine, so no clock has to be synchronized.
+
+How: stream the second window to the viewer, film both screens for 10 s, then
+step through the video. In each camera frame where both counters can be read,
+the delay is the counter on the source's panel minus the counter on the
+viewer's monitor. Take at least 30 such frames, spread over the 10 s, and report
+the median and the spread. One reading is off by up to one camera frame plus
+one refresh of each screen. The median over many readings is good to about a
+millisecond.
+
+The result is relative to the source's own panel, which has a delay of its own
+(a few milliseconds for a laptop panel). Without a stream, filming two windows
+on that panel, or the panel against an external monitor of the same machine,
+measures that offset. A photodiode on each screen with a microcontroller or
+an oscilloscope does the same without a camera, to well under a millisecond.
+
 ## Later-phase targets
 
 These are goals, not claims. A mode counts as supported only after it has

@@ -248,6 +248,13 @@ It replaces what is on both clipboards.
 4. `deny <Mac> clipboard` on the PC: both consoles print `clipboard no longer
    shared with`, and a new copy on either side stays there.
 
+#### Part D: glass to glass (optional, 5 minutes, no input takeover)
+
+A phone that films slow motion at 240 frames per second. On the Mac, open a
+millisecond counter twice: one window on its own panel, one on the virtual
+display shown on the PC. Film both screens for 10 s and follow "Glass to glass"
+in [PERFORMANCE.md](PERFORMANCE.md).
+
 ## Phase 2 clipboard status (2026-12-17)
 
 | Item | Status | Evidence |
