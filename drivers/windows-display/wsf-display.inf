@@ -1,0 +1,69 @@
+; WSF virtual display driver. Derived from Microsoft's IndirectDisplay sample
+; (Microsoft Public License, see LICENSE-MS-PL.txt).
+
+[Version]
+PnpLockDown = 1
+Signature = "$Windows NT$"
+ClassGUID = {4D36E968-E325-11CE-BFC1-08002BE10318}
+Class = Display
+ClassVer = 2.0
+Provider = %Manufacturer%
+CatalogFile = wsf-display.cat
+DriverVer = ; set by stampinf
+
+[Manufacturer]
+%Manufacturer% = Standard,NT$ARCH$.10.0...22000
+
+[Standard.NT$ARCH$.10.0...22000]
+%DeviceName% = WsfDisplay, Root\WsfDisplay
+
+[SourceDisksFiles]
+wsf-display.dll = 1
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[WsfDisplay.NT]
+Include = WUDFRD.inf
+Needs = WUDFRD.NT
+CopyFiles = WsfDisplay.Copy
+
+[WsfDisplay.NT.hw]
+Include = WUDFRD.inf
+Needs = WUDFRD.NT.HW
+AddReg = WsfDisplay.Hardware
+
+[WsfDisplay.Hardware]
+HKR,, "UpperFilters", %REG_MULTI_SZ%, "IndirectKmd"
+HKR, "WUDF", "DeviceGroupId", %REG_SZ%, "WsfDisplayGroup"
+; Administrators, the system and the driver host: everything. Interactive
+; users, remote desktop sessions included: read and write, so that wsf runs
+; without elevation.
+HKR,, Security,, "D:P(A;;GA;;;BA)(A;;GA;;;SY)(A;;GA;;;UD)(A;;GRGW;;;IU)"
+
+[WsfDisplay.NT.Services]
+Include = WUDFRD.inf
+Needs = WUDFRD.NT.Services
+
+[WsfDisplay.NT.Wdf]
+UmdfService = WsfDisplay,WsfDisplay.Umdf
+UmdfServiceOrder = WsfDisplay
+UmdfKernelModeClientPolicy = AllowKernelModeClients
+
+[WsfDisplay.Umdf]
+UmdfLibraryVersion = $UMDFVERSION$
+ServiceBinary = %13%\wsf-display.dll
+UmdfExtensions = IddCx0102
+
+[DestinationDirs]
+WsfDisplay.Copy = 13
+
+[WsfDisplay.Copy]
+wsf-display.dll
+
+[Strings]
+Manufacturer = "Workstation Fabric"
+DiskName = "Workstation Fabric Display Driver"
+DeviceName = "Workstation Fabric Virtual Display"
+REG_MULTI_SZ = 0x00010000
+REG_SZ = 0x00000000
