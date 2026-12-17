@@ -407,6 +407,9 @@ Run on real hardware, on the same LAN:
 
 ## Phase 3b log
 
+- Found while repeating the console test: after a dial that the peer cancelled
+  at once, quinn keeps the connection until the idle timeout, and shutting down
+  waited up to 10 s for it. Shutdown now gives connections 1 s to drain.
 - Connected the media core to the node: a first frame on every stream that
   says what it is for, display requests on the session, one media connection
   per stream, dialed by the source.

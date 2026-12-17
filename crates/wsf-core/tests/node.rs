@@ -553,3 +553,26 @@ async fn mdns_discovery_finds_peer() {
     a.shutdown().await;
     b.shutdown().await;
 }
+
+/// A dial that is cancelled at once closes its connection with the first
+/// packet. quinn keeps such a connection until the idle timeout; shutting down
+/// must not wait for that.
+#[tokio::test]
+async fn shutdown_does_not_wait_for_cancelled_dials() {
+    let (home, _) = new_home("cancelled");
+    let mut cfg = config(home, localhost(), "cancelled");
+    cfg.timeouts.idle = Duration::from_secs(30);
+    let node = Node::start(cfg).await.unwrap();
+    let stranger = Identity::generate().unwrap();
+    let raw = raw_endpoint();
+    for _ in 0..20 {
+        let client = tls::client_config(&stranger, ALPN_SESSION, transport()).unwrap();
+        let dial = raw.connect_with(client, node.local_addr(), tls::SERVER_NAME);
+        drop(dial.unwrap());
+        // A full handshake behind it, so that the node has seen the first.
+        let conn = raw_connect(&raw, &stranger, ALPN_SESSION, node.local_addr()).await;
+        conn.unwrap().closed().await;
+    }
+    let stopped = tokio::time::timeout(Duration::from_secs(5), node.shutdown()).await;
+    assert!(stopped.is_ok(), "still waiting for a connection");
+}

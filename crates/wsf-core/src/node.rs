@@ -51,6 +51,10 @@ pub const DEFAULT_PORT: u16 = 47800;
 /// Cap on connections that are still handshaking or have not finished their
 /// `Hello` or pairing exchange. Extra incoming connections are refused.
 const MAX_UNAUTHENTICATED: usize = 32;
+/// How long closed connections may take to drain at shutdown. quinn keeps one
+/// whose first packet already closed it, as when the peer cancels a dial, until
+/// the idle timeout.
+const DRAIN: Duration = Duration::from_secs(1);
 /// Socket buffers. Windows defaults to 64 KiB, less than one keyframe.
 const SOCKET_BUFFER: usize = 4 * 1024 * 1024;
 
@@ -700,17 +704,16 @@ impl Node {
         }
         goodbyes.join_all().await;
         if let Some(endpoint) = self.stop() {
-            let _ = timeout(wait, endpoint.wait_idle()).await;
+            let _ = timeout(DRAIN, endpoint.wait_idle()).await;
         }
-        // Wait for quinn's tasks to end: the endpoint driver owns the socket,
-        // so the port is free when this returns.
+        // The endpoint driver owns the socket, so the port is free when this
+        // returns. A connection that outlived the drain holds nothing that
+        // matters: every peer was told, and has had time to hear it.
         let tasks = std::mem::take(&mut *lock(&self.inner.quic.tasks));
-        let _ = timeout(wait, async {
-            for task in tasks {
-                let _ = task.await;
-            }
-        })
-        .await;
+        for task in tasks {
+            task.abort();
+            let _ = task.await;
+        }
         lock(&self.lock).take();
         info!("node stopped");
     }
