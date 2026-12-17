@@ -18,6 +18,7 @@
 //!   [`Captured`](wsf_core::kvm::Captured) events, honouring the
 //!   suppression lease.
 //! - [`warp_cursor`]: moves the local cursor.
+//! - [`display_host`] and [`display_viewer`]: the two ends of display streaming.
 //! - [`permissions`]: OS permissions the adapters need and whether they are
 //!   granted (macOS and Linux; empty on Windows).
 
@@ -36,10 +37,10 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{injector, permissions, screens};
 
-#[cfg(not(any(windows, target_os = "macos")))]
 mod unsupported;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use unsupported::{Capture, warp_cursor};
+pub use unsupported::{display_host, display_viewer};
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::{injector, screens};
 

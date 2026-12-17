@@ -1,8 +1,8 @@
-//! What has no adapter yet: input capture and cursor warping on Linux (the
-//! controller side, next after Phase 2c), and everything on other OSes.
+//! What has no adapter yet: display streaming, input capture and cursor
+//! warping on Linux (the controller side), and everything on other OSes.
 
-// On Linux only `Capture` and `warp_cursor` are used from here.
-#![cfg_attr(target_os = "linux", allow(dead_code))]
+// Each OS uses only what it lacks.
+#![allow(dead_code)]
 
 use std::path::Path;
 use std::sync::Arc;
@@ -10,6 +10,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use wsf_core::kvm::{Captured, InputInjector, Lease};
 use wsf_core::protocol::ScreenInfo;
+use wsf_core::video::{DisplayHost, DisplayViewer};
 use wsf_core::{Error, Result};
 
 fn unsupported(what: &str) -> Error {
@@ -22,6 +23,16 @@ pub fn screens() -> Result<Vec<ScreenInfo>> {
 
 pub fn injector(_home: &Path) -> Result<Box<dyn InputInjector>> {
     Err(unsupported("input injection"))
+}
+
+/// Streams this device's displays.
+pub fn display_host(_home: &Path) -> Result<Box<dyn DisplayHost>> {
+    Err(unsupported("streaming a display"))
+}
+
+/// Shows displays of peers.
+pub fn display_viewer() -> Result<Box<dyn DisplayViewer>> {
+    Err(unsupported("showing a remote display"))
 }
 
 pub fn warp_cursor(_x: i32, _y: i32) -> Result<()> {
