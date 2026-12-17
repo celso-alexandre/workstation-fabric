@@ -3,8 +3,9 @@
 Current phase: 3 (display streaming). Phase 3a, the media core without I/O, and
 Phase 3b, streams between nodes, are implemented and tested in simulation, and
 Phase 3c, the Windows viewer, on one PC with generated video. Phase 3d, the
-macOS source, is type-checked and waits for a Mac. The adapters that capture
-and encode on Windows and Linux follow (3e, 3f). Of phase 2 (software KVM),
+macOS source, is type-checked and waits for a Mac. Phase 3e, the Windows source,
+encodes and streams generated pictures on one PC; its capture has never run.
+Linux as the source follows (3f). Of phase 2 (software KVM),
 Phase 2a (core logic and Windows adapter), Phase 2b (macOS adapter) and Phase
 2c (Linux adapter, receiver side) are implemented and wait for the hardware
 tests below; Linux as the controller (capture) is open. Criteria are from
@@ -231,6 +232,69 @@ display are only logged.
 17. Leave a stream on for an hour with something moving: memory of `wsf` and of
     WindowServer must not grow.
 
+## Phase 3e status (2026-12-17)
+
+| Item | Status | Evidence |
+|---|---|---|
+| Conversion of the desktop's format to NV12, with the pointer | Done in simulation | `source_tests` on the WARP rasterizer, against values computed by hand and through the viewer's drawing code |
+| H.264 encoder on the CPU | Done in simulation | `source_tests`: 180 pictures through the viewer's decoder, each compared; bitrate within 20 % before and after a change; keyframe on request; colors |
+| H.264 and HEVC encoders on the GPU | Run on one PC | Gated test `gpu_encoders_give_every_picture_at_once`: RTX 3080, 2560x1440, 300 pictures each |
+| A real codec between two nodes | Done in simulation | `a_stream_between_two_nodes_shows_the_picture` on the CPU in every run; gated `gpu_streams_between_two_nodes` at 60 and 165 Hz |
+| Capture (Desktop Duplication) | Compiled, never run | Unit tests of the pointer shapes and of the limit on the rate. Nothing may capture the screen of the development PC |
+| Client of the display driver | Compiled, never run | Requests and control codes tested against `protocol.h` |
+| Names, places and refresh rates of the monitors | Run on one PC | Gated test `gpu_monitors_have_one_name_everywhere`: the three lists of Windows agree |
+| Live test | Written, never run | `live_displays` in `windows/host.rs`, ignored and gated by `WSF_LIVE_DISPLAY_TESTS=1` |
+
+## Manual tests for Phase 3e: a Windows PC as the source
+
+On a PC whose screen may be recorded, with a second device as the viewer (a PC
+until other viewers exist), paired, with `allow <viewer> view` on the source.
+Set `RUST_LOG=wsf_platform=debug` on the source: the encoder that is used and
+properties that it refuses are only logged. Record numbers in
+[PERFORMANCE.md](PERFORMANCE.md).
+
+1. `WSF_LIVE_DISPLAY_TESTS=1 cargo test -p wsf-platform -- --ignored
+   --nocapture live_displays`. It streams 60 pictures of every monitor with
+   every codec.
+2. `view <source> on 1 screen 1`: the desktop appears within about a second.
+   Text is sharp, black is black and white is white. Move the pointer: it
+   appears in the picture and follows without jumps.
+3. Start the stream while nothing moves on the screen. The picture must not be
+   black. This is the least certain part of the capture.
+4. Pointer shapes: the arrow, the text cursor over a light and over a dark
+   page (Windows inverts the screen under it), the resize arrows, the hand, the
+   busy circle, and the same with an inverted and an enlarged pointer from
+   Settings > Accessibility. None may show a black or white box.
+5. Move the mouse quickly for ten seconds over a still desktop, then over a
+   playing video. `displays` on the source: the frame count grows by no more
+   than about the refresh rate.
+6. A permission prompt (run something as administrator) and Windows+L: the
+   viewer keeps the last picture. Unlocked within 10 s, it goes on. After more
+   than 10 s the stream ends and comes back by itself after unlocking.
+7. Change the refresh rate, then the arrangement of the monitors: the stream
+   goes on, and control through the picture still hits the right place. Change
+   the resolution: the stream ends. After every change that moved or resized the
+   screen, a new stream is refused with `no such screen` until it is viewed
+   again under its new number: the assignment names the screen as it was.
+8. Rotate the monitor in the settings: the stream ends, and the log names the
+   reason.
+9. A game in exclusive fullscreen, entered and left with Alt+Tab.
+10. HDR on: the picture may be too bright or pale but must not be black.
+    Record how it looks.
+11. Video with copy protection: black in the picture, nothing else is harmed.
+12. An hour with a video playing, then an hour idle: memory of `wsf` does not
+    grow, and idle it uses next to no CPU and no GPU.
+13. PCs with an AMD and with an Intel GPU, and a laptop with two GPUs: steps 1
+    to 5. Check in the log which encoder runs, that it does not refuse the
+    group length, and in `displays` that the sent bitrate follows the target.
+    Both are only known for NVIDIA.
+14. `WSF_LIVE_GPU_TESTS=1 cargo test -p wsf-platform -- --ignored --nocapture
+    --test-threads 1 gpu_encoders` on the same PCs.
+15. The virtual display, on a spare machine or a virtual machine with the
+    driver installed: the steps of Phase 3g below. In addition: press Windows+P
+    and choose "PC screen only" before starting the view. It must fail with a
+    message in the log that says to choose Extend.
+
 ## Phase 3g status (2026-12-17)
 
 | Item | Status | Evidence |
@@ -238,12 +302,12 @@ display are only logged.
 | Driver (`drivers/windows-display`): up to 4 monitors with one exact mode each, added, removed and kept alive over IOCTLs | Compiled | `build.cmd` with warnings as errors; reviewed once by reading, then changed without another review |
 | Package (INF, catalog) | Compiled | Microsoft's InfVerif and Inf2Cat accept it; unsigned |
 | Monitor description (EDID) | Done in simulation | `edid_test`, part of the build |
-| Client in `wsf` | Not started | Comes with the Windows source (3e) |
+| Client in `wsf` | Compiled | Phase 3e above |
 | Installing, loading, showing a monitor | Not run | Needs a spare machine or a virtual machine with test signing: [drivers/windows-display/README.md](../drivers/windows-display/README.md) |
 
 Manual test on that machine, after the steps of the README up to its step 4:
 
-1. Once the client exists: `view <that machine> on 1 2560x1440@60` from another
+1. `view <that machine> on 1 2560x1440@60` from another
    device. A monitor appears in Settings > System > Display with exactly that
    size and rate, named "WSF Display". Repeat with 2560x1440 at 165 Hz,
    3840x2160 at 60 Hz and 5120x2880 at 60 Hz.

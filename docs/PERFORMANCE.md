@@ -125,6 +125,69 @@ Not measured yet: presenting to a visible monitor, other GPUs, other sizes.
 WSF_LIVE_GPU_TESTS=1 cargo test -p wsf-platform -- --ignored --nocapture --test-threads 1 gpu_
 ```
 
+## Windows source (Phase 3e)
+
+Measured on the same PC on 2026-12-17, with generated desktop pictures: text-like
+edges that scroll, colors, a moving box, and a quarter of new noise in every
+picture, so that the encoder needs all of its bitrate. 300 pictures each, the
+bitrate cut to a third after the first hundred, one keyframe asked for after the
+second. The noise at the start and the low bitrate in the rest are hard on
+purpose. Encode time is from the call to the finished frame in memory, one
+picture at a time. Nothing was captured from a screen.
+
+| Encoder | Size and rate | Encode time: average, 99th percentile | Requested, then real Mbit/s | After the cut: requested, then real | Keyframe at the start, after the cut |
+|---|---|---|---|---|---|
+| HEVC, NVIDIA | 2560x1440 at 60 Hz | 2.7 ms, 3.1 ms | 66.4, 64.3 | 22.1, 21.4 | 674 KiB, 267 KiB |
+| HEVC, NVIDIA | 2560x1440 at 165 Hz | 2.7 ms, 3.3 ms | 182.5, 176.8 | 60.8, 58.8 | 674 KiB, 267 KiB |
+| H.264, NVIDIA | 2560x1440 at 60 Hz | 3.0 ms, 3.5 ms | 66.4, 67.2 | 22.1, 22.7 | 314 KiB, 130 KiB |
+| H.264, Microsoft, CPU | 1920x1080 at 60 Hz | 9.7 ms, 11.4 ms | 37.3, 36.6 | 12.4, 11.3 | 290 KiB, 197 KiB |
+| H.264, Microsoft, CPU | 2560x1440 at 60 Hz | 10.9 ms, 13.0 ms | 66.4, 64.2 | 22.1, 21.1 | 511 KiB, 270 KiB |
+
+Every picture came out of the same call that took it in. Every decoded picture
+was at least 33 dB from the original, and below 10 dB from the one before it.
+
+What the encoders say about color in the stream:
+
+| Encoder | Told full range | Told limited range |
+|---|---|---|
+| H.264, NVIDIA | full, BT.709 | limited, BT.709 |
+| HEVC, NVIDIA | **limited**, BT.709 | limited, BT.709 |
+| H.264, Microsoft | full, no matrix | nothing (means limited) |
+
+The source therefore always sends limited range. Black, white, gray and the
+three primary colors come back within 3 of 255 through each of the three.
+
+Two properties of Microsoft's encoder cost most of the tuning. With a keyframe
+interval of "never" its rate control overflows and drops to the worst quality
+for good, so it gets one keyframe every 30 s. And the size of the rate control
+buffer is in bits for NVIDIA but in bytes in Microsoft's documentation.
+
+| Other | Value | Kind |
+|---|---|---|
+| Probing the encoders, once | 0.26 s | Measured |
+
+### The first real codec over a real stream
+
+Two nodes in one process, over 127.0.0.1, with the same pictures: conversion,
+encoder, stream, decoder and drawing into memory instead of a window. The
+counters are those of `displays` after two thirds of 5 s. Average, and 99th
+percentile in brackets, in ms.
+
+| Stage | HEVC, 60 Hz | HEVC, 165 Hz | H.264, 165 Hz |
+|---|---|---|---|
+| Capture to encoded | 3.1 (3.3) | 3.0 (3.3) | 3.1 (3.4) |
+| To first packet | 0.1 (1.3) | 0.1 (1.4) | 0.1 (1.2) |
+| First packet to complete | 2.4 (3.9) | 1.6 (2.6) | 1.5 (2.6) |
+| To decoded (the call; the GPU needs 2 to 4 ms more) | 0.6 (14.9) | 0.3 (0.4) | 0.2 (0.4) |
+| To presented | 0.7 (2.1) | 1.0 (1.9) | 1.0 (2.6) |
+| Between frames | 16.7 (17.7) | 6.1 (7.0) | 6.1 (7.0) |
+| Sent, Mbit/s | 58.5 | 160.8 | 162.2 |
+
+No frame was lost. 6 of 659 pictures at 165 Hz were skipped because the next
+one was already due. The largest stage after encoding is the pacing of the
+packets, which spreads a frame on purpose. The capture's own delay is missing
+from all of this, and so are a network and a visible monitor.
+
 ## Later-phase targets
 
 These are goals, not claims. A mode counts as supported only after it has

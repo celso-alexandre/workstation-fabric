@@ -255,6 +255,25 @@ waits for anything else. An adapter that hangs in the OS cannot be
 interrupted: the stream sends and shows nothing any more, but `displays` lists
 it as `ending` until the call returns.
 
+### Windows display streaming (Phase 3e)
+
+- Windows asks nobody before a program records the screen and shows no sign
+  while it does. The `view` and `extend` permissions and the line that
+  `wsf run` prints are all there is.
+- The picture is the whole monitor: every window, notification and the pointer.
+- The secure desktop (lock screen, sign-in, permission prompts) is not
+  captured: Windows refuses it to programs of the user. The viewer keeps the
+  last picture from before, and the stream ends after 10 s. Nothing here asks
+  for the rights that would change this.
+- Protected video and windows that exclude themselves from capture are black
+  or missing. Nothing works around that.
+- A virtual display is a real one for Windows: windows move onto it, and their
+  content leaves this PC while a stream shows it. It goes away a minute after
+  its stream, and within about 6 s when `wsf` crashes.
+- Encoding runs in the `wsf` process, with code of the GPU's vendor that Media
+  Foundation loads, like in every program that encodes video.
+- Frames are never written to disk.
+
 ### Windows virtual display driver (Phase 3g)
 
 The driver (`drivers/windows-display`) runs in a user-mode host process of
