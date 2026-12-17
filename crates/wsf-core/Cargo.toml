@@ -16,6 +16,7 @@ mdns-sd = "0.23.0"
 postcard = { version = "1.2.0", features = ["use-std"] }
 quinn = { version = "0.11.12", default-features = false, features = ["rustls-ring", "runtime-tokio"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["ring", "crypto"] }
+reed-solomon-simd = "3.1.0"
 ring = "0.17.14"
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
 serde = { version = "1.0.230", features = ["derive"] }

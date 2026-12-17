@@ -22,3 +22,7 @@ unsafe_code = "forbid"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# Parity dominates the time of the simulated link tests in debug builds.
+[profile.dev.package.reed-solomon-simd]
+opt-level = 3

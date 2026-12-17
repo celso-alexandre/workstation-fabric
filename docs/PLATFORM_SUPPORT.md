@@ -72,6 +72,16 @@ Windows lacks, so the check ran with a stand-in compiler that writes empty
 objects (outside the repository; `check` never links). The first real
 macOS build is step 1 of the manual batch in [PROGRESS.md](PROGRESS.md).
 
+## Phase 3: display streaming
+
+| Capability | Windows | macOS | Linux | Evidence and notes |
+|---|---|---|---|---|
+| Media core (packets, recovery, rate control, timing, traits, counters) | 5 | 3 | 5 | Phase 3a. Unit tests and a simulated link in virtual time, run on Windows and Linux (WSL2). Not connected to a node |
+| Streams between nodes | 1 | 1 | 1 | Phase 3b |
+
+Capture, encoding, decoding, windows and virtual displays have no code yet;
+see the table below.
+
 ## Later phases
 
 All at level 2 (researched). Details and sources in

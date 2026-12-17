@@ -55,6 +55,23 @@ Items 3 and 7 need two real machines and are validated manually; see
 - Multiple simultaneous streams; topology drives input routing.
 - End-to-end latency, bandwidth and frame pacing measurements.
 
+Built in slices, each testable on its own. Main setup: the Windows PC shows
+the MacBook's virtual displays and drives it through them. Decisions D24 to
+D33 in [DECISIONS.md](DECISIONS.md).
+
+| Slice | Contents |
+|---|---|
+| 3a | Media core without I/O: packets, FEC, resends, jitter handling, pacing, adaptive bitrate, codec negotiation, traits, counters |
+| 3b | Display streams between nodes: request, media connection, permissions, assignments, input through a shown display, console, synthetic source |
+| 3c | Windows viewer: Media Foundation decoding, Direct3D 11 fullscreen window on a chosen monitor |
+| 3d | macOS source: ScreenCaptureKit, VideoToolbox, `CGVirtualDisplay` behind a runtime check |
+| 3e | Windows source: Desktop Duplication, Media Foundation encoders (NVENC directly later) |
+| 3f | Linux source: ScreenCast portal, PipeWire, VA-API |
+| 3g | Windows virtual display driver (IddCx), built and packaged separately |
+
+Later in this phase: viewers on macOS and Linux, 4:4:4 through NVENC and
+NVDEC, the cursor drawn by the viewer, measurements on real hardware.
+
 ## Phase 4: unified audio
 
 - System audio capture, Opus streaming, jitter buffer and drift

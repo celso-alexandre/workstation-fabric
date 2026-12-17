@@ -14,6 +14,7 @@ pub mod protocol;
 pub mod tls;
 pub mod topology;
 pub mod trust;
+pub mod video;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -93,6 +94,8 @@ pub enum Error {
     Injection(String),
     #[error("cannot control: {0}")]
     Control(String),
+    #[error("video error: {0}")]
+    Video(String),
 }
 
 impl From<quinn::ConnectionError> for Error {

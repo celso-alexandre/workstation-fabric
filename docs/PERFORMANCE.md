@@ -38,6 +38,57 @@ wsf --home /tmp/b run --port 47812 --name bravo
 In bravo's console type `accept`, in alpha's `pair <bravo-id-prefix>`,
 answer `y` on both, then `ping <bravo-id-prefix> 20` and `peers`.
 
+## Display stream counters (Phase 3a)
+
+`StreamStats` keeps two groups apart and its console text labels both
+([DECISIONS.md](DECISIONS.md) D31). Durations are summaries (average, median,
+99th percentile, maximum) of the last 256 frames.
+
+Measured: differences between two readings of one clock on one machine, and
+counts.
+
+| Counter | From | To | Clock |
+|---|---|---|---|
+| `source.encode` | capture | encoded | source |
+| `source.queue` | encoded | first packet sent | source |
+| `receive.transfer` | first packet arrived | frame complete, recovery included | viewer |
+| `decode` | frame complete | decoded, waiting for the decoder included | viewer |
+| `present` | decoded | presented, waiting for the presentation time included | viewer |
+| `interval` | frame presented | next frame presented | viewer |
+| `rtt` | | round trip, from QUIC | either |
+
+Also counted: frames sent, delivered, shown, skipped (decoded, but the next
+one was already due) and dropped (given up or overtaken), frames recovered by
+resend and by parity, packets sent again, sent and target bitrate, packet
+loss before recovery, parity ratio. A frame counts as recovered by resend
+when it completed after some of it was asked for; packets that were only late
+count too.
+
+Estimated, because they need an assumption:
+
+- `network`: one way as half the round trip;
+- `capture_to_present`: the averages of the five stages above plus `network`.
+  It is not glass to glass: the capture API's own delay, the display's scan
+  out and the panel are not in it. That needs a photodiode or a fast camera.
+
+### Simulated link
+
+Results of `video/sim.rs`: the real sender and receiver in virtual time, 60
+frames per second, no codec, no socket. They show how the algorithms behave,
+not how fast anything runs on a real network.
+
+| Link | Result |
+|---|---|
+| Clean, 1 ms round trip | 600 of 600 frames, no recovery; capture to complete at most 13 ms for the first keyframe, under 8 ms for the rest |
+| 2 % loss each way, 1 ms | Every frame in 1000 runs of 5 s; longest gap between frames 29 ms |
+| 5 % loss each way, 30 ms | 99.9 % of frames on average over 1000 runs of 6.7 s, 97.5 % in the worst; longest gap 236 ms |
+| 300 ms outage | A frame captured after the outage arrives 18 to 96 ms after its end |
+| 200 to 20 Mbit/s | Target 14 to 20 Mbit/s from 3 s after the drop, standing queue at most 18 ms; one freeze of 477 ms at the drop; back to the 150 Mbit/s maximum within 10 s once the capacity returns |
+| Dead link | Last video packet 0.5 s after the link died |
+
+The limits in `video/rate.rs` are reasoned, not measured. They are to be
+adjusted with the first measurements on real hardware.
+
 ## Later-phase targets
 
 These are goals, not claims. A mode counts as supported only after it has

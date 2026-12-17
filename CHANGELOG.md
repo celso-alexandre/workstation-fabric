@@ -57,3 +57,10 @@ publish a version without a section in this file.
 - `wsf run` on Linux reports a missing RemoteDesktop portal or X display,
   naming the session type, and on Wayland waits for the permission dialog
   at start.
+- Display streaming core in `wsf-core` (not connected to a node yet): video
+  datagrams with resends, adaptive Reed-Solomon parity and refresh requests,
+  pacing and adaptive bitrate, jitter handling, codec and chroma
+  negotiation, counters that keep measured and estimated values apart, the
+  adapter traits with synthetic implementations, and a pool that keeps
+  virtual displays across short interruptions. New dependency:
+  `reed-solomon-simd` (MIT AND BSD-3-Clause).

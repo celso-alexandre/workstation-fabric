@@ -1,9 +1,28 @@
 # Progress
 
-Current phase: 2 (software KVM). Phase 2a (core logic and Windows adapter),
-Phase 2b (macOS adapter) and Phase 2c (Linux adapter, receiver side) are
-implemented. Linux as the controller (capture) comes next. Criteria are from
+Current phase: 3 (display streaming). Phase 3a, the media core without I/O, is
+implemented; streams between nodes (3b) come next. Of phase 2 (software KVM),
+Phase 2a (core logic and Windows adapter), Phase 2b (macOS adapter) and Phase
+2c (Linux adapter, receiver side) are implemented and wait for the hardware
+tests below; Linux as the controller (capture) is open. Criteria are from
 [ROADMAP.md](ROADMAP.md); levels from [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md).
+
+## Phase 3a status (2026-12-17)
+
+| Item | Status | Evidence |
+|---|---|---|
+| Packets, Reed-Solomon parity, validation of untrusted input | Done in simulation | `video::packet` unit tests; seeded hostile datagrams in both directions |
+| Resends, delivery order, giving up, refresh requests | Done in simulation | `video::send` and `video::receive` unit tests; simulated link with loss, jitter, reordering, outages |
+| Pacing, adaptive bitrate and parity | Done in simulation | `video::rate` unit tests; simulated capacity drop. The constants are not calibrated |
+| Jitter handling (presentation time) | Done in simulation | `video::playout` unit tests |
+| Codec, chroma and default bitrate negotiation | Done in simulation | `video::negotiate` unit tests |
+| Adapter traits, `Pipeline` (still refinement), `Player` and its loop, virtual display pool | Done in simulation | Unit tests with synthetic adapters and a fake display driver |
+| Counters, measured and estimated apart | Done in simulation | `video::stats` unit tests; no real stream measured yet |
+| Streams between nodes, permissions, console commands | Not started | Phase 3b |
+| Real capture, codecs, windows and virtual displays | Not started | Phases 3c to 3g |
+
+Nothing uses this code outside its tests yet. No picture was captured,
+encoded, sent or shown.
 
 ## Phase 2c status (2026-12-17)
 

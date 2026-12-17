@@ -1,0 +1,420 @@
+//! The adapter traits (D30) and the two types that join them: [`Pipeline`]
+//! (capture and encoder) and [`Player`] (decoder and presenter). Frames are
+//! surfaces whose type only the adapter knows.
+
+use std::sync::{Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use super::send::{EncodeRequest, Refresh};
+use super::stats::PlayStats;
+use super::{CodecCaps, DisplayMode, EncodedFrame, ReadyFrame, StreamConfig};
+use crate::Result;
+use crate::protocol::ScreenInfo;
+
+/// How often an unchanged picture is encoded again so that it becomes sharp.
+const STILL_REFINEMENTS: u32 = 10;
+
+#[derive(Debug)]
+pub struct Captured<F> {
+    pub frame: F,
+    /// When the picture was taken.
+    pub at: Instant,
+}
+
+pub trait Capture {
+    type Frame;
+
+    /// Waits at most `timeout` for a change. `None`: nothing changed.
+    fn next_frame(&mut self, timeout: Duration) -> Result<Option<Captured<Self::Frame>>>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Encoded {
+    pub data: Vec<u8>,
+    /// The frame it predicts from; `None` for a keyframe.
+    pub reference: Option<u32>,
+}
+
+pub trait Encoder {
+    type Frame;
+
+    /// `None`: the encoder skipped the frame.
+    fn encode(&mut self, frame: &Self::Frame, request: &EncodeRequest) -> Result<Option<Encoded>>;
+}
+
+/// An encoded frame with its capture time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceFrame {
+    /// For an unchanged picture encoded again: when that started.
+    pub captured: Instant,
+    pub encoded: Encoded,
+}
+
+/// What the node streams from. Runs on its own thread.
+pub trait VideoSource: Send {
+    /// Waits at most one frame interval. `None`: nothing to send.
+    fn next(&mut self, request: &EncodeRequest) -> Result<Option<SourceFrame>>;
+}
+
+pub struct Pipeline<C: Capture, E> {
+    capture: C,
+    encoder: E,
+    frame_interval: Duration,
+    /// The latest picture and how often it was encoded unchanged.
+    last: Option<(C::Frame, u32)>,
+}
+
+impl<C: Capture, E> Pipeline<C, E> {
+    pub fn new(capture: C, encoder: E, mode: &DisplayMode) -> Pipeline<C, E> {
+        Pipeline {
+            capture,
+            encoder,
+            frame_interval: mode.frame_interval(),
+            last: None,
+        }
+    }
+}
+
+impl<C, E> VideoSource for Pipeline<C, E>
+where
+    C: Capture<Frame: Send> + Send,
+    E: Encoder<Frame = C::Frame> + Send,
+{
+    fn next(&mut self, request: &EncodeRequest) -> Result<Option<SourceFrame>> {
+        let new = self.capture.next_frame(self.frame_interval)?;
+        let changed_at = new.map(|new| {
+            self.last = Some((new.frame, 0));
+            new.at
+        });
+        let Some((frame, again)) = &mut self.last else {
+            return Ok(None);
+        };
+        let captured = match changed_at {
+            Some(at) => at,
+            None if *again < STILL_REFINEMENTS || request.refresh != Refresh::None => {
+                *again += 1;
+                Instant::now()
+            }
+            None => return Ok(None),
+        };
+        let encoded = self.encoder.encode(frame, request)?;
+        Ok(encoded.map(|encoded| SourceFrame { captured, encoded }))
+    }
+}
+
+pub trait Decoder {
+    type Frame;
+
+    /// `None`: no picture to show for this frame.
+    fn decode(&mut self, frame: &EncodedFrame) -> Result<Option<Self::Frame>>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presented {
+    Shown,
+    /// The user or the OS closed the window.
+    Closed,
+}
+
+pub trait Presenter {
+    type Frame;
+
+    fn present(&mut self, frame: &Self::Frame) -> Result<Presented>;
+}
+
+/// What the node plays into. Runs on its own thread.
+pub trait VideoSink: Send {
+    /// Decodes a frame. Returns whether there is a new picture to present.
+    fn decode(&mut self, frame: &EncodedFrame) -> Result<bool>;
+    /// Shows the picture decoded last.
+    fn present(&mut self) -> Result<Presented>;
+}
+
+pub struct Player<D: Decoder, P> {
+    decoder: D,
+    presenter: P,
+    picture: Option<D::Frame>,
+}
+
+impl<D: Decoder, P> Player<D, P> {
+    pub fn new(decoder: D, presenter: P) -> Player<D, P> {
+        Player {
+            decoder,
+            presenter,
+            picture: None,
+        }
+    }
+}
+
+impl<D, P> VideoSink for Player<D, P>
+where
+    D: Decoder<Frame: Send> + Send,
+    P: Presenter<Frame = D::Frame> + Send,
+{
+    fn decode(&mut self, frame: &EncodedFrame) -> Result<bool> {
+        let Some(picture) = self.decoder.decode(frame)? else {
+            return Ok(false);
+        };
+        self.picture = Some(picture);
+        Ok(true)
+    }
+
+    fn present(&mut self) -> Result<Presented> {
+        match &self.picture {
+            Some(picture) => self.presenter.present(picture),
+            None => Ok(Presented::Shown),
+        }
+    }
+}
+
+/// The loop of the viewer's playing thread: decodes every frame in order and
+/// shows it at its time, unless the next one is already due. `start` is the
+/// zero of the stream clock. After a decode error it calls `failed` with the
+/// frame number, for [`Receiver::decode_failed`](super::Receiver::decode_failed),
+/// and skips to the next keyframe. Returns when the channel or the window is
+/// closed, or with the presenter's error.
+pub fn play(
+    sink: &mut dyn VideoSink,
+    frames: &mpsc::Receiver<ReadyFrame>,
+    start: Instant,
+    stats: &Mutex<PlayStats>,
+    mut failed: impl FnMut(u32),
+) -> Result<()> {
+    let stats = || stats.lock().unwrap_or_else(|e| e.into_inner());
+    let mut broken = false;
+    let mut last_shown: Option<Duration> = None;
+    let mut next: Option<ReadyFrame> = None;
+    while let Some(ready) = next.take().or_else(|| frames.recv().ok()) {
+        if broken && ready.frame.reference.is_some() {
+            continue;
+        }
+        let new_picture = match sink.decode(&ready.frame) {
+            Ok(new) => new,
+            Err(e) => {
+                tracing::debug!("cannot decode frame {}: {e}", ready.frame.frame);
+                broken = true;
+                failed(ready.frame.frame);
+                continue;
+            }
+        };
+        broken = false;
+        let decoded = start.elapsed();
+        stats().decode.push(decoded.saturating_sub(ready.completed));
+        if !new_picture {
+            continue;
+        }
+        std::thread::sleep(ready.present_at.saturating_sub(decoded));
+        next = frames.try_recv().ok();
+        if let Some(next) = &next
+            && next.present_at <= start.elapsed()
+        {
+            stats().skipped += 1;
+            continue;
+        }
+        if sink.present()? == Presented::Closed {
+            break;
+        }
+        let shown = start.elapsed();
+        let mut stats = stats();
+        stats.shown += 1;
+        stats.present.push(shown.saturating_sub(decoded));
+        if let Some(last) = last_shown.replace(shown) {
+            stats.interval.push(shown.saturating_sub(last));
+        }
+    }
+    Ok(())
+}
+
+/// A virtual display. Dropping it removes the display.
+pub trait VirtualDisplay: Send {
+    fn screen(&self) -> Result<ScreenInfo>;
+}
+
+pub trait VirtualDisplayDriver {
+    type Display: VirtualDisplay;
+
+    /// `key` identifies the display to the OS, so that it finds its place in
+    /// the arrangement again.
+    fn create(&mut self, key: u64, mode: &DisplayMode) -> Result<Self::Display>;
+}
+
+/// What a stream shows. On the wire; append new variants only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DisplayTarget {
+    /// A virtual display of this mode.
+    Virtual(DisplayMode),
+    /// An existing screen of the source.
+    Screen(ScreenInfo),
+}
+
+/// Opens sources: the part of a platform that streams displays.
+pub trait DisplayHost: Send {
+    fn encoders(&self) -> Vec<CodecCaps>;
+    /// Whether virtual displays can be created.
+    fn can_extend(&self) -> bool;
+    /// Pixel size and refresh rate of an existing screen.
+    fn mode(&self, screen: &ScreenInfo) -> Result<DisplayMode>;
+    /// Returns the screen that is streamed and its source. `key` is the key
+    /// of a virtual display, see [`DisplayPool`](super::DisplayPool).
+    fn open(
+        &mut self,
+        target: &DisplayTarget,
+        config: &StreamConfig,
+        key: u64,
+    ) -> Result<(ScreenInfo, Box<dyn VideoSource>)>;
+}
+
+/// Opens sinks: the part of a platform that shows displays.
+pub trait DisplayViewer: Send {
+    fn decoders(&self) -> Vec<CodecCaps>;
+    /// Opens a window that covers `monitor`.
+    fn open(
+        &mut self,
+        config: &StreamConfig,
+        monitor: &ScreenInfo,
+        title: &str,
+    ) -> Result<Box<dyn VideoSink>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::video::{Recovery, SyntheticDecoder, SyntheticEncoder};
+
+    const MODE: DisplayMode = DisplayMode {
+        width: 640,
+        height: 480,
+        refresh_mhz: 60_000,
+        scale_milli: 1000,
+    };
+
+    fn request(frame: u32, refresh: Refresh) -> EncodeRequest {
+        EncodeRequest {
+            frame,
+            bitrate_kbps: 1_000,
+            refresh,
+            acked: None,
+        }
+    }
+
+    fn numbered(frame: u32, encoded: Encoded) -> EncodedFrame {
+        EncodedFrame {
+            frame,
+            capture: Duration::ZERO,
+            reference: encoded.reference,
+            data: encoded.data,
+        }
+    }
+
+    /// Pictures 1 to 3, then nothing changes.
+    struct ThreeChanges(u32);
+
+    impl Capture for ThreeChanges {
+        type Frame = u32;
+
+        fn next_frame(&mut self, _: Duration) -> Result<Option<Captured<u32>>> {
+            if self.0 == 3 {
+                return Ok(None);
+            }
+            self.0 += 1;
+            let at = Instant::now();
+            Ok(Some(Captured { frame: self.0, at }))
+        }
+    }
+
+    #[test]
+    fn a_still_picture_is_refined_ten_times_and_on_refresh() {
+        let encoder = SyntheticEncoder::new(&MODE, false);
+        let mut source = Pipeline::new(ThreeChanges(0), encoder, &MODE);
+        let mut decoder = SyntheticDecoder::default();
+        let mut pictures = Vec::new();
+        let mut next = |refresh| {
+            let number = pictures.len() as u32;
+            let Some(frame) = source.next(&request(number, refresh)).unwrap() else {
+                return false;
+            };
+            let frame = numbered(number, frame.encoded);
+            pictures.extend(decoder.decode(&frame).unwrap());
+            true
+        };
+        while next(Refresh::None) {}
+        assert!(next(Refresh::From(5)));
+        assert!(!next(Refresh::None));
+        let mut expected = vec![1, 2];
+        expected.extend([3; 1 + 10 + 1]);
+        assert_eq!(pictures, expected);
+    }
+
+    /// Records the pictures it shows; closed after that many.
+    struct Screen<'a> {
+        shown: &'a Mutex<Vec<u32>>,
+        closed_after: usize,
+    }
+
+    impl Presenter for Screen<'_> {
+        type Frame = u32;
+
+        fn present(&mut self, picture: &u32) -> Result<Presented> {
+            let mut shown = self.shown.lock().unwrap();
+            if shown.len() == self.closed_after {
+                return Ok(Presented::Closed);
+            }
+            shown.push(*picture);
+            Ok(Presented::Shown)
+        }
+    }
+
+    /// Plays frames 0 to 7 (6 is a keyframe) showing pictures 0, 10, 20 and
+    /// so on, all of them late. Returns the pictures shown, the frames that
+    /// failed and the number of skipped ones.
+    fn play_late(damaged: Option<u32>, closed_after: usize) -> (Vec<u32>, Vec<u32>, u32) {
+        let mut encoder = SyntheticEncoder::new(&MODE, false);
+        let (tx, rx) = mpsc::channel();
+        for n in 0..8 {
+            let refresh = if n == 6 {
+                Refresh::Keyframe
+            } else {
+                Refresh::None
+            };
+            let encoded = encoder.encode(&(n * 10), &request(n, refresh));
+            let mut frame = numbered(n, encoded.unwrap().unwrap());
+            if damaged == Some(n) {
+                frame.data[20] ^= 1;
+            }
+            let ready = ReadyFrame {
+                frame,
+                present_at: Duration::ZERO,
+                first_packet: Duration::ZERO,
+                completed: Duration::ZERO,
+                recovered: Recovery::None,
+            };
+            tx.send(ready).unwrap();
+        }
+        drop(tx);
+        let shown = Mutex::new(Vec::new());
+        let stats = Mutex::new(PlayStats::default());
+        let mut failed = Vec::new();
+        let screen = Screen {
+            shown: &shown,
+            closed_after,
+        };
+        let mut player = Player::new(SyntheticDecoder::default(), screen);
+        play(&mut player, &rx, Instant::now(), &stats, |f| failed.push(f)).unwrap();
+        let skipped = stats.lock().unwrap().skipped;
+        (shown.into_inner().unwrap(), failed, skipped)
+    }
+
+    #[test]
+    fn of_late_frames_only_the_latest_is_shown() {
+        assert_eq!(play_late(None, 9), (vec![70], vec![], 7));
+        assert_eq!(play_late(None, 0), (vec![], vec![], 7));
+    }
+
+    #[test]
+    fn a_decode_error_is_reported_once_and_skips_to_the_keyframe() {
+        // 0 to 2 and 6 are skipped as late, 4 and 5 are not decoded.
+        assert_eq!(play_late(Some(3), 9), (vec![70], vec![3], 4));
+    }
+}

@@ -16,18 +16,19 @@ describes what exists today and the boundaries later phases build on.
 - Platform-specific code lives in the `wsf-platform` crate, introduced in
   Phase 2a with the first real adapter (Windows input capture and
   injection). Decision logic stays in `wsf-core`, where it is tested on every
-  OS; adapters only translate between the OS and core types. The one
-  adapter trait, `InputInjector`, is defined in `wsf-core` and has Windows
-  and macOS (Phase 2b) implementations, a test recorder and (Phase 2c) a
-  Linux one. State logic of an adapter that needs no OS call (macOS modifier
-  flags, click counting, scroll accumulation) lives in a cfg-free module of
+  OS; adapters only translate between the OS and core types. Adapter
+  traits are defined in `wsf-core`. `InputInjector` has Windows, macOS and
+  Linux implementations and a test recorder; the display traits (Phase
+  3a) have only synthetic ones so far, and `VirtualDisplayDriver` none. State
+  logic of an adapter that needs no OS call (macOS modifier flags, click
+  counting, scroll accumulation) lives in a cfg-free module of
   `wsf-platform` (`macos_state`) so its tests run on every OS.
 
 ## Workspace
 
 | Crate | Kind | Responsibility |
 |---|---|---|
-| `crates/wsf-core` | library | Identity, trust store, protocol, TLS, pairing, discovery, node and connection lifecycle, platform detection, KVM logic (no I/O) |
+| `crates/wsf-core` | library | Identity, trust store, protocol, TLS, pairing, discovery, node and connection lifecycle, platform detection, KVM and display streaming logic (no I/O) |
 | `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection. The only crate with `unsafe` and OS-specific dependencies (`windows`; `objc2-core-graphics`, `objc2-core-foundation`, `objc2-application-services` on macOS; `ashpd`, `reis`, `x11rb` on Linux) |
 | `crates/wsf-cli` | binary `wsf` | Command-line front end and interactive console for testing |
 
@@ -60,6 +61,7 @@ thin layer of OS calls; anything that can be decided without the OS lives in
 | `keymap` | USB HID usage to Windows scan code, macOS `kVK` and Linux evdev tables, generated once from Chromium |
 | `kvm` | Input types, the `InputInjector` trait, the suppression lease, the capture filter run inside hooks, held-input tracking, the ownership state machine, the persisted layout |
 | `topology` | `KvmController`: edge crossing, entry mapping, pointer conversion between screens and scales |
+| `video` | Display streaming without I/O: `packet` (datagrams, Reed-Solomon parity), `send` and `receive` (the two state machines), `rate` (bitrate and parity), `playout` (presentation time), `negotiate` (codec and chroma), `pipeline` (adapter traits, `Pipeline`, `Player`), `pool` (virtual displays), `stats` (counters), `synthetic` (adapters without hardware) |
 
 ## Node runtime
 
@@ -164,12 +166,39 @@ without a running node; it takes the same lock and refuses while a node runs.
   tests drive two or three nodes on loopback with a recording injector and a
   fake capture that runs the real filter.
 
+## Display streams (Phase 3a: core only)
+
+```text
+ source                                              viewer
+ Pipeline = Capture + Encoder                        Player = Decoder + Presenter
+   ^ EncodeRequest      | SourceFrame                  ^ ReadyFrame   | decode_failed
+   | bitrate, refresh   v                              | present_at   v
+ Sender: split, parity, pacing, resends  --media-->  Receiver: reassembly, NACK,
+   RateController                        <-feedback-   order, give up, Playout
+```
+
+- `Sender` and `Receiver` are state machines like `KvmController`: they take
+  the time as an argument, return datagrams, frames and the time they want to
+  be called again, and never touch a clock, a thread or a socket. The node
+  will drive them from 3b on; until then nothing uses them.
+- Frames are surfaces that only an adapter knows. `Pipeline` and `Player` join
+  two adapters with the same frame type; the node sees the object-safe
+  halves `VideoSource` and `VideoSink` and the factories `DisplayHost` and
+  `DisplayViewer` ([DECISIONS.md](DECISIONS.md) D30).
+- `DisplayPool` keeps a virtual display for 60 s after its stream ended, so a
+  network blip does not move the source's windows.
+- The synthetic adapters implement capture, codec, presenter and both
+  factories with generated, checksummed bytes. Tests run `Sender`,
+  `Receiver` and the synthetic codec over a simulated link in virtual time
+  (`video/sim.rs`).
+
 ## Planned layers
 
 Later phases add, each behind its own module and permission:
 
 - input capture on Linux (after Phase 2c), clipboard;
-- display: virtual display adapters, capture, encode, decode, render;
+- display: the streams between nodes (3b), then the adapters for capture,
+  encode, decode, render and virtual displays;
 - audio: capture, Opus streaming, mixing, virtual microphone;
 - topology: physical and virtual displays and which machine each shows;
 - contexts and automation: typed, inspectable actions with per-machine

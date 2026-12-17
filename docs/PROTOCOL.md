@@ -30,9 +30,9 @@ apply.
   instead of QUIC's 333 ms default for unknown paths.
 
 Input uses one extra bidirectional stream per control episode plus QUIC
-datagrams on the same connection (see "Input" below). Later phases add video
-and audio the same way. Each gets its own stream or datagram tag so a slow
-video stream never blocks input.
+datagrams on the same connection (see "Input" below). Each display stream
+will get its own connection over the same socket, so that slow video never
+blocks input (see "Display streams").
 
 ## Identity
 
@@ -328,6 +328,118 @@ Done on the controller (`topology::KvmController`):
   any end of control until the cursor leaves the edge.
 - `control <peer>` starts at the centre of the peer's primary screen. Without
   a placement there is no return edge; use `stop` or the hotkey.
+
+## Display streams
+
+One device (the *source*) streams a display to another (the *viewer*).
+Implemented in `wsf-core` (`video`) as state machines without I/O. No
+connection carries these datagrams yet: the request for a stream, the media
+connection (`wsf-media/1`, [DECISIONS.md](DECISIONS.md) D24) and the
+permissions follow in Phase 3b.
+
+Each stream has its own numbering and, on each side, its own clock that
+starts at 0 with the stream. Times on the wire are microseconds on the
+sender's clock; the two clocks are never compared directly.
+
+### Media datagrams (source to viewer)
+
+A `postcard` header, then the payload without a length:
+
+```rust
+enum MediaHeader {
+    Video(VideoHeader),                 // followed by one shard
+    Idle { seq: u32, sent_us: u32, frame: Option<u32> },
+}
+struct VideoHeader {
+    seq: u32,               // every datagram of the stream, resends too; wraps
+    sent_us: u32,           // send time; wraps
+    frame: u32,             // consecutive from 0
+    capture_us: u64,
+    reference: Option<u32>, // the frame it predicts from; None: keyframe
+    len: u32,               // bytes of the whole frame
+    shard_len: u16,
+    parity: u16,            // number of parity shards
+    shard: u16,
+}
+```
+
+- A frame is cut into `ceil(len / shard_len)` data shards. All have
+  `shard_len` bytes except the last, which is sent unpadded. `shard_len` is
+  even and as large as the path allows; a frame that fits one shard uses its
+  own length, rounded up to even.
+- `parity` Reed-Solomon shards of `shard_len` bytes follow (`shard` counts
+  on). They are computed over the data shards with the last one padded with
+  zeros. Any `data` of the `data + parity` shards restore the frame.
+- `Idle` is sent while there is nothing else to send: 5 ms after the last
+  packet, then after twice the time up to every 100 ms. `frame` is the newest
+  frame sent completely, so the viewer notices a lost tail.
+
+The viewer drops a datagram unless: 1 to 16 MiB `len`; `shard_len` even and
+at least 2; at most as many parity as data shards and a count the code
+supports; `shard` in range; the payload exactly as long as its shard; the
+reference older than the frame; `capture_us` at most 2^60; and all packets of
+a frame agreeing on everything but `seq`, `sent_us` and `shard`. It holds at
+most 64 frames and 64 MiB that are not delivered yet and gives up on the
+oldest beyond that. Memory is allocated for bytes received, not for claimed
+lengths.
+
+### Feedback (viewer to source)
+
+```rust
+struct Feedback {
+    report: u32,              // counts the reports; wraps
+    highest_seq: Option<u32>,
+    received: u32,            // datagrams and
+    bytes: u64,               // bytes since the stream started
+    delay_us: u32,            // smallest queueing delay since the last report
+    newest: Option<u32>,      // newest frame delivered to the decoder
+    refresh: Option<u32>,     // newest frame given up
+    nacks: Vec<Nack>,
+}
+struct Nack { frame: u32, shards: Vec<(u16, u16)> }  // (first, count); empty: all
+```
+
+Sent every 20 ms, and at once (at most every 1 ms) when something new is
+missing. The NACK list is cut to fit one datagram. The source ignores a
+report that is not newer than the last one (the comparison of pointer
+datagrams), NACKs for frames it no longer has, and a `newest` it never sent.
+
+`delay_us` is the arrival time minus `sent_us`, minus the smallest such
+difference of the last 10 s. The smallest value per report is the queue that
+stands on the path, not jitter.
+
+### Loss recovery
+
+- A data shard is missing when a packet of the same frame three or more later
+  has arrived, when the frame is known to have been sent completely (a packet
+  of a later frame, or `Idle`), or when the frame has been silent for 3 ms.
+  It is asked for unless parity still to come can replace it, and again after
+  1.25 round trips plus 1 ms, at most 20 ms. The source does not resend a
+  shard twice within one round trip, so repeated requests cost nothing.
+- Frames are delivered in order, once their reference was delivered. A frame
+  that can be decoded overtakes older ones that cannot; those are dropped.
+- The viewer gives up on a frame max(3 round trips + 5 ms, 2 frame
+  intervals, 50 ms) after it was first known to be missing, and on every
+  frame that depends on it. `refresh` names the newest of them until a later
+  frame is delivered. The source answers with a frame that predicts from
+  `newest`, or a keyframe, and forgets the older ones. It answers again only
+  when `refresh` reaches the frame of its answer.
+- After a decoder error the viewer reports no `newest`, so only a keyframe
+  helps.
+
+### Sending
+
+Packets leave at four times the target bitrate, at least 200 Mbit/s, with
+resends first. The parity ratio is 0 below 0.2 % loss, else three times the
+smoothed loss within 5 to 30 %, and 0 again after 5 s without loss; while a
+round trip is below a quarter of the frame interval and loss below 2 %,
+resends alone do. The target bitrate falls on a standing queue above 10 ms or
+loss above 10 %. While it is used it grows by 8 % per second, and by 50 % per
+second once 3 s have passed without a cut (`video/rate.rs`).
+
+The source stops sending video when it has heard no feedback for 500 ms (2 s
+before the first report). It then sends only `Idle` every 100 ms; the next
+report restarts the video with a refresh.
 
 ## Pairing (`wsf-pair/1`)
 

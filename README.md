@@ -17,7 +17,11 @@ but not yet run on real hardware. Phase 2b adds the macOS adapter, which so
 far was only type-checked from Windows: never built into a binary, never
 run. Phase 2c lets a Linux machine be controlled (GNOME and KDE on Wayland,
 X11), compiled and unit-tested but not yet run on a desktop; Linux as the
-controller comes next. See [docs/ROADMAP.md](docs/ROADMAP.md) and
+controller comes later.
+
+Phase 3a (display streaming core): packets, loss recovery, adaptive bitrate,
+timing and codec negotiation, tested over a simulated link. No display is
+streamed yet. See [docs/ROADMAP.md](docs/ROADMAP.md) and
 [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Build and check

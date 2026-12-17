@@ -92,9 +92,11 @@ on macOS. egui/eframe (MIT or Apache-2.0) has zero-copy textures on every
 platform and accessibility on by default. Slint's royalty-free license needs
 attribution.
 
-Before Phase 3 rendering work starts, run a one to two week GPUI spike:
-decoded-frame display on Windows and Linux, tray integration, fullscreen on
-a chosen monitor, idle CPU. Choose egui if the spike fails.
+Video no longer depends on this choice: since 2026-12-17 remote displays are
+drawn by a native presenter per OS (D26), in their own fullscreen windows.
+Before Phase 5 starts, run a one to two week GPUI spike on what is left: tray
+integration, multi-window on a chosen monitor, idle CPU, screen readers.
+Choose egui if the spike fails.
 
 ## D12. rustls with the `ring` provider (2026-12-16)
 
@@ -253,3 +255,172 @@ including lock screens and root terminals, with no consent dialog. It is the
 weakest consent model of the options ([research](research/input.md#36-uinput)),
 so it is left out until it can be an explicit, administrator-installed
 opt-in, preferably a small separate helper holding the device.
+
+## D24. One QUIC connection per display stream (2026-12-17)
+
+Words used from here on: the *source* is the device whose display is
+streamed, the *viewer* the device that shows it.
+
+Each display stream gets its own QUIC connection (ALPN `wsf-media/1`) over
+the node's existing UDP socket. The viewer asks for a display on the session
+connection; the source accepts and dials the media connection to the
+session's address. Video and feedback travel as datagrams on it. Its quinn
+congestion controller is a constant window above `u32::MAX`, which also turns
+quinn's pacer off; pacing and rate control are ours, one layer up, where they
+can also drive the encoder. The sender stops when the viewer's feedback is
+silent for 500 ms, so it never blasts into a dead or congested path.
+
+Rejected:
+
+- Datagrams on the session connection. quinn keeps one first-in first-out
+  datagram queue per connection and drops the oldest when it is full, so
+  pointer datagrams would wait behind video or be dropped with it, and both
+  would share one congestion controller. A slow display must never slow
+  input.
+- A separate UDP media socket. It would need its own encryption, replay
+  protection, rekeying, port and firewall rule. The extra QUIC connection
+  reuses the pinned identities, TLS 1.3 and the same five-tuple, so a
+  firewall that lets the session through lets the media through.
+- quinn's stock controllers (Cubic, NewReno, experimental BBR): loss based or
+  unfinished; they cut the window on random Wi-Fi loss.
+
+The source dials because quinn picks the transport configuration of an
+accepted connection before it knows the ALPN; the dialer chooses its own.
+
+Socket buffers are raised to 4 MiB: Windows defaults to 64 KiB, less than one
+keyframe.
+
+Revisit if CPU per Gbit/s or Wi-Fi behavior on real hardware is
+unacceptable.
+
+## D25. Loss recovery: resend, then adaptive FEC, then a refresh (2026-12-17)
+
+In order of cost:
+
+1. The viewer names missing packets (NACK) and the source sends them again.
+   On a wired LAN the round trip is far below one frame interval.
+2. Reed-Solomon parity per frame (`reed-solomon-simd` 3.1, MIT AND
+   BSD-3-Clause), from 0 % on a clean link to 30 %, following the observed
+   loss, for links where a resend comes too late or losses are frequent.
+3. When a frame cannot be recovered in time, the viewer asks for a refresh
+   and names the newest frame it decoded. An encoder with long-term
+   references or reference invalidation predicts from that frame; others send
+   a keyframe.
+
+No periodic keyframes or intra refresh: they cost bitrate spikes for a case
+the steps above cover. Reed-Solomon instead of XOR parity because Wi-Fi loses
+packets in bursts, which one parity packet cannot repair.
+
+## D26. Remote displays are drawn by a native presenter per OS (2026-12-17)
+
+The owner chose this over the two options first considered (a GPUI trial, or
+wgpu with winit). On Windows it is a plain Win32 window with Direct3D 11 and a
+flip-model DXGI swapchain, from the `windows` crate already in the tree:
+
+- Windows' decoders hand out NV12 textures on our own D3D11 device, and D3D11
+  draws those directly. wgpu's DX12 backend would need a copy into a shared
+  texture, a D3D12 open, fence synchronization and unsafe `hal` calls whose
+  signatures changed in versions 30 and 31.
+- A decoder on wgpu's own D3D12 device (D3D12 video) does not parse
+  bitstreams; we would fill the DXVA picture parameters ourselves or ship
+  FFmpeg.
+- No new crates, direct control of the swapchain (waitable object, tearing),
+  and the WARP software device lets tests render on the CPU.
+
+Cost: viewers on macOS and Linux each need their own small presenter later.
+Independent of the Phase 5 GUI (D11).
+
+## D27. Text clarity: negotiate chroma, refine still pictures (2026-12-17)
+
+Every stream negotiates codec and chroma from what the source can encode and
+the viewer can decode, both probed at run time. Order: HEVC 4:4:4, H.264
+4:4:4, HEVC 4:2:0, H.264 4:2:0; 4:4:4 only when both ends do it in hardware.
+
+The fallback at 4:2:0:
+
+- one to one pixels: a virtual display is created at the size of the monitor
+  that shows it, so nothing is scaled;
+- full range BT.709;
+- still refinement: after the last change the unchanged picture is encoded up
+  to 10 more times, so a page at rest converges to high quality.
+
+macOS draws text with grayscale antialiasing, so for the main setup (a Mac
+shown on Windows) 4:2:0 mostly costs sharpness on colored text, not on black
+or white text. That is reasoning, not a measurement.
+
+Not built: packing 4:4:4 into two 4:2:0 pictures as Microsoft's AVC444 does.
+Its patent position is unresolved and no measurement says it is needed. The
+`Chroma` enum leaves room. None of the first adapters encodes or decodes
+4:4:4: Apple's 4:4:4 profiles are undocumented and Windows' HEVC decoder is
+4:2:0 only. NVENC and NVDEC directly are the way there for NVIDIA.
+
+## D28. Display topology: projections drive input (2026-12-17)
+
+The viewer keeps *projections*: a local monitor, the peer whose screen it
+shows, and that screen's rectangle in the peer's pointer units. They exist
+while the stream runs. The assignment behind them (which peer, what, on which
+monitor) is stored in `layout.json` and reopened when the peer connects.
+
+- When the pointer enters a monitor that shows a peer, control of that peer
+  starts at the matching point of its screen.
+- While it lasts, the pointer moves in local coordinates. Inside the picture
+  it maps to the peer's screen. On an ordinary monitor control ends and the
+  local cursor continues there. On a monitor showing another peer, control
+  moves to that peer. Outside all monitors it stops at the edge.
+- So the arrangement of the physical monitors decides where the pointer goes,
+  not how the other OS arranged its virtual display.
+- A peer placed beside this device (`left`, `right`, ...) is still reached over
+  the edge; screens of it that are shown here are left out of that geometry.
+- The local cursor is parked in the middle of the monitor showing the
+  picture, where the window hides it.
+- After the emergency hotkey or a refusal, input stays local until the
+  pointer has been on an ordinary monitor, or the user clicks on the picture.
+- Without the control permission the picture is view only.
+
+The size and refresh rate of the remote display belong to the assignment; a
+change restarts the stream.
+
+## D29. Separate permissions to view and to extend (2026-12-17)
+
+`view` lets a peer stream an existing screen of this device; `extend` lets it
+create a virtual display here and stream that one. Both are off by default,
+per peer, and independent of `control`: seeing what is already on a screen is
+more sensitive than adding an empty one. The viewer always starts a stream;
+no peer can push a picture. Both ends print a line when a stream starts and
+ends.
+
+## D30. Video traits: surfaces stay on the platform side (2026-12-17)
+
+`Capture`, `Encoder`, `Decoder`, `Presenter` and `VirtualDisplayDriver` are the
+adapter traits. Frames are GPU surfaces whose type only the adapter knows, so
+the first four have an associated frame type, and `Pipeline` (capture plus
+encoder) and `Player` (decoder plus presenter) join two of them without
+copies. The node sees only the joined, object-safe halves (`VideoSource`,
+`VideoSink`) and the factories that open them (`DisplayHost`,
+`DisplayViewer`). The synthetic implementations used by tests and
+`wsf run --test-display` go through the same `Pipeline` and `Player`.
+
+## D31. Counters keep measured and estimated values apart (2026-12-17)
+
+`Measured` holds only differences between readings of one clock on one
+machine, plus counts. `Estimated` holds what needs an assumption: one-way
+network time as half the round trip, and capture to presentation as the sum
+of the measured stages plus that. Neither is glass to glass, which needs a
+photodiode or a fast camera.
+
+## D32. The remote cursor is part of the picture for now (2026-12-17)
+
+The source captures its cursor into the frame. Drawing it on the viewer from
+the local pointer position would remove one pipeline latency from pointer
+feel, but needs the cursor shape from every capture API. Do it after the
+first latency measurements.
+
+## D33. Windows codecs through Media Foundation first (2026-12-17)
+
+Decoding and, in the source slice, encoding go through Media Foundation
+transforms. They parse and write the bitstreams, cover NVIDIA, AMD and Intel
+with one code path, and include software H.264 in both directions, so tests
+run the real code without a GPU. The research ranks Media Foundation last for
+encoding because vendors' transforms may ignore latency settings; direct
+NVENC, with 4:4:4 and reference invalidation, follows when measurements on
+real hardware ask for it.
