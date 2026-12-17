@@ -1,0 +1,828 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workstation Fabric: interface mockups</title>
+<style>
+/* ---------- Showcase page ---------- */
+:root {
+  --bg: #eceef2; --fg: #1b1f27; --muted: #5d6573; --line: #d6dae1; --card: #ffffff;
+  --accent: #2563eb; --accent-soft: #e3ebfd; --tag: #eef0f4;
+  /* Mock app */
+  --w-bg: #f7f8fa; --w-side: #eef0f4; --w-card: #ffffff; --w-fg: #1b1f27; --w-muted: #687080;
+  --w-line: #e1e4ea; --w-hover: #e7eaf0; --w-accent: #2563eb; --w-accent-fg: #ffffff;
+  --w-accent-soft: #e3ebfd; --ok: #16a34a; --ok-soft: #dcf5e4; --warn: #b45309; --warn-soft: #fdf0d9;
+  --off: #9aa1ad; --bad: #dc2626; --bad-soft: #fde2e2; --title: #e9ecf1; --shadow: 0 18px 50px rgba(20,30,50,.18), 0 2px 6px rgba(20,30,50,.08);
+  --desk: linear-gradient(135deg, #8fb3e8 0%, #b9a7e3 55%, #e7b4c6 100%);
+  --mac-desk: linear-gradient(160deg, #2f4f7a 0%, #6a4f8a 60%, #b0617c 100%);
+}
+:root[data-theme="dark"] {
+  --bg: #0f1115; --fg: #e7e9ee; --muted: #9aa2b1; --line: #262a33; --card: #171a21;
+  --accent: #6b9bff; --accent-soft: #1d2a47; --tag: #1f232c;
+  --w-bg: #1b1e25; --w-side: #16181e; --w-card: #22262e; --w-fg: #e7e9ee; --w-muted: #98a0ae;
+  --w-line: #2d323c; --w-hover: #2a2f38; --w-accent: #5b8cff; --w-accent-fg: #ffffff;
+  --w-accent-soft: #233357; --ok: #3ecf73; --ok-soft: #173826; --warn: #f0a83a; --warn-soft: #3a2c14;
+  --off: #6b7280; --bad: #f26b6b; --bad-soft: #3d1e1e; --title: #14161b; --shadow: 0 18px 50px rgba(0,0,0,.5), 0 2px 6px rgba(0,0,0,.3);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1115; --fg: #e7e9ee; --muted: #9aa2b1; --line: #262a33; --card: #171a21;
+    --accent: #6b9bff; --accent-soft: #1d2a47; --tag: #1f232c;
+    --w-bg: #1b1e25; --w-side: #16181e; --w-card: #22262e; --w-fg: #e7e9ee; --w-muted: #98a0ae;
+    --w-line: #2d323c; --w-hover: #2a2f38; --w-accent: #5b8cff; --w-accent-fg: #ffffff;
+    --w-accent-soft: #233357; --ok: #3ecf73; --ok-soft: #173826; --warn: #f0a83a; --warn-soft: #3a2c14;
+    --off: #6b7280; --bad: #f26b6b; --bad-soft: #3d1e1e; --title: #14161b; --shadow: 0 18px 50px rgba(0,0,0,.5), 0 2px 6px rgba(0,0,0,.3);
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--bg); color: var(--fg);
+  font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "SF Pro Text", Roboto, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+code, .mono { font-family: "Cascadia Mono", "SF Mono", Consolas, ui-monospace, monospace; font-size: 12.5px; }
+.top {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 20px 32px; border-bottom: 1px solid var(--line); background: var(--card);
+}
+.top h1 { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: -.01em; }
+.top p { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+.top button {
+  border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 8px;
+  padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer;
+}
+.layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); min-height: calc(100vh - 81px); }
+nav.screens { border-right: 1px solid var(--line); padding: 20px 12px; position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; }
+nav.screens a {
+  display: block; padding: 8px 12px; border-radius: 8px; color: var(--fg); text-decoration: none; margin-bottom: 2px;
+}
+nav.screens a small { display: block; color: var(--muted); font-size: 12px; }
+nav.screens a:hover { background: var(--tag); }
+nav.screens a.active { background: var(--accent-soft); }
+nav.screens a.active b { color: var(--accent); }
+nav.screens .legend { margin: 18px 12px 0; font-size: 12px; color: var(--muted); }
+main { padding: 28px 32px 60px; min-width: 0; }
+section.screen { max-width: 1240px; }
+section.screen + section.screen { margin-top: 56px; }
+.js section.screen, .js section.screen + section.screen { display: none; margin-top: 0; }
+.js section.screen.shown, .js section.screen + section.screen.shown { display: block; }
+.screen > h2 { margin: 0 0 6px; font-size: 22px; letter-spacing: -.01em; }
+.screen > p.lead { margin: 0 0 12px; color: var(--muted); max-width: 820px; }
+.backing { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 20px; font-size: 12.5px; color: var(--muted); }
+.backing code { background: var(--tag); border: 1px solid var(--line); padding: 1px 7px; border-radius: 6px; color: var(--fg); }
+.stage { overflow-x: auto; padding: 10px 4px 24px; }
+.notes { max-width: 820px; margin-top: 8px; }
+.notes h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 6px; }
+.notes ul { margin: 0; padding-left: 18px; }
+.notes li { margin: 3px 0; }
+.tagnew { display: inline-block; font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 5px; background: var(--warn-soft); color: var(--warn); margin-left: 4px; vertical-align: 1px; }
+@media (max-width: 860px) {
+  .layout { grid-template-columns: 1fr; }
+  nav.screens { position: static; max-height: none; border-right: 0; border-bottom: 1px solid var(--line); display: flex; overflow-x: auto; padding: 10px; gap: 4px; }
+  nav.screens a { white-space: nowrap; }
+  nav.screens a small, nav.screens .legend { display: none; }
+  main { padding: 20px 16px 48px; }
+  .top { padding: 16px; }
+}
+
+/* ---------- Mock window (Windows 11 style) ---------- */
+.win {
+  width: 1100px; background: var(--w-bg); color: var(--w-fg); border-radius: 10px; overflow: hidden;
+  box-shadow: var(--shadow); border: 1px solid var(--w-line); font-size: 13px;
+}
+.win .titlebar { height: 34px; display: flex; align-items: center; background: var(--title); border-bottom: 1px solid var(--w-line); padding-left: 12px; }
+.win .titlebar .t { display: flex; align-items: center; gap: 8px; font-size: 12px; flex: 1; }
+.win .titlebar .caps { display: flex; height: 100%; }
+.win .titlebar .caps span { width: 46px; display: grid; place-items: center; color: var(--w-muted); font-size: 12px; }
+.app { display: grid; grid-template-columns: 196px 1fr; min-height: 640px; }
+.rail { background: var(--w-side); border-right: 1px solid var(--w-line); padding: 10px 8px; display: flex; flex-direction: column; gap: 2px; }
+.rail .item { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 6px; color: var(--w-fg); position: relative; }
+.rail .item svg { width: 17px; height: 17px; color: var(--w-muted); }
+.rail .item.on { background: var(--w-hover); font-weight: 600; }
+.rail .item.on::before { content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px; border-radius: 3px; background: var(--w-accent); }
+.rail .item.on svg { color: var(--w-accent); }
+.rail .spacer { flex: 1; }
+.rail .me { padding: 10px; border-top: 1px solid var(--w-line); font-size: 12px; color: var(--w-muted); }
+.rail .me b { display: block; color: var(--w-fg); font-weight: 600; }
+.content { padding: 22px 26px; overflow: hidden; }
+.content h3 { margin: 0; font-size: 20px; font-weight: 650; }
+.content .sub { color: var(--w-muted); margin: 2px 0 16px; }
+.row { display: flex; align-items: center; gap: 10px; }
+.between { justify-content: space-between; }
+.card { background: var(--w-card); border: 1px solid var(--w-line); border-radius: 8px; }
+.pad { padding: 14px 16px; }
+.muted { color: var(--w-muted); }
+.small { font-size: 12px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+.dot.ok { background: var(--ok); } .dot.off { background: var(--off); } .dot.warn { background: var(--warn); }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 99px; font-size: 12px; border: 1px solid var(--w-line); background: var(--w-card); }
+.chip.ok { background: var(--ok-soft); border-color: transparent; color: var(--ok); }
+.chip.warn { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
+.chip.acc { background: var(--w-accent-soft); border-color: transparent; color: var(--w-accent); }
+.btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 13px; border-radius: 6px; border: 1px solid var(--w-line); background: var(--w-card); color: var(--w-fg); font-size: 13px; white-space: nowrap; }
+.btn.primary { background: var(--w-accent); color: var(--w-accent-fg); border-color: transparent; }
+.btn.danger { color: var(--bad); }
+.btn svg { width: 15px; height: 15px; }
+.toggle { width: 38px; height: 20px; border-radius: 99px; border: 1px solid var(--w-muted); position: relative; flex: none; }
+.toggle::after { content: ""; position: absolute; width: 12px; height: 12px; border-radius: 50%; background: var(--w-muted); top: 3px; left: 4px; }
+.toggle.on { background: var(--w-accent); border-color: var(--w-accent); }
+.toggle.on::after { background: #fff; left: 21px; }
+.toggle.locked { opacity: .55; }
+.setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 11px 16px; }
+.setting + .setting { border-top: 1px solid var(--w-line); }
+.setting .k b { font-weight: 600; display: block; }
+.setting .k span { color: var(--w-muted); font-size: 12px; }
+.select { display: inline-flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 150px; padding: 5px 10px; border: 1px solid var(--w-line); border-radius: 6px; background: var(--w-card); font-size: 13px; }
+.select::after { content: "⌄"; color: var(--w-muted); margin-top: -5px; }
+.seg { display: inline-flex; border: 1px solid var(--w-line); border-radius: 7px; overflow: hidden; background: var(--w-card); }
+.seg span { padding: 5px 12px; font-size: 12.5px; }
+.seg span + span { border-left: 1px solid var(--w-line); }
+.seg span.on { background: var(--w-accent-soft); color: var(--w-accent); font-weight: 600; }
+.label { font-size: 11.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--w-muted); margin: 18px 0 8px; }
+.ico { width: 20px; height: 20px; }
+.devicon { width: 38px; height: 38px; border-radius: 9px; display: grid; place-items: center; background: var(--w-accent-soft); color: var(--w-accent); flex: none; }
+.devicon.grey { background: var(--w-hover); color: var(--w-muted); }
+.devicon svg { width: 21px; height: 21px; }
+
+/* Devices */
+.split { display: grid; grid-template-columns: 300px 1fr; gap: 18px; height: 100%; }
+.list .dev { display: flex; gap: 11px; align-items: center; padding: 10px 11px; border-radius: 7px; }
+.list .dev.on { background: var(--w-accent-soft); }
+.list .dev .n { font-weight: 600; }
+.list .dev .m { font-size: 12px; color: var(--w-muted); }
+.kv { display: grid; grid-template-columns: 130px 1fr; row-gap: 6px; font-size: 12.5px; }
+.kv dt { color: var(--w-muted); } .kv dd { margin: 0; }
+
+/* Arrangement */
+.canvas { position: relative; height: 330px; border-radius: 8px; border: 1px solid var(--w-line);
+  background-color: var(--w-card);
+  background-image: radial-gradient(var(--w-line) 1px, transparent 1px); background-size: 18px 18px; }
+.mon { position: absolute; border-radius: 6px; border: 2px solid var(--w-fg); background: var(--w-bg); display: flex; flex-direction: column; justify-content: space-between; padding: 7px 9px; font-size: 12px; }
+.mon .big { font-size: 22px; font-weight: 700; line-height: 1; }
+.mon.peer { border-color: var(--w-accent); background: var(--w-accent-soft); }
+.mon.peer .big { color: var(--w-accent); }
+.mon.proj { border-color: var(--w-accent); background: var(--mac-desk); color: #fff; }
+.mon.proj .muted { color: rgba(255,255,255,.85); }
+.mon.sel { outline: 3px solid var(--w-accent); outline-offset: 3px; }
+.edge { position: absolute; width: 4px; border-radius: 3px; background: var(--w-accent); }
+.badge-in { position: absolute; font-size: 11px; background: var(--w-accent); color: #fff; padding: 1px 7px; border-radius: 5px; }
+
+/* Displays */
+.stages { display: flex; height: 26px; border-radius: 6px; overflow: hidden; font-size: 11px; color: #fff; }
+.stages div { display: grid; place-items: center; white-space: nowrap; overflow: hidden; }
+.legend-row { display: grid; grid-template-columns: 12px 1fr auto; gap: 8px; align-items: center; font-size: 12.5px; padding: 3px 0; }
+.sw { width: 10px; height: 10px; border-radius: 3px; }
+.stat { padding: 12px 14px; }
+.stat .v { font-size: 20px; font-weight: 650; }
+.stat .v small { font-size: 12px; color: var(--w-muted); font-weight: 400; }
+.stat .k { font-size: 12px; color: var(--w-muted); }
+.grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.spark { width: 100%; height: 40px; }
+
+/* Key maps */
+.kbd { display: inline-flex; flex-direction: column; justify-content: space-between; min-width: 56px; height: 52px; padding: 5px 7px; border-radius: 7px; border: 1px solid var(--w-line); border-bottom-width: 3px; background: var(--w-card); font-size: 11px; }
+.kbd b { font-size: 12px; }
+.kbd .f { color: var(--w-accent); font-size: 10.5px; line-height: 1.2; }
+.kbd.mod { min-width: 74px; }
+.kbd.mapped { border-color: var(--w-accent); }
+.frow { display: flex; gap: 6px; flex-wrap: nowrap; }
+.maprow { display: grid; grid-template-columns: 80px 30px 1fr; align-items: center; gap: 8px; padding: 6px 0; }
+.arrow { color: var(--w-muted); text-align: center; }
+.mackey { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px; background: var(--w-accent-soft); color: var(--w-accent); font-weight: 600; font-size: 12.5px; }
+.preset { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--w-line); border-radius: 8px; background: var(--w-card); }
+.preset.on { border-color: var(--w-accent); background: var(--w-accent-soft); }
+.check { width: 16px; height: 16px; border-radius: 4px; border: 1.5px solid var(--w-muted); flex: none; margin-top: 2px; display: grid; place-items: center; color: #fff; font-size: 11px; }
+.preset.on .check { background: var(--w-accent); border-color: var(--w-accent); }
+
+/* Tray flyout and Mac menu */
+.desk { width: 1100px; height: 560px; border-radius: 10px; position: relative; overflow: hidden; box-shadow: var(--shadow); background: var(--desk); }
+.taskbar { position: absolute; left: 0; right: 0; bottom: 0; height: 44px; background: rgba(240,242,246,.86); backdrop-filter: blur(20px); display: flex; align-items: center; justify-content: flex-end; padding: 0 12px; gap: 14px; color: #1b1f27; font-size: 12px; }
+:root[data-theme="dark"] .taskbar { background: rgba(28,30,36,.9); color: #e7e9ee; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .taskbar { background: rgba(28,30,36,.9); color: #e7e9ee; } }
+.taskbar .trayicon { width: 30px; height: 30px; border-radius: 6px; display: grid; place-items: center; background: rgba(37,99,235,.15); color: #2563eb; }
+.flyout { position: absolute; right: 12px; bottom: 54px; width: 380px; background: var(--w-bg); color: var(--w-fg); border: 1px solid var(--w-line); border-radius: 10px; box-shadow: var(--shadow); overflow: hidden; font-size: 13px; }
+.flyout .hd { padding: 14px 16px 10px; display: flex; align-items: center; justify-content: space-between; }
+.flyout .sec { padding: 6px 10px; border-top: 1px solid var(--w-line); }
+.flyout .dev { padding: 10px 8px; border-radius: 8px; }
+.flyout .dev.live { background: var(--w-card); border: 1px solid var(--w-line); }
+.flyout .ft { padding: 10px 16px; border-top: 1px solid var(--w-line); display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--w-muted); background: var(--w-side); }
+.macdesk { width: 1100px; height: 560px; border-radius: 10px; position: relative; overflow: hidden; box-shadow: var(--shadow); background: var(--mac-desk); }
+.menubar { height: 26px; background: rgba(255,255,255,.22); backdrop-filter: blur(20px); color: #fff; display: flex; align-items: center; gap: 18px; padding: 0 14px; font-size: 12.5px; font-weight: 500; }
+.menubar .r { margin-left: auto; display: flex; gap: 14px; align-items: center; }
+.menubar .mi { padding: 1px 6px; border-radius: 5px; }
+.menubar .mi.on { background: rgba(255,255,255,.3); }
+.macmenu { position: absolute; top: 30px; right: 150px; width: 330px; padding: 5px; border-radius: 10px; background: rgba(246,246,248,.92); backdrop-filter: blur(30px); color: #1d1d1f; box-shadow: 0 12px 40px rgba(0,0,0,.35); font: 13px/1.35 -apple-system, "SF Pro Text", "Segoe UI", system-ui, sans-serif; border: 1px solid rgba(0,0,0,.12); }
+:root[data-theme="dark"] .macmenu { background: rgba(40,40,44,.94); color: #f2f2f4; border-color: rgba(255,255,255,.12); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .macmenu { background: rgba(40,40,44,.94); color: #f2f2f4; border-color: rgba(255,255,255,.12); } }
+.macmenu .m { display: flex; justify-content: space-between; align-items: center; padding: 4px 10px; border-radius: 5px; }
+.macmenu .m.hl { background: #2f6ee6; color: #fff; }
+.macmenu .m .s { opacity: .55; }
+.macmenu .m.hl .s { opacity: .85; }
+.macmenu .hdr { padding: 4px 10px 2px; font-size: 11.5px; font-weight: 600; opacity: .55; }
+.macmenu .sep { height: 1px; background: rgba(128,128,128,.28); margin: 5px 10px; }
+.macmenu .tick { width: 14px; display: inline-block; }
+
+/* Pairing and control */
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 26px; width: 1100px; }
+.dialog { background: var(--w-bg); color: var(--w-fg); border: 1px solid var(--w-line); border-radius: 12px; box-shadow: var(--shadow); padding: 24px 26px; }
+.code { display: flex; gap: 8px; margin: 18px 0; }
+.code span { width: 52px; height: 64px; border-radius: 9px; background: var(--w-card); border: 1px solid var(--w-line); display: grid; place-items: center; font-size: 30px; font-weight: 650; }
+.code .gap { width: 10px; background: none; border: 0; }
+.screenmock { width: 1100px; height: 560px; border-radius: 10px; overflow: hidden; position: relative; box-shadow: var(--shadow); background: var(--mac-desk); }
+.pill { position: absolute; top: 40px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 14px; border-radius: 99px; background: rgba(20,22,28,.82); color: #fff; font-size: 13px; backdrop-filter: blur(14px); white-space: nowrap; }
+.pill .k { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11.5px; background: rgba(255,255,255,.14); padding: 2px 7px; border-radius: 5px; }
+.pill .x { background: rgba(255,255,255,.16); border-radius: 99px; padding: 3px 10px; font-size: 12px; }
+.fakewin { position: absolute; background: rgba(250,250,252,.96); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.3); overflow: hidden; color: #1d1d1f; }
+.fakewin .bar { height: 26px; display: flex; align-items: center; gap: 6px; padding: 0 10px; background: #ececef; font-size: 12px; }
+.fakewin .bar i { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+.toast { position: absolute; right: 16px; bottom: 16px; width: 360px; background: var(--w-bg); color: var(--w-fg); border: 1px solid var(--w-line); border-radius: 10px; box-shadow: var(--shadow); padding: 14px 16px; font-size: 13px; }
+.cursor { position: absolute; }
+
+/* Diagnostics */
+.log { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; line-height: 1.7; }
+.log .t { color: var(--w-muted); margin-right: 10px; }
+.log .e-ok { color: var(--ok); } .log .e-warn { color: var(--warn); }
+.checkrow { display: flex; align-items: center; gap: 10px; padding: 9px 14px; }
+.checkrow + .checkrow { border-top: 1px solid var(--w-line); }
+.checkrow .st { margin-left: auto; }
+.ok-ic { color: var(--ok); } .warn-ic { color: var(--warn); } .off-ic { color: var(--off); }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-devices" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="14" height="10" rx="1.5"/><path d="M6 18h6M9 14v4"/><rect x="17" y="8" width="5" height="11" rx="1"/></symbol>
+    <symbol id="i-layout" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="9" height="7" rx="1"/><rect x="13" y="6" width="9" height="7" rx="1"/><path d="M5 17h3M16 17h3"/></symbol>
+    <symbol id="i-display" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/><path d="M10 8.5l4 1.5-4 1.5z" fill="currentColor"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4V3h6v1M9 10h6M9 14h4"/></symbol>
+    <symbol id="i-pulse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+    <symbol id="i-laptop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></symbol>
+    <symbol id="i-pc" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/></symbol>
+    <symbol id="i-tower" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="3" width="10" height="18" rx="1.5"/><path d="M10 7h4M10 10h4"/><circle cx="12" cy="16" r="1"/></symbol>
+    <symbol id="i-mouse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 7v4"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"/><path d="M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 12h12"/></symbol>
+    <symbol id="i-fabric" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M10 6.5h4a3.5 3.5 0 0 1 3.5 3.5v4M14 17.5h-4A3.5 3.5 0 0 1 6.5 14v-4"/></symbol>
+  </defs>
+</svg>
+
+<header class="top">
+  <div>
+    <h1>Workstation Fabric: interface mockups</h1>
+    <p>Concept for Phase 5. Not built. Toolkit still open (GPUI on trial, egui as fallback, D11). Numbers come from the second hardware session.</p>
+  </div>
+  <button type="button" id="theme">Switch light / dark</button>
+</header>
+
+<div class="layout">
+  <nav class="screens" aria-label="Screens">
+    <a href="#tray"><b>1. Tray and menu bar</b><small>What you touch every day</small></a>
+    <a href="#devices"><b>2. Devices</b><small>Paired, online, permissions</small></a>
+    <a href="#arrange"><b>3. Arrangement</b><small>Where each machine sits</small></a>
+    <a href="#displays"><b>4. Displays</b><small>Show a Mac on a monitor</small></a>
+    <a href="#keys"><b>5. Key maps</b><small>Ctrl as Command, F keys</small></a>
+    <a href="#pair"><b>6. Pairing</b><small>Compare six digits</small></a>
+    <a href="#control"><b>7. While in control</b><small>Indicator and safe exits</small></a>
+    <a href="#diag"><b>8. Diagnostics</b><small>Checks, events, export</small></a>
+    <a href="#settings"><b>9. Settings</b><small>Start, hotkey, network</small></a>
+    <p class="legend"><span class="tagnew">new</span> marks a part that the program cannot do yet, even from the console.</p>
+  </nav>
+
+  <main>
+    <!-- 1. Tray -->
+    <section class="screen" id="tray">
+      <h2>1. Tray and menu bar</h2>
+      <p class="lead">Most days nobody opens the main window. The tray flyout on Windows and the menu bar menu on the Mac show who is online and start the three things people do: control, show a display, share the clipboard.</p>
+      <div class="backing">Backed today by <code>peers</code> <code>control</code> <code>view &lt;peer&gt; on &lt;n&gt;</code> <code>allow … clipboard</code> <code>release</code> <code>quit</code></div>
+      <div class="stage">
+        <div class="desk">
+          <div class="flyout">
+            <div class="hd">
+              <div class="row"><svg class="ico" style="color:var(--w-accent)"><use href="#i-fabric"/></svg><b>Workstation Fabric</b></div>
+              <span class="chip ok"><span class="dot ok"></span>1 device online</span>
+            </div>
+            <div class="sec">
+              <div class="dev live">
+                <div class="row between">
+                  <div class="row"><div class="devicon"><svg><use href="#i-laptop"/></svg></div>
+                    <div><b>MacBook Pro</b><div class="small muted">macOS · 2.7 ms · Wi-Fi</div></div></div>
+                  <span class="chip acc">On monitor 2</span>
+                </div>
+                <div class="row" style="margin-top:10px">
+                  <span class="btn primary"><svg><use href="#i-mouse"/></svg>Control</span>
+                  <span class="btn"><svg><use href="#i-display"/></svg>Stop showing</span>
+                  <span class="btn">More…</span>
+                </div>
+                <div class="row between small" style="margin-top:10px">
+                  <span>Share the clipboard</span><span class="toggle"></span>
+                </div>
+              </div>
+              <div class="dev">
+                <div class="row"><div class="devicon grey"><svg><use href="#i-tower"/></svg></div>
+                  <div><b>Linux workstation</b><div class="small muted">Offline · seen 2 h ago</div></div></div>
+              </div>
+            </div>
+            <div class="ft"><span>Take input back: <span class="mono">Ctrl+Alt+Shift+F12</span></span><span class="btn">Open</span></div>
+          </div>
+          <div class="taskbar"><span>ENG</span><span class="trayicon"><svg class="ico"><use href="#i-fabric"/></svg></span><span>16:25</span></div>
+        </div>
+      </div>
+      <div class="stage">
+        <div class="macdesk">
+          <div class="menubar"><b>Finder</b><span>File</span><span>Edit</span><span>View</span>
+            <div class="r"><span class="mi on"><svg class="ico" style="width:16px;height:16px;vertical-align:-3px"><use href="#i-fabric"/></svg></span><span>Wed 16:25</span></div></div>
+          <div class="macmenu">
+            <div class="hdr">WORKSTATION FABRIC · RUNNING</div>
+            <div class="m"><span><span class="dot ok" style="margin-right:7px"></span>Desktop PC</span><span class="s">2.7 ms ›</span></div>
+            <div class="m"><span><span class="dot off" style="margin-right:7px"></span>Linux workstation</span><span class="s">offline</span></div>
+            <div class="sep"></div>
+            <div class="hdr">DESKTOP PC MAY</div>
+            <div class="m hl"><span><span class="tick">✓</span>Control this Mac</span><span class="s"></span></div>
+            <div class="m"><span><span class="tick">✓</span>Add virtual displays</span></div>
+            <div class="m"><span><span class="tick"></span>View this Mac's screens</span></div>
+            <div class="m"><span><span class="tick"></span>Share the clipboard</span></div>
+            <div class="sep"></div>
+            <div class="m"><span>Shown on Desktop PC: 2560×1440 at 60 Hz</span></div>
+            <div class="m"><span>Stop all streams</span></div>
+            <div class="sep"></div>
+            <div class="m"><span>Open Workstation Fabric…</span><span class="s">⌘,</span></div>
+            <div class="m"><span>Quit</span><span class="s">⌘Q</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="notes"><h3>Notes</h3><ul>
+        <li>The flyout lists paired devices only. Pairing a new one opens the main window.</li>
+        <li>The emergency hotkey is printed in the footer, so it is never more than a glance away.</li>
+        <li>On the Mac the permissions are what this Mac grants, the same as <code>allow</code> and <code>deny</code> there. A tick changes it at once, like <code>deny</code> does today.</li>
+        <li>D11: GPUI has no tray API yet. The tray may need a small native shim whichever toolkit wins.</li>
+      </ul></div>
+    </section>
+
+    <!-- 2. Devices -->
+    <section class="screen" id="devices">
+      <h2>2. Devices</h2>
+      <p class="lead">One place for every paired machine: whether it is online, how fast the link is, and what it may do on this PC. Every switch here is one <code>allow</code> or <code>deny</code>, applied at once.</p>
+      <div class="backing">Backed today by <code>peers</code> <code>discovered</code> <code>allow</code> <code>deny</code> <code>ping</code> <code>unpair</code></div>
+      <div class="stage">
+        <div class="win">
+          <div class="titlebar"><div class="t"><svg class="ico" style="width:16px;height:16px;color:var(--w-accent)"><use href="#i-fabric"/></svg>Workstation Fabric</div><div class="caps"><span>─</span><span>▢</span><span>✕</span></div></div>
+          <div class="app">
+            <div class="rail">
+              <div class="item on"><svg><use href="#i-devices"/></svg>Devices</div>
+              <div class="item"><svg><use href="#i-layout"/></svg>Arrangement</div>
+              <div class="item"><svg><use href="#i-display"/></svg>Displays</div>
+              <div class="item"><svg><use href="#i-keyboard"/></svg>Key maps</div>
+              <div class="item"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
+              <div class="spacer"></div>
+              <div class="item"><svg><use href="#i-gear"/></svg>Settings</div>
+              <div class="me"><b>Desktop PC</b>Windows 11 · uf266u…</div>
+            </div>
+            <div class="content">
+              <div class="split">
+                <div>
+                  <div class="row between"><h3>Devices</h3><span class="btn primary">Pair…</span></div>
+                  <div class="label">Paired</div>
+                  <div class="list">
+                    <div class="dev on"><div class="devicon"><svg><use href="#i-laptop"/></svg></div><div><div class="n">MacBook Pro</div><div class="m"><span class="dot ok"></span> Connected · 2.7 ms</div></div></div>
+                    <div class="dev"><div class="devicon grey"><svg><use href="#i-tower"/></svg></div><div><div class="n">Linux workstation</div><div class="m"><span class="dot off"></span> Offline · seen 2 h ago</div></div></div>
+                  </div>
+                  <div class="label">On this network</div>
+                  <div class="list">
+                    <div class="dev"><div class="devicon grey"><svg><use href="#i-pc"/></svg></div><div style="flex:1"><div class="n">Living-room PC</div><div class="m">Windows · not paired</div></div><span class="btn">Pair</span></div>
+                  </div>
+                </div>
+                <div>
+                  <div class="card pad">
+                    <div class="row between">
+                      <div class="row"><div class="devicon"><svg><use href="#i-laptop"/></svg></div>
+                        <div><h3 style="font-size:17px">MacBook Pro</h3><div class="small muted">macOS 27.2 · Apple silicon · <span class="mono">fmsl7b…</span></div></div></div>
+                      <div class="row"><span class="btn primary"><svg><use href="#i-mouse"/></svg>Control</span><span class="btn"><svg><use href="#i-display"/></svg>Show a display…</span></div>
+                    </div>
+                  </div>
+                  <div class="label">What MacBook Pro may do on this PC</div>
+                  <div class="card">
+                    <div class="setting"><div class="k"><b>Control this keyboard and mouse</b><span>Its keys and pointer act here while it controls this PC</span></div><span class="toggle"></span></div>
+                    <div class="setting"><div class="k"><b>View this PC's screens</b><span>Show a monitor of this PC on one of its own</span></div><span class="toggle"></span></div>
+                    <div class="setting"><div class="k"><b>Add virtual displays</b><span>Needs the display driver, which is not installed here</span></div><span class="toggle locked"></span></div>
+                    <div class="setting"><div class="k"><b>Share the clipboard</b><span>Plain text, only while MacBook Pro allows it too. Copied passwords never leave.</span></div><span class="toggle"></span></div>
+                  </div>
+                  <div class="label">Connection</div>
+                  <div class="card pad">
+                    <div class="row" style="align-items:flex-start;gap:28px">
+                      <dl class="kv" style="margin:0;flex:1">
+                        <dt>Address</dt><dd class="mono">192.168.18.111:47800</dd>
+                        <dt>Round trip</dt><dd>2.7 ms <span class="muted">(2.5 to 6.0)</span></dd>
+                        <dt>Connected by</dt><dd>MacBook Pro</dd>
+                        <dt>Paired since</dt><dd>16 Dec 2026</dd>
+                      </dl>
+                      <div style="width:220px"><div class="small muted">Round trip, last minute</div>
+                        <svg class="spark" viewBox="0 0 220 40" preserveAspectRatio="none"><polyline fill="none" stroke="var(--w-accent)" stroke-width="2" points="0,30 15,28 30,31 45,27 60,29 75,30 90,12 105,26 120,29 135,30 150,28 165,27 180,30 195,29 210,28 220,29"/></svg></div>
+                    </div>
+                    <div class="row" style="margin-top:12px"><span class="btn">Ping</span><span class="btn">Key map…</span><span class="btn danger">Unpair</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="notes"><h3>Notes</h3><ul>
+        <li>The four switches are exactly the four permissions of <code>allow</code>, off by default, kept in <code>peers.json</code>.</li>
+        <li>"Add virtual displays" is greyed out on a PC without the display driver, with the reason written under it.</li>
+        <li>What the Mac allows this PC is not known here until a request is made. <span class="tagnew">new</span> A short announcement in the protocol would let this window show it too.</li>
+      </ul></div>
+    </section>
+
+    <!-- 3. Arrangement -->
+    <section class="screen" id="arrange">
+      <h2>3. Arrangement</h2>
+      <p class="lead">Drag machines next to this PC's monitors. A machine beside them is reached by pushing the pointer over that edge; a machine shown on a monitor is reached by moving into its picture.</p>
+      <div class="backing">Backed today by <code>screens</code> <code>place &lt;peer&gt; left|right|above|below</code> <code>unplace</code> <code>view</code></div>
+      <div class="stage">
+        <div class="win">
+          <div class="titlebar"><div class="t"><svg class="ico" style="width:16px;height:16px;color:var(--w-accent)"><use href="#i-fabric"/></svg>Workstation Fabric</div><div class="caps"><span>─</span><span>▢</span><span>✕</span></div></div>
+          <div class="app">
+            <div class="rail">
+              <div class="item"><svg><use href="#i-devices"/></svg>Devices</div>
+              <div class="item on"><svg><use href="#i-layout"/></svg>Arrangement</div>
+              <div class="item"><svg><use href="#i-display"/></svg>Displays</div>
+              <div class="item"><svg><use href="#i-keyboard"/></svg>Key maps</div>
+              <div class="item"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
+              <div class="spacer"></div>
+              <div class="item"><svg><use href="#i-gear"/></svg>Settings</div>
+              <div class="me"><b>Desktop PC</b>Windows 11 · uf266u…</div>
+            </div>
+            <div class="content">
+              <h3>Arrangement</h3>
+              <p class="sub">Drag a device to an edge of this PC. Changes apply at once.</p>
+              <div class="canvas">
+                <div class="mon peer sel" style="left:46px;top:108px;width:150px;height:98px"><div><div class="big">MacBook</div><div class="muted small">built-in, 1512×982</div></div><div class="small">placed left</div></div>
+                <div class="edge" style="left:226px;top:96px;height:124px"></div>
+                <div class="badge-in" style="left:200px;top:226px">push left to cross</div>
+                <div class="mon" style="left:240px;top:70px;width:250px;height:142px"><div class="big">1</div><div class="small"><b>Monitor 1</b> · main<br><span class="muted">2560×1440 · 100 %</span></div></div>
+                <div class="mon proj" style="left:500px;top:70px;width:250px;height:142px"><div class="big" style="color:#fff">2</div><div class="small"><b>MacBook Pro</b>, virtual display<br><span class="muted">2560×1440 at 60 Hz · move in to control</span></div></div>
+                <div class="mon" style="left:768px;top:120px;width:68px;height:50px;border-style:dashed;opacity:.6"><div class="small muted">Linux<br>offline</div></div>
+              </div>
+              <div class="row" style="margin-top:16px;gap:14px;align-items:stretch">
+                <div class="card pad" style="flex:1">
+                  <div class="label" style="margin-top:0">MacBook Pro</div>
+                  <div class="row between"><span>Sits beside this PC</span><span class="seg"><span class="on">Left</span><span>Right</span><span>Above</span><span>Below</span><span>Nowhere</span></span></div>
+                  <div class="row between" style="margin-top:10px"><span>Shown on a monitor here</span><span class="select">Monitor 2</span></div>
+                </div>
+                <div class="card pad" style="width:330px">
+                  <div class="label" style="margin-top:0">How the pointer moves</div>
+                  <div class="small">From monitor 1, past its left edge, into the MacBook's own screen. From monitor 1 to the right, into the MacBook's picture on monitor 2. Out again the same way.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="notes"><h3>Notes</h3><ul>
+        <li>Both ways of reaching the Mac exist today: placement (<code>place</code>) and the picture (<code>view</code>). The canvas shows them together, so nobody has to remember which monitor shows what.</li>
+        <li>Only whole edges for now, as in the console. <span class="tagnew">new</span> Dragging to a position along the edge (offset) would need the topology to store it.</li>
+        <li>Monitors keep the numbers that <code>screens</code> prints, so the console and the window agree.</li>
+      </ul></div>
+    </section>
+
+    <!-- 4. Displays -->
+    <section class="screen" id="displays">
+      <h2>4. Displays</h2>
+      <p class="lead">Which monitor shows which machine, at what size and rate, and how well the stream runs. The numbers are the ones <code>displays</code> prints, labelled the same way: measured, or estimated.</p>
+      <div class="backing">Backed today by <code>view &lt;peer&gt; on &lt;n&gt; [WxH@Hz][x2]</code> <code>view … screen &lt;k&gt;</code> <code>unview</code> <code>displays</code></div>
+      <div class="stage">
+        <div class="win">
+          <div class="titlebar"><div class="t"><svg class="ico" style="width:16px;height:16px;color:var(--w-accent)"><use href="#i-fabric"/></svg>Workstation Fabric</div><div class="caps"><span>─</span><span>▢</span><span>✕</span></div></div>
+          <div class="app">
+            <div class="rail">
+              <div class="item"><svg><use href="#i-devices"/></svg>Devices</div>
+              <div class="item"><svg><use href="#i-layout"/></svg>Arrangement</div>
+              <div class="item on"><svg><use href="#i-display"/></svg>Displays</div>
+              <div class="item"><svg><use href="#i-keyboard"/></svg>Key maps</div>
+              <div class="item"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
+              <div class="spacer"></div>
+              <div class="item"><svg><use href="#i-gear"/></svg>Settings</div>
+              <div class="me"><b>Desktop PC</b>Windows 11 · uf266u…</div>
+            </div>
+            <div class="content">
+              <div class="row between"><div><h3>Displays</h3><p class="sub">Shown on this PC, and this PC's screens that peers view.</p></div><span class="btn primary">Show a display…</span></div>
+              <div class="card pad">
+                <div class="row between">
+                  <div class="row"><div class="devicon"><svg><use href="#i-display"/></svg></div>
+                    <div><b>Monitor 2 shows MacBook Pro</b><div class="small muted">A virtual display of the Mac, made for this monitor</div></div></div>
+                  <div class="row"><span class="chip ok"><span class="dot ok"></span>Running 7 min</span><span class="btn">Stop showing</span></div>
+                </div>
+                <div class="row" style="margin-top:14px;gap:18px;flex-wrap:wrap">
+                  <div><div class="small muted">Size</div><span class="select">2560×1440</span></div>
+                  <div><div class="small muted">Rate</div><span class="seg"><span class="on">60 Hz</span><span>120 Hz</span><span>165 Hz</span></span></div>
+                  <div><div class="small muted">Sharp text (HiDPI)</div><span class="seg"><span class="on">Off</span><span>On</span></span></div>
+                  <div><div class="small muted">Codec</div><span class="select">Automatic: HEVC</span></div>
+                </div>
+              </div>
+              <div class="label">Stream, last 256 frames</div>
+              <div class="grid4">
+                <div class="card stat"><div class="k">Capture to presented</div><div class="v">12.4 <small>ms, estimated</small></div></div>
+                <div class="card stat"><div class="k">Round trip</div><div class="v">2.7 <small>ms</small></div></div>
+                <div class="card stat"><div class="k">Sent</div><div class="v">0.4 <small>of 66.4 Mbit/s</small></div></div>
+                <div class="card stat"><div class="k">Dropped</div><div class="v">0 <small>of 11 387 · 9 resent</small></div></div>
+              </div>
+              <div class="card pad" style="margin-top:10px">
+                <div class="row between small"><b>Where the time goes</b><span class="muted">averages; the GPU's decoding, the capture's own delay and the monitor are not in it</span></div>
+                <div class="stages" style="margin-top:10px">
+                  <div style="width:67.7%;background:#2563eb">Capture to encoded 8.4</div>
+                  <div style="width:11.3%;background:#7c3aed">Network 1.4</div>
+                  <div style="width:3%;background:#0891b2"></div>
+                  <div style="width:18%;background:#16a34a">Present 2.3</div>
+                </div>
+                <div class="row" style="gap:22px;margin-top:8px;flex-wrap:wrap">
+                  <div class="legend-row"><span class="sw" style="background:#2563eb"></span>On the Mac: VideoToolbox</div>
+                  <div class="legend-row"><span class="sw" style="background:#7c3aed"></span>Half the round trip, estimated</div>
+                  <div class="legend-row"><span class="sw" style="background:#0891b2"></span>Transfer and decode 0.4</div>
+                  <div class="legend-row"><span class="sw" style="background:#16a34a"></span>Waiting for the monitor</div>
+                </div>
+              </div>
+              <div class="label">This PC's screens, viewed by peers</div>
+              <div class="card pad muted small">None. MacBook Pro may not view this PC's screens (Devices).</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="notes"><h3>Notes</h3><ul>
+        <li>"Capture to presented" keeps the word estimated, as in the console. Glass to glass needs a camera (PERFORMANCE.md).</li>
+        <li>The codec says why it was chosen: "Automatic" lists what both ends can do and takes the best, as the negotiation does today.</li>
+        <li>120 and 165 Hz appear only when the source offers them for that size.</li>
+      </ul></div>
+    </section>
+
+    <!-- 5. Key maps -->
+    <section class="screen" id="keys">
+      <h2>5. Key maps</h2>
+      <p class="lead">For every device this PC controls: which key arrives as which. The presets come first because most people want one of them; single keys can still be changed below.</p>
+      <div class="backing">Backed today by <code>keymap &lt;peer&gt; use &lt;presets&gt;</code> <code>keymap … set</code> <code>keymap … unset</code> <code>keymap … fkeys plain|mac</code></div>
+      <div class="stage">
+        <div class="win">
+          <div class="titlebar"><div class="t"><svg class="ico" style="width:16px;height:16px;color:var(--w-accent)"><use href="#i-fabric"/></svg>Workstation Fabric</div><div class="caps"><span>─</span><span>▢</span><span>✕</span></div></div>
+          <div class="app">
+            <div class="rail">
+              <div class="item"><svg><use href="#i-devices"/></svg>Devices</div>
+              <div class="item"><svg><use href="#i-layout"/></svg>Arrangement</div>
+              <div class="item"><svg><use href="#i-display"/></svg>Displays</div>
+              <div class="item on"><svg><use href="#i-keyboard"/></svg>Key maps</div>
+              <div class="item"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
+              <div class="spacer"></div>
+              <div class="item"><svg><use href="#i-gear"/></svg>Settings</div>
+              <div class="me"><b>Desktop PC</b>Windows 11 · uf266u…</div>
+            </div>
+            <div class="content">
+              <div class="row between"><div><h3>Key maps</h3><p class="sub">Keys this PC sends to <b>MacBook Pro</b>. Changes apply the next time control starts.</p></div><span class="select">MacBook Pro</span></div>
+              <div class="row" style="gap:10px;align-items:stretch">
+                <div class="preset"><span class="check"></span><div><b>Swap Ctrl and Command</b><div class="small muted">Both sides</div></div></div>
+                <div class="preset on"><span class="check">✓</span><div><b>Ctrl is Command</b><div class="small muted">Left side, like Karabiner</div></div></div>
+                <div class="preset"><span class="check"></span><div><b>Mac positions</b><div class="small muted">Alt and Windows swap</div></div></div>
+                <div class="preset on"><span class="check">✓</span><div><b>Mac functions</b><div class="small muted">Top row as on a Mac</div></div></div>
+              </div>
+              <div class="row" style="gap:16px;align-items:stretch;margin-top:16px">
+                <div class="card pad" style="width:330px">
+                  <div class="label" style="margin-top:0">Modifiers</div>
+                  <div class="maprow"><span class="kbd mod mapped"><span class="muted">PC</span><b>Ctrl</b></span><span class="arrow">→</span><span><span class="mackey">⌘ Command</span></span></div>
+                  <div class="maprow"><span class="kbd mod mapped"><span class="muted">PC</span><b>Windows</b></span><span class="arrow">→</span><span><span class="mackey">⌥ Option</span></span></div>
+                  <div class="maprow"><span class="kbd mod mapped"><span class="muted">PC</span><b>Alt</b></span><span class="arrow">→</span><span><span class="mackey">⌃ Control</span></span></div>
+                  <div class="small muted" style="margin-top:6px">Right-hand keys unchanged. So Ctrl+C copies and Alt+C stops a program in Terminal.</div>
+                </div>
+                <div class="card pad" style="flex:1;min-width:0">
+                  <div class="row between"><div class="label" style="margin:0">F1 to F12</div><span class="seg"><span>Plain F keys</span><span class="on">Mac functions</span></span></div>
+                  <div class="frow" style="margin-top:12px">
+                    <span class="kbd"><b>F1</b><span class="f">Bright −</span></span>
+                    <span class="kbd"><b>F2</b><span class="f">Bright +</span></span>
+                    <span class="kbd"><b>F3</b><span class="f">Mission Control</span></span>
+                    <span class="kbd"><b>F4</b><span class="f">Spotlight</span></span>
+                    <span class="kbd"><b>F5</b><span class="f">Dictation</span></span>
+                    <span class="kbd"><b>F6</b><span class="f">Do Not Disturb</span></span>
+                  </div>
+                  <div class="frow" style="margin-top:6px">
+                    <span class="kbd"><b>F7</b><span class="f">⏮ Previous</span></span>
+                    <span class="kbd"><b>F8</b><span class="f">⏯ Play</span></span>
+                    <span class="kbd"><b>F9</b><span class="f">⏭ Next</span></span>
+                    <span class="kbd"><b>F10</b><span class="f">Mute</span></span>
+                    <span class="kbd"><b>F11</b><span class="f">Volume −</span></span>
+                    <span class="kbd"><b>F12</b><span class="f">Volume +</span></span>
+                  </div>
+                  <div class="small muted" style="margin-top:10px">A single-key entry below wins over this row.</div>
+                </div>
+              </div>
+              <div class="label">Single keys</div>
+              <div class="card">
+                <div class="setting"><div class="k"><b>Print Screen → F13</b><span>The Mac receiver always does this, as macOS does for a PC keyboard; shown for reference</span></div><span class="chip">built in</span></div>
+                <div class="setting"><div class="k"><b>Add a key…</b><span>Press the key on this keyboard, then choose what the Mac gets</span></div><span class="btn">Add</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="notes"><h3>Notes</h3><ul>
+        <li>Presets merge in order, as <code>keymap use</code> does. Ticking one rebuilds the map from the ticked presets; single keys stay.</li>
+        <li>F keys show what they will do on the Mac, so nobody has to know Mac keyboards. Seen working on hardware so far: brightness, and the presets' Ctrl+C, Ctrl+V and Alt+C.</li>
+        <li>"Press the key" is the only way to pick a key, so names like <code>ControlLeft</code> never appear. The console keeps its names.</li>
+      </ul></div>
+    </section>
+
+    <!-- 6. Pairing -->
+    <section class="screen" id="pair">
+      <h2>6. Pairing</h2>
+      <p class="lead">Two machines trust each other only after a person sees the same six digits on both screens. One click to start on each side; nothing is typed.</p>
+      <div class="backing">Backed today by <code>discovered</code> <code>pair &lt;id|host:port&gt;</code> <code>accept [secs]</code></div>
+      <div class="stage">
+        <div class="pair">
+          <div class="dialog">
+            <div class="row"><svg class="ico" style="color:var(--w-accent)"><use href="#i-link"/></svg><b>Desktop PC</b></div>
+            <h3 style="margin:14px 0 4px;font-size:19px">Pair with MacBook Pro?</h3>
+            <div class="muted">Check that MacBook Pro shows the same code.</div>
+            <div class="code"><span>4</span><span>1</span><span>8</span><span class="gap"></span><span>2</span><span>0</span><span>7</span></div>
+            <div class="small muted" style="margin-bottom:16px">After pairing, MacBook Pro may do nothing here until you allow it under Devices.</div>
+            <div class="row"><span class="btn primary">Codes match, pair</span><span class="btn">Cancel</span></div>
+          </div>
+          <div class="dialog" style="font-family:-apple-system,'SF Pro Text','Segoe UI',system-ui,sans-serif">
+            <div class="row"><svg class="ico" style="color:var(--w-accent)"><use href="#i-link"/></svg><b>MacBook Pro</b><span class="chip" style="margin-left:auto">Accepting for 1:42</span></div>
+            <h3 style="margin:14px 0 4px;font-size:19px">Desktop PC wants to pair</h3>
+            <div class="muted">Pair only if Desktop PC shows the same code.</div>
+            <div class="code"><span>4</span><span>1</span><span>8</span><span class="gap"></span><span>2</span><span>0</span><span>7</span></div>
+            <div class="small muted" style="margin-bottom:16px">Pairing stores the other device's key on both machines. Unpair removes it on both.</div>
+            <div class="row" style="justify-content:flex-end"><span class="btn">Don't pair</span><span class="btn primary">Pair</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="notes"><h3>Notes</h3><ul>
+        <li>The accepting side opens a window for two minutes, as <code>accept</code> does; the countdown is visible.</li>
+        <li>Either side's refusal stores nothing on either side, as today.</li>
+        <li>The code is grouped 3 and 3 so it can be read aloud.</li>
+      </ul></div>
+    </section>
+
+    <!-- 7. Control -->
+    <section class="screen" id="control">
+      <h2>7. While in control</h2>
+      <p class="lead">Taking over someone's keyboard and mouse must always be visible and always reversible. A small pill names who is in control and how to stop; every forced end says why.</p>
+      <div class="backing">Backed today by <code>control</code> <code>stop</code> <code>release</code> <code>Ctrl+Alt+Shift+F12</code> and the end reasons <code>returned</code> <code>secure screen</code> <code>emergency hotkey</code></div>
+      <div class="stage">
+        <div class="screenmock">
+          <div class="menubar"><b>TextEdit</b><span>File</span><span>Edit</span><span>Format</span><div class="r"><span>Wed 16:31</span></div></div>
+          <div class="fakewin" style="left:110px;top:90px;width:560px;height:330px">
+            <div class="bar"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i><span style="margin-left:8px">Untitled</span></div>
+            <div style="padding:16px 18px;font-size:14px;line-height:1.6">Typed from the PC's keyboard. Ctrl+A, Ctrl+C, Ctrl+V and Ctrl+Z arrive as Command+A, C, V and Z.</div>
+          </div>
+          <svg class="cursor" style="left:470px;top:196px" width="18" height="26" viewBox="0 0 18 26"><path d="M1 1v20l5-5 4 9 3-1.4-4-8.6h7z" fill="#111" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>
+          <div class="pill"><svg class="ico" style="width:16px;height:16px"><use href="#i-mouse"/></svg>Controlling <b>MacBook Pro</b><span class="k">Ctrl+Alt+Shift+F12</span><span class="x">Stop</span></div>
+          <div class="toast">
+            <div class="row" style="align-items:flex-start"><svg class="ico warn-ic" style="flex:none"><use href="#i-alert"/></svg>
+              <div><b>Control of MacBook Pro ended</b><div class="small muted" style="margin-top:2px">The security screen opened on this PC (Ctrl+Alt+Del). Your keyboard and mouse work here again, and no key stays held on the Mac.</div></div></div>
+          </div>
+        </div>
+      </div>
+      <div class="notes"><h3>Notes</h3><ul>
+        <li><span class="tagnew">new</span> This is monitor 2 of the PC, showing the Mac. The pill is drawn by the viewer on top of the picture, never captured into the stream. The toast is a Windows notification on the PC after control ends.</li>
+        <li>On the controlled machine a matching banner says who controls it, with a Release button, the same as <code>release</code>. <span class="tagnew">new</span></li>
+        <li>The toast texts map one to one to the end reasons the core reports today, so none needs new logic.</li>
+      </ul></div>
+    </section>
+
+    <!-- 8. Diagnostics -->
+    <section class="screen" id="diag">
+      <h2>8. Diagnostics</h2>
+      <p class="lead">What this machine can and cannot do, and what just happened, in words. Made so that a bug report is one button.</p>
+      <div class="backing">Backed today by the permission report of <code>wsf run</code> and the node events, plus <code>status</code> <code>displays</code></div>
+      <div class="stage">
+        <div class="win">
+          <div class="titlebar"><div class="t"><svg class="ico" style="width:16px;height:16px;color:var(--w-accent)"><use href="#i-fabric"/></svg>Workstation Fabric</div><div class="caps"><span>─</span><span>▢</span><span>✕</span></div></div>
+          <div class="app">
+            <div class="rail">
+              <div class="item"><svg><use href="#i-devices"/></svg>Devices</div>
+              <div class="item"><svg><use href="#i-layout"/></svg>Arrangement</div>
+              <div class="item"><svg><use href="#i-display"/></svg>Displays</div>
+              <div class="item"><svg><use href="#i-keyboard"/></svg>Key maps</div>
+              <div class="item on"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
+              <div class="spacer"></div>
+              <div class="item"><svg><use href="#i-gear"/></svg>Settings</div>
+              <div class="me"><b>Desktop PC</b>Windows 11 · uf266u…</div>
+            </div>
+            <div class="content">
+              <div class="row between"><div><h3>Diagnostics</h3><p class="sub">This PC, version 0.1.0, listening on port 47800.</p></div><span class="btn">Copy a report</span></div>
+              <div class="row" style="gap:16px;align-items:flex-start">
+                <div class="card" style="width:400px">
+                  <div class="checkrow"><svg class="ico ok-ic"><use href="#i-check"/></svg><div><b>Capture keyboard and mouse</b><div class="small muted">Running</div></div></div>
+                  <div class="checkrow"><svg class="ico ok-ic"><use href="#i-check"/></svg><div><b>Show displays of peers</b><div class="small muted">GPU decoding, HEVC and H.264</div></div></div>
+                  <div class="checkrow"><svg class="ico ok-ic"><use href="#i-check"/></svg><div><b>Stream this PC's screens</b><div class="small muted">NVENC through Media Foundation</div></div></div>
+                  <div class="checkrow"><svg class="ico warn-ic"><use href="#i-alert"/></svg><div><b>Virtual displays on this PC</b><div class="small muted">The display driver is not installed</div></div></div>
+                  <div class="checkrow"><svg class="ico off-ic"><use href="#i-minus"/></svg><div><b>Type into admin windows</b><div class="small muted">Needs a service; not available yet</div></div></div>
+                  <div class="checkrow"><svg class="ico ok-ic"><use href="#i-check"/></svg><div><b>Keep the display awake</b><div class="small muted">Held while a stream runs or a device is controlled</div></div></div>
+                </div>
+                <div class="card pad" style="flex:1;min-width:0">
+                  <div class="row between"><b>Events</b><span class="seg"><span class="on">All</span><span>Control</span><span>Displays</span><span>Network</span></span></div>
+                  <div class="log" style="margin-top:10px">
+                    <div><span class="t">16:25:55</span><span class="e-ok">connected</span> MacBook Pro, 192.168.18.111</div>
+                    <div><span class="t">16:26:16</span>showing a virtual display of MacBook Pro on monitor 2 (2560×1440, 60 Hz, HEVC)</div>
+                    <div><span class="t">16:26:17</span>control started, MacBook Pro</div>
+                    <div><span class="t">16:26:19</span>control ended, returned</div>
+                    <div><span class="t">16:33:55</span><span class="e-warn">the Mac ended its capture</span> (lock screen); asked again</div>
+                    <div><span class="t">16:33:56</span>showing a virtual display of MacBook Pro again, after 1.1 s</div>
+                    <div><span class="t">16:34:46</span><span class="e-warn">control ended, emergency hotkey</span></div>
+                    <div><span class="t">16:36:16</span><span class="e-warn">control ended, secure screen</span> (Ctrl+Alt+Del)</div>
+                    <div><span class="t">16:36:29</span><span class="e-warn">control ended, secure screen</span> (Windows+L)</div>
+                    <div><span class="t">16:40:59</span>stopped showing MacBook Pro: shut down</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="notes"><h3>Notes</h3><ul>
+        <li>The list on the left is the permission report that <code>wsf run</code> prints today, one line per ability, with the reason when it is missing. On a Mac it shows Accessibility, Input Monitoring, Post Event and Screen Recording.</li>
+        <li>"Copy a report" never includes keys, pairing codes or clipboard text (SECURITY.md). <span class="tagnew">new</span></li>
+        <li>The events are the session's real ones from 17 December.</li>
+      </ul></div>
+    </section>
+
+    <!-- 9. Settings -->
+    <section class="screen" id="settings">
+      <h2>9. Settings</h2>
+      <p class="lead">Few settings, each with its consequence written under it. Safety settings that must not be turned off are shown, but locked.</p>
+      <div class="backing">Backed today by <code>wsf run --name --port --no-discovery --kvm --no-inject</code></div>
+      <div class="stage">
+        <div class="win">
+          <div class="titlebar"><div class="t"><svg class="ico" style="width:16px;height:16px;color:var(--w-accent)"><use href="#i-fabric"/></svg>Workstation Fabric</div><div class="caps"><span>─</span><span>▢</span><span>✕</span></div></div>
+          <div class="app">
+            <div class="rail">
+              <div class="item"><svg><use href="#i-devices"/></svg>Devices</div>
+              <div class="item"><svg><use href="#i-layout"/></svg>Arrangement</div>
+              <div class="item"><svg><use href="#i-display"/></svg>Displays</div>
+              <div class="item"><svg><use href="#i-keyboard"/></svg>Key maps</div>
+              <div class="item"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
+              <div class="spacer"></div>
+              <div class="item on"><svg><use href="#i-gear"/></svg>Settings</div>
+              <div class="me"><b>Desktop PC</b>Windows 11 · uf266u…</div>
+            </div>
+            <div class="content">
+              <h3>Settings</h3>
+              <p class="sub">For this PC.</p>
+              <div class="label" style="margin-top:0">This PC</div>
+              <div class="card">
+                <div class="setting"><div class="k"><b>Name</b><span>What other devices show</span></div><span class="select" style="min-width:220px">Desktop PC</span></div>
+                <div class="setting"><div class="k"><b>Start when I sign in</b><span>Runs in the tray. <span class="tagnew">new</span></span></div><span class="toggle on"></span></div>
+                <div class="setting"><div class="k"><b>Control other devices from this keyboard and mouse</b><span>Hooks this PC's input while running (<code>--kvm</code>)</span></div><span class="toggle on"></span></div>
+                <div class="setting"><div class="k"><b>Never let peers control this PC</b><span>Overrides every Control permission (<code>--no-inject</code>)</span></div><span class="toggle"></span></div>
+              </div>
+              <div class="label">Safety</div>
+              <div class="card">
+                <div class="setting"><div class="k"><b>Emergency release</b><span>Gives this PC its input back, without the network</span></div><span class="chip mono">Ctrl+Alt+Shift+F12</span></div>
+                <div class="setting"><div class="k"><b>End control on the security screen and lock screen</b><span>Always on</span></div><span class="toggle on locked"></span></div>
+                <div class="setting"><div class="k"><b>Keep copied passwords private</b><span>Content a password manager marks as private is never sent. Always on</span></div><span class="toggle on locked"></span></div>
+              </div>
+              <div class="label">Network</div>
+              <div class="card">
+                <div class="setting"><div class="k"><b>Find devices on this network</b><span>mDNS on the local network (<code>--no-discovery</code> turns it off)</span></div><span class="toggle on"></span></div>
+                <div class="setting"><div class="k"><b>Port</b><span>UDP, both IPv4 and IPv6</span></div><span class="select" style="min-width:110px">47800</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="notes"><h3>Notes</h3><ul>
+        <li>Each setting is a flag of <code>wsf run</code> today. Phase 5 moves them into a background service that the window and the console both talk to (ROADMAP).</li>
+        <li>The hotkey is shown, not editable: D16 fixed it so it works the same everywhere.</li>
+      </ul></div>
+    </section>
+  </main>
+</div>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  root.classList.add("js");
+  var sections = Array.prototype.slice.call(document.querySelectorAll("section.screen"));
+  var links = Array.prototype.slice.call(document.querySelectorAll("nav.screens a"));
+  var params = new URLSearchParams(location.search);
+  function show() {
+    var id = location.hash ? location.hash.slice(1) : (params.get("screen") || "tray");
+    if (!document.getElementById(id)) id = "tray";
+    sections.forEach(function (s) { s.classList.toggle("shown", s.id === id); });
+    links.forEach(function (a) { a.classList.toggle("active", a.getAttribute("href") === "#" + id); });
+    window.scrollTo(0, 0);
+  }
+  window.addEventListener("hashchange", show);
+  show();
+  if (params.get("theme")) root.setAttribute("data-theme", params.get("theme"));
+  document.getElementById("theme").addEventListener("click", function () {
+    var dark = root.getAttribute("data-theme") === "dark" ||
+      (!root.getAttribute("data-theme") && matchMedia("(prefers-color-scheme: dark)").matches);
+    root.setAttribute("data-theme", dark ? "light" : "dark");
+  });
+})();
+</script>
+</body>
+</html>

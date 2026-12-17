@@ -84,6 +84,9 @@ NVDEC, the cursor drawn by the viewer, measurements on real hardware.
   and GUI become clients.
 - Device management, topology editor, display assignment, audio mixer,
   permissions, diagnostics, tray and menu bar.
+- Mockups of the main screens, accepted by the owner on 2026-12-17:
+  [mockups/interface.html](mockups/interface.html). The toolkit is still open
+  (D11).
 
 ## Phase 6: workstation contexts
 
