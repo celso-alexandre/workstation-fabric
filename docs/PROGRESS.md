@@ -2,12 +2,71 @@
 
 Current phase: 3 (display streaming), with its main goal reached once: a MacBook's
 virtual display, shown on the Windows PC over Wi-Fi and controlled from there.
-That was the first hardware session, below. The sources on Windows (3e) and
+That was the first hardware session, below; the second one tried the key map
+and the fixes made after the first. The sources on Windows (3e) and
 Linux (3f), the Windows display driver (3g) and everything about Linux desktops
 have not met real hardware. Viewers on macOS and Linux do not exist. Criteria are
 from [ROADMAP.md](ROADMAP.md); levels from
 [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md). Where a status table further down
-says "simulation" or "type-checked", the hardware session may have gone further.
+says "simulation" or "type-checked", a hardware session may have gone further.
+
+## Second hardware session (2026-12-17)
+
+The same PC and MacBook, both on `092b1b9`. On the Mac `scripts/check.sh`
+passed (248 tests, 4 ignored) and the release build worked. Only Part A of the
+plan ran, for 15 minutes; its steps 10 (network loss) and 12 (the encoder with
+speed over quality) did not fit, and Parts B and C were not run. The Mac had an
+external 2560x1440 monitor, through the hub, as its main display, which the
+owner could not see at the time; the virtual display was its third screen.
+So "nothing visible" below may mean that something showed on that monitor: the
+volume overlay, Spotlight, the lock screen's password field. Numbers are in
+[PERFORMANCE.md](PERFORMANCE.md).
+
+| Test | Result |
+|---|---|
+| `ctrl-is-command`: Ctrl+A, C, V and Z in TextEdit | Worked |
+| Alt+C (Control+C) in Terminal | Stopped `sleep` |
+| Alt+Up (Control+Up) | Opened Mission Control: the arrow carries the Fn and keypad flags that the shortcut needs |
+| Other arrows, Home, End, Page Up and Down, keypad, Ctrl+Tab | Not reported one by one; "most worked" |
+| `fkeys mac`: F1 and F2 | Brightness down and up |
+| `fkeys mac`: F3 | Nothing visible; Mission Control did not open |
+| F4, F10 and F12, around `keymap <Mac> fkeys plain` | A short sound each, nothing visible. Which mode applied is not known: the change was sent while control was on, the owner was asked to press these keys before leaving the picture, and a volume key makes a sound too |
+| F11 after the change | Showed the desktop, as a plain F11 does: the change applied from the next control |
+| F7 to F9 | Not tried |
+| Typing into a password field of a web page | Letters arrived |
+| Locking the Mac with Alt+Ctrl+Q (Control+Command+Q) | Locked. Then no key on the Mac's own keyboard had a visible effect on the lock screen; Touch ID unlocked it. Cause not found: open problem 7 |
+| The stream across the lock | ScreenCaptureKit ended the capture 33 to 59 s after the lock, which was not logged itself (error -3815, "Failed to find any displays or windows to capture"); the viewer asked again and the picture was back 1.1 s later |
+| Ctrl+Alt+Del on the PC while controlling | Control ended at once (`secure screen`); Esc closed the security screen |
+| Windows+L on the PC while controlling | Control ended at once (`secure screen`); the PC unlocked normally |
+| Emergency hotkey | Used once, worked |
+| Control through the picture | 39 times in 15 minutes: 36 ended by leaving the picture, 2 by the security screen, 1 by the hotkey; no failure |
+| Power assertion on the Mac during the stream | `pmset -g assertions` listed `PreventUserIdleDisplaySleep` of `wsf`, with its name |
+| Power request on the PC | Not checked (`powercfg /requests` was not run) |
+| Network loss, speed over quality, Parts B and C | Not run |
+
+### Mac probe (2026-12-17)
+
+A throwaway Swift script on the Mac, not in the repository: a listen-only event
+tap at the HID level, the MacBook's own keyboard, Karabiner-Elements on.
+
+| Key | What the event tap saw |
+|---|---|
+| F1, F2 | System-defined event, subtype 8, NX keys 3 and 2 (brightness down, up) |
+| F3 | Key code 0xA0 with flags 0x800100, Fn among them (Mission Control) |
+| F4 | Karabiner-Elements turns it into Print Screen, which arrives as F13 (0x69); its own code was not seen |
+| F5 | Key code 0xB0 with Fn (Dictation) |
+| F6 | Key code 0xB2 with Fn (Do Not Disturb) |
+| F7, F8, F9 | NX keys 20 (rewind), 16 (play), 19 (fast) |
+| F10, F11, F12 | NX keys 7 (mute), 1 (sound down), 0 (sound up) |
+| fn with F3 to F11 | Fn as a flags-changed event (key 63), then the plain F key codes |
+| Left Control, Option and Command | Left Command, left Control and left Option: the tap sees Karabiner-Elements' output |
+
+Posted by the script: Control+Up, with the Fn and keypad flags on the arrow,
+opened Mission Control. Key code 0x81 posted without the Fn flag had no visible
+effect, with the hidden main display as above; what 0xA0 without the flag did
+was not recorded. Reading the general pasteboard
+from Terminal brought no prompt or warning; its `accessBehavior` was 2 (always
+allow) for Terminal.
 
 ## First hardware session (2026-12-17)
 
@@ -41,6 +100,10 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
    Changed since, type-checked only: posted key events now carry `SecondaryFn`
    on F keys, the navigation block and the arrows, and `NumericPad` on keypad
    keys and the arrows, as real ones do.
+   Second session: Control+Up now opens Mission Control. With `fkeys mac`, F1
+   and F2 changed the brightness, but F3 did nothing visible. A real F3 is key
+   0xA0 with the Fn flag (Mac probe); `wsf` posts 0xA0 without it. Likely the
+   cause, not confirmed.
 2. **No key map.** Ctrl+C and Ctrl+V do not copy and paste on the Mac. The map
    must be configurable per device; [DECISIONS.md](DECISIONS.md) D21 has the
    owner's. Changed since: the Mac injector sends Print Screen, Scroll Lock and
@@ -49,7 +112,10 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
    controlled peer on the controlling device, four presets (the owner's is
    `ctrl-is-command`) and `fkeys mac` for the Mac's top-row functions. The map
    is unit-tested and runs in a loopback test; the Mac's functions are
-   type-checked only. Not tried on hardware.
+   type-checked only. Second session: `ctrl-is-command` from the PC to the Mac
+   worked (copy, paste, undo, Control+C in Terminal, Control+Up), and a change
+   of `fkeys` applied from the next control. Not tried: a map on the Mac for
+   the PC.
 3. **No shared clipboard.** Planned in Phase 2, not started. The owner expected
    it. Changed since: plain text is shared between two devices that both
    allow it (`allow <peer> clipboard`), with marks of private content
@@ -64,6 +130,9 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
    encoder logs these three parts every 10 s at info level (`-v`), says which
    rate control it opened, and prefers speed over quality when
    `WSF_MACOS_ENCODER_SPEED=1` is set, to compare both in a stream.
+   Second session: the encode call itself takes 8.2 to 9.1 ms on average;
+   delivery and the wait before the call add less than 1 ms. Speed over
+   quality was not measured.
 5. **Ctrl+Alt+Del and the lock screen do not end control.** Read in the code, not
    tried: the capture has no notice of a session change, so after the security
    screen the PC's input may be swallowed again. The ways out are the hotkey,
@@ -72,88 +141,68 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
    every 250 ms which desktop gets input. When input moves to another desktop
    (Ctrl+Alt+Del, lock screen, UAC prompt, user switch) it ends control like
    the hotkey and forgets the keys that were held. A Mac that controls a peer
-   does not notice its lock screen yet.
+   does not notice its lock screen yet. Second session: Ctrl+Alt+Del and
+   Windows+L each ended control at once. Not tried: a UAC prompt, switching
+   users, and whether a modifier stayed held on the Mac afterwards.
 6. **Nothing keeps the screen saver and the display timeout away** while a
    display is shown or a peer is controlled. Changed since: `wsf run` holds a
    power request on Windows and a power assertion on macOS while a stream runs
    here or a device is controlled. Compiled on Windows, where a unit test
-   creates one; type-checked on macOS; nothing on Linux. Not tried in a
-   session.
+   creates one; type-checked on macOS; nothing on Linux. Second session: the
+   Mac held its assertion during the stream. The PC's request was not looked
+   at, and no session lasted long enough for a screen saver to start.
+7. **The Mac's own keyboard did nothing on its lock screen** after it was locked
+   with Control+Command+Q through the picture; Touch ID unlocked it. Control
+   started and ended a few times around the lock; none was active from 16:33:22
+   to 16:33:58 local time. Two explanations, neither checked: the password
+   field was on the Mac's main display, the external monitor the owner could
+   not see; or Control and Command stayed down in the Mac's event state because
+   `wsf` posts with the HID system state and its releases did not reach the
+   locked screen. The probe saw posted events take flags from that state.
 
 ### Not tried yet
 
 - Losing the network while controlling, and during a stream.
-- The Mac controlling the PC; crossing over the edge of a placed device.
-- The key map: `ctrl-is-command` from the PC to the Mac, `fkeys mac`, and a
+- The Mac controlling the PC; crossing over the edge of a placed device; a key
   map on the Mac for the PC.
-- Copy and paste over the picture, Ctrl+Up, password fields, the Mac's lock
-  screen.
+- `fkeys mac` beyond F1 to F3.
+- Copy and paste over the picture, typing on the Mac's lock screen with the
+  hub unplugged from the Mac.
 - An existing screen of the Mac, HiDPI, 120 Hz, H.264, two displays at once.
 - Closing the lid, sleep, stopping the recording from the menu bar.
 - Five minutes per rate as the plan below asks, another room, an hour of use.
 - Any AMD or Intel GPU, any Linux desktop, the PC as a source, the driver.
 - The shared clipboard, in either direction.
 
-### Second hardware session (planned)
+### Next hardware session (planned)
 
-The PC and the MacBook from the first session, both on the same commit of
-`development`. About 25 minutes. It covers the fixes after the first session
-and the main points of "Not tried yet". Parts B and C are optional.
+The PC and the MacBook, both on the same commit of `development`, with the hub
+unplugged from the Mac. What the second session left open. Each part is
+optional, and every part that takes over input starts when the owner agrees and
+ends by a time limit: the console gets `stop` and `quit`, then `wsf` is ended.
+The emergency hotkey works throughout.
 
-The PC's input is taken over only in parts A and B, each started when the
-owner agrees and ended by a time limit (A: 15 minutes, B: 5 minutes): the
-console gets `stop` and `quit`, then `wsf` is ended. The emergency hotkey works
-throughout.
+#### Part A: the PC controls the Mac through the picture (10 minutes)
 
-#### Preparation on the Mac
+On the PC: `wsf run --kvm` (release build) with its console fed from a file,
+`keymap <Mac> use ctrl-is-command mac-functions` and `view <Mac> on 2`. On the
+Mac: `RUST_LOG=info target/release/wsf run`, `allow <PC>` and
+`allow <PC> extend`.
 
-1. Pull, then `scripts/check.sh`, then `cargo build --release`. Record whether
-   the check passed.
-2. The probe in "Mac probe" below.
-3. `RUST_LOG=info target/release/wsf run`, then in its console `allow <PC>`
-   and `allow <PC> extend`.
-
-#### Preparation on the PC
-
-`wsf run --kvm` (release build) with its console fed from a file, then
-`keymap <Mac> use ctrl-is-command mac-functions` and `view <Mac> on 2`.
-
-#### Part A: the PC controls the Mac through the picture
-
-1. In TextEdit: type a line, then Ctrl+A, Ctrl+C, Ctrl+V and Ctrl+Z. With
-   `ctrl-is-command` these are Command+A, C, V and Z.
-2. Ctrl+Tab switches apps. In Terminal start `sleep 100` and stop it with
-   Alt+C (Control+C).
-3. Arrows, Shift+arrows, Home, End, Page Up and Down, keypad digits. Alt+Left
-   and Alt+Right (Control+arrows) move between spaces. Alt+Up (Control+Up)
-   opens Mission Control.
-4. F1 and F2 (brightness), F3 (Mission Control), F4 (Spotlight), F7 to F9
-   with Music playing, F10 to F12 (mute, volume). Record which do nothing.
-5. The PC's console gets `keymap <Mac> fkeys plain`. Move the pointer off the
-   picture and back (a map change applies from the next control). F11 now
-   shows the desktop (macOS's default), and F3 does nothing.
-6. A password field in Safari: type into it and record whether the letters
-   arrive.
-7. Lock the Mac with Alt+Ctrl+Q (Control+Command+Q) and type: record whether
-   anything reaches the lock screen. Unlock it on the Mac's own keyboard.
-8. Ctrl+Alt+Del on the PC while controlling. The security screen appears;
-   press Esc. The PC's keyboard and mouse are local at once, without the
-   hotkey. On the Mac's own keyboard, type a few letters: no modifier is stuck.
-9. Windows+L on the PC while controlling. Unlock the PC: same checks as step
-   8.
-10. Network loss: hold Shift in TextEdit through the picture and turn the
-    Mac's Wi-Fi off on the Mac itself for 5 s. Within about half a second the
-    PC's input is local again; the picture ends after about 3 s; on the Mac
-    Shift is not stuck. Wi-Fi on: the picture returns, and the pointer controls
-    the Mac again. Repeat with 30 s. Record how long each return took.
-11. During the stream: on the Mac `pmset -g assertions | grep -i workstation`
-    shows the assertion. On the PC, optionally, `powercfg /requests` in an
-    administrator prompt lists `wsf.exe`.
-12. Encoder: copy the Mac's log lines that start with `VideoToolbox` and `on
-    the Mac's clock` after a minute with a moving window, and the PC's
-    `displays`. Then restart `wsf` on the Mac with
-    `WSF_MACOS_ENCODER_SPEED=1`, wait for the picture, move the window again
-    for a minute and copy the same lines.
+1. F keys, with Music playing: F3 opens Mission Control, F4 the Spotlight
+   search field, F7 to F9 go to the
+   previous track, pause and the next track, F10 mutes, F11 and F12 change the
+   volume with its overlay. Record which do nothing.
+2. Lock the Mac with Alt+Ctrl+Q (Control+Command+Q), move the pointer back to
+   the PC's monitor, then type the password on the Mac's own keyboard. Record
+   whether it unlocks.
+3. Network loss: hold Shift in TextEdit through the picture and turn the
+   Mac's Wi-Fi off on the Mac itself for 5 s. Within about half a second the
+   PC's input is local again; the picture ends after about 3 s; on the Mac
+   Shift is not stuck. Wi-Fi on: the picture returns, and the pointer controls
+   the Mac again. Repeat with 30 s. Record how long each return took.
+4. Optionally, `powercfg /requests` in an administrator prompt on the PC lists
+   `wsf.exe` under DISPLAY.
 
 #### Part B: the Mac controls the PC (optional)
 
@@ -187,22 +236,6 @@ It replaces what is on both clipboards.
 4. `deny <Mac> clipboard` on the PC: both consoles print `clipboard no longer
    shared with`, and a new copy on either side stays there.
 
-#### Mac probe
-
-A throwaway Swift script outside the repository, not committed:
-
-1. A listen-only `CGEventTap` at the HID tap for key down, key up,
-   flags-changed and system-defined (type 14) events. Print type, key code,
-   flags in hex, and for type 14 the subtype and `data1`. For 60 s press, on the
-   MacBook's own keyboard: F1 to F12 without fn, F1 to F12 with fn, then left
-   Control, left Option and left Command (Karabiner-Elements on).
-2. Post, 3 s apart, and note what opens: key code 0xA0 down and up;
-   Control+Up with flags Control, 0x800000 and 0x200000 on the arrow; key code
-   0x81 down and up.
-3. Copy some text in Notes, then read the general pasteboard's string from the
-   script without pasting. Record whether macOS asks or warns, and, if the
-   property exists, the value of `NSPasteboard.general.accessBehavior`.
-
 ## Phase 2 clipboard status (2026-12-17)
 
 | Item | Status | Evidence |
@@ -212,7 +245,7 @@ A throwaway Swift script outside the repository, not committed:
 | Console: `allow` and `deny` with `clipboard`, events, `peers` | Compiled | Not run in a console test |
 | Marks of private content (Windows formats, nspasteboard.org types) and line ends | Unit-tested | Pure functions in `wsf-platform`, tested on every OS |
 | Windows adapter (message-only window, `CF_UNICODETEXT`, sequence number) | Compiled | Never ran against a real clipboard. Its live test is ignored and needs `WSF_LIVE_CLIPBOARD_TESTS=1`; it has not run |
-| macOS adapter (general pasteboard, "Paste from Other Apps" report) | Type-checked | Never built or run on a Mac |
+| macOS adapter (general pasteboard, "Paste from Other Apps" report) | Compiled | Built on the Mac by `scripts/check.sh` in the second hardware session; never run against the pasteboard. Reading the pasteboard from Terminal brought no prompt there (Mac probe) |
 | Linux adapter | Not started | Needs the portal's Clipboard interface or data-control on Wayland, selection ownership on X11 |
 | Two real machines | Not tried | Part C of the second hardware session |
 

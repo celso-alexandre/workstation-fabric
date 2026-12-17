@@ -271,6 +271,42 @@ These were short runs with a very strong signal and little movement. They say
 nothing about another room, a busy network, a video in full screen or hours of
 use.
 
+## Second hardware session (2026-12-17)
+
+The same machines and network, release builds of `092b1b9`. The Mac's virtual
+display, 2560x1440 at 60 Hz, HEVC, was shown on the PC for 15 minutes while the
+owner tried keys through it; mostly text editing and an idle desktop, no video.
+
+The stream ended once, at the Mac's lock screen, and the viewer opened it again
+1.1 s later. The counters of the second stream, about 7 minutes, read on the PC
+at its end (average, 99th percentile in brackets):
+
+| Counter | Value |
+|---|---|
+| Frames sent, received, shown | 11387, 11393, 11386 |
+| Skipped, dropped | 7, 0 |
+| Completed by a resend, by parity | 9, 0 |
+| Round trip | 2.7 ms |
+| Capture to encoded | 8.4 (11.0) ms |
+| First packet to complete | 0.1 (1.1) ms |
+| To decoded (the call; the GPU needs 2 to 4 ms more) | 0.3 (0.9) ms |
+| To presented | 2.3 (4.1) ms |
+| Between frames | 46.1 (236.7) ms: ScreenCaptureKit sends a picture only when something changed |
+| Capture to presented, estimated | 12.4 ms |
+
+On the Mac's clock, logged every 10 s at info level, the 20 readings from 16:32 to
+16:36 with the default setting (quality over speed, low latency rate control):
+
+| Part | Averages over 10 s | 99th percentiles |
+|---|---|---|
+| Presentation to arrival in `wsf` | 0.1 to 0.8 ms | 1.4 to 6.5 ms |
+| Arrival to the encode call | 0.1 to 0.9 ms | 0.1 to 7.9 ms |
+| The encode call, to the finished frame | 8.2 to 9.1 ms | 9.1 to 12.0 ms |
+
+So VideoToolbox's own work is the 9 ms of the first session; ScreenCaptureKit's
+delivery and the wait add less than a millisecond on average. Speed over
+quality was not measured.
+
 ## Later-phase targets
 
 These are goals, not claims. A mode counts as supported only after it has
