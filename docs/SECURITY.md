@@ -94,9 +94,13 @@ that allows it.
 Ctrl+Alt+Shift+F12 always restores local input. The capture hook recognises
 it from the key presses and releases it sees itself (swallowed ones
 included), not from `GetAsyncKeyState`, which Microsoft documents as not yet
-updated inside a low-level keyboard hook. The hook clears the suppression
-lease on the spot, without waiting for the rest of the program, swallows the
-F12 press and reports the hotkey; the core then ends control. On a device
+updated inside a low-level keyboard hook. The hook trips the suppression
+lease on the spot, without waiting for the rest of the program: it is
+cleared and latched, so no renewal can turn suppression back on until a new
+controller episode starts. The hook swallows the F12 press and reports the
+hotkey; the core then ends control. If that report is lost (the capture
+queue drops events when full), the controller's next keepalive tick finds
+the lease latched and ends the episode anyway. On a device
 that is being controlled and runs capture, the hotkey ends being controlled
 (`Revoked { Hotkey }`). The combination is reserved: it is swallowed even
 when no control is active.
@@ -112,6 +116,10 @@ handled by Windows.
   so the injector reports `SendInput` accepting fewer events than sent as an
   error, logged once per episode. A signed UIAccess build or a service would
   be needed and is out of scope.
+- AltGr arrives as a fake left Ctrl (scan code bit 0x200) plus right Alt.
+  The fake Ctrl is never forwarded; its release is swallowed exactly when its
+  press was, so AltGr held across the start or end of control cannot leave
+  a left Ctrl stuck locally.
 - Low-level hooks do not see input on the secure desktop; whether they see
   input while an elevated window has focus is undocumented and on the
   manual test list.

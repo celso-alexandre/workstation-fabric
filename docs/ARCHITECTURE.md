@@ -134,7 +134,10 @@ without a running node; it takes the same lock and refuses while a node runs.
   controller's episode task renews it every keepalive tick, so a hung runtime
   returns local input within the lease (750 ms).
 - The emergency hotkey (Ctrl+Alt+Shift+F12) is recognised inside the hook
-  from modifier state the hook tracks itself, and clears the lease there.
+  from modifier state the hook tracks itself, and trips the lease there:
+  cleared and latched, so renewals are refused until a new controller
+  episode begins. The next refused renewal ends the episode, even if the
+  hook's report to the core was dropped.
 - The ownership state machine, edge crossing, held-key tracking and the
   capture filter have no I/O and are unit-tested exhaustively; integration
   tests drive two or three nodes on loopback with a recording injector and a

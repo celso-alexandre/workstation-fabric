@@ -276,7 +276,7 @@ its screens. Datagrams that fail to decode are dropped.
 |---|---|---|
 | Input keepalive | 100 ms | Each side sends `Keepalive` when nothing else went out on the input stream for this long |
 | Input silence | 500 ms | Each side ends the episode when nothing arrived on the input stream for this long |
-| Suppression lease | 750 ms | Local capture swallows input only until the lease expires; the controller renews it every keepalive tick |
+| Suppression lease | 750 ms | Local capture swallows input only until the lease expires; the controller renews it every keepalive tick. The emergency hotkey latches it off until the next episode; a refused renewal ends the episode |
 
 All three are in `Timeouts`; Wi-Fi may need longer values. Pointer
 datagrams do not count as activity. The receiver also sends keepalives

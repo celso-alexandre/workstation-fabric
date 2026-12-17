@@ -113,7 +113,7 @@ jobs:
             cargo build --release --locked -p wsf-cli --target "$target"
             name="wsf-$VERSION-$target"
             mkdir -p "pkg/$name"
-            cp README.md CHANGELOG.md "pkg/$name/"
+            cp README.md CHANGELOG.md THIRD_PARTY_NOTICES.md "pkg/$name/"
             if [ "$RUNNER_OS" = "Windows" ]; then
               cp "target/$target/release/wsf.exe" "pkg/$name/"
               (cd pkg && 7z a -tzip "../dist/$name.zip" "$name" >/dev/null)

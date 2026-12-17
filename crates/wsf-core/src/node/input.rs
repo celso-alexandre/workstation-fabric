@@ -256,7 +256,11 @@ impl Inner {
     fn apply(self: &Arc<Self>, mut st: MutexGuard<'_, State>, actions: Vec<Action>) {
         for action in &actions {
             match action {
-                Action::SetSuppress(true) => self.lease.renew(self.timeouts.suppress_lease),
+                // Refused while the hotkey latch is set; the next keepalive
+                // tick then ends the episode (`renew_lease`).
+                Action::SetSuppress(true) => {
+                    self.lease.renew(self.timeouts.suppress_lease);
+                }
                 Action::SetSuppress(false) => self.lease.clear(),
                 _ => {}
             }
@@ -326,6 +330,9 @@ impl Inner {
             st.kvm.ended();
             return Err(kvm_error(e));
         }
+        // A new episode is a new decision: a past emergency hotkey no longer
+        // holds suppression off.
+        self.lease.unlatch();
         let (tx, rx) = mpsc::unbounded_channel();
         let (done_tx, done_rx) = oneshot::channel();
         st.episode = Some(Episode {
@@ -361,16 +368,18 @@ impl Inner {
     }
 
     /// Renews the suppression lease while episode `episode` is accepted and
-    /// forwarding. Returns whether the episode is still current.
-    fn renew_lease(&self, peer: DeviceId, episode: u32) -> bool {
+    /// forwarding. Returns why the episode must end: no longer current, or
+    /// the lease is latched off by the emergency hotkey (even if the hook's
+    /// report never reached us).
+    fn renew_lease(&self, peer: DeviceId, episode: u32) -> Option<&'static str> {
         let st = self.lock();
         if st.ownership != (Ownership::Controlling { peer, episode }) {
-            return false;
+            return Some("stopped");
         }
-        if st.kvm.controlling() == Some(peer) {
-            self.lease.renew(self.timeouts.suppress_lease);
+        if st.kvm.controlling() == Some(peer) && !self.lease.renew(self.timeouts.suppress_lease) {
+            return Some("emergency hotkey");
         }
-        true
+        None
     }
 
     /// A controller episode ended: local input first.
@@ -519,8 +528,8 @@ async fn run_controller(
                     None => return "stopped".to_string(),
                 },
                 _ = tick.tick() => {
-                    if !inner.renew_lease(peer, episode) {
-                        return "stopped".to_string();
+                    if let Some(reason) = inner.renew_lease(peer, episode) {
+                        return reason.to_string();
                     }
                     if last_heard.elapsed() >= t.input_silence {
                         return "input timeout".to_string();

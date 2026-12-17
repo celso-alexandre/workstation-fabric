@@ -176,12 +176,25 @@ pub async fn start_kvm(
     trusted: &[DeviceId],
     dial: &[SocketAddr],
 ) -> (Node, Arc<Recorder>) {
+    start_kvm_with(home, name, inject, trusted, dial, timeouts()).await
+}
+
+/// [`start_kvm`] with other timeouts.
+pub async fn start_kvm_with(
+    home: PathBuf,
+    name: &str,
+    inject: bool,
+    trusted: &[DeviceId],
+    dial: &[SocketAddr],
+    timeouts: Timeouts,
+) -> (Node, Arc<Recorder>) {
     for id in trusted {
         trust(&home, *id);
     }
     let recorder = Arc::new(Recorder::default());
     let mut cfg = config(home, localhost(), name);
     cfg.manual_addrs = dial.to_vec();
+    cfg.timeouts = timeouts;
     if inject {
         cfg.injector = Some(Box::new(RecordingInjector(recorder.clone())));
     }

@@ -149,9 +149,12 @@ The combination is unlikely in normal use, exists on every full keyboard
 avoids Super+Shift+Escape, which GNOME and KWin use for their own capture
 escape. That it collides with no application shortcut on the target systems
 is an assumption to check during hardware testing. The hook
-recognises it from modifier state it tracks itself and clears the
+recognises it from modifier state it tracks itself and trips the
 suppression lease immediately, without the async runtime or the network.
-Not yet configurable.
+Tripping latches the lease off: renewals are refused until a new controller
+episode begins, and the controller ends the episode at its next keepalive
+tick when a renewal is refused. So the hotkey holds even if its report is
+dropped from the full capture queue. Not yet configurable.
 
 ## D17. Suppression is a lease (2026-12-16)
 

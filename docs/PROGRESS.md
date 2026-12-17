@@ -62,7 +62,9 @@ works even if everything else fails).
    wheel up and down, horizontal wheel (tilt or Shift+wheel), drag inside B.
    Crossing back is blocked while a button is held.
 10. Emergency hotkey on A while controlling: Ctrl+Alt+Shift+F12 restores A's
-    keyboard and mouse at once; B shows `control ended`, no stuck modifiers.
+    keyboard and mouse at once and they stay local (no re-suppression after
+    100 ms); B shows `control ended`, no stuck modifiers. Hold AltGr while
+    crossing to B and while crossing back: no stuck Ctrl on A.
     Repeat with B's network cable unplugged (A must still recover at once).
 11. Network loss: while holding a key and a mouse button on B, unplug A's
     cable or turn Wi-Fi off. Within about half a second B releases them and
@@ -142,6 +144,11 @@ Run on real hardware, on the same LAN:
   `863ae6f`).
 - Added symmetric keepalives (receiver to controller) so a controller
   restores local input within the silence timeout on a dead network.
+- Review fixes: the emergency hotkey latches the lease (a lost hotkey report
+  can no longer let the next renewal re-arm suppression); AltGr's fake Ctrl
+  release follows its press; an integration test covers control after the
+  duplicate-session race of a real pairing; release packages ship
+  `THIRD_PARTY_NOTICES.md`.
 
 ## Phase 1 log
 

@@ -299,6 +299,8 @@ struct HookState {
     lease: Arc<Lease>,
     tx: mpsc::Sender<Captured>,
     dropped: Arc<AtomicU64>,
+    /// AltGr's fake left Ctrl is held: `Some(swallowed)` for its press.
+    fake_ctrl: Option<bool>,
 }
 
 impl HookState {
@@ -327,6 +329,18 @@ fn with_hook(f: impl FnOnce(&mut HookState) -> bool) -> bool {
     })
 }
 
+/// Whether to swallow an event of AltGr's fake left Ctrl. Its press is
+/// swallowed while suppressing; repeats and the release follow the press, so
+/// the local OS never sees a release without its press or the reverse (a
+/// left Ctrl stuck down when AltGr was held as control started).
+fn fake_ctrl(held: &mut Option<bool>, down: bool, active: bool) -> bool {
+    if down {
+        *held.get_or_insert(active)
+    } else {
+        held.take().unwrap_or(false)
+    }
+}
+
 /// Whether to swallow a keyboard event.
 fn on_key(info: &KBDLLHOOKSTRUCT) -> bool {
     // Our own and other software's injected events pass untouched.
@@ -336,9 +350,9 @@ fn on_key(info: &KBDLLHOOKSTRUCT) -> bool {
     let down = !info.flags.contains(LLKHF_UP);
     with_hook(|state| {
         // AltGr arrives as a fake left Ctrl (scan code bit 0x200) plus right
-        // Alt. The fake Ctrl is swallowed while suppressing, never forwarded.
+        // Alt. The fake Ctrl is never forwarded.
         if info.scanCode & 0x200 != 0 {
-            return state.lease.active();
+            return fake_ctrl(&mut state.fake_ctrl, down, state.lease.active());
         }
         let native = native_scan(info.scanCode, info.flags.contains(LLKHF_EXTENDED));
         // Keys outside the table stay local.
@@ -416,6 +430,7 @@ impl Capture {
             lease,
             tx,
             dropped: dropped.clone(),
+            fake_ctrl: None,
         };
         let thread = std::thread::Builder::new()
             .name("wsf-capture".into())
@@ -523,6 +538,23 @@ mod tests {
                 "{usage:#x}"
             );
         }
+    }
+
+    #[test]
+    fn altgr_fake_ctrl_release_follows_its_press() {
+        let mut held = None;
+        // AltGr held when control starts: press passed, so are repeat and
+        // release, even though suppression is now on.
+        assert!(!fake_ctrl(&mut held, true, false));
+        assert!(!fake_ctrl(&mut held, true, true));
+        assert!(!fake_ctrl(&mut held, false, true));
+        // Pressed during control: swallowed, and so is the release, also
+        // after the lease lapsed (the OS never saw the press).
+        assert!(fake_ctrl(&mut held, true, true));
+        assert!(fake_ctrl(&mut held, true, false));
+        assert!(fake_ctrl(&mut held, false, false));
+        // A release with no press seen passes.
+        assert!(!fake_ctrl(&mut held, false, true));
     }
 
     #[test]

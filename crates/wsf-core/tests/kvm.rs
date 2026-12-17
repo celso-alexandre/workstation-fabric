@@ -410,16 +410,14 @@ async fn hotkey_ends_control_on_either_side() {
     let ended = wait_for(&mut ea, "a ended", is_control_ended(b.id())).await;
     assert_eq!(ended_reason(&ended), "emergency hotkey");
     wait_for(&mut eb, "b ended", is_control_ended(a.id())).await;
-    // The modifiers forwarded before F12 were released on b.
-    recorder
-        .wait_for("modifiers released", |_| {
-            let actions = recorder.actions();
-            actions.len() == 6
-                && actions[3..]
-                    .iter()
-                    .all(|e| matches!(e, InjectEvent::Key { down: false, .. }))
-        })
-        .await;
+    // Whatever modifiers were forwarded before the episode ended (the
+    // latched lease can end it before the core forwards them) were released
+    // on b, which releases before it reports the end.
+    let actions = recorder.actions();
+    for usage in [0xe0, 0xe1, 0xe2] {
+        let count = |down| actions.iter().filter(|e| **e == key(usage, down)).count();
+        assert_eq!(count(true), count(false), "{usage:#x} stuck: {actions:?}");
+    }
     assert_local(&a);
 
     // On a controlled node running capture: it ends being controlled.
@@ -584,5 +582,111 @@ async fn rejection_reason_reaches_a_raw_client() {
         }
     );
     assert_eq!(b.ownership(), Ownership::Local);
+    b.shutdown().await;
+}
+
+/// The emergency hotkey holds even when its report never reaches the core
+/// (queue full): the hook trips the lease, the next keepalive tick cannot
+/// renew it and ends the episode. A new episode unlatches it.
+#[tokio::test]
+async fn tripped_lease_ends_control_without_the_hotkey_report() {
+    let (a, b, recorder) = pair(true).await;
+    let mut capture = FakeCapture::attach(&a);
+    take_control(&a, &b).await;
+    capture.key(SHIFT, true);
+    recorder
+        .wait_for("held", |_| recorder.actions().len() == 1)
+        .await;
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    // What the hook does on Ctrl+Alt+Shift+F12, without the report.
+    a.suppression().trip();
+    let started = Instant::now();
+    let ended = wait_for(&mut ea, "a ended", is_control_ended(b.id())).await;
+    assert_eq!(ended_reason(&ended), "emergency hotkey");
+    let t = timeouts();
+    assert!(
+        started.elapsed() < t.input_keepalive * 3,
+        "ended after {:?}",
+        started.elapsed()
+    );
+    assert_local(&a);
+    wait_for(&mut eb, "b ended", is_control_ended(a.id())).await;
+    assert_eq!(recorder.actions(), [key(SHIFT, true), key(SHIFT, false)]);
+    // Starting a new episode is a new decision: suppression works again.
+    take_control(&a, &b).await;
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// Production pairing: both nodes dial each other afterwards, so duplicate
+/// sessions race and one is closed. Screens must reach the surviving
+/// session, survive the loser ending, and control must run on the survivor.
+#[tokio::test]
+async fn control_works_after_the_duplicate_session_race() {
+    // A short handshake timeout bounds the fallback close of a loser.
+    let t = wsf_core::Timeouts {
+        handshake: Duration::from_millis(800),
+        ..timeouts()
+    };
+    let (a_home, _) = new_home("ctl");
+    let (b_home, _) = new_home("rcv");
+    let (a, _) = start_kvm_with(a_home, "ctl", false, &[], &[], t.clone()).await;
+    let (b, recorder) = start_kvm_with(b_home, "rcv", true, &[], &[], t.clone()).await;
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    pair_via(&a, &b, b.local_addr()).await;
+    ready(&a, b.id()).await;
+    ready(&b, a.id()).await;
+    let agree = || {
+        let (sa, sb) = (a.peers()[0].session.clone(), b.peers()[0].session.clone());
+        matches!((sa, sb), (Some(sa), Some(sb)) if sa.dialed_by_self != sb.dialed_by_self)
+    };
+    let agreed = timeout(WAIT, async {
+        while !agree() {
+            tokio::select! {
+                _ = ea.recv() => {}
+                _ = eb.recv() => {}
+            }
+        }
+    })
+    .await;
+    assert!(agreed.is_ok(), "sessions did not converge");
+    // Not a retry or a flakiness fix: the losing connection is closed by a
+    // timer (at most one handshake timeout after the winner registered), and
+    // this waits for that timer to have fired.
+    tokio::time::sleep(t.handshake * 2).await;
+    let events: Vec<NodeEvent> = std::iter::from_fn(|| ea.try_recv().ok())
+        .chain(std::iter::from_fn(|| eb.try_recv().ok()))
+        .collect();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, NodeEvent::Disconnected { .. })),
+        "the surviving session must not drop: {events:?}"
+    );
+    assert!(agree(), "the surviving session changed");
+    assert_eq!(a.screens().1, vec![(b.id(), vec![screen()])]);
+    assert_eq!(b.screens().1, vec![(a.id(), vec![screen()])]);
+
+    b.set_allow_control(a.id(), true).unwrap();
+    let mut capture = FakeCapture::attach(&a);
+    take_control(&a, &b).await;
+    capture.key(A_KEY, true);
+    capture.key(A_KEY, false);
+    capture.motion(980, 540);
+    recorder
+        .wait_for("input", |e| {
+            recorder.actions() == [key(A_KEY, true), key(A_KEY, false)]
+                && e.contains(&InjectEvent::MoveTo { x: 980, y: 540 })
+        })
+        .await;
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    a.stop_control().unwrap();
+    let ended = wait_for(&mut eb, "b ended", is_control_ended(a.id())).await;
+    assert_eq!(ended_reason(&ended), "stopped by peer");
+    let ended = wait_for(&mut ea, "a ended", is_control_ended(b.id())).await;
+    assert_eq!(ended_reason(&ended), "stopped");
+    assert_local(&a);
+    assert_local(&b);
+    a.shutdown().await;
     b.shutdown().await;
 }

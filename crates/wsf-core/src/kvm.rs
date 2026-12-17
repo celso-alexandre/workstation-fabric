@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -79,23 +79,52 @@ pub fn lease_active(deadline: u64, now: u64) -> bool {
 /// Local input suppression as a lease: capture hooks swallow input only
 /// until the deadline. The core renews it on every keepalive tick, so if the
 /// runtime hangs, suppression lapses on its own and local input returns.
+///
+/// The emergency hotkey [`trip`](Lease::trip)s it: cleared and latched, so no
+/// renewal can re-arm it until the core starts a new controller episode
+/// ([`unlatch`](Lease::unlatch)). The hotkey therefore holds even if its
+/// report to the core is lost.
 #[derive(Debug, Default)]
 pub struct Lease {
     deadline: AtomicU64,
+    latched: AtomicBool,
 }
 
 impl Lease {
-    pub fn renew(&self, length: Duration) {
+    /// Extends the lease. Returns `false` (and changes nothing) while the
+    /// hotkey latch is set.
+    pub fn renew(&self, length: Duration) -> bool {
+        if self.latched.load(Ordering::SeqCst) {
+            return false;
+        }
         let deadline = now_ms() + length.as_millis() as u64;
         self.deadline.store(deadline, Ordering::SeqCst);
+        // A trip between the check and the store must still win.
+        if self.latched.load(Ordering::SeqCst) {
+            self.clear();
+            return false;
+        }
+        true
     }
 
     pub fn clear(&self) {
         self.deadline.store(0, Ordering::SeqCst);
     }
 
+    /// Clears the lease and latches it off (emergency hotkey).
+    pub fn trip(&self) {
+        self.latched.store(true, Ordering::SeqCst);
+        self.clear();
+    }
+
+    /// Allows renewals again; called when a new controller episode begins.
+    pub fn unlatch(&self) {
+        self.latched.store(false, Ordering::SeqCst);
+    }
+
     pub fn active(&self) -> bool {
-        lease_active(self.deadline.load(Ordering::SeqCst), now_ms())
+        !self.latched.load(Ordering::SeqCst)
+            && lease_active(self.deadline.load(Ordering::SeqCst), now_ms())
     }
 }
 
@@ -120,8 +149,8 @@ const PASS: Verdict = Verdict {
 /// - keys and buttons already down when suppression starts stay local: their
 ///   repeats and releases pass to the OS and are not forwarded;
 /// - tracks Ctrl, Alt and Shift from the events it sees (swallowed ones
-///   included) and on Ctrl+Alt+Shift+F12 clears the lease itself, swallows
-///   the F12 press and reports [`Captured::Hotkey`].
+///   included) and on Ctrl+Alt+Shift+F12 trips the lease itself (cleared and
+///   latched), swallows the F12 press and reports [`Captured::Hotkey`].
 #[derive(Debug, Default)]
 pub struct CaptureFilter {
     keys_down: BTreeSet<u16>,
@@ -156,7 +185,7 @@ impl CaptureFilter {
 
     pub fn key(&mut self, usage: u16, down: bool, lease: &Lease) -> Verdict {
         if down && usage == keymap::F12 && self.modifiers_held() {
-            lease.clear();
+            lease.trip();
             self.active(lease);
             return Verdict {
                 suppress: true,
@@ -495,6 +524,38 @@ mod tests {
         assert!(!lease.active());
         lease.renew(Duration::ZERO);
         assert!(!lease.active(), "an expired lease lapses by itself");
+    }
+
+    #[test]
+    fn tripped_lease_stays_off_until_unlatched() {
+        let lease = Lease::default();
+        assert!(lease.renew(Duration::from_secs(600)));
+        lease.trip();
+        assert!(!lease.active());
+        assert!(!lease.renew(Duration::from_secs(600)), "renewal refused");
+        assert!(!lease.active(), "the hotkey holds");
+        lease.clear();
+        assert!(!lease.renew(Duration::from_secs(600)));
+        // A new controller episode begins.
+        lease.unlatch();
+        assert!(lease.renew(Duration::from_secs(600)));
+        assert!(lease.active());
+    }
+
+    #[test]
+    fn hotkey_in_the_filter_latches_the_lease() {
+        let mut f = CaptureFilter::default();
+        let lease = on();
+        for m in [keymap::LEFT_CTRL, keymap::LEFT_ALT, keymap::LEFT_SHIFT] {
+            f.key(m, true, &lease);
+        }
+        f.key(keymap::F12, true, &lease);
+        assert!(!lease.renew(Duration::from_secs(600)));
+        assert!(!lease.active());
+        assert_eq!(f.key(A, true, &lease), PASS);
+        lease.unlatch();
+        assert!(lease.renew(Duration::from_secs(600)));
+        assert!(lease.active());
     }
 
     #[test]
