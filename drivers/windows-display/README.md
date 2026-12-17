@@ -102,6 +102,10 @@ lists it. Then turn test signing off and delete both test certificates.
 - Whether Windows keeps the arrangement per key as intended.
 - Disabling or removing the device while monitors are being added.
 - Whether a connector can be reused at once, as replacing a mode does.
+- Whether Windows always takes a monitor's swap chain back before it destroys
+  the monitor; the code and Microsoft's sample both rely on it.
+- Whether a flood of requests can hold one up long enough (10 s) for Windows
+  to restart the driver host.
 - Rates above 60 Hz, and sizes above 4096 pixels.
 - Whether the three letters WSF in the monitor description belong to another
   vendor in the UEFI registry.
