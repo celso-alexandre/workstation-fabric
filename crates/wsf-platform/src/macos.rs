@@ -7,9 +7,9 @@
 //! only be type-checked. See docs/PROGRESS.md for results and open problems.
 //! State logic lives in `macos_state` and is tested on every OS.
 //!
-//! Not handled yet: the lock screen while this Mac controls a peer. Nothing
-//! here notices it, unlike the Windows capture, which ends control when input
-//! moves to the security screen.
+//! The capture ends control when the screen locks or the session is switched
+//! away, as the Windows capture does when input moves to the security screen.
+//! That has only been type-checked.
 //!
 //! This file has screens, permissions and input. Streaming a display is in
 //! [`host`] and the modules it joins.
@@ -36,7 +36,7 @@ use objc2_application_services::{
     AXIsProcessTrusted, AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt,
 };
 use objc2_core_foundation::{
-    CFBoolean, CFDictionary, CFMachPort, CFRetained, CFRunLoop, CFString, CGPoint,
+    CFBoolean, CFDictionary, CFMachPort, CFRetained, CFRunLoop, CFString, CFType, CGPoint,
     kCFRunLoopCommonModes, kCFRunLoopDefaultMode,
 };
 use objc2_core_graphics::{
@@ -45,7 +45,8 @@ use objc2_core_graphics::{
     CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType,
     CGGetActiveDisplayList, CGMainDisplayID, CGMouseButton, CGPreflightListenEventAccess,
     CGPreflightPostEventAccess, CGPreflightScreenCaptureAccess, CGRequestListenEventAccess,
-    CGRequestPostEventAccess, CGScrollEventUnit, CGWarpMouseCursorPosition,
+    CGRequestPostEventAccess, CGScrollEventUnit, CGSessionCopyCurrentDictionary,
+    CGWarpMouseCursorPosition,
 };
 use tokio::sync::mpsc;
 use wsf_core::keymap;
@@ -55,7 +56,7 @@ use wsf_core::{Error, Result};
 
 use crate::macos_state::{
     Clicks, FlagsChange, MacFunction, Modifiers, Scroll, button_from_number, button_number,
-    flags_changed, key_flags, mac_fallback, mac_function, notch_units, system_data1,
+    flags_changed, key_flags, mac_fallback, mac_function, notch_units, session_away, system_data1,
 };
 use crate::{CAPTURE_QUEUE, Permission};
 
@@ -486,6 +487,9 @@ struct TapState {
     tx: mpsc::Sender<Captured>,
     dropped: Arc<AtomicU64>,
     reenabled: Arc<AtomicU64>,
+    /// The screen is locked or the session switched away: every event passes
+    /// through unreported.
+    away: bool,
 }
 
 impl TapState {
@@ -541,6 +545,10 @@ fn on_event(kind: CGEventType, event: &CGEvent) -> bool {
     let event = Some(event);
     // Our own injected events pass untouched.
     if CGEvent::integer_value_field(event, CGEventField::EventSourceUserData) == INJECTED_TAG {
+        return false;
+    }
+    // On the lock screen nothing may start control.
+    if with_tap(|state| state.away) {
         return false;
     }
     match kind {
@@ -704,6 +712,7 @@ impl Capture {
             tx,
             dropped: dropped.clone(),
             reenabled: reenabled.clone(),
+            away: false,
         };
         let thread_stop = stop.clone();
         let thread = std::thread::Builder::new()
@@ -755,11 +764,59 @@ impl Drop for Capture {
     }
 }
 
+/// How often, in seconds, the tap thread checks whether the screen is locked
+/// or the session switched away.
+const SESSION_CHECK_SECS: f64 = 0.25;
+
+/// Whether the screen is locked or this login session is switched away.
+fn session_is_away() -> bool {
+    let Some(session) = CGSessionCopyCurrentDictionary() else {
+        return session_away(None, None);
+    };
+    // SAFETY: the keys of the session dictionary are strings.
+    let session = unsafe { session.cast_unchecked::<CFString, CFType>() };
+    let flag = |key| {
+        session
+            .get(&CFString::from_static_str(key))
+            .and_then(|value| value.downcast::<CFBoolean>().ok())
+            .map(|value| value.as_bool())
+    };
+    // `CGSSessionScreenIsLocked` is undocumented but widely used: it is there
+    // and true while the screen is locked. `kCGSSessionOnConsoleKey` is the
+    // value of the documented `kCGSessionOnConsoleKey` macro.
+    session_away(
+        flag("CGSSessionScreenIsLocked"),
+        flag("kCGSSessionOnConsoleKey"),
+    )
+}
+
+/// Ends control once when the session goes away: its key-ups go to the lock
+/// screen or the other user, and the controller would keep renewing the
+/// lease.
+fn check_session() {
+    let away = session_is_away();
+    with_tap(|state| {
+        if away && !state.away {
+            let verdict = state.filter.interrupt(&state.lease);
+            state.apply(verdict);
+            tracing::info!(
+                "the screen locked or the session switched away; control, if any, ends and input stays on this Mac"
+            );
+        } else if !away && state.away {
+            tracing::info!("the screen unlocked or the session came back; input is captured again");
+        }
+        state.away = away;
+        false
+    });
+}
+
 fn tap_thread(
-    state: TapState,
+    mut state: TapState,
     stop: Arc<AtomicBool>,
     ready: std::sync::mpsc::Sender<Result<RunLoop>>,
 ) {
+    // Only a move away seen while running ends control.
+    state.away = session_is_away();
     TAP.with(|cell| *cell.borrow_mut() = Some(state));
     let fail = |what: &str| {
         TAP.with(|cell| cell.borrow_mut().take());
@@ -802,7 +859,8 @@ fn tap_thread(
     // ends it at once; a stop that lands before the loop starts is seen at
     // the next timeout.
     while !stop.load(Ordering::SeqCst) {
-        CFRunLoop::run_in_mode(default, 1.0, false);
+        CFRunLoop::run_in_mode(default, SESSION_CHECK_SECS, false);
+        check_session();
     }
     CGEvent::tap_enable(&tap, false);
     tap.invalidate();

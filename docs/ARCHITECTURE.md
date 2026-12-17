@@ -205,7 +205,11 @@ without a running node; it takes the same lock and refuses while a node runs.
   Modifier keys arrive as flags-changed events; the adapter turns them into
   presses and releases before the filter sees them. Events the process
   posts itself carry a fixed `kCGEventSourceUserData` tag and pass the tap
-  untouched.
+  untouched. The thread runs its run loop in 250 ms slices and reads the
+  session dictionary (`CGSessionCopyCurrentDictionary`) after each one. When
+  the screen locks or the session is switched away, the filter trips the lease
+  as on Windows, and the tap passes every event through unreported until the
+  session returns. Type-checked only.
 - On Linux only the receiver side exists (Phase 2c). The injector picks a
   path by session type. On Wayland a dedicated thread with its own tokio
   runtime runs the RemoteDesktop portal session and the EI sender;

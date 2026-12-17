@@ -122,9 +122,13 @@ hooks see nothing on those desktops and miss the key-ups there. So the hook
 thread checks every 250 ms which desktop gets input. When it is no longer the
 desktop of `wsf`, the thread trips the lease like the hotkey, forgets every
 key and button it saw held, and the core ends control with the reason
-"secure screen". This is compiled and unit-tested, not tried on hardware. It
-does not end being controlled. A Mac that controls a peer does not notice its
-lock screen yet.
+"secure screen". In the second hardware session Ctrl+Alt+Del and Windows+L each
+ended control at once; a UAC prompt and a user switch were not tried. It
+does not end being controlled. A Mac that controls a peer does the same when
+its screen locks or its session is switched away. It checks every 250 ms, and
+while it stays locked its event tap passes every event through and reports
+nothing, so the pointer cannot start control from the lock screen. This is
+type-checked only, never run on a Mac.
 
 Platform safety nets beyond it: Windows removes the hooks when the process
 dies, and silently removes a hook that times out; Ctrl+Alt+Del is always

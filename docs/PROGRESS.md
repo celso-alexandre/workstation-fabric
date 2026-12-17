@@ -144,8 +144,11 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
    Changed since, compiled and unit-tested only: the Windows capture checks
    every 250 ms which desktop gets input. When input moves to another desktop
    (Ctrl+Alt+Del, lock screen, UAC prompt, user switch) it ends control like
-   the hotkey and forgets the keys that were held. A Mac that controls a peer
-   does not notice its lock screen yet. Second session: Ctrl+Alt+Del and
+   the hotkey and forgets the keys that were held. Changed since, type-checked
+   only and never run on a Mac: a Mac that controls a peer checks every 250 ms
+   whether its screen is locked or its session switched away. If so, it ends
+   control the same way, and its event tap passes every event through and
+   reports nothing until the session returns. Second session: Ctrl+Alt+Del and
    Windows+L each ended control at once. Not tried: a UAC prompt, switching
    users, and whether a modifier stayed held on the Mac afterwards.
 6. **Nothing keeps the screen saver and the display timeout away** while a
@@ -223,6 +226,11 @@ The PC's console gets `allow <Mac>`, and `deny <Mac>` after 5 minutes.
    worked.
 4. Cut the Mac's Wi-Fi while a key is held on the PC: the PC releases it within
    half a second.
+5. While controlling the PC, lock the Mac with its own keys
+   (Control+Command+Q). Control ends at once, the PC has no held key, and the
+   Mac's pointer does not cross into the PC while the Mac is locked. The tap
+   may send those keys to the PC instead; then record what the PC did and lock
+   with a short press of the Touch ID button.
 
 #### Part C: the clipboard (optional)
 

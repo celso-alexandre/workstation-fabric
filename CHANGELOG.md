@@ -112,7 +112,13 @@ publish a version without a section in this file.
   Type-checked only.
 - On a Windows PC that controls a peer, Ctrl+Alt+Del, the lock screen, a UAC
   prompt or switching users ends control and forgets the keys held before.
-  Compiled and unit-tested, not tried on hardware.
+  In the second hardware session Ctrl+Alt+Del and Windows+L did; a UAC prompt
+  and a user switch were not tried.
+- On a Mac that controls a peer, locking the screen or switching users ends
+  control the same way. While the Mac stays locked, its capture passes every
+  event through and reports nothing, so the pointer cannot start control from
+  the lock screen. Type-checked only. No new dependency: a new feature of
+  `objc2-core-graphics` (`CGSession`).
 - `wsf run` keeps the display on and the system awake while a display stream
   runs or a device is controlled: a power request on Windows, a power assertion
   on macOS. Not on Linux yet.

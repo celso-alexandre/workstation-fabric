@@ -294,6 +294,13 @@ pub fn notch_units(lines: f64) -> i32 {
     (lines * 120.0).round() as i32
 }
 
+/// Whether this login session is away from its user: the screen is locked or
+/// another user took the console. A value macOS did not give counts as
+/// present.
+pub fn session_away(locked: Option<bool>, on_console: Option<bool>) -> bool {
+    locked == Some(true) || on_console == Some(false)
+}
+
 /// Whether the encoder must hear about a new target bitrate: at once when it
 /// falls, else when it grew by more than 5 %.
 pub fn bitrate_changed(set: u32, wanted: u32) -> bool {
@@ -566,6 +573,17 @@ mod tests {
         }
         assert_eq!(button_from_number(5), None);
         assert_eq!(button_from_number(-1), None);
+    }
+
+    #[test]
+    fn a_locked_or_switched_session_is_away() {
+        assert!(
+            !session_away(Some(false), Some(true)),
+            "unlocked, on console"
+        );
+        assert!(session_away(Some(true), Some(true)), "locked");
+        assert!(session_away(None, Some(false)), "switched away");
+        assert!(!session_away(None, None), "nothing known");
     }
 
     #[test]
