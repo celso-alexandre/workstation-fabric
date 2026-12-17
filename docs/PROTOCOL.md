@@ -433,7 +433,8 @@ struct Duration { secs: u64, nanos: u32 }
    display (`NotAllowed`, see [SECURITY.md](SECURITY.md)); at most 4 streams to
    this peer and 8 in total (`TooMany`); the mode is within 1 to 16384 pixels
    per side, 1 to 500 Hz and 100 to 400 % scale (`Unsupported`), or the screen
-   equals one of its own now (`NoSuchScreen`); a codec in common
+   is one of its own now: the one with that position and size, else the only one
+   of that size, which was moved (`NoSuchScreen`); a codec in common
    (`NoCommonCodec`). Then it opens the display, which may take a while or a
    dialog (`Failed`). It chooses codec, chroma and bitrate
    ([DECISIONS.md](DECISIONS.md) D27).

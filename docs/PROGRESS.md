@@ -274,9 +274,9 @@ properties that it refuses are only logged. Record numbers in
    than 10 s the stream ends and comes back by itself after unlocking.
 7. Change the refresh rate, then the arrangement of the monitors: the stream
    goes on, and control through the picture still hits the right place. Change
-   the resolution: the stream ends. After every change that moved or resized the
-   screen, a new stream is refused with `no such screen` until it is viewed
-   again under its new number: the assignment names the screen as it was.
+   the resolution: the stream ends, and a new one is refused with
+   `no such screen` until the screen is viewed again: the assignment names the
+   size it had. The same after moving one of two screens of equal size.
 8. Rotate the monitor in the settings: the stream ends, and the log names the
    reason.
 9. A game in exclusive fullscreen, entered and left with Alt+Tab.

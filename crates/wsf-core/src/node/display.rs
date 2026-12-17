@@ -1031,13 +1031,24 @@ fn display_key(viewer: DeviceId, slot: u32) -> u64 {
     u64::from_be_bytes(key)
 }
 
+/// The screen that a viewer means, who may have seen it before the screens were
+/// arranged differently: the one at that place, else the only one of that size.
+fn current_screen(screens: &[ScreenInfo], wanted: &ScreenInfo) -> Option<ScreenInfo> {
+    let size = |s: &ScreenInfo| (s.width, s.height);
+    let mut similar = screens.iter().filter(|s| size(s) == size(wanted));
+    let there = screens.iter().find(|s| s.same_place(wanted));
+    there
+        .or_else(|| similar.next().filter(|_| similar.next().is_none()))
+        .copied()
+}
+
 impl Inner {
     /// Checks a request and registers its stream, so that it counts and can
-    /// be ended from here on.
+    /// be ended from here on. The request names the screen as it is now then.
     async fn admit(
         &self,
         peer: DeviceId,
-        request: &DisplayRequest,
+        request: &mut DisplayRequest,
         cancel: oneshot::Sender<DisplayEnd>,
     ) -> Result<u64, DisplayReject> {
         // The viewer asks again after an end that this side may not know of.
@@ -1065,14 +1076,15 @@ impl Inner {
         if of_peer >= MAX_STREAMS_PER_PEER || st.sources.len() >= MAX_STREAMS {
             return Err(DisplayReject::TooMany);
         }
-        match request.target {
+        match &mut request.target {
             DisplayTarget::Virtual(mode) if !mode.is_valid() => {
                 return Err(DisplayReject::Unsupported);
             }
-            DisplayTarget::Screen(screen) if !st.local_screens.contains(&screen) => {
-                return Err(DisplayReject::NoSuchScreen);
+            DisplayTarget::Virtual(_) => {}
+            DisplayTarget::Screen(screen) => {
+                *screen =
+                    current_screen(&st.local_screens, screen).ok_or(DisplayReject::NoSuchScreen)?;
             }
-            _ => {}
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let source = Source {
@@ -1151,13 +1163,13 @@ async fn last_reply(send: &mut quinn::SendStream, reply: DisplayReply, limit: Du
 pub(super) async fn serve(
     inner: Arc<Inner>,
     peer: DeviceId,
-    request: DisplayRequest,
+    mut request: DisplayRequest,
     session: quinn::Connection,
     (mut send, mut recv): (quinn::SendStream, quinn::RecvStream),
 ) {
     let t = &inner.timeouts;
     let (cancel, cancelled) = oneshot::channel();
-    let admitted = inner.admit(peer, &request, cancel).await;
+    let admitted = inner.admit(peer, &mut request, cancel).await;
     let mut entry = match admitted {
         Ok(id) => SourceEntry {
             inner: inner.clone(),

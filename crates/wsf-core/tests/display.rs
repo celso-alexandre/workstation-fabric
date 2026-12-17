@@ -1032,6 +1032,16 @@ async fn the_source_checks_and_bounds_requests() {
         refused(unknown, &decoders).await,
         DisplayReject::NoSuchScreen
     );
+    // Arranged differently since the viewer saw it, and still the same screen.
+    let moved = DisplayTarget::Screen(ScreenInfo {
+        x: 500,
+        primary: false,
+        ..screen()
+    });
+    match ask(9, moved, decoders.clone()).await.2 {
+        DisplayReply::Accepted { screen: now, .. } => assert_eq!(now, screen()),
+        reply => panic!("{reply:?}"),
+    }
     let huge = DisplayTarget::Virtual(DisplayMode {
         width: 100_000,
         ..MODE

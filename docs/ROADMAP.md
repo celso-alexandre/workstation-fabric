@@ -57,7 +57,7 @@ Items 3 and 7 need two real machines and are validated manually; see
 
 Built in slices, each testable on its own. Main setup: the Windows PC shows
 the MacBook's virtual displays and drives it through them. Decisions D24 to
-D33 in [DECISIONS.md](DECISIONS.md).
+D34 in [DECISIONS.md](DECISIONS.md).
 
 | Slice | Contents |
 |---|---|
