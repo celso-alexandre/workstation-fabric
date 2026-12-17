@@ -229,6 +229,15 @@ waits for anything else. An adapter that hangs in the OS cannot be
 interrupted: the stream sends and shows nothing any more, but `displays` lists
 it as `ending` until the call returns.
 
+### Windows virtual display driver (Phase 3g)
+
+The driver (`drivers/windows-display`) runs in a user-mode host process of
+Windows, not in the kernel. Interactive users may open its device, so that `wsf`
+needs no elevation. Any of their programs can then add or remove virtual
+monitors, also those of `wsf`; the driver hands out no pictures. Requests are
+checked for size and range. Installing it needs an administrator and a signature
+that Windows accepts; `wsf` never installs it. Not loaded on any machine yet.
+
 ### Limits
 
 - A viewed screen is sent as it is, with notifications and whatever window

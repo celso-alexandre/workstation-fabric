@@ -82,9 +82,10 @@ macOS build is step 1 of the manual batch in [PROGRESS.md](PROGRESS.md).
 | Decoding (H.264, HEVC, 4:2:0) | 5 | 2 | 2 | Phase 3c, Media Foundation. H.264 on the CPU in every test run: each frame gives its picture at once, odd sizes, size changes, damaged and reordered frames. H.264 and HEVC on a GPU (GeForce RTX 3080, driver 610.88) and on the CPU in a gated test: 2560x1440, 120 frames from NVIDIA's encoder. No other GPU vendor tried, no stream from another machine or a Mac |
 | Drawing decoded pictures | 5 | 2 | 2 | Phase 3c, Direct3D 11. Colors, pixel exactness, scaling and black bars checked on Microsoft's software rasterizer; on a GPU only drawn, never looked at or read back |
 | Fullscreen viewer window | 4 | 1 | 1 | Phase 3c. A gated test opened it on the second monitor of one PC, fed it 3 s of video and closed it. A screen saver covered both monitors, so Windows reported every picture as hidden: whether it looks right, keeps the focus and hides the cursor is open |
+| Virtual display driver | 4 | n/a | n/a | Phase 3g, `drivers/windows-display` (IddCx 1.4, UMDF 2.25). Built with Microsoft's driver kit; the INF passes InfVerif and the catalog tool accepts the package; the monitor description is tested as an ordinary program. Never installed or loaded, no client in `wsf` yet |
 
-Capture, encoding, virtual displays and viewers on macOS and Linux have no
-code yet; see the table below for what is planned.
+Capture, encoding, viewers on macOS and Linux and virtual displays there have
+no code yet; see the table below for what is planned.
 
 ## Later phases
 

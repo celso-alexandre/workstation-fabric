@@ -137,6 +137,32 @@ later).
 11. A PC with an AMD and one with an Intel GPU: step 1, and the decoder
     sizes.
 
+## Phase 3g status (2026-12-17)
+
+| Item | Status | Evidence |
+|---|---|---|
+| Driver (`drivers/windows-display`): up to 4 monitors with one exact mode each, added, removed and kept alive over IOCTLs | Compiled | `build.cmd` with warnings as errors; reviewed once by reading, then changed without another review |
+| Package (INF, catalog) | Compiled | Microsoft's InfVerif and Inf2Cat accept it; unsigned |
+| Monitor description (EDID) | Done in simulation | `edid_test`, part of the build |
+| Client in `wsf` | Not started | Comes with the Windows source (3e) |
+| Installing, loading, showing a monitor | Not run | Needs a spare machine or a virtual machine with test signing: [drivers/windows-display/README.md](../drivers/windows-display/README.md) |
+
+Manual test on that machine, after the steps of the README up to its step 4:
+
+1. Once the client exists: `view <that machine> on 1 2560x1440@60` from another
+   device. A monitor appears in Settings > System > Display with exactly that
+   size and rate, named "WSF Display". Repeat with 2560x1440 at 165 Hz,
+   3840x2160 at 60 Hz and 5120x2880 at 60 Hz.
+2. Move it in the arrangement, put a window on it, end the stream, start it
+   again within a minute and after two minutes: the place and the window are
+   kept.
+3. Kill `wsf` while the monitor exists: it disappears within about 6 s.
+4. Sleep and resume with a monitor and without one, then add one.
+5. Disable and enable the device in Device Manager while monitors are being
+   added; remove the device while one exists. No hang, no crash of the driver
+   host (`WUDFHost`) in the event log.
+6. CPU use of `WUDFHost` with an unchanged desktop: close to 0.
+
 ## Phase 2c status (2026-12-17)
 
 | Item | Status | Evidence |

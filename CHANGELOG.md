@@ -74,6 +74,9 @@ publish a version without a section in this file.
   on the GPU where possible, shown in a fullscreen Direct3D 11 window that never takes the
   focus. Tested on the CPU and on one PC with an NVIDIA GPU, with generated
   video.
+- Virtual display driver for Windows (`drivers/windows-display`), derived from
+  Microsoft's IndirectDisplay sample (Microsoft Public License). Built and
+  checked, not installed or loaded yet, and not used by `wsf` yet.
 - Display streaming core in `wsf-core`: video datagrams with resends, adaptive Reed-Solomon parity and refresh requests,
   pacing and adaptive bitrate, jitter handling, codec and chroma
   negotiation, counters that keep measured and estimated values apart, the

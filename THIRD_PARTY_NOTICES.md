@@ -40,3 +40,12 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## Microsoft IndirectDisplay sample
+
+`drivers/windows-display` (`driver.cpp` and `wsf-display.inf`) is derived from
+`video/IndirectDisplay` in Microsoft's Windows-driver-samples
+(<https://github.com/microsoft/Windows-driver-samples>), Copyright (c)
+Microsoft Corporation. These files are under the Microsoft Public License, in
+[drivers/windows-display/LICENSE-MS-PL.txt](drivers/windows-display/LICENSE-MS-PL.txt),
+which ships with the driver package.

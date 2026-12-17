@@ -34,6 +34,12 @@ describes what exists today and the boundaries later phases build on.
 | `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows). The only crate with `unsafe` and OS-specific dependencies (`windows`; `objc2-core-graphics`, `objc2-core-foundation`, `objc2-application-services` on macOS; `ashpd`, `reis`, `x11rb` on Linux) |
 | `crates/wsf-cli` | binary `wsf` | Command-line front end and interactive console for testing |
 
+Outside the Rust workspace, `drivers/windows-display` holds the Windows virtual
+display driver, a small C++ program that Windows runs in a host process of its
+own. It only creates monitors; capturing, encoding and sending them stays in
+`wsf`. It has its own build script and package and is never built or installed
+by the Rust build.
+
 `windows`, `objc2` and the Linux portal, EI and X11 crates never leak into
 the network core. Platform detection (`PlatformInfo`, standard library only)
 stays in `wsf-core`.
