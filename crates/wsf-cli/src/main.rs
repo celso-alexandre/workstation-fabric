@@ -351,10 +351,11 @@ session (XTEST). Hyprland, Sway and other wlroots compositors lack the
 RemoteDesktop portal and are not supported yet.
 Peers can view its screens and extend its desktop in a Wayland session with the
 ScreenCast portal and PipeWire (libpipewire-0.3). The desktop asks once per
-screen or virtual display. The pictures are encoded through VA-API (libva,
-libva-drm) and a driver for an AMD or Intel GPU; an NVIDIA GPU alone cannot
-encode yet. If /dev/dri/renderD* cannot be opened, add your user to the
-`render` group and log in again.";
+screen or virtual display. An NVIDIA GPU encodes through NVENC
+(libnvidia-encode and libcuda, part of NVIDIA's proprietary driver), an AMD or
+Intel GPU through VA-API (libva, libva-drm and the Mesa or Intel driver). If
+/dev/dri/renderD* cannot be opened for VA-API, add your user to the `render`
+group and log in again.";
 
 /// Starts local input capture, or explains why it is unavailable.
 fn start_capture(node: &Node) -> Option<wsf_platform::Capture> {

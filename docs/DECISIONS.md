@@ -483,7 +483,8 @@ real hardware ask for it.
 
 ## D34. Linux source: system libraries opened at run time, shared memory first (2026-12-17)
 
-- libpipewire-0.3, libva and libva-drm are opened with `dlopen`. The functions
+- libpipewire-0.3, libva, libva-drm, and for NVENC libcuda and
+  libnvidia-encode, are opened with `dlopen`. The functions
   and structs in use are declared by hand, and their sizes and offsets are
   pinned in tests against what a C compiler printed for the headers. The build
   needs no C library, header or libclang, as with `mfplat.dll` on Windows (D33),
@@ -500,8 +501,35 @@ real hardware ask for it.
   refresh. `wsf` writes the parameter sets and slice headers for every driver
   that takes them, so that the color description and the decoder's buffer are
   the same everywhere. HEVC and a choice of references come later.
-- NVIDIA's driver has no VA-API encoder. A PC with only such a GPU cannot be a
-  source until NVENC is used directly (D33).
+- NVIDIA's driver has no VA-API encoder, so NVIDIA GPUs encode through NVENC
+  directly (added 2026-12-17). AMD and Intel GPUs keep VA-API. The host lists
+  NVENC's codecs first and opens NVENC when it can encode the negotiated codec
+  at that size, else VA-API.
+  - NVENC runs on a CUDA context that is created and then popped, so that it is
+    current on no thread and the encoder works from any. The declarations come
+    from nv-codec-headers n12.0.16.1 (NVENC API 12.0, MIT): the driver must
+    offer API 12.0 or later, which is checked first. Sizes and offsets are
+    pinned as above.
+  - The pictures take the same path as for VA-API: converted to NV12 on the
+    CPU, then copied into an input buffer of NVENC in system memory, with the
+    pitch the driver returns. CUDA or DMA-BUF input saves that copy but needs
+    CUDA memory management or the DMA-BUF import that is still missing (see
+    above). At 1920x1080 an encode, the copy included, took 3.4 to 3.7 ms
+    (median) in WSL2 ([PERFORMANCE.md](PERFORMANCE.md)).
+  - Preset P1 with the ultra low latency tuning, no keyframe unless asked for,
+    no B frames, one reference, constant bitrate with a buffer of two frames as
+    for VA-API, full range BT.709 in the VUI. Every refresh is answered with a
+    forced IDR picture and its parameter sets. Whether a frame is a keyframe
+    comes from the picture type that NVENC reports, not from the request. A new
+    bitrate goes through `nvEncReconfigureEncoder` without a reset, by the
+    same rule as on the other platforms.
+  - Only H.264 is offered. HEVC encodes and Microsoft's decoder shows the right
+    pictures, but NVENC's HEVC rate control runs out of bits before the bottom
+    of a keyframe. The worst keyframe had 24 dB over the whole picture and
+    19 dB in its bottom rows, against 40 dB for H.264 at the same bitrate, and
+    took about 15 frames to recover. With a buffer of one frame the H.264
+    keyframes were coarser too: 36 dB against 40. HEVC is offered once a
+    setting fixes that and the decode check passes.
 - X11 sessions are `Unsupported`: there are no virtual displays to extend onto.
 - The portal restores a permission with a single-use token. Every screen and
   every virtual display has its own. After a refused or unanswered dialog none

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use wsf_core::keymap;
 use wsf_core::protocol::{Button, ScreenInfo};
-use wsf_core::video::DisplayMode;
+use wsf_core::video::{CodecCaps, DisplayMode, StreamConfig};
 use wsf_core::{Result, write_atomic};
 
 /// File in the node home holding the RemoteDesktop portal restore token.
@@ -196,6 +196,33 @@ pub fn cast_mode(screen: &ScreenInfo, size: (u32, u32), refresh_mhz: Option<u32>
         height: size.1,
         refresh_mhz: refresh_mhz.unwrap_or(60_000).clamp(1_000, 500_000),
         scale_milli: scale.clamp(1_000, 4_000) as u32,
+    }
+}
+
+/// The two ways to encode on Linux.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncoderKind {
+    Nvenc,
+    VaApi,
+}
+
+/// The encoder for a stream: NVENC if it can, else VA-API.
+pub fn pick_encoder(
+    config: &StreamConfig,
+    nvenc: &[CodecCaps],
+    vaapi: &[CodecCaps],
+) -> Option<EncoderKind> {
+    let can = |caps: &[CodecCaps]| {
+        caps.iter().any(|c| {
+            (c.codec, c.chroma) == (config.codec, config.chroma)
+                && config.mode.width <= c.max_width
+                && config.mode.height <= c.max_height
+        })
+    };
+    match (can(nvenc), can(vaapi)) {
+        (true, _) => Some(EncoderKind::Nvenc),
+        (false, true) => Some(EncoderKind::VaApi),
+        (false, false) => None,
     }
 }
 
@@ -395,6 +422,59 @@ mod tests {
         mark_primary(&mut s);
         assert!(!s[0].primary && s[1].primary, "an existing primary stays");
         mark_primary(&mut []);
+    }
+
+    #[test]
+    fn nvenc_encodes_if_it_can_else_vaapi() {
+        use wsf_core::video::{Chroma, Codec};
+        let caps = |codec, max_width| CodecCaps {
+            codec,
+            chroma: Chroma::Yuv420,
+            max_width,
+            max_height: 4096,
+            hardware: true,
+        };
+        let config = |codec, width| StreamConfig {
+            codec,
+            chroma: Chroma::Yuv420,
+            mode: DisplayMode {
+                width,
+                height: 1440,
+                refresh_mhz: 60_000,
+                scale_milli: 1000,
+            },
+            max_bitrate_kbps: 20_000,
+        };
+        let h264 = config(Codec::H264, 2560);
+        let nvenc = [caps(Codec::H264, 4096), caps(Codec::Hevc, 8192)];
+        let vaapi = [caps(Codec::H264, 4096)];
+        // Both can: NVENC.
+        assert_eq!(
+            pick_encoder(&h264, &nvenc, &vaapi),
+            Some(EncoderKind::Nvenc)
+        );
+        // No NVIDIA GPU, or one without that codec or that size.
+        assert_eq!(pick_encoder(&h264, &[], &vaapi), Some(EncoderKind::VaApi));
+        let hevc_only = [caps(Codec::Hevc, 8192)];
+        assert_eq!(
+            pick_encoder(&h264, &hevc_only, &vaapi),
+            Some(EncoderKind::VaApi)
+        );
+        let small = [caps(Codec::H264, 1920)];
+        assert_eq!(
+            pick_encoder(&h264, &small, &vaapi),
+            Some(EncoderKind::VaApi)
+        );
+        // Neither.
+        assert_eq!(pick_encoder(&h264, &[], &[]), None);
+        assert_eq!(pick_encoder(&config(Codec::Hevc, 2560), &[], &vaapi), None);
+        let wide = config(Codec::H264, 5120);
+        assert_eq!(pick_encoder(&wide, &nvenc, &vaapi), None);
+        let yuv444 = StreamConfig {
+            chroma: Chroma::Yuv444,
+            ..h264
+        };
+        assert_eq!(pick_encoder(&yuv444, &nvenc, &vaapi), None);
     }
 
     #[test]

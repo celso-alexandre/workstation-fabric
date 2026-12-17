@@ -25,8 +25,8 @@ window. Phase 3d adds the Mac as the source (virtual displays, ScreenCaptureKit,
 VideoToolbox; macOS 12.3 or later). In a first short test a MacBook's virtual
 display ran on the Windows PC over Wi-Fi and was controlled from there. Phase 3e adds a Windows PC as the source: the encoders are tested
 on one PC with generated pictures, the capture has never run. Phase 3f adds
-Linux as the source (GNOME and KDE on Wayland, AMD or Intel GPU), compiled and
-tested in parts, not yet run on a desktop. See
+Linux as the source (GNOME and KDE on Wayland; NVIDIA, AMD or Intel GPU),
+compiled and tested in parts, not yet run on a desktop. See
 [docs/ROADMAP.md](docs/ROADMAP.md) and
 [docs/PROGRESS.md](docs/PROGRESS.md).
 

@@ -85,8 +85,11 @@ publish a version without a section in this file.
   ran.
 - Display source for Linux in Wayland sessions: streams an existing screen or a
   virtual display through the ScreenCast portal and PipeWire, encoded as H.264
-  through VA-API on AMD and Intel GPUs. libpipewire and libva are opened at run
-  time. The desktop asks once per screen. `wsf run` reports a missing portal,
+  through NVENC on NVIDIA GPUs and through VA-API on AMD and Intel GPUs.
+  libpipewire, libva, libcuda and libnvidia-encode are opened at run time.
+  NVENC ran under WSL2 on one NVIDIA GPU with generated pictures, and
+  Microsoft's decoder on Windows checked its output; VA-API has not run on a
+  GPU. The desktop asks once per screen. `wsf run` reports a missing portal,
   library or encoder. The PipeWire part was tested with generated pictures; the
   rest is compiled, never run on a desktop. New direct dependency, Linux only:
   `libc` (MIT OR Apache-2.0), already in the tree.

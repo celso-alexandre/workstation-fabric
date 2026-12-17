@@ -475,9 +475,11 @@ properties that it refuses are only logged. Record numbers in
 | RGB to NV12 | Done in simulation | `convert` unit tests; time in [PERFORMANCE.md](PERFORMANCE.md) |
 | Parameter sets and slice headers | Done in simulation | `h264` unit tests; on Windows `MfDecoder` decodes pictures behind them in three profiles, also of 318x242 |
 | Encoding (VA-API, H.264) | Compiled, never run on a GPU | Struct sizes, offsets and bit fields pinned to those of the C headers. The calls ran once through the real libva into a stand-in driver that checked and printed what it got (not in the repository). The test `gpu_encodes_h264` is ignored and gated by `WSF_LIVE_GPU_TESTS=1` |
+| Encoding (NVENC, H.264) | Done in simulation | `gpu_nvenc_encodes`, gated by `WSF_LIVE_GPU_TESTS=1`, ran under WSL2 on a GeForce RTX 3080 (driver 610.57 on the Linux side): 60 generated pictures each at 1278x720 and 1920x1080, encoded on another thread than the one that opened the encoder. Keyframes only at the start and at the refresh, both with parameter sets, smaller frames after the bitrate cut. On Windows `nvenc_streams_decode` decoded these streams with Microsoft's CPU decoder: full range BT.709, worst picture 39.9 and 40.1 dB luma, 48.3 and 47.1 dB chroma, the picture before it 7.8 dB. Struct sizes, offsets and versions pinned to the C header. The choice between NVENC and VA-API is unit-tested on every OS. WSL2 is no Linux desktop: nothing was captured |
+| Encoding (NVENC, HEVC) | Encodes, not offered | The same test encodes HEVC, but its keyframes come out coarse at the bottom: 24.7 and 23.8 dB at the refresh. See [DECISIONS.md](DECISIONS.md) D34 |
 | ScreenCast portal, tokens, refusals | Compiled, never run on a desktop | Ran once against a stand-in portal on a private bus (not in the repository): session, restored token, refusal, the end by the portal, the fd to the PipeWire client |
 | Virtual displays and existing screens | Compiled, never run | `live_virtual_display` in `linux/host.rs`, ignored and gated by `WSF_LIVE_DISPLAY_TESTS=1`. Matching a stream with a pointer region is unit-tested |
-| DMA-BUF, HEVC, choice of references, NVENC, X11 | Not started | [DECISIONS.md](DECISIONS.md) D34 |
+| DMA-BUF, HEVC, choice of references, X11 | Not started | [DECISIONS.md](DECISIONS.md) D34 |
 
 The permission check at the start of `wsf run` used to open the D-Bus connection
 that all portal calls share, on a runtime that ended right after. Every later
@@ -486,18 +488,24 @@ own connection.
 
 ## Manual tests for Phase 3f: a Linux PC as the source
 
-On a spare PC with an AMD or Intel GPU, once with GNOME and once with KDE Plasma
-(6.8 or later), in a Wayland session, with the Windows PC as the viewer. Pair
-them and `allow <pc> extend`, `allow <pc> view` and `allow <pc>` on the Linux PC.
-Set `RUST_LOG=wsf_platform=debug` there. Do steps 2, 3, 5 and 6 on both GPU
-vendors.
+On spare PCs with an AMD, an Intel and an NVIDIA GPU (NVIDIA's proprietary
+driver), once with GNOME and once with KDE Plasma (6.8 or later), in a Wayland
+session, with the Windows PC as the viewer. Pair them and `allow <pc> extend`,
+`allow <pc> view` and `allow <pc>` on the Linux PC. Set
+`RUST_LOG=wsf_platform=debug` there. Do steps 2, 3, 5 and 6 on each GPU vendor.
+AMD and Intel use VA-API, NVIDIA uses NVENC; none of them has run on a Linux
+desktop.
 
 1. `wsf run` reports no missing permission. Take the user out of the `render`
    group on a desktop that does not grant access to the GPU in another way: the
-   warning names the group.
-2. `WSF_LIVE_GPU_TESTS=1 cargo test -p wsf-platform -- --ignored --nocapture
-   gpu_encodes_h264`. Record the line with the driver and its packed headers. The
-   frames must get smaller after the 60th.
+   warning names the group (AMD and Intel only).
+2. AMD and Intel: `WSF_LIVE_GPU_TESTS=1 cargo test -p wsf-platform -- --ignored
+   --nocapture gpu_encodes_h264`. Record the line with the driver and its packed
+   headers. The frames must get smaller after the 60th. NVIDIA:
+   `WSF_LIVE_GPU_TESTS=1 WSF_NVENC_OUT=<folder> cargo test -p wsf-platform --
+   --ignored --nocapture gpu_nvenc_encodes`, then copy the folder to the Windows
+   PC and run `WSF_NVENC_STREAMS=<folder> cargo test -p wsf-platform -- --ignored
+   --nocapture nvenc_streams_decode` there. Record the encode times.
 3. `WSF_LIVE_DISPLAY_TESTS=1 cargo test -p wsf-platform -- --ignored --nocapture
    live_virtual_display`. The dialog appears once, not on the second run.
 4. `view <linux> on 1 2560x1440@60` on the PC. A monitor of exactly that size
@@ -532,8 +540,13 @@ vendors.
     to encoded from `displays`.
 17. With `wsf run --no-inject`: `view <linux> on 1 2560x1440@60` shows the
     picture, and moving the pointer over it does nothing on the Linux PC.
-18. A PC with only an NVIDIA GPU, and one in an X11 session: `wsf run` says what is
-    missing, and a request is refused, not left hanging.
+18. A PC with only an NVIDIA GPU now encodes, through NVENC. With
+    `RUST_LOG=wsf_platform=info` the log names the GPU (`encoding with NVENC on
+    ...`), and the viewer's `displays` shows H264. Do steps 4 to 6, 15 and 16
+    there, and on a laptop with an Intel and an NVIDIA GPU, which must use NVENC.
+    Then without the NVENC library (the `nouveau` driver, or the proprietary
+    driver without `libnvidia-encode`), and in an X11 session: `wsf run` says
+    what is missing, and a request is refused, not left hanging.
 
 ## Phase 3g status (2026-12-17)
 

@@ -11,12 +11,14 @@
 //! implemented; see `unsupported`.
 //!
 //! Verification: compiled, linted and unit-tested on Linux (WSL2) only; the
-//! PipeWire client ran against a private daemon. Never run on a desktop. See
+//! PipeWire client ran against a private daemon and NVENC on a GPU through
+//! WSL2, both with generated pictures. Never run on a desktop. See
 //! docs/PROGRESS.md for the manual test steps. Pure logic lives in
 //! `linux_state`, `spa`, `convert` and `h264` and is tested on every OS.
 
 mod host;
 mod library;
+mod nvenc;
 mod pipewire;
 mod vaapi;
 
