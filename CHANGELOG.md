@@ -57,6 +57,11 @@ publish a version without a section in this file.
 - `wsf run` on Linux reports a missing RemoteDesktop portal or X display,
   naming the session type, and on Wayland waits for the permission dialog
   at start.
+- Display viewer for Windows in `wsf-platform` (not connected to a node yet):
+  H.264 and HEVC decoding through Media Foundation, on the GPU where
+  possible, shown in a fullscreen Direct3D 11 window that never takes the
+  focus. Tested on the CPU and on one PC with an NVIDIA GPU, with generated
+  video.
 - Display streaming core in `wsf-core` (not connected to a node yet): video
   datagrams with resends, adaptive Reed-Solomon parity and refresh requests,
   pacing and adaptive bitrate, jitter handling, codec and chroma

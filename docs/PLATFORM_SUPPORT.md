@@ -49,7 +49,7 @@ Level 6 for every row needs two real machines on the same LAN. See
 | Edge crossing, entry mapping, mixed scales | 5 | 3 | 5 | `KvmController` unit tests (multi-monitor, mixed resolutions and scales, corners, held buttons, return crossing, parking); one loopback round trip |
 | Input stream and pointer datagrams | 5 | 3 | 5 | Loopback integration tests, including stale and foreign datagrams and malformed streams |
 | Capture filter (lease, held keys, hotkey) | 5 | 3 | 5 | Unit tests; integration tests run it through a fake hook |
-| Screen enumeration | 4 | 3 | 4 | Windows: compiled, never run. macOS: `CGGetActiveDisplayList` in points, type-checked only. Linux: X11 RandR 1.5 monitors (root window without them); on Wayland the regions of the RemoteDesktop session's EI absolute pointer device, in logical pixels. Compiled and region and primary-screen helpers unit-tested; never run on a desktop |
+| Screen enumeration | 4 | 3 | 4 | Windows: found the two monitors of one PC in the gated test of Phase 3c, at 100 % only. macOS: `CGGetActiveDisplayList` in points, type-checked only. Linux: X11 RandR 1.5 monitors (root window without them); on Wayland the regions of the RemoteDesktop session's EI absolute pointer device, in logical pixels. Compiled and region and primary-screen helpers unit-tested; never run on a desktop |
 | Input capture (low-level hooks, event tap) | 4 | 3 | 2 | Windows: compiled, never run; helper functions unit-tested. macOS: active HID-level `CGEventTap`, type-checked only; its state logic (flags-changed decoding, scroll units) unit-tested on Windows. Linux: not started (researched; returns `Unsupported`), next after 2c |
 | Input injection (`SendInput`, `CGEventPost`, EI, XTest) | 4 | 3 | 4 | Windows: compiled, never run; helper functions unit-tested. macOS: type-checked only; modifier flags, double-click counting and scroll accumulation unit-tested on Windows. Linux: GNOME 45+ and KDE Plasma 6.1+ on Wayland through the RemoteDesktop portal and EI (`ashpd`, `reis`), any X11 session through XTest (`x11rb`); compiled, keycode, button, wheel and restore-token helpers unit-tested, never run on a desktop. Hyprland, Sway and other wlroots compositors: unsupported (no RemoteDesktop portal) |
 | Permission report (`wsf run`) | n/a | 3 | 4 | macOS: Accessibility, Input Monitoring, Post Event preflight and request calls, type-checked only. Linux: session type, the RemoteDesktop portal (version 2, keyboard and pointer) on Wayland, an X display with XTEST on X11; compiled only |
@@ -78,9 +78,12 @@ macOS build is step 1 of the manual batch in [PROGRESS.md](PROGRESS.md).
 |---|---|---|---|---|
 | Media core (packets, recovery, rate control, timing, traits, counters) | 5 | 3 | 5 | Phase 3a. Unit tests and a simulated link in virtual time, run on Windows and Linux (WSL2). Not connected to a node |
 | Streams between nodes | 1 | 1 | 1 | Phase 3b |
+| Decoding (H.264, HEVC, 4:2:0) | 5 | 2 | 2 | Phase 3c, Media Foundation. H.264 on the CPU in every test run: each frame gives its picture at once, odd sizes, size changes, damaged and reordered frames. H.264 and HEVC on a GPU (GeForce RTX 3080, driver 610.88) and on the CPU in a gated test: 2560x1440, 120 frames from NVIDIA's encoder. No other GPU vendor tried, no stream from another machine or a Mac |
+| Drawing decoded pictures | 5 | 2 | 2 | Phase 3c, Direct3D 11. Colors, pixel exactness, scaling and black bars checked on Microsoft's software rasterizer; on a GPU only drawn, never looked at or read back |
+| Fullscreen viewer window | 4 | 1 | 1 | Phase 3c. A gated test opened it on the second monitor of one PC, fed it 3 s of video and closed it. A screen saver covered both monitors, so Windows reported every picture as hidden: whether it looks right, keeps the focus and hides the cursor is open |
 
-Capture, encoding, decoding, windows and virtual displays have no code yet;
-see the table below.
+Capture, encoding, virtual displays and viewers on macOS and Linux have no
+code yet; see the table below.
 
 ## Later phases
 

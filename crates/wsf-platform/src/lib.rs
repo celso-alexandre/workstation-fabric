@@ -1,11 +1,13 @@
-//! OS adapters: screen enumeration, input capture and input injection.
+//! OS adapters: screen enumeration, input capture, input injection and
+//! showing remote displays.
 //!
 //! The only crate allowed to use `unsafe` (see `docs/ARCHITECTURE.md`);
 //! every unsafe block carries a `// SAFETY:` comment. Decision logic lives in
 //! `wsf-core` (`kvm`, `topology`, `keymap`) so it is tested on every OS;
 //! adapters only translate between the OS and those types.
 //!
-//! Windows has adapters (compiled; never run on real hardware yet). macOS
+//! Windows has adapters (input: compiled, never run; the display viewer:
+//! tested on one PC with generated video). macOS
 //! has adapters that were only type-checked from Windows (never built into a
 //! binary, never run). Linux has the receiver side (screens and injection on
 //! X11 and on GNOME or KDE Wayland; compiled and unit-tested, never run on a
@@ -18,14 +20,15 @@
 //!   [`Captured`](wsf_core::kvm::Captured) events, honouring the
 //!   suppression lease.
 //! - [`warp_cursor`]: moves the local cursor.
-//! - [`display_host`] and [`display_viewer`]: the two ends of display streaming.
+//! - [`display_host`] and [`display_viewer`]: the two ends of display
+//!   streaming. So far only the viewer on Windows exists.
 //! - [`permissions`]: OS permissions the adapters need and whether they are
 //!   granted (macOS and Linux; empty on Windows).
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{Capture, injector, screens, warp_cursor};
+pub use windows::{Capture, display_viewer, injector, screens, warp_cursor};
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -38,9 +41,11 @@ mod linux;
 pub use linux::{injector, permissions, screens};
 
 mod unsupported;
+pub use unsupported::display_host;
+#[cfg(not(windows))]
+pub use unsupported::display_viewer;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use unsupported::{Capture, warp_cursor};
-pub use unsupported::{display_host, display_viewer};
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::{injector, screens};
 
