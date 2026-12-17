@@ -52,7 +52,7 @@ Level 6 for every row needs two real machines on the same LAN. See
 | Screen enumeration | 4 | 3 | 4 | Windows: found the two monitors of one PC in the gated test of Phase 3c, at 100 % only. macOS: `CGGetActiveDisplayList` in points, type-checked only. Linux: X11 RandR 1.5 monitors (root window without them); on Wayland the regions of the RemoteDesktop session's EI absolute pointer device, in logical pixels. Compiled and region and primary-screen helpers unit-tested; never run on a desktop |
 | Input capture (low-level hooks, event tap) | 4 | 3 | 2 | Windows: compiled, never run; helper functions unit-tested. macOS: active HID-level `CGEventTap`, type-checked only; its state logic (flags-changed decoding, scroll units) unit-tested on Windows. Linux: not started (researched; returns `Unsupported`), next after 2c |
 | Input injection (`SendInput`, `CGEventPost`, EI, XTest) | 4 | 3 | 4 | Windows: compiled, never run; helper functions unit-tested. macOS: type-checked only; modifier flags, double-click counting and scroll accumulation unit-tested on Windows. Linux: GNOME 45+ and KDE Plasma 6.1+ on Wayland through the RemoteDesktop portal and EI (`ashpd`, `reis`), any X11 session through XTest (`x11rb`); compiled, keycode, button, wheel and restore-token helpers unit-tested, never run on a desktop. Hyprland, Sway and other wlroots compositors: unsupported (no RemoteDesktop portal) |
-| Permission report (`wsf run`) | n/a | 3 | 4 | macOS: Accessibility, Input Monitoring, Post Event preflight and request calls, type-checked only. Linux: session type, the RemoteDesktop portal (version 2, keyboard and pointer) on Wayland, an X display with XTEST on X11; compiled only |
+| Permission report (`wsf run`) | n/a | 3 | 4 | macOS: Accessibility, Input Monitoring, Post Event preflight and request calls, type-checked only. Linux: session type, the RemoteDesktop portal (version 2, keyboard and pointer) on Wayland, an X display with XTEST on X11; on Wayland also the ScreenCast portal, the PipeWire library and the VA-API encoder; compiled only |
 
 Level 4 for the Windows adapter is deliberate: its live test is ignored and
 also needs `WSF_LIVE_INPUT_TESTS=1`, because it moves the real cursor. It
@@ -81,15 +81,19 @@ macOS build is step 1 of the manual batch in [PROGRESS.md](PROGRESS.md).
 | Control through a picture | 5 | 3 | 5 | Phase 3b. `KvmController` unit tests; loopback integration tests with a fake capture hook and two peers on two monitors. No real mouse used |
 | Decoding (H.264, HEVC, 4:2:0) | 5 | 2 | 2 | Phase 3c, Media Foundation. H.264 on the CPU in every test run: each frame gives its picture at once, odd sizes, size changes, damaged and reordered frames. H.264 and HEVC on a GPU (GeForce RTX 3080, driver 610.88) and on the CPU in a gated test: 2560x1440, 120 frames from NVIDIA's encoder. No other GPU vendor tried, no stream from another machine or a Mac |
 | Drawing decoded pictures | 5 | 2 | 2 | Phase 3c, Direct3D 11. Colors, pixel exactness, scaling and black bars checked on Microsoft's software rasterizer; on a GPU only drawn, never looked at or read back |
-| Capturing a display | 2 | 3 | 2 | Phase 3d, ScreenCaptureKit. Type-checked only; no Mac has run it |
-| Encoding (H.264, HEVC, 4:2:0) | 2 | 3 | 2 | Phase 3d, VideoToolbox. Type-checked only. The conversion to Annex B, the choice of references and the bitrate rule are unit-tested on Windows; the simulated link runs an encoder that picks its references the same way |
-| Virtual displays | 2 | 3 | 2 | Phase 3d, `CGVirtualDisplay` (private API). Type-checked only, which cannot check private selectors; they are checked at run time. The pool and the removal after a minute are unit-tested on Windows with a fake display |
+| Capturing a display | 2 | 3 | 4 | Phase 3d, ScreenCaptureKit. Type-checked only; no Mac has run it. Phase 3f, ScreenCast portal and PipeWire. The PipeWire client ran (level 5) under WSL2 against private copies of PipeWire 1.6.2 and WirePlumber 0.5.13 with generated pictures: right pixels, damaged buffers skipped, a lost source and a killed daemon reported, 50 starts and stops without a leak. The portal part is level 4. No desktop was captured |
+| Encoding (H.264, HEVC, 4:2:0) | 2 | 3 | 4 | Phase 3f, VA-API, H.264 only. Compiled, no GPU driver has run it; struct layouts and bit fields are compared with the C headers. Its parameter sets and slice headers are tested on Windows: Microsoft's decoder gives every picture at once, with the right size, range and bytes. The conversion to NV12 is unit-tested. Phase 3d, VideoToolbox. Type-checked only. The conversion to Annex B, the choice of references and the bitrate rule are unit-tested on Windows; the simulated link runs an encoder that picks its references the same way |
+| Virtual displays | 2 | 3 | 4 | Phase 3f, `VIRTUAL` sources of the ScreenCast portal on GNOME and KDE. Compiled only. KDE before Plasma 6.8 makes them 1920x1080 only, and a request for another size fails. Hyprland's portal lists the type but makes no monitor. Phase 3d, `CGVirtualDisplay` (private API). Type-checked only, which cannot check private selectors; they are checked at run time. The pool and the removal after a minute are unit-tested on Windows with a fake display |
 | Fullscreen viewer window | 4 | 1 | 1 | Phase 3c. A gated test opened it on the second monitor of one PC, fed it 3 s of video and closed it. A screen saver covered both monitors, so Windows reported every picture as hidden: whether it looks right, keeps the focus and hides the cursor is open |
 | Virtual display driver | 4 | n/a | n/a | Phase 3g, `drivers/windows-display` (IddCx 1.4, UMDF 2.25). Built with Microsoft's driver kit; the INF passes InfVerif and the catalog tool accepts the package; the monitor description is tested as an ordinary program. Never installed or loaded, no client in `wsf` yet |
 
-Capture and encoding on Windows and Linux, virtual displays on Linux and
-viewers on macOS and Linux have no code yet; see the table below for what is
-planned. Streaming from a Mac needs macOS 12.3 or later.
+Capture and encoding on Windows and viewers on macOS and Linux have no code
+yet; see the table below for what is planned. Streaming from a Mac needs macOS
+12.3 or later. Streaming from Linux needs a Wayland session with the ScreenCast
+portal, libpipewire 0.3, libva 2 and a GPU driver with a VA-API encoder for
+H.264 (AMD or Intel). Existing screens can be chosen only while the remote
+desktop session runs, because the list of screens comes from it: not with
+`--no-inject`. Virtual displays work without it, as a picture only.
 
 ## Later phases
 

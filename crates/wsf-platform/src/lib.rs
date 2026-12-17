@@ -10,8 +10,8 @@
 //! tested on one PC with generated video). macOS
 //! has adapters that were only type-checked from Windows (never built into a
 //! binary, never run). Linux has the receiver side (screens and injection on
-//! X11 and on GNOME or KDE Wayland; compiled and unit-tested, never run on a
-//! desktop); its capture and cursor warping return
+//! X11 and on GNOME or KDE Wayland) and the display host (Wayland); neither ran
+//! on a desktop. Its input capture and cursor warping return
 //! [`wsf_core::Error::Unsupported`].
 //!
 //! - [`screens`]: this device's screens in pointer units.
@@ -21,7 +21,8 @@
 //!   suppression lease.
 //! - [`warp_cursor`]: moves the local cursor.
 //! - [`display_host`] and [`display_viewer`]: the two ends of display
-//!   streaming. So far only the viewer on Windows and the host on macOS exist.
+//!   streaming. So far the viewer exists on Windows, the host on
+//!   macOS and Linux.
 //! - [`permissions`]: OS permissions the adapters need and whether they are
 //!   granted (macOS and Linux; empty on Windows).
 
@@ -38,10 +39,10 @@ pub use macos::{Capture, display_host, injector, permissions, screens, warp_curs
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{injector, permissions, screens};
+pub use linux::{display_host, injector, permissions, screens};
 
 mod unsupported;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub use unsupported::display_host;
 #[cfg(not(windows))]
 pub use unsupported::display_viewer;
@@ -55,15 +56,21 @@ pub use unsupported::{injector, screens};
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod macos_state;
 
-// Shared by the adapters that stream displays, so far macOS alone.
+// Shared by the adapters that stream displays.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod bitstream;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 mod displays;
 
 // Pure helpers of the Linux adapter, compiled everywhere for the same reason.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod convert;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod h264;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod linux_state;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod spa;
 
 /// Bounded queue between the hook thread and the core; events beyond it
 /// are dropped and counted.
