@@ -20,8 +20,8 @@ use super::gpu::Gpu;
 use super::mf::MediaFoundation;
 use super::present::WindowPresenter;
 
-/// Sizes that decoders are usually limited to, largest first.
-const SIZES: [(u32, u32); 5] = [
+/// Sizes that decoders and encoders are usually limited to, largest first.
+pub const SIZES: [(u32, u32); 5] = [
     (MAX_SIDE, MAX_SIDE),
     (8192, 4320),
     (4096, 4096),

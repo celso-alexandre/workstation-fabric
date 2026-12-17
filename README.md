@@ -26,8 +26,10 @@ its picture. Tested in simulation with generated pictures. Phase 3c adds the
 Windows viewer: hardware decoding and a fullscreen window, tested on one PC with
 generated video. Phase 3d adds the Mac as the source (virtual displays,
 ScreenCaptureKit, VideoToolbox; macOS 12.3 or later), so far only type-checked
-from Windows. Phase 3f adds Linux as the source (GNOME and KDE on Wayland, AMD
-or Intel GPU), compiled and tested in parts, not yet run on a desktop. See
+from Windows. Phase 3e adds a Windows PC as the source: the encoders are tested
+on one PC with generated pictures, the capture has never run. Phase 3f adds
+Linux as the source (GNOME and KDE on Wayland, AMD or Intel GPU), compiled and
+tested in parts, not yet run on a desktop. See
 [docs/ROADMAP.md](docs/ROADMAP.md) and
 [docs/PROGRESS.md](docs/PROGRESS.md).
 
@@ -66,10 +68,13 @@ on real hardware yet: follow the manual steps in
 [docs/PROGRESS.md](docs/PROGRESS.md) on spare machines. `wsf --help` lists the other commands (`id`,
 `discover`, `peers`, `unpair`).
 
-Displays: so far only the connection can be tried, with `wsf run
---test-display` on both devices. On the one whose display is wanted `allow
-<id-prefix> extend` (a virtual display) or `view` (an existing screen). On the
-other `view <id-prefix> on 1`, then `displays` for what arrives, and `unview 1`.
+Displays: the connection can be tried with `wsf run --test-display` on both
+devices. Without that option `wsf` streams real displays from Windows and macOS
+and shows them on Windows, which nobody has tried yet. On the one whose display
+is wanted `allow <id-prefix> extend` (a virtual display) or `view` (an existing
+screen). On the other `view <id-prefix> on 1`, then `displays` for what arrives,
+and `unview 1`. Virtual displays on Windows need the driver in
+[drivers/windows-display](drivers/windows-display/README.md).
 
 ## Documentation
 

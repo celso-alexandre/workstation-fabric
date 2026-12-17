@@ -20,9 +20,8 @@ describes what exists today and the boundaries later phases build on.
   traits are defined in `wsf-core`. `InputInjector` has Windows, macOS and
   Linux implementations and a test recorder. Of the display traits, `Decoder`,
   `Presenter` and `DisplayViewer` have a Windows implementation, and
-  `Capture`, `Encoder`, `VirtualDisplayDriver` and `DisplayHost` a macOS and a
-  Linux one.
-  All but `VirtualDisplayDriver` have synthetic ones for tests and
+  `Capture`, `Encoder`, `VirtualDisplayDriver` and `DisplayHost` one for each
+  OS. All but `VirtualDisplayDriver` have synthetic ones for tests and
   `--test-display`. State
   logic of an adapter that needs no OS call (macOS modifier flags, click
   counting, scroll accumulation, screen modes) lives in a cfg-free module of
@@ -37,7 +36,7 @@ describes what exists today and the boundaries later phases build on.
 | Crate | Kind | Responsibility |
 |---|---|---|
 | `crates/wsf-core` | library | Identity, trust store, protocol, TLS, pairing, discovery, node and connection lifecycle, platform detection, KVM and display streaming logic (no I/O) |
-| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays (macOS, Linux). The only crate with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb`, `libc` on Linux) |
+| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays. The only crate with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb`, `libc` on Linux) |
 | `crates/wsf-cli` | binary `wsf` | Command-line front end and interactive console for testing |
 
 Outside the Rust workspace, `drivers/windows-display` holds the Windows virtual
@@ -60,14 +59,16 @@ block states why it is sound in a `// SAFETY:` comment. Unsafe code stays a
 thin layer of OS calls; anything that can be decided without the OS lives in
 `wsf-core`.
 
-On Windows most of it is in the display viewer (`src/windows/`): COM calls to
-Direct3D 11, DXGI and Media Foundation in `gpu`, `mf`, `decode`, `present` and
-`viewer`. Two types there are declared `Send` by hand, `MfDecoder` and
-`Picture`. They hold Media Foundation objects, which the bindings do not mark.
+On Windows most of it is in the two ends of display streaming
+(`src/windows/`): COM calls to Direct3D 11, DXGI and Media Foundation in `gpu`,
+`mf`, `decode`, `present`, `viewer`, `convert`, `encode` and `duplicate`, and
+requests to the display driver in `virtual_display`. `MfDecoder`, `MfEncoder`,
+the encoder's event generator and `Picture` are declared `Send` by hand. They
+hold Media Foundation objects, which the bindings do not mark.
 Those objects work on any thread of COM's multithreaded apartment. `mf` keeps
 that apartment alive for the whole process, and every thread that does not
 choose another one is in it. The Direct3D device is multithread protected,
-because the decoder uses it from its own threads.
+because decoders and encoders use it from their own threads.
 
 On macOS the types that cross threads by hand are in `src/macos/`: pictures,
 encoded samples and the description of a display (handed over once, never
@@ -311,6 +312,50 @@ orders decoding, drawing and presenting on the GPU.
 ScreenCaptureKit is linked as a normal framework, so `wsf` needs macOS 12.3 or
 later to start at all.
 
+### Windows source (Phase 3e)
+
+`wsf_platform::display_host` opens a `Pipeline` made of `DesktopCapture` and
+`MfEncoder` on one Direct3D 11 device, that of the adapter which drives the
+monitor.
+
+```text
+ desktop -> Desktop Duplication -> own copy, BGRA --+-> Converter -> NV12 -> MfEncoder -> Vec<u8>
+            pointer place and shape ----------------+   (GPU)        ring    (GPU)       Annex B
+```
+
+- `duplicate`: waits for a change of the desktop or the pointer, copies the
+  desktop on the GPU and keeps the last pointer shape. While Windows shows
+  something else (a mode change, the lock screen, a permission prompt) it
+  reports nothing new and tries again every 200 ms; after 10 s the stream ends
+  and the viewer asks for a new one. A new size ends it at once. The viewer's
+  assignment still names the screen as it was, so a screen that changed must be
+  viewed again. A mouse reports far more often than a display
+  refreshes, so pictures are held to about the refresh rate.
+- `convert`: one shader draws the pointer into the picture and turns it into
+  NV12. The pipeline keeps the last picture for still refinement; three
+  textures are enough.
+- `encode`: one picture in, one frame out, on the thread of the pipeline. The
+  transforms on GPUs work asynchronously and say by events when they want a
+  picture and have a frame. One more thread asks for these events, because
+  that call cannot be interrupted. An encoder that gives nothing for a second
+  ends the stream. Every refresh is a keyframe. The encoder of the GPU's vendor
+  is used if a first picture came out of it at once; that test runs once per
+  process, over all adapters that drive a monitor. Without one, Microsoft's
+  H.264 encoder runs on the CPU.
+- The pictures are BT.709 in limited range, unlike those of a Mac. NVIDIA's HEVC
+  transform writes limited range into the stream even when it is told full
+  range, and both standards read a stream that says nothing as limited. So
+  limited range is right whatever an encoder writes. The viewer draws both.
+- `virtual_display`: asks the project's driver for a monitor, waits until
+  Windows uses it, and tells the driver once a second that it is still wanted.
+  It never changes the display configuration: if Windows keeps the new monitor
+  off, the stream fails and the log says to choose Extend.
+- `host`: the factory, with the same pool of virtual displays as on macOS.
+
+Desktop Duplication, GDI and the display configuration each list the monitors
+in their own way. The name that GDI gives a monitor (`\\.\DISPLAY1`) joins
+them.
+
 ### Linux source (Phase 3f)
 
 `wsf_platform::display_host` opens a `Pipeline` made of `SlotCapture` and
@@ -355,8 +400,7 @@ later to start at all.
 Later phases add, each behind its own module and permission:
 
 - input capture on Linux (after Phase 2c), clipboard;
-- display: the adapters for capture, encode, decode, render and virtual
-  displays;
+- display: streaming from Linux, viewers on macOS and Linux;
 - audio: capture, Opus streaming, mixing, virtual microphone;
 - topology: physical and virtual displays and which machine each shows;
 - contexts and automation: typed, inspectable actions with per-machine

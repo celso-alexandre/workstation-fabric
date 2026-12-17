@@ -6,8 +6,9 @@
 //! `wsf-core` (`kvm`, `topology`, `keymap`) so it is tested on every OS;
 //! adapters only translate between the OS and those types.
 //!
-//! Windows has adapters (input: compiled, never run; the display viewer:
-//! tested on one PC with generated video). macOS
+//! Windows has adapters (input, capturing a screen and the client of the
+//! virtual display driver: compiled, never run; encoding and the display
+//! viewer: tested on one PC with generated video). macOS
 //! has adapters that were only type-checked from Windows (never built into a
 //! binary, never run). Linux has the receiver side (screens and injection on
 //! X11 and on GNOME or KDE Wayland) and the display host (Wayland); neither ran
@@ -21,15 +22,14 @@
 //!   suppression lease.
 //! - [`warp_cursor`]: moves the local cursor.
 //! - [`display_host`] and [`display_viewer`]: the two ends of display
-//!   streaming. So far the viewer exists on Windows, the host on
-//!   macOS and Linux.
+//!   streaming. The host exists on all three OSes, the viewer on Windows.
 //! - [`permissions`]: OS permissions the adapters need and whether they are
 //!   granted (macOS and Linux; empty on Windows).
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{Capture, display_viewer, injector, screens, warp_cursor};
+pub use windows::{Capture, display_host, display_viewer, injector, screens, warp_cursor};
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -42,7 +42,7 @@ mod linux;
 pub use linux::{display_host, injector, permissions, screens};
 
 mod unsupported;
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::display_host;
 #[cfg(not(windows))]
 pub use unsupported::display_viewer;
@@ -52,14 +52,19 @@ pub use unsupported::{Capture, warp_cursor};
 pub use unsupported::{injector, screens};
 
 // Pure state of the macOS adapter, compiled everywhere so its tests run on
-// every OS. Its `Scroll` also serves the X11 injector.
+// every OS. Its `Scroll` also serves the X11 injector, and its rule for new
+// bitrates the Windows encoder.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod macos_state;
 
-// Shared by the adapters that stream displays.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+// Shared by the adapters that stream displays. Each uses its own part of
+// `bitstream`.
+#[allow(dead_code)]
 mod bitstream;
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, target_os = "macos", target_os = "linux")),
+    allow(dead_code)
+)]
 mod displays;
 
 // Pure helpers of the Linux adapter, compiled everywhere for the same reason.

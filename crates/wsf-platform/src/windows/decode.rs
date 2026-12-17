@@ -1,8 +1,6 @@
 //! Decodes H.264 and HEVC with Media Foundation's decoder transforms: on the
 //! GPU where it can, else on the CPU. See `docs/DECISIONS.md` D33.
 
-use std::mem::ManuallyDrop;
-
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, ID3D11Texture2D,
 };
@@ -11,13 +9,11 @@ use windows::Win32::Media::MediaFoundation::{
     MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_LOW_LATENCY,
     MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
     MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_SUBTYPE, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_YUV_MATRIX,
-    MF_SA_D3D11_AWARE, MF_SA_D3D11_BINDFLAGS, MFMediaType_Video, MFNominalRange_16_235,
+    MF_SA_D3D11_AWARE, MF_SA_D3D11_BINDFLAGS, MFMediaType_Video, MFNominalRange_0_255,
     MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
     MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_SET_D3D_MANAGER,
-    MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
-    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFVideoFormat_H264,
-    MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
-    MFVideoTransferMatrix_BT601,
+    MFT_REGISTER_TYPE_INFO, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
+    MFVideoInterlace_Progressive, MFVideoTransferMatrix_BT601,
 };
 use windows::core::{Error, GUID, Interface, Result};
 use wsf_core::video::{Codec, Decoder, DisplayMode, EncodedFrame};
@@ -152,7 +148,7 @@ impl MfDecoder {
         }
         let mut newest = None;
         for _ in 0..MAX_STEPS {
-            match self.output() {
+            match self.mf.output(&self.transform) {
                 Ok(sample) => newest = sample,
                 Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {
                     return newest.map(|sample| self.picture(sample)).transpose();
@@ -165,30 +161,6 @@ impl MfDecoder {
             }
         }
         Err(MF_E_TRANSFORM_STREAM_CHANGE.into())
-    }
-
-    fn output(&self) -> Result<Option<IMFSample>> {
-        let provides =
-            MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0;
-        // SAFETY: the transform reads and writes one live buffer description.
-        // Both of its references are ours again afterwards.
-        unsafe {
-            let info = self.transform.GetOutputStreamInfo(0)?;
-            let sample = if info.dwFlags & provides as u32 != 0 {
-                None
-            } else {
-                Some(self.mf.sample(info.cbSize as usize)?.0)
-            };
-            let mut buffers = [MFT_OUTPUT_DATA_BUFFER {
-                pSample: ManuallyDrop::new(sample),
-                ..Default::default()
-            }];
-            let result = self.transform.ProcessOutput(0, &mut buffers, &mut 0);
-            let [buffer] = buffers;
-            drop(ManuallyDrop::into_inner(buffer.pEvents));
-            let sample = ManuallyDrop::into_inner(buffer.pSample);
-            result.map(|()| sample)
-        }
     }
 
     fn picture(&mut self, sample: IMFSample) -> Result<Picture> {
@@ -297,7 +269,7 @@ fn find(mf: &MediaFoundation, subtype: GUID) -> Result<Option<IMFTransform>> {
         guidSubtype: subtype,
     };
     let flags = MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER;
-    let found = mf.transforms(MFT_CATEGORY_VIDEO_DECODER, flags, Some(input), None)?;
+    let found = mf.transforms(MFT_CATEGORY_VIDEO_DECODER, flags, Some(input), None, None)?;
     // SAFETY: returns a new reference.
     Ok(found
         .iter()
@@ -407,7 +379,8 @@ fn read_format(offered: &IMFMediaType) -> Result<Format> {
                 Ok(m) if m == MFVideoTransferMatrix_BT601.0 as u32 => Matrix::Bt601,
                 _ => Matrix::Bt709,
             },
-            full_range: range != Ok(MFNominalRange_16_235.0 as u32),
+            // Nothing said means limited, as the standards have it.
+            full_range: range == Ok(MFNominalRange_0_255.0 as u32),
         },
     })
 }

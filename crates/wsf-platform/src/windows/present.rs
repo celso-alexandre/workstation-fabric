@@ -8,16 +8,15 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
 use windows::Win32::Graphics::Direct3D::{
-    D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_SRV_DIMENSION_TEXTURE2DARRAY, ID3DBlob,
+    D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_SRV_DIMENSION_TEXTURE2DARRAY,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, D3D11_FILTER, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-    D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_SAMPLER_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC,
-    D3D11_SHADER_RESOURCE_VIEW_DESC_0, D3D11_TEX2D_ARRAY_SRV, D3D11_TEXTURE_ADDRESS_CLAMP,
-    D3D11_USAGE_DEFAULT, D3D11_VIEWPORT, ID3D11Buffer, ID3D11PixelShader, ID3D11RenderTargetView,
-    ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
+    D3D11_FILTER, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FILTER_MIN_MAG_MIP_POINT,
+    D3D11_SAMPLER_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC_0,
+    D3D11_TEX2D_ARRAY_SRV, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_VIEWPORT, ID3D11Buffer,
+    ID3D11PixelShader, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
+    ID3D11Texture2D, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8_UNORM,
@@ -41,7 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_DISPLAYCHANGE, WM_MOUSEACTIVATE, WM_QUIT, WM_SETCURSOR, WNDCLASSEXW, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::{Error, HSTRING, Interface, PCSTR, PCWSTR, Result, s, w};
+use windows::core::{Error, HSTRING, Interface, PCWSTR, Result, s, w};
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{Presented, Presenter};
 
@@ -64,10 +63,6 @@ cbuffer Constants : register(b0) {
     float2 first;
     float2 last;
 };
-
-float4 vertex(uint id : SV_VertexID) : SV_Position {
-    return float4(id == 1 ? 3 : -1, id == 2 ? -3 : 1, 0, 1);
-}
 
 float4 pixel(float4 at : SV_Position) : SV_Target {
     float2 size;
@@ -145,14 +140,6 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new(gpu: Gpu) -> Result<Renderer> {
-        let vertex = compile(s!("vertex"), s!("vs_4_0"))?;
-        let pixel = compile(s!("pixel"), s!("ps_4_0"))?;
-        let buffer = D3D11_BUFFER_DESC {
-            ByteWidth: size_of::<Constants>() as u32,
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
-            ..Default::default()
-        };
         let sampler = |filter: D3D11_FILTER| D3D11_SAMPLER_DESC {
             Filter: filter,
             AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -163,14 +150,13 @@ impl Renderer {
         let point = sampler(D3D11_FILTER_MIN_MAG_MIP_POINT);
         let linear = sampler(D3D11_FILTER_MIN_MAG_MIP_LINEAR);
         let device = gpu.device.clone();
-        // SAFETY: all descriptions are live values, and the byte code is what
-        // the compiler returned.
+        // SAFETY: both descriptions are live values.
         unsafe {
             Ok(Renderer {
+                vertex: gpu.triangle()?,
+                pixel: gpu.pixel_shader(SHADER, s!("pixel"))?,
+                constants: gpu.constants(size_of::<Constants>())?,
                 gpu,
-                vertex: create(|new| device.CreateVertexShader(bytes(&vertex), None, Some(new)))?,
-                pixel: create(|new| device.CreatePixelShader(bytes(&pixel), None, Some(new)))?,
-                constants: create(|new| device.CreateBuffer(&buffer, None, Some(new)))?,
                 point: create(|new| device.CreateSamplerState(&point, Some(new)))?,
                 linear: create(|new| device.CreateSamplerState(&linear, Some(new)))?,
             })
@@ -253,35 +239,6 @@ impl Renderer {
         create(|view| unsafe {
             device.CreateShaderResourceView(&picture.texture, Some(&desc), Some(view))
         })
-    }
-}
-
-fn compile(entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
-    // SAFETY: the source is a live string and its length.
-    create(|code| unsafe {
-        D3DCompile(
-            SHADER.as_ptr().cast(),
-            SHADER.len(),
-            None,
-            None,
-            None,
-            entry,
-            target,
-            D3DCOMPILE_OPTIMIZATION_LEVEL3,
-            0,
-            code,
-            None,
-        )
-    })
-}
-
-fn bytes(blob: &ID3DBlob) -> &[u8] {
-    // SAFETY: a blob is immutable and owns this many bytes at this address.
-    unsafe {
-        std::slice::from_raw_parts(
-            blob.GetBufferPointer().cast_const().cast(),
-            blob.GetBufferSize(),
-        )
     }
 }
 
@@ -371,10 +328,10 @@ fn swapchain(
 
 /// While it exists, this process's timers fire within 1 ms instead of
 /// 15.6 ms, which the core's threads and tokio need at these frame rates.
-struct FineTimers;
+pub struct FineTimers;
 
 impl FineTimers {
-    fn new() -> FineTimers {
+    pub fn new() -> FineTimers {
         // SAFETY: plain call, undone in `drop`.
         unsafe { timeBeginPeriod(1) };
         FineTimers

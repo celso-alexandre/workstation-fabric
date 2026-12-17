@@ -43,7 +43,7 @@ use super::present::Renderer;
 use crate::h264::{Profile, Sequence, tests::uncompressed};
 
 /// Only a machine without Media Foundation may skip these tests.
-fn media_foundation() -> Option<&'static MediaFoundation> {
+pub fn media_foundation() -> Option<&'static MediaFoundation> {
     match MediaFoundation::get() {
         Ok(mf) => Some(mf),
         Err(e) => {
@@ -56,7 +56,7 @@ fn media_foundation() -> Option<&'static MediaFoundation> {
     }
 }
 
-fn live_gpu() -> bool {
+pub fn live_gpu() -> bool {
     let live = std::env::var("WSF_LIVE_GPU_TESTS").as_deref() == Ok("1");
     if !live {
         eprintln!("skipped: set WSF_LIVE_GPU_TESTS=1 to use the GPU and open a window");
@@ -64,7 +64,7 @@ fn live_gpu() -> bool {
     live
 }
 
-fn mode(width: u32, height: u32, fps: u32) -> DisplayMode {
+pub fn mode(width: u32, height: u32, fps: u32) -> DisplayMode {
     DisplayMode {
         width,
         height,
@@ -109,7 +109,7 @@ impl TestEncoder {
             false => MFT_ENUM_FLAG_SYNCMFT,
         };
         let flags = kind | MFT_ENUM_FLAG_SORTANDFILTER;
-        let found = mf.transforms(MFT_CATEGORY_VIDEO_ENCODER, flags, None, Some(output));
+        let found = mf.transforms(MFT_CATEGORY_VIDEO_ENCODER, flags, None, Some(output), None);
         let found = found.unwrap();
         let range = match full_range {
             true => MFNominalRange_0_255,
@@ -323,7 +323,7 @@ fn encoded(source: &Source, mode: &DisplayMode, full_range: bool, count: u32) ->
 }
 
 /// Peak signal to noise ratio in dB, of up to 400,000 evenly spaced bytes.
-fn psnr(a: &[u8], b: &[u8]) -> f64 {
+pub fn psnr(a: &[u8], b: &[u8]) -> f64 {
     assert_eq!(a.len(), b.len());
     // An odd step visits all columns and both chroma components.
     let step = (a.len() / 200_000) | 1;
@@ -339,7 +339,7 @@ fn psnr(a: &[u8], b: &[u8]) -> f64 {
 const SAME_PICTURE: f64 = 38.0;
 
 /// Copies the part of a texture that `crop` names, plane after plane.
-fn read(gpu: &Gpu, texture: &ID3D11Texture2D, slice: u32, crop: &Area, nv12: bool) -> Vec<u8> {
+pub fn read(gpu: &Gpu, texture: &ID3D11Texture2D, slice: u32, crop: &Area, nv12: bool) -> Vec<u8> {
     let mut desc = D3D11_TEXTURE2D_DESC::default();
     // SAFETY: the copy has the size and format of the source; the mapped
     // bytes are valid until Unmap.
@@ -375,7 +375,7 @@ fn read(gpu: &Gpu, texture: &ID3D11Texture2D, slice: u32, crop: &Area, nv12: boo
     }
 }
 
-fn read_picture(gpu: &Gpu, picture: &Picture) -> Vec<u8> {
+pub fn read_picture(gpu: &Gpu, picture: &Picture) -> Vec<u8> {
     read(gpu, &picture.texture, picture.slice, &picture.crop, true)
 }
 
@@ -465,10 +465,10 @@ fn pictures_behind_our_own_headers_decode_at_once() {
 }
 
 /// SplitMix64.
-struct Random(u64);
+pub struct Random(pub u64);
 
 impl Random {
-    fn below(&mut self, limit: usize) -> usize {
+    pub fn below(&mut self, limit: usize) -> usize {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let n = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         let n = (n ^ (n >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -575,16 +575,16 @@ fn warp_picture(
 }
 
 /// A render target in memory.
-struct Canvas {
-    gpu: Gpu,
-    renderer: Renderer,
+pub struct Canvas {
+    pub gpu: Gpu,
+    pub renderer: Renderer,
     texture: ID3D11Texture2D,
-    target: ID3D11RenderTargetView,
-    area: Area,
+    pub target: ID3D11RenderTargetView,
+    pub area: Area,
 }
 
 impl Canvas {
-    fn new(gpu: &Gpu, width: u32, height: u32) -> Canvas {
+    pub fn new(gpu: &Gpu, width: u32, height: u32) -> Canvas {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
@@ -614,7 +614,7 @@ impl Canvas {
     }
 
     /// Draws the picture and returns the pixels as (R, G, B).
-    fn draw(&self, picture: &Picture) -> impl Fn(u32, u32) -> [u8; 3] + use<> {
+    pub fn draw(&self, picture: &Picture) -> impl Fn(u32, u32) -> [u8; 3] + use<> {
         let Area { width, height, .. } = self.area;
         let drawn = self.renderer.draw(picture, &self.target, width, height);
         drawn.unwrap();
@@ -626,7 +626,7 @@ impl Canvas {
     }
 }
 
-fn whole(width: u32, height: u32) -> Area {
+pub fn whole(width: u32, height: u32) -> Area {
     Area {
         x: 0,
         y: 0,
@@ -897,7 +897,7 @@ fn play_shows_the_stream_and_resumes_at_a_keyframe() {
     }
 }
 
-fn print(what: &str, samples: &Window) {
+pub fn print(what: &str, samples: &Window) {
     let s = samples.summary();
     eprintln!(
         "{what}: average {:.2?}, median {:.2?}, p99 {:.2?}, max {:.2?}",

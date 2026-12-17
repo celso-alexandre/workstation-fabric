@@ -340,7 +340,10 @@ The fallback at 4:2:0:
 
 - one to one pixels: a virtual display is created at the size of the monitor
   that shows it, so nothing is scaled;
-- full range BT.709;
+- BT.709, in full range from macOS and Linux and in limited range from
+  Windows: not every encoder transform there writes full range into its stream
+  when it is told so (NVIDIA's for HEVC does not), and a stream that names no
+  range means limited. The viewer draws both;
 - still refinement: after the last change the unchanged picture is encoded up
   to 10 more times, so a page at rest converges to high quality.
 

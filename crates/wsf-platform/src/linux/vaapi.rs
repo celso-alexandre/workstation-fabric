@@ -18,6 +18,7 @@ use wsf_core::{Error, Result};
 
 use super::library::library;
 use super::pipewire::Picture;
+use crate::bitstream::has_parameter_sets;
 use crate::convert::nv12_len;
 use crate::h264::{self, COUNTER_BITS, Profile, Sequence};
 use crate::macos_state::bitrate_changed;
@@ -640,21 +641,13 @@ fn probe(display: &Rc<Display>, found: &Found) -> Result<()> {
         acked: None,
     };
     let data = encoder.run(&gray, &request)?.unwrap_or_default();
-    if has_parameter_sets(&data) {
+    if has_parameter_sets(&data, Codec::H264) {
         return Ok(());
     }
     Err(Error::Unsupported(format!(
         "{} writes no parameter sets and takes none",
         display.vendor()
     )))
-}
-
-/// Whether an SPS and a PPS are in front of the first slice.
-fn has_parameter_sets(data: &[u8]) -> bool {
-    let units = data.windows(4).filter(|w| w[..3] == [0, 0, 1]);
-    let kinds = units.map(|unit| unit[3] & 31);
-    let before: Vec<u8> = kinds.take_while(|kind| !(1..=5).contains(kind)).collect();
-    before.contains(&7) && before.contains(&8)
 }
 
 /// What this device encodes in hardware.
@@ -1225,21 +1218,6 @@ mod tests {
         assert!(buffered.abs_diff(2_000_000) < 10, "{buffered}");
     }
 
-    #[test]
-    fn parameter_sets_are_looked_for_in_front_of_the_slice() {
-        let complete = [
-            &[0, 0, 0, 1, 0x67, 1][..],
-            &[0, 0, 1, 0x68, 1],
-            &[0, 0, 1, 0x65, 9, 9],
-        ];
-        assert!(has_parameter_sets(&complete.concat()));
-        assert!(!has_parameter_sets(&complete[1..].concat()));
-        assert!(!has_parameter_sets(
-            &[complete[2], complete[0], complete[1]].concat()
-        ));
-        assert!(!has_parameter_sets(&[]));
-    }
-
     /// Encodes generated pictures. Uses the GPU, shows and records nothing.
     #[test]
     #[ignore = "uses the GPU; set WSF_LIVE_GPU_TESTS=1"]
@@ -1275,7 +1253,11 @@ mod tests {
             let encoded = encoded.expect("a frame for every picture");
             let keyframe = frame == 0 || frame == 40;
             assert_eq!(encoded.reference, (!keyframe).then(|| frame - 1));
-            assert_eq!(has_parameter_sets(&encoded.data), keyframe, "{frame}");
+            assert_eq!(
+                has_parameter_sets(&encoded.data, Codec::H264),
+                keyframe,
+                "{frame}"
+            );
             sizes.push(encoded.data.len());
         }
         println!("bytes per frame: {sizes:?}");

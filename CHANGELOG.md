@@ -78,6 +78,12 @@ publish a version without a section in this file.
   later. New dependencies, macOS only: `objc2`, `block2`, `dispatch2`,
   `objc2-foundation`, `objc2-screen-capture-kit`, `objc2-video-toolbox`,
   `objc2-core-media` and `objc2-core-video` (all usable under MIT).
+- Display source for Windows: streams an existing monitor, captured with
+  Desktop Duplication, or a virtual one from the project's driver if that is
+  installed, encoded through Media Foundation as HEVC or H.264 on the GPU, else
+  as H.264 on the CPU. The encoders and the whole stream were tested on one PC
+  with generated pictures; capturing a screen and the virtual display never
+  ran.
 - Display source for Linux in Wayland sessions: streams an existing screen or a
   virtual display through the ScreenCast portal and PipeWire, encoded as H.264
   through VA-API on AMD and Intel GPUs. libpipewire and libva are opened at run
@@ -86,14 +92,14 @@ publish a version without a section in this file.
   rest is compiled, never run on a desktop. New direct dependency, Linux only:
   `libc` (MIT OR Apache-2.0), already in the tree.
 - Display viewer for Windows: H.264 and HEVC decoding through Media Foundation,
-  on the GPU where possible, shown in a fullscreen Direct3D 11 window that never takes the
-  focus. Tested on the CPU and on one PC with an NVIDIA GPU, with generated
-  video.
+  on the GPU where possible, shown in a fullscreen Direct3D 11 window that never
+  takes the focus. Tested on the CPU and on one PC with an NVIDIA GPU, with
+  generated video.
 - Virtual display driver for Windows (`drivers/windows-display`), derived from
   Microsoft's IndirectDisplay sample (Microsoft Public License). Built and
-  checked, not installed or loaded yet, and not used by `wsf` yet.
-- Display streaming core in `wsf-core`: video datagrams with resends, adaptive Reed-Solomon parity and refresh requests,
-  pacing and adaptive bitrate, jitter handling, codec and chroma
+  checked, not installed or loaded yet.
+- Display streaming core in `wsf-core`: video datagrams with resends, adaptive
+  Reed-Solomon parity and refresh requests, pacing and adaptive bitrate, jitter handling, codec and chroma
   negotiation, counters that keep measured and estimated values apart, the
   adapter traits with synthetic implementations, and a pool that keeps
   virtual displays across short interruptions. New dependency:

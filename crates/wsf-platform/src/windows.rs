@@ -2,8 +2,10 @@
 //! is made per-monitor DPI aware (v2) before any of them run.
 //!
 //! Verification: input capture and injection are compiled only and never ran.
-//! The display viewer (`viewer` and the modules it uses) is tested on the CPU
-//! and, gated, on a GPU. See docs/PROGRESS.md for the manual test steps.
+//! The display viewer (`viewer` and the modules it uses), `convert` and
+//! `encode` are tested on the CPU and, gated, on a GPU. Capturing a monitor
+//! (`duplicate`) and the client of the display driver (`virtual_display`) never
+//! ran. See docs/PROGRESS.md for the manual test steps.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -14,7 +16,7 @@ use std::thread::JoinHandle;
 use tokio::sync::mpsc;
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -47,14 +49,22 @@ use wsf_core::{Error, Result};
 
 use crate::CAPTURE_QUEUE;
 
+mod convert;
 mod decode;
+mod duplicate;
+mod encode;
 mod gpu;
+mod host;
 mod mf;
 mod present;
 #[cfg(test)]
+mod source_tests;
+#[cfg(test)]
 mod video_tests;
 mod viewer;
+mod virtual_display;
 
+pub use host::display_host;
 pub use viewer::display_viewer;
 
 /// Makes the process per-monitor DPI aware (v2) once, so screens, hooks,
@@ -86,8 +96,15 @@ fn rect(monitor: &ScreenInfo) -> RECT {
 
 /// This device's monitors: physical pixels, DPI scale.
 pub fn screens() -> Result<Vec<ScreenInfo>> {
+    let monitors = monitors()?.into_iter();
+    Ok(monitors.map(|(_, screen)| screen).collect())
+}
+
+/// The monitors with the names under which GDI, DXGI and the display
+/// configuration know them, such as `\\.\DISPLAY1`.
+fn monitors() -> Result<Vec<(String, ScreenInfo)>> {
     dpi_aware();
-    let mut list: Vec<ScreenInfo> = Vec::new();
+    let mut list: Vec<(String, ScreenInfo)> = Vec::new();
     // SAFETY: `monitor` only runs during this call and receives a pointer to
     // `list`, which outlives the call.
     let ok =
@@ -102,30 +119,35 @@ pub fn screens() -> Result<Vec<ScreenInfo>> {
 }
 
 unsafe extern "system" fn monitor(hmon: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
-    // SAFETY: `data` is the `&mut Vec<ScreenInfo>` passed by `screens`, valid
-    // and not otherwise borrowed while the enumeration runs.
-    let list = unsafe { &mut *(data.0 as *mut Vec<ScreenInfo>) };
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: `info` is a writable MONITORINFO with `cbSize` set.
-    if unsafe { GetMonitorInfoW(hmon, &mut info) }.as_bool() {
+    // SAFETY: `data` is the list passed by `monitors`, valid and not otherwise
+    // borrowed while the enumeration runs.
+    let list = unsafe { &mut *(data.0 as *mut Vec<(String, ScreenInfo)>) };
+    let mut named = MONITORINFOEXW::default();
+    named.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    // SAFETY: `named` is a writable MONITORINFOEXW, and `cbSize` says so.
+    if unsafe { GetMonitorInfoW(hmon, (&raw mut named).cast()) }.as_bool() {
+        let info = &named.monitorInfo;
         let (mut dpi_x, mut dpi_y) = (96, 96);
         // SAFETY: both out pointers are valid u32s. On failure the 96 DPI
         // (100 %) defaults stay.
         let _ = unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
         let r = info.rcMonitor;
-        list.push(ScreenInfo {
+        let screen = ScreenInfo {
             x: r.left,
             y: r.top,
             width: r.right.saturating_sub(r.left).max(0) as u32,
             height: r.bottom.saturating_sub(r.top).max(0) as u32,
             scale_milli: dpi_x.saturating_mul(1000) / 96,
             primary: info.dwFlags & MONITORINFOF_PRIMARY != 0,
-        });
+        };
+        list.push((device_name(&named.szDevice), screen));
     }
     true.into()
+}
+
+fn device_name(name: &[u16; 32]) -> String {
+    let len = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+    String::from_utf16_lossy(&name[..len])
 }
 
 /// Moves the local cursor (physical pixels).
