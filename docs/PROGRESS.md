@@ -27,6 +27,10 @@ Deferred from the Phase 1 list, with reasons in [DECISIONS.md](DECISIONS.md):
 
 ## Remaining before Phase 1 counts as validated
 
+Postponed by the owner on 2026-12-16: real-hardware validation will run
+later as one batch together with Phase 2 work. Phase 2 development starts
+now on top of the simulation-tested Phase 1.
+
 Run on real hardware, on the same LAN:
 
 1. Build on the MacBook: `scripts/check.sh` (first macOS compile).
