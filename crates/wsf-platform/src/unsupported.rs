@@ -1,5 +1,10 @@
-//! Platforms without adapters yet (Linux arrives in Phase 2c).
+//! What has no adapter yet: input capture and cursor warping on Linux (the
+//! controller side, next after Phase 2c), and everything on other OSes.
 
+// On Linux only `Capture` and `warp_cursor` are used from here.
+#![cfg_attr(target_os = "linux", allow(dead_code))]
+
+use std::path::Path;
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
@@ -15,7 +20,7 @@ pub fn screens() -> Result<Vec<ScreenInfo>> {
     Err(unsupported("screen enumeration"))
 }
 
-pub fn injector() -> Result<Box<dyn InputInjector>> {
+pub fn injector(_home: &Path) -> Result<Box<dyn InputInjector>> {
     Err(unsupported("input injection"))
 }
 

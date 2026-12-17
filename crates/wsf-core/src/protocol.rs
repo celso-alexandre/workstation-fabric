@@ -96,15 +96,16 @@ pub const MAX_SCREENS: usize = 16;
 const MAX_COORD: i32 = 1_000_000;
 
 /// One screen in the sender's pointer units (Windows and X11: physical
-/// virtual-screen pixels; macOS: points).
+/// virtual-screen pixels; macOS: points; Wayland: logical pixels).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenInfo {
     pub x: i32,
     pub y: i32,
     pub width: u32,
     pub height: u32,
-    /// Pointer units per logical pixel x1000: Windows and X11 DPI scale
-    /// (1500 = 150 %), macOS points = 1000.
+    /// Pointer units per logical pixel x1000: Windows DPI scale (1500 = 150 %);
+    /// 1000 on macOS (points), X11 (pixels, desktop scaling not read) and
+    /// Wayland (logical pixels).
     pub scale_milli: u32,
     pub primary: bool,
 }

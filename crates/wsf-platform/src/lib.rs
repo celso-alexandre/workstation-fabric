@@ -7,8 +7,10 @@
 //!
 //! Windows has adapters (compiled; never run on real hardware yet). macOS
 //! has adapters that were only type-checked from Windows (never built into a
-//! binary, never run). Linux returns [`wsf_core::Error::Unsupported`] until
-//! Phase 2c.
+//! binary, never run). Linux has the receiver side (screens and injection on
+//! X11 and on GNOME or KDE Wayland; compiled and unit-tested, never run on a
+//! desktop); its capture and cursor warping return
+//! [`wsf_core::Error::Unsupported`].
 //!
 //! - [`screens`]: this device's screens in pointer units.
 //! - [`injector`]: an [`InputInjector`](wsf_core::kvm::InputInjector).
@@ -17,7 +19,7 @@
 //!   suppression lease.
 //! - [`warp_cursor`]: moves the local cursor.
 //! - [`permissions`]: OS permissions the adapters need and whether they are
-//!   granted (macOS only; empty elsewhere).
+//!   granted (macOS and Linux; empty on Windows).
 
 #[cfg(windows)]
 mod windows;
@@ -29,31 +31,42 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{Capture, injector, permissions, screens, warp_cursor};
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{injector, permissions, screens};
+
 #[cfg(not(any(windows, target_os = "macos")))]
 mod unsupported;
 #[cfg(not(any(windows, target_os = "macos")))]
-pub use unsupported::{Capture, injector, screens, warp_cursor};
+pub use unsupported::{Capture, warp_cursor};
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub use unsupported::{injector, screens};
 
 // Pure state of the macOS adapter, compiled everywhere so its tests run on
-// every OS.
+// every OS. Its `Scroll` also serves the X11 injector.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod macos_state;
+
+// Pure helpers of the Linux adapter, compiled everywhere for the same reason.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod linux_state;
 
 /// Bounded queue between the hook thread and the core; events beyond it
 /// are dropped and counted.
 pub const CAPTURE_QUEUE: usize = 1024;
 
-/// An OS permission the adapters need.
+/// An OS permission or facility the adapters need.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Permission {
-    /// As System Settings names it.
+    /// As the OS names it (System Settings on macOS).
     pub name: &'static str,
     pub granted: bool,
     pub needed_for: &'static str,
 }
 
-/// Windows and Linux have no permission the adapters can check.
-#[cfg(not(target_os = "macos"))]
+/// Windows has no permission the adapters can check.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn permissions() -> Vec<Permission> {
     Vec::new()
 }

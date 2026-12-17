@@ -28,11 +28,11 @@ describes what exists today and the boundaries later phases build on.
 | Crate | Kind | Responsibility |
 |---|---|---|
 | `crates/wsf-core` | library | Identity, trust store, protocol, TLS, pairing, discovery, node and connection lifecycle, platform detection, KVM logic (no I/O) |
-| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection. The only crate with `unsafe` and OS-specific dependencies (`windows`; `objc2-core-graphics`, `objc2-core-foundation`, `objc2-application-services` on macOS) |
+| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection. The only crate with `unsafe` and OS-specific dependencies (`windows`; `objc2-core-graphics`, `objc2-core-foundation`, `objc2-application-services` on macOS; `ashpd`, `reis`, `x11rb` on Linux) |
 | `crates/wsf-cli` | binary `wsf` | Command-line front end and interactive console for testing |
 
-`windows`, and later `objc2` and Linux portal crates, never leak into the
-network core. Platform detection (`PlatformInfo`, standard library only)
+`windows`, `objc2` and the Linux portal, EI and X11 crates never leak into
+the network core. Platform detection (`PlatformInfo`, standard library only)
 stays in `wsf-core`.
 
 ## Unsafe code
@@ -103,6 +103,7 @@ data directory (`%LOCALAPPDATA%\workstation-fabric`,
 | `peers.json` | Paired peers: id, name, paired time, last addresses, control permission |
 | `layout.json` | Where peers sit relative to this device (left, right, above, below) |
 | `wsf.lock` | Exclusive lock held by the running node (`std::fs::File::try_lock`) |
+| `portal-restore-token` | Linux on Wayland only: the RemoteDesktop portal restore token, replaced after every session start. Mode 0600 |
 
 Writes go to a temporary file in the same directory followed by a rename.
 SQLite is not used: the data is a handful of small records. See
@@ -111,11 +112,14 @@ SQLite is not used: the data is a handful of small records. See
 ## CLI
 
 `wsf run` starts a node in the foreground and reads console commands from
-standard input. `--kvm` installs local input capture (Windows only for now);
-without it nothing hooks local input. Injection is on wherever an injector
-exists; `--no-inject` turns it off. The screen layout is re-read every 2 s
-and announced to peers when it changes. State changes (pair, accept, unpair) happen inside that
-process, so a single writer owns the trust store. `wsf unpair` also works
+standard input. `--kvm` installs local input capture (Windows and macOS for
+now); without it nothing hooks local input. Injection is on wherever an
+injector exists; `--no-inject` turns it off. The screen layout is re-read
+every 2 s and announced to peers when it changes. On Wayland the injector
+starts the RemoteDesktop portal session before the node, waiting for the
+permission dialog, because the screens come from that session. State
+changes (pair, accept, unpair) happen inside that process, so a single
+writer owns the trust store. `wsf unpair` also works
 without a running node; it takes the same lock and refuses while a node runs.
 
 ## Software KVM (Phase 2a)
@@ -147,6 +151,14 @@ without a running node; it takes the same lock and refuses while a node runs.
   presses and releases before the filter sees them. Events the process
   posts itself carry a fixed `kCGEventSourceUserData` tag and pass the tap
   untouched.
+- On Linux only the receiver side exists (Phase 2c). The injector picks a
+  path by session type. On Wayland a dedicated thread with its own tokio
+  runtime runs the RemoteDesktop portal session and the EI sender;
+  `inject` hands events to it over a bounded channel and fails when the
+  channel is full or the session ended. The thread publishes the EI
+  absolute pointer regions, which `screens` returns. On X11 the injector
+  writes XTest requests on its own pure-Rust X connection, synchronously.
+  Pure helpers live in the cfg-free `linux_state` module.
 - The ownership state machine, edge crossing, held-key tracking and the
   capture filter have no I/O and are unit-tested exhaustively; integration
   tests drive two or three nodes on loopback with a recording injector and a
@@ -156,7 +168,7 @@ without a running node; it takes the same lock and refuses while a node runs.
 
 Later phases add, each behind its own module and permission:
 
-- input on Linux (Phase 2c), clipboard;
+- input capture on Linux (after Phase 2c), clipboard;
 - display: virtual display adapters, capture, encode, decode, render;
 - audio: capture, Opus streaming, mixing, virtual microphone;
 - topology: physical and virtual displays and which machine each shows;

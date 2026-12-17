@@ -40,7 +40,7 @@ before then.
 Level 6 for every row needs two real machines on the same LAN. See
 [PROGRESS.md](PROGRESS.md) for the manual test plan.
 
-## Phase 2a and 2b: software KVM core, Windows and macOS adapters
+## Phase 2a, 2b and 2c: software KVM core, Windows, macOS and Linux adapters
 
 | Capability | Windows | macOS | Linux | Evidence and notes |
 |---|---|---|---|---|
@@ -49,16 +49,18 @@ Level 6 for every row needs two real machines on the same LAN. See
 | Edge crossing, entry mapping, mixed scales | 5 | 3 | 5 | `KvmController` unit tests (multi-monitor, mixed resolutions and scales, corners, held buttons, return crossing, parking); one loopback round trip |
 | Input stream and pointer datagrams | 5 | 3 | 5 | Loopback integration tests, including stale and foreign datagrams and malformed streams |
 | Capture filter (lease, held keys, hotkey) | 5 | 3 | 5 | Unit tests; integration tests run it through a fake hook |
-| Screen enumeration | 4 | 3 | 2 | Windows: compiled, never run. macOS: `CGGetActiveDisplayList` in points, type-checked only. Linux: returns `Unsupported` (Phase 2c) |
-| Input capture (low-level hooks, event tap) | 4 | 3 | 2 | Windows: compiled, never run; helper functions unit-tested. macOS: active HID-level `CGEventTap`, type-checked only; its state logic (flags-changed decoding, scroll units) unit-tested on Windows. Linux: Phase 2c |
-| Input injection (`SendInput`, `CGEventPost`) | 4 | 3 | 2 | Windows: compiled, never run; helper functions unit-tested. macOS: type-checked only; modifier flags, double-click counting and scroll accumulation unit-tested on Windows. Linux: Phase 2c |
-| Permission report (`wsf run`) | n/a | 3 | n/a | macOS: Accessibility, Input Monitoring, Post Event preflight and request calls, type-checked only |
+| Screen enumeration | 4 | 3 | 4 | Windows: compiled, never run. macOS: `CGGetActiveDisplayList` in points, type-checked only. Linux: X11 RandR 1.5 monitors (root window without them); on Wayland the regions of the RemoteDesktop session's EI absolute pointer device, in logical pixels. Compiled and region and primary-screen helpers unit-tested; never run on a desktop |
+| Input capture (low-level hooks, event tap) | 4 | 3 | 2 | Windows: compiled, never run; helper functions unit-tested. macOS: active HID-level `CGEventTap`, type-checked only; its state logic (flags-changed decoding, scroll units) unit-tested on Windows. Linux: not started (researched; returns `Unsupported`), next after 2c |
+| Input injection (`SendInput`, `CGEventPost`, EI, XTest) | 4 | 3 | 4 | Windows: compiled, never run; helper functions unit-tested. macOS: type-checked only; modifier flags, double-click counting and scroll accumulation unit-tested on Windows. Linux: GNOME 45+ and KDE Plasma 6.1+ on Wayland through the RemoteDesktop portal and EI (`ashpd`, `reis`), any X11 session through XTest (`x11rb`); compiled, keycode, button, wheel and restore-token helpers unit-tested, never run on a desktop. Hyprland, Sway and other wlroots compositors: unsupported (no RemoteDesktop portal) |
+| Permission report (`wsf run`) | n/a | 3 | 4 | macOS: Accessibility, Input Monitoring, Post Event preflight and request calls, type-checked only. Linux: session type, the RemoteDesktop portal (version 2, keyboard and pointer) on Wayland, an X display with XTEST on X11; compiled only |
 
 Level 4 for the Windows adapter is deliberate: its live test is ignored and
 also needs `WSF_LIVE_INPUT_TESTS=1`, because it moves the real cursor. It
 runs only during the manual hardware batch in [PROGRESS.md](PROGRESS.md).
-The Linux column is from `cargo test` under WSL2 (Ubuntu 26.04), where the
-adapters are the `Unsupported` stubs.
+The Linux column is from `cargo test` under WSL2 (Ubuntu 26.04). WSL2 has no
+GNOME or KDE portal and nothing may inject input on that PC, so the Linux
+adapter was compiled, linted and its pure helpers unit-tested, but never
+run; its live test (`live_injector`) is ignored and gated like the others.
 
 The macOS adapter is level 3: type-checked, never built into a binary,
 never run. `cargo check` and `cargo clippy -D warnings` (all targets,
@@ -78,7 +80,7 @@ All at level 2 (researched). Details and sources in
 | Capability | Windows | macOS | Linux |
 |---|---|---|---|
 | Input capture | Phase 2a above | Phase 2b above | InputCapture portal (GNOME, KDE, Hyprland), XInput2 on X11; Sway needs edge-window capture |
-| Input injection | Phase 2a above; not into elevated windows without a service | Phase 2b above | RemoteDesktop portal plus libei, wlroots virtual devices, XTest, uinput |
+| Input injection | Phase 2a above; not into elevated windows without a service | Phase 2b above | Phase 2c above (GNOME, KDE, X11); wlroots virtual pointer and keyboard (Hyprland, Sway) and an admin-installed uinput fallback later |
 | Secure desktop, login screen | Signed system service needed | Login window unverified | Compositor-dependent |
 | Virtual displays | Own IddCx driver (user mode), Microsoft signing required | `CGVirtualDisplay` (private API) | ScreenCast portal virtual source (GNOME, KDE), compositor IPC (Sway, Hyprland), EVDI fallback |
 | Screen capture | Desktop Duplication, Windows.Graphics.Capture | ScreenCaptureKit | PipeWire through the portal |
@@ -98,5 +100,9 @@ All at level 2 (researched). Details and sources in
   source Mac.
 - Wayland compositors decide what is possible; portals show consent dialogs,
   and Ubuntu 26.04 (GNOME 50) asks again each session.
+- X11 has no isolation between clients: XTest injection needs no consent,
+  and any other X client could do the same or read input. XTest through
+  Xwayland on a Wayland desktop reaches only X clients and asks through the
+  portal every session, so wsf uses the portal directly in Wayland sessions.
 - Anti-cheat systems may ignore or flag injected input.
 - Protected content (DRM video) is not captured.

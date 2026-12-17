@@ -169,7 +169,7 @@ pub fn lock_home(home: &Path) -> Result<File> {
 
 /// Writes a file atomically: temporary file in the same directory, then
 /// rename. `private` files get mode 0600 on Unix.
-pub(crate) fn write_atomic(path: &Path, data: &[u8], private: bool) -> Result<()> {
+pub fn write_atomic(path: &Path, data: &[u8], private: bool) -> Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let tmp = dir.join(format!(".{file_name}.tmp"));

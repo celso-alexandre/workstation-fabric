@@ -5,8 +5,9 @@ clipboard contents between computers. A compromise means keylogging, screen
 surveillance or remote control. Security is a product requirement, not a
 feature.
 
-This document covers what is implemented in Phase 1 and Phase 2a (software
-KVM) and the model later phases must follow. The pairing protocol has not been audited by a third
+This document covers what is implemented in Phase 1 and Phase 2 (software
+KVM: 2a core and Windows, 2b macOS, 2c Linux receiver) and the model later
+phases must follow. The pairing protocol has not been audited by a third
 party.
 
 ## Assets
@@ -17,6 +18,8 @@ party.
   (later phases).
 - The ability to inject input (Phase 2a) or run actions on a peer (later
   phases).
+- The Linux RemoteDesktop portal restore token (Phase 2c), which lets this
+  app start a remote desktop session without a dialog.
 
 ## Trust boundaries
 
@@ -153,6 +156,29 @@ standard function keys" is on; Fn is not forwarded and stays local.
   say which app holds it. Whether posted keys reach secure fields on a
   controlled Mac is untested.
 - Nothing reaches the login window or lock screen (assumed; untested).
+
+### Linux consent and limits (Phase 2c, receiver side)
+
+- On Wayland, being controlled goes through the xdg-desktop-portal
+  RemoteDesktop portal: the desktop shows its own dialog naming the app, and
+  the user allows or refuses keyboard and pointer. Nothing scripts or skips
+  it. The compositor can end the session at any time (GNOME's indicator,
+  KDE's notification), and it can filter emulated events.
+- `wsf run` asks for persistence until revoked and stores the portal's
+  restore token in `<home>/portal-restore-token`, written atomically with
+  mode 0600 and replaced after every start (tokens are single use). Whoever
+  can read the file as this user can start a remote desktop session for
+  this app without a dialog, so it is as sensitive as the user's session.
+  An invalid or revoked token makes the portal show the dialog again.
+  Never commit or share the node home.
+- On X11 there is no consent step and no isolation between clients: XTest
+  injection works for any client of the display, and any other client can
+  inject or read input the same way. Injected keys can reach screen lockers.
+  This is a property of X11, documented rather than worked around.
+- uinput is not used: it would let the process type into any session on the
+  seat, including lock screens, without a dialog ([D23](DECISIONS.md)).
+- Linux capture (controlling peers from Linux) is not implemented, so a
+  Linux machine never swallows its own local input.
 
 ## Key storage
 

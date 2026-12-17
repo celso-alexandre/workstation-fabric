@@ -15,7 +15,9 @@ with edge crossing, per-peer permission and release guarantees. The core is
 tested in simulation; the Windows capture and injection adapter is compiled
 but not yet run on real hardware. Phase 2b adds the macOS adapter, which so
 far was only type-checked from Windows: never built into a binary, never
-run. Linux adapters come in Phase 2c. See [docs/ROADMAP.md](docs/ROADMAP.md) and
+run. Phase 2c lets a Linux machine be controlled (GNOME and KDE on Wayland,
+X11), compiled and unit-tested but not yet run on a desktop; Linux as the
+controller comes next. See [docs/ROADMAP.md](docs/ROADMAP.md) and
 [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Build and check

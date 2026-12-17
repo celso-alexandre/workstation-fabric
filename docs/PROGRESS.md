@@ -1,8 +1,90 @@
 # Progress
 
-Current phase: 2 (software KVM). Phase 2a (core logic and Windows adapter)
-and Phase 2b (macOS adapter) are implemented; Phase 2c adds the Linux
-adapters. Criteria are from [ROADMAP.md](ROADMAP.md); levels from
+Current phase: 2 (software KVM). Phase 2a (core logic and Windows adapter),
+Phase 2b (macOS adapter) and Phase 2c (Linux adapter, receiver side) are
+implemented. Linux as the controller (capture) comes next. Criteria are from
+[ROADMAP.md](ROADMAP.md); levels from [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md).
+
+## Phase 2c status (2026-12-17)
+
+| Item | Status | Evidence |
+|---|---|---|
+| Session detection (`XDG_SESSION_TYPE`, then `WAYLAND_DISPLAY`, then `DISPLAY`) | Compiled, unit-tested | `linux_state` tests, run on Windows and Linux |
+| Wayland injection (RemoteDesktop portal v2, `persist_mode` 2, `ConnectToEIS`, EI sender over `reis`: keyboard, absolute pointer, buttons, discrete scroll) | Compiled, never run | Clippy and tests under WSL2; no portal or desktop there. Hyprland and Sway report the missing portal |
+| Wayland screens (EI absolute pointer regions, logical pixels, `scale_milli` 1000) | Compiled, never run | Region-to-screen conversion and primary choice unit-tested |
+| Restore token (`<home>/portal-restore-token`, atomic, mode 0600, replaced after every Start) | Compiled, unit-tested | Round trip, replacement, junk rejection and mode 0600 tested on Linux |
+| X11 injection (XTest: keycode = evdev + 8, absolute motion on the root window, buttons 1/2/3/8/9, wheel buttons 4 to 7 from accumulated notches) | Compiled, never run | Keycode, button and wheel helpers unit-tested; no X server used |
+| X11 screens (RandR 1.5 `GetMonitors`, root window fallback, `scale_milli` 1000) | Compiled, never run | Primary-screen choice unit-tested |
+| Permission report (session type, portal or X display) | Compiled, never run | `wsf run` prints what is missing |
+| Linux capture and cursor warp (controller side) | Not started | Return `Unsupported`; next step |
+| uinput | Not planned for now | Weakest consent model; an admin-installed opt-in later ([D23](DECISIONS.md)) |
+| Live injector test | Written, never run | `live_injector` in `linux.rs`, ignored and gated by `WSF_LIVE_INPUT_TESTS=1` |
+
+Nothing on Linux injected input or opened a portal session: WSL2 has no
+GNOME or KDE portal, and the PC is in use (no live input there, WSLg
+included). The manual steps below are the first real run.
+
+## Manual tests for Phase 2c: a Linux machine as a receiver
+
+The Windows PC controls a spare Linux machine (or a Linux install on a
+second disk) on the same LAN, paired with it. Run these at both machines
+yourself. Escape hatch: Ctrl+Alt+Shift+F12 on the PC, or `quit` in the
+Linux console from an SSH session; the portal session also ends from the
+desktop's "remote desktop" indicator (GNOME) or notification (KDE).
+
+1. Build on the Linux machine: rustup, then `cargo build --release` in the
+   repository. No C libraries are needed.
+2. GNOME on Wayland (Ubuntu 26.04 or Fedora): `wsf run`. Expect
+   `waiting for the remote desktop permission dialog on this screen` and a
+   dialog naming the app; allow keyboard and pointer. No
+   `peers cannot control this device` line, no `permission missing` line.
+   Refuse it once instead: expect
+   `peers cannot control this device: input injection failed: the remote desktop permission was refused`.
+3. Restore token: `ls -l <home>/portal-restore-token` shows mode
+   `-rw-------`. `quit` and run again: expect `restoring the remote desktop
+   permission` and record whether a dialog still appears (expected on
+   GNOME before 51 and Plasma before 6.7). Revoke the grant in the desktop's
+   settings, if it lists one, and run again: a fresh dialog appears.
+4. In the Linux console `allow <PC>`; on the PC `screens` lists the Linux
+   monitors in logical pixels at 100 % (a 4K panel at 200 % shows as
+   1920x1080). With two monitors, check both rectangles and the primary
+   flag against Settings > Displays.
+5. `wsf run --kvm` on the PC, `place <Linux> right` (or left), cross: the
+   pointer enters at the proportional height; push into every edge and
+   corner of every monitor, including the top bar and hot corners; cross
+   back.
+6. Typing: keys are physical positions and the Linux keyboard layout picks
+   the characters. Compare US and ABNT2 on both sides, matched and
+   mismatched: letters, digits, punctuation, dead keys, ç, the ISO key next
+   to left Shift, AltGr combinations, Caps Lock, F1 to F12, Super (the
+   Windows key opens Activities or the KDE menu), arrows, keypad, Num Lock,
+   Menu, PrintScreen.
+7. Mouse: left, right, middle, back, forward; double- and triple-click;
+   drag a window and drag-select text; wheel up, down, tilt or Shift+wheel,
+   and a high-resolution wheel (fractional notches). Record the scroll
+   direction (EI's axis sign is unverified) and whether high-resolution
+   scrolling is smooth.
+8. Hotkey and releases: Ctrl+Alt+Shift+F12 on the PC while controlling;
+   `release` and `deny <PC>` on Linux; hold a key and a button on Linux
+   and cut the PC's network: Linux releases them within half a second.
+9. End the session from the desktop (GNOME's indicator, KDE's
+   notification) while controlled: expect a `remote desktop session ended`
+   warning, injection errors on the next input, and no stuck keys. Restart
+   wsf for a new session.
+10. KDE Plasma 6 on Wayland: repeat steps 2 to 9. Record the Plasma
+    version and whether the dialog lets keyboard or pointer be unticked
+    (without the pointer, start fails after 10 s: no absolute pointer
+    device).
+11. An X11 session (GNOME on Xorg, Xfce or similar): `wsf run` prints no
+    dialog line; repeat steps 4 to 8. X11 screens come from RandR; record
+    them with a rotated or mirrored monitor too. Lock the screen and type:
+    record whether keys reach the locker (XTest input goes where physical
+    input goes, so they probably do).
+12. Hyprland or Sway, if available: expect `peers cannot control this
+    device: not supported on this platform: this Wayland compositor has no
+    RemoteDesktop portal ...`.
+
+Record results here and the levels in
 [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md).
 
 ## Phase 2b status (2026-12-17)
@@ -27,7 +109,7 @@ script needed a stand-in C compiler for the check (see
 
 | Roadmap item | Status | Evidence |
 |---|---|---|
-| `wsf-platform` crate with capture and injection adapters | Windows compiled, never run; macOS type-checked in 2b, never run; Linux returns `Unsupported` | Adapter helper unit tests; live tests ignored and gated by `WSF_LIVE_INPUT_TESTS=1` |
+| `wsf-platform` crate with capture and injection adapters | Windows compiled, never run; macOS type-checked in 2b, never run; Linux receiver side compiled in 2c, never run | Adapter helper unit tests; live tests ignored and gated by `WSF_LIVE_INPUT_TESTS=1` |
 | Ownership state machine, loss of peer releases everything | Done in simulation | Unit tests; integration tests for Stop, silence (blackhole), session loss mid-drag, unpair, deny, release, shutdown, hotkey |
 | Edge transitions across a basic topology, mixed resolutions and scales | Done in simulation | `KvmController` unit tests; loopback crossing round trip |
 | Emergency local hotkey without the network | Done in simulation | Capture filter unit tests; integration tests on both roles. Windows hook path never run |
@@ -242,6 +324,22 @@ Run on real hardware, on the same LAN:
    `disconnected` within 8 s and `connected` again after reconnecting.
 6. Sleep one machine, wake it: expect reconnection without input.
 7. `unpair` on one side: both report it, and the session does not come back.
+
+## Phase 2c log
+
+- Added the Linux receiver adapter: RemoteDesktop portal and EI on Wayland
+  (`ashpd`, `reis`), XTest and RandR on X11 (`x11rb`), picked by session
+  type at runtime ([D22](DECISIONS.md)). No C libraries.
+- `injector` takes the node home on every OS, for the Linux restore token.
+  `wsf run` on Wayland starts the portal session before the node, so
+  screens are known before a controller crosses.
+- Pure helpers (session detection, X keycodes and buttons, wheel clicks,
+  region-to-screen conversion, restore-token file) live in the cfg-free
+  `linux_state` module, tested on Windows and Linux. The X11 injector
+  reuses `macos_state`'s notch accumulator.
+- Validated under WSL2 Ubuntu 26.04: `cargo fmt`, `cargo clippy -D
+  warnings`, `cargo test` (the live test skipped by its gate) and a release
+  build. Nothing was run against a desktop.
 
 ## Phase 2b log
 

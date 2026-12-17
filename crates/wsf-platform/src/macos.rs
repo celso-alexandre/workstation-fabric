@@ -10,6 +10,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::c_void;
+use std::path::Path;
 use std::ptr::{self, NonNull};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -146,8 +147,9 @@ fn request_capture() {
     }
 }
 
-/// Injects with `CGEventPost` at the HID tap.
-pub fn injector() -> Result<Box<dyn InputInjector>> {
+/// Injects with `CGEventPost` at the HID tap. `home` is unused (Linux keeps
+/// state there).
+pub fn injector(_home: &Path) -> Result<Box<dyn InputInjector>> {
     request_post();
     // HID system state: posted at the HID tap, the events enter where
     // hardware events do and look like them to applications. Our tag tells
@@ -717,7 +719,7 @@ mod tests {
             primary.x + primary.width as i32 / 2,
             primary.y + primary.height as i32 / 2,
         );
-        let mut injector = injector().unwrap();
+        let mut injector = injector(Path::new(".")).unwrap();
         injector
             .inject(&InjectEvent::MoveTo { x: cx, y: cy })
             .unwrap();

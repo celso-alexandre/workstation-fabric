@@ -164,11 +164,14 @@ async fn run(cli: Cli) -> Result<()> {
             kvm,
             no_inject,
         } => {
+            // Fail before any permission dialog if a node already runs on
+            // this home. Node::start takes the lock for real below.
+            drop(lock_home(&home)?);
             report_permissions();
             let injector = if no_inject {
                 None
             } else {
-                wsf_platform::injector()
+                wsf_platform::injector(&home)
                     .inspect_err(|e| println!("peers cannot control this device: {e}"))
                     .ok()
             };
@@ -215,7 +218,7 @@ async fn poll_screens(node: Arc<Node>) {
     }
 }
 
-/// Prints OS permissions the input adapters lack (only macOS has any).
+/// Prints OS permissions the input adapters lack (macOS and Linux).
 fn report_permissions() {
     let missing: Vec<_> = wsf_platform::permissions()
         .into_iter()
@@ -230,10 +233,15 @@ fn report_permissions() {
             p.name, p.needed_for
         );
     }
-    println!("{PERMISSION_HELP}");
+    let help = if cfg!(target_os = "macos") {
+        MACOS_PERMISSION_HELP
+    } else {
+        LINUX_PERMISSION_HELP
+    };
+    println!("{help}");
 }
 
-const PERMISSION_HELP: &str = "\
+const MACOS_PERMISSION_HELP: &str = "\
 grant them in System Settings > Privacy & Security, to the app macOS names
 (the terminal app when wsf runs in a terminal), then restart wsf:
 - Input Monitoring: its own list on every version.
@@ -241,6 +249,13 @@ grant them in System Settings > Privacy & Security, to the app macOS names
   Data Access on 27.0 to 27.2, System & App Protection Override on 27.3 and
   later. On 27.3 there may be no prompt: add the app with +, accept each
   warning, and expect a menu bar indicator while wsf runs.";
+
+const LINUX_PERMISSION_HELP: &str = "\
+peers can control this device in a GNOME 45+ or KDE Plasma 6.1+ Wayland
+session (xdg-desktop-portal with its GNOME or KDE backend; a dialog asks once
+per login, or never again where the desktop keeps the grant) or in an X11
+session (XTEST). Hyprland, Sway and other wlroots compositors lack the
+RemoteDesktop portal and are not supported yet.";
 
 /// Starts local input capture, or explains why it is unavailable.
 fn start_capture(node: &Node) -> Option<wsf_platform::Capture> {

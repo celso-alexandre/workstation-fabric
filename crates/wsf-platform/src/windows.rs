@@ -5,6 +5,7 @@
 //! docs/PROGRESS.md for the manual test steps.
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Once};
 use std::thread::JoinHandle;
@@ -113,8 +114,8 @@ pub fn warp_cursor(x: i32, y: i32) -> Result<()> {
     unsafe { SetCursorPos(x, y) }.map_err(|e| os_error("SetCursorPos", e))
 }
 
-/// Injects with `SendInput`.
-pub fn injector() -> Result<Box<dyn InputInjector>> {
+/// Injects with `SendInput`. `home` is unused (Linux keeps state there).
+pub fn injector(_home: &Path) -> Result<Box<dyn InputInjector>> {
     dpi_aware();
     Ok(Box::new(WindowsInjector))
 }
@@ -628,7 +629,7 @@ mod tests {
             primary.x + primary.width as i32 / 2,
             primary.y + primary.height as i32 / 2,
         );
-        let mut injector = injector().unwrap();
+        let mut injector = injector(Path::new(".")).unwrap();
         injector
             .inject(&InjectEvent::MoveTo { x: cx, y: cy })
             .unwrap();

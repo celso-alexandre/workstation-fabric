@@ -214,3 +214,42 @@ keyboard therefore copy with Windows+C. A per-peer modifier table
 (Ctrl to Command and back, AltGr never remapped) is planned as an option
 after real-hardware testing shows which mapping users want
 ([research](research/input.md#62-recommendation-i)).
+
+## D22. Linux receiver first, through the portal and EI or XTest (2026-12-17)
+
+Phase 2c makes a Linux machine controllable; controlling peers from Linux
+(capture) comes after it, because the owner's keyboard and mouse sit on the
+Windows PC. The adapter picks a path by session type at runtime
+(`XDG_SESSION_TYPE`, else `WAYLAND_DISPLAY`, else `DISPLAY`):
+
+- Wayland (GNOME 45+, KDE Plasma 6.1+): the xdg-desktop-portal
+  RemoteDesktop portal version 2 through `ashpd` 0.14.3 (MIT), with
+  `persist_mode` 2 and a stored single-use restore token, then
+  `ConnectToEIS()` and emulated input over EI with `reis` 0.7.1 (MIT, pure
+  Rust, pinned because its API may change). Keyboard as evdev codes,
+  absolute pointer in the device's regions (which also give the screens),
+  evdev buttons, discrete scroll in 1/120 notches. libportal (LGPL-3.0) and
+  libei (a C library) are avoided. The session runs on its own thread and
+  tokio runtime; `inject` only enqueues (bounded, fails when full or after
+  the session ended), so the synchronous injector trait stays as it is.
+- X11: XTest and RandR through `x11rb` 0.14.0 (MIT OR Apache-2.0) with its
+  pure-Rust connection, so no libxcb or libX11.
+- Hyprland, Sway and other wlroots compositors have no RemoteDesktop
+  portal; they get an `Unsupported` message naming it. Their virtual
+  pointer and keyboard protocols are a later batch.
+
+New crates in the tree, all MIT or MIT OR Apache-2.0 and Linux-only:
+`ashpd`, `zbus` and its helpers, `reis`, `enumflags2`, `x11rb`,
+`x11rb-protocol`, `futures-util` (direct, already present) and `rustix`
+(direct, already present, for `CLOCK_MONOTONIC` frame timestamps). `ashpd`'s
+`remote_desktop` feature needs its `screencast` feature to compile; no
+screencast call is made.
+
+## D23. uinput deferred (2026-12-17)
+
+uinput works under every compositor, at the login screen and on TTYs, but a
+process with access to `/dev/uinput` can type into any session on the seat,
+including lock screens and root terminals, with no consent dialog. It is the
+weakest consent model of the options ([research](research/input.md#36-uinput)),
+so it is left out until it can be an explicit, administrator-installed
+opt-in, preferably a small separate helper holding the device.

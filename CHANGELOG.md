@@ -36,7 +36,7 @@ publish a version without a section in this file.
 - Emergency hotkey Ctrl+Alt+Shift+F12, detected inside the capture hook.
 - `wsf-platform` crate with Windows screen enumeration, low-level keyboard
   and mouse hooks and `SendInput` injection (compiled, not yet run on real
-  hardware). Linux reports the adapters as unsupported for now.
+  hardware).
 - Key code tables for Windows, macOS and Linux generated from Chromium (see
   `THIRD_PARTY_NOTICES.md`).
 - macOS adapter in `wsf-platform`: display enumeration in points, an active
@@ -47,3 +47,13 @@ publish a version without a section in this file.
 - `wsf run` prints the macOS permissions it lacks (Accessibility, Input
   Monitoring, Post Event) and where to grant them; injection and `--kvm`
   ask macOS for them.
+- Linux receiver adapter in `wsf-platform`: a Linux machine can be
+  controlled on GNOME 45+ and KDE Plasma 6.1+ under Wayland (RemoteDesktop
+  portal and emulated input over EI, with a stored restore token in
+  `portal-restore-token`) and in X11 sessions (XTest, RandR screens).
+  Compiled and unit-tested on Linux; never run against a desktop. Linux
+  capture is not implemented yet; Hyprland and Sway report the missing
+  portal.
+- `wsf run` on Linux reports a missing RemoteDesktop portal or X display,
+  naming the session type, and on Wayland waits for the permission dialog
+  at start.

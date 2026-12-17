@@ -1,0 +1,689 @@
+//! Linux adapters, receiver side: screens and input injection. The session
+//! type picks the path at runtime:
+//!
+//! - Wayland (GNOME 45+, KDE Plasma 6.1+): the xdg-desktop-portal
+//!   RemoteDesktop session (`ashpd`) hands over an EI socket, and input is
+//!   emulated over EI (`reis`). The session runs on its own thread; screens
+//!   are the regions of its absolute pointer device, in logical pixels.
+//! - X11: XTest for input and RandR for screens (`x11rb`), in X pixels.
+//!
+//! Capture (controlling peers from Linux) and cursor warping are not
+//! implemented; see `unsupported`.
+//!
+//! Verification: compiled, linted and unit-tested on Linux (WSL2) only.
+//! Never run against a desktop. See docs/PROGRESS.md for the manual test
+//! steps. Pure logic lives in `linux_state` and is tested on every OS.
+
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions};
+use ashpd::desktop::{PersistMode, ResponseError, Session};
+use futures_util::StreamExt;
+use reis::ei;
+use reis::event::{Connection as EiConnection, Device, DeviceCapability, EiEvent};
+use reis::tokio::EiConvertEventStream;
+use tokio::sync::mpsc;
+use tokio::sync::mpsc::error::TrySendError;
+use wsf_core::keymap;
+use wsf_core::kvm::{InjectEvent, InputInjector};
+use wsf_core::protocol::ScreenInfo;
+use wsf_core::{Error, Result};
+use x11rb::connection::Connection as _;
+use x11rb::protocol::randr::ConnectionExt as _;
+use x11rb::protocol::xproto;
+use x11rb::protocol::xtest::ConnectionExt as _;
+use x11rb::rust_connection::RustConnection;
+
+use crate::Permission;
+use crate::linux_state::{
+    SessionKind, evdev_button, mark_primary, read_token, region_screens, session_kind, to_i16,
+    wheel_clicks, write_token, x_button, x_keycode,
+};
+use crate::macos_state::Scroll;
+
+/// Events queued for the portal thread beyond which `inject` fails.
+const INJECT_QUEUE: usize = 1024;
+
+/// How long the compositor may take to offer the EI devices after the
+/// permission is granted.
+const EI_READY: Duration = Duration::from_secs(10);
+
+/// How long the portal check of `permissions` may take.
+const PORTAL_CHECK: Duration = Duration::from_secs(5);
+
+const NO_PORTAL: &str = "this Wayland compositor has no RemoteDesktop portal (GNOME and KDE have one; Hyprland and Sway do not, and their wlroots virtual input protocols are not implemented yet)";
+
+fn session() -> Option<SessionKind> {
+    let var = |key| std::env::var(key).ok();
+    session_kind(
+        var("XDG_SESSION_TYPE").as_deref(),
+        var("WAYLAND_DISPLAY").as_deref(),
+        var("DISPLAY").as_deref(),
+    )
+}
+
+fn no_session() -> Error {
+    Error::Unsupported("no graphical session (neither WAYLAND_DISPLAY nor DISPLAY is set)".into())
+}
+
+fn os_error(what: &str, e: impl std::fmt::Display) -> Error {
+    Error::Io(std::io::Error::other(format!("{what}: {e}")))
+}
+
+/// This device's screens: X11 monitors, or the regions of the running
+/// remote desktop session on Wayland.
+pub fn screens() -> Result<Vec<ScreenInfo>> {
+    match session() {
+        Some(SessionKind::X11) => x11_screens(),
+        Some(SessionKind::Wayland) => session_screens(),
+        None => Err(no_session()),
+    }
+}
+
+/// Injects through XTest on X11, or through a RemoteDesktop portal session
+/// on Wayland. On Wayland this starts the session and blocks until the user
+/// answers the permission dialog (none appears with a valid restore token
+/// in `home`).
+pub fn injector(home: &Path) -> Result<Box<dyn InputInjector>> {
+    match session() {
+        Some(SessionKind::X11) => Ok(Box::new(X11Injector::connect()?)),
+        Some(SessionKind::Wayland) => wayland_injector(home),
+        None => Err(no_session()),
+    }
+}
+
+/// What injection needs in this session and whether it is there.
+pub fn permissions() -> Vec<Permission> {
+    let needed_for = "being controlled by a peer";
+    let (name, granted) = match session() {
+        Some(SessionKind::X11) => (
+            "an X display with the XTEST extension (X11 session)",
+            X11Injector::connect().is_ok(),
+        ),
+        Some(SessionKind::Wayland) => (
+            "the xdg-desktop-portal RemoteDesktop portal, version 2 with keyboard and pointer (Wayland session)",
+            portal_available(),
+        ),
+        None => ("a graphical session (WAYLAND_DISPLAY or DISPLAY)", false),
+    };
+    vec![Permission {
+        name,
+        granted,
+        needed_for,
+    }]
+}
+
+#[derive(Debug)]
+struct X11Injector {
+    conn: RustConnection,
+    root: xproto::Window,
+    scroll: Scroll,
+}
+
+fn inject_error(what: &str, e: impl std::fmt::Display) -> Error {
+    Error::Injection(format!("{what}: {e}"))
+}
+
+impl X11Injector {
+    fn connect() -> Result<Self> {
+        let (conn, screen) =
+            RustConnection::connect(None).map_err(|e| os_error("cannot open the X display", e))?;
+        let root = conn
+            .setup()
+            .roots
+            .get(screen)
+            .map(|s| s.root)
+            .ok_or_else(|| os_error("X display", "no such screen"))?;
+        conn.xtest_get_version(2, 2)
+            .map_err(|e| Error::Unsupported(format!("X server without XTEST: {e}")))?
+            .reply()
+            .map_err(|e| Error::Unsupported(format!("X server without XTEST: {e}")))?;
+        Ok(X11Injector {
+            conn,
+            root,
+            scroll: Scroll::default(),
+        })
+    }
+
+    fn fake(&self, kind: u8, detail: u8, x: i16, y: i16) -> Result<()> {
+        self.conn
+            .xtest_fake_input(kind, detail, x11rb::CURRENT_TIME, self.root, x, y, 0)
+            .map_err(|e| inject_error("XTestFakeInput", e))?;
+        Ok(())
+    }
+
+    fn press(&self, down: bool, press: u8, release: u8, detail: u8) -> Result<()> {
+        self.fake(if down { press } else { release }, detail, 0, 0)
+    }
+}
+
+impl InputInjector for X11Injector {
+    fn inject(&mut self, event: &InjectEvent) -> Result<()> {
+        use xproto::{
+            BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
+            MOTION_NOTIFY_EVENT,
+        };
+        match *event {
+            InjectEvent::Key { usage, down } => {
+                let Some(code) = x_keycode(usage) else {
+                    tracing::debug!("no X keycode for HID usage {usage:#x}");
+                    return Ok(());
+                };
+                self.press(down, KEY_PRESS_EVENT, KEY_RELEASE_EVENT, code)?;
+            }
+            InjectEvent::Button { button, down } => {
+                let button = x_button(button);
+                self.press(down, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, button)?;
+            }
+            InjectEvent::Scroll { dx, dy } => {
+                let (x, y) = self.scroll.lines(dx, dy);
+                for (button, clicks) in wheel_clicks(x, y) {
+                    for _ in 0..clicks {
+                        self.fake(BUTTON_PRESS_EVENT, button, 0, 0)?;
+                        self.fake(BUTTON_RELEASE_EVENT, button, 0, 0)?;
+                    }
+                }
+            }
+            // Detail 0: absolute, on the root window.
+            InjectEvent::MoveTo { x, y } => {
+                self.fake(MOTION_NOTIFY_EVENT, 0, to_i16(x), to_i16(y))?;
+            }
+        }
+        self.conn
+            .flush()
+            .map_err(|e| inject_error("X connection", e))?;
+        // Errors of these requests arrive as events; drop them so they do
+        // not pile up unread.
+        while let Ok(Some(_)) = self.conn.poll_for_event() {}
+        Ok(())
+    }
+}
+
+/// RandR 1.5 monitors, or the root window as one screen without them.
+// ponytail: a new X connection per call (polled every 2 s); keep one open
+// if that ever shows up in profiles.
+fn x11_screens() -> Result<Vec<ScreenInfo>> {
+    let (conn, screen) =
+        RustConnection::connect(None).map_err(|e| os_error("cannot open the X display", e))?;
+    let root = conn
+        .setup()
+        .roots
+        .get(screen)
+        .ok_or_else(|| os_error("X display", "no such screen"))?;
+    let (window, width, height) = (root.root, root.width_in_pixels, root.height_in_pixels);
+    let monitors = conn
+        .randr_query_version(1, 5)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .and_then(|_| conn.randr_get_monitors(window, true).ok()?.reply().ok())
+        .map(|r| r.monitors)
+        .unwrap_or_default();
+    let mut screens: Vec<ScreenInfo> = monitors
+        .iter()
+        .filter(|m| m.width > 0 && m.height > 0)
+        .map(|m| ScreenInfo {
+            x: m.x.into(),
+            y: m.y.into(),
+            width: m.width.into(),
+            height: m.height.into(),
+            // X pixels are the pointer units.
+            scale_milli: 1000,
+            primary: m.primary,
+        })
+        .collect();
+    if screens.is_empty() {
+        screens.push(ScreenInfo {
+            x: 0,
+            y: 0,
+            width: width.into(),
+            height: height.into(),
+            scale_milli: 1000,
+            primary: true,
+        });
+    }
+    mark_primary(&mut screens);
+    Ok(screens)
+}
+
+/// Screens of the remote desktop session: `None` while there is none.
+static SESSION_SCREENS: Mutex<Option<Vec<ScreenInfo>>> = Mutex::new(None);
+
+fn set_session_screens(screens: Option<Vec<ScreenInfo>>) {
+    *SESSION_SCREENS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = screens;
+}
+
+/// Clears the session screens when the portal thread ends, panics in
+/// `ashpd` or `reis` included.
+struct ClearScreensOnExit;
+
+impl Drop for ClearScreensOnExit {
+    fn drop(&mut self) {
+        set_session_screens(None);
+    }
+}
+
+fn session_screens() -> Result<Vec<ScreenInfo>> {
+    match SESSION_SCREENS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_deref()
+    {
+        Some([]) => Err(Error::Injection(
+            "the remote desktop session has no absolute pointer region".into(),
+        )),
+        Some(screens) => Ok(screens.to_vec()),
+        None => Err(Error::Injection(
+            "on Wayland the screens come from the remote desktop session, which is not running (it starts with input injection)".into(),
+        )),
+    }
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    Ok(tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?)
+}
+
+/// Whether the RemoteDesktop portal can give keyboard and pointer over EI.
+fn portal_available() -> bool {
+    let check = || -> Option<bool> {
+        runtime().ok()?.block_on(async {
+            tokio::time::timeout(PORTAL_CHECK, async {
+                let proxy = RemoteDesktop::new().await.ok()?;
+                let types = proxy.available_device_types().await.ok()?;
+                Some(
+                    proxy.version() >= 2
+                        && types.contains(DeviceType::KEYBOARD | DeviceType::POINTER),
+                )
+            })
+            .await
+            .ok()?
+        })
+    };
+    // Its own thread: the caller may already be inside a tokio runtime.
+    std::thread::scope(|s| s.spawn(check).join().ok().flatten()).unwrap_or(false)
+}
+
+fn portal_error(e: ashpd::Error) -> Error {
+    match e {
+        ashpd::Error::PortalNotFound(_) => Error::Unsupported(NO_PORTAL.into()),
+        ashpd::Error::Response(ResponseError::Cancelled) => {
+            Error::Injection("the remote desktop permission was refused".into())
+        }
+        e => Error::Injection(format!("RemoteDesktop portal: {e}")),
+    }
+}
+
+/// Hands events to the portal thread.
+#[derive(Debug)]
+struct EiInjector {
+    tx: mpsc::Sender<InjectEvent>,
+}
+
+impl InputInjector for EiInjector {
+    fn inject(&mut self, event: &InjectEvent) -> Result<()> {
+        self.tx.try_send(*event).map_err(|e| {
+            Error::Injection(match e {
+                TrySendError::Full(_) => "the remote desktop input queue is full".into(),
+                TrySendError::Closed(_) => {
+                    "the remote desktop session ended; restart wsf for a new one".into()
+                }
+            })
+        })
+    }
+}
+
+fn wayland_injector(home: &Path) -> Result<Box<dyn InputInjector>> {
+    let (tx, rx) = mpsc::channel(INJECT_QUEUE);
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let home = home.to_path_buf();
+    std::thread::Builder::new()
+        .name("wsf-portal".into())
+        .spawn(move || {
+            let _clear = ClearScreensOnExit;
+            match runtime() {
+                Ok(rt) => rt.block_on(remote_desktop(&home, rx, ready_tx)),
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e));
+                }
+            }
+        })?;
+    match ready_rx.recv() {
+        Ok(Ok(())) => Ok(Box::new(EiInjector { tx })),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(Error::Injection(
+            "the remote desktop session ended during start".into(),
+        )),
+    }
+}
+
+/// The portal thread: starts the session, reports readiness once the EI
+/// devices are there, then forwards events until the injector is dropped
+/// or the compositor ends the session.
+async fn remote_desktop(
+    home: &Path,
+    mut rx: mpsc::Receiver<InjectEvent>,
+    ready: std::sync::mpsc::Sender<Result<()>>,
+) {
+    let (_proxy, session, mut ei) = match start_session(home).await {
+        Ok(started) => started,
+        Err(e) => {
+            let _ = ready.send(Err(e));
+            return;
+        }
+    };
+    let mut ready = Some(ready);
+    let deadline = tokio::time::sleep(EI_READY);
+    tokio::pin!(deadline);
+    let ended = loop {
+        tokio::select! {
+            event = ei.events.next() => match event {
+                Some(Ok(event)) => {
+                    if let Err(e) = ei.handle(event) {
+                        break Some(e);
+                    }
+                }
+                Some(Err(e)) => break Some(Error::Injection(format!("EI: {e}"))),
+                None => break Some(Error::Injection("the compositor closed the EI connection".into())),
+            },
+            event = rx.recv() => match event {
+                Some(event) => ei.inject(&event),
+                // The injector was dropped.
+                None => break None,
+            },
+            () = &mut deadline, if ready.is_some() => {
+                break Some(Error::Injection(format!(
+                    "the compositor offered no absolute pointer device within {} s",
+                    EI_READY.as_secs()
+                )));
+            }
+        }
+        if ready.is_some() && ei.ready() {
+            if ei.device(DeviceCapability::Keyboard).is_none() {
+                tracing::warn!(
+                    "the remote desktop session has no keyboard; keys from peers are dropped"
+                );
+            }
+            if let Some(ready) = ready.take() {
+                let _ = ready.send(Ok(()));
+            }
+        }
+    };
+    match (ready, ended) {
+        (Some(ready), Some(e)) => {
+            let _ = ready.send(Err(e));
+        }
+        (None, Some(e)) => tracing::warn!("remote desktop session ended: {e}"),
+        _ => {}
+    }
+    let _ = session.close().await;
+}
+
+type Started = (RemoteDesktop, Session<RemoteDesktop>, Ei);
+
+/// Creates the session, shows the permission dialog unless the stored
+/// restore token is accepted, stores the new token and connects to EIS.
+async fn start_session(home: &Path) -> Result<Started> {
+    let proxy = RemoteDesktop::new().await.map_err(portal_error)?;
+    if proxy.version() < 2 {
+        return Err(Error::Unsupported(format!(
+            "the RemoteDesktop portal is version {}; EI needs version 2 (GNOME 45+, KDE Plasma 6.1+)",
+            proxy.version()
+        )));
+    }
+    let session = proxy
+        .create_session(Default::default())
+        .await
+        .map_err(portal_error)?;
+    // An invalid or used token is ignored by the portal, which then shows
+    // the dialog: that is the fallback.
+    let token = read_token(home);
+    let options = SelectDevicesOptions::default()
+        .set_devices(DeviceType::KEYBOARD | DeviceType::POINTER)
+        .set_persist_mode(PersistMode::ExplicitlyRevoked)
+        .set_restore_token(token.as_deref());
+    proxy
+        .select_devices(&session, options)
+        .await
+        .and_then(|r| r.response())
+        .map_err(portal_error)?;
+    if token.is_some() {
+        println!("restoring the remote desktop permission (a dialog appears if it was revoked)");
+    } else {
+        println!("waiting for the remote desktop permission dialog on this screen");
+    }
+    let selected = proxy
+        .start(&session, None, Default::default())
+        .await
+        .and_then(|r| r.response())
+        .map_err(portal_error)?;
+    // Tokens are single use: keep the one for the next start.
+    if let Some(token) = selected.restore_token()
+        && let Err(e) = write_token(home, token)
+    {
+        tracing::warn!("cannot store the remote desktop restore token: {e}");
+    }
+    let fd = proxy
+        .connect_to_eis(&session, Default::default())
+        .await
+        .map_err(portal_error)?;
+    let context = ei::Context::new(UnixStream::from(fd))?;
+    let (connection, events) = context
+        .handshake_tokio("workstation-fabric", ei::handshake::ContextType::Sender)
+        .await
+        .map_err(|e| Error::Injection(format!("EI handshake: {e}")))?;
+    let ei = Ei {
+        connection,
+        events,
+        devices: Vec::new(),
+        sequence: 0,
+    };
+    Ok((proxy, session, ei))
+}
+
+/// An EI device and whether we are emulating on it.
+struct Emulated {
+    device: Device,
+    emulating: bool,
+}
+
+/// The EI sender: the devices the compositor offers and what we do on them.
+struct Ei {
+    connection: EiConnection,
+    events: EiConvertEventStream,
+    devices: Vec<Emulated>,
+    sequence: u32,
+}
+
+fn wanted() -> reis::enumflags2::BitFlags<DeviceCapability> {
+    DeviceCapability::Keyboard
+        | DeviceCapability::PointerAbsolute
+        | DeviceCapability::Button
+        | DeviceCapability::Scroll
+}
+
+/// CLOCK_MONOTONIC in microseconds, the clock of EI frame timestamps.
+fn now_micros() -> u64 {
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    let secs = u64::try_from(t.tv_sec).unwrap_or(0);
+    let micros = u64::try_from(t.tv_nsec / 1000).unwrap_or(0);
+    secs.saturating_mul(1_000_000).saturating_add(micros)
+}
+
+impl Ei {
+    /// A device we emulate on with `capability`, preferring the absolute
+    /// pointer device so pointer events share one device.
+    fn device(&self, capability: DeviceCapability) -> Option<&Device> {
+        let usable = || {
+            self.devices
+                .iter()
+                .filter(move |d| d.emulating && d.device.has_capability(capability))
+        };
+        usable()
+            .find(|d| d.device.has_capability(DeviceCapability::PointerAbsolute))
+            .or_else(|| usable().next())
+            .map(|d| &d.device)
+    }
+
+    fn screens(&self) -> Vec<ScreenInfo> {
+        let regions = self
+            .devices
+            .iter()
+            .filter(|d| d.emulating && d.device.has_capability(DeviceCapability::PointerAbsolute))
+            .flat_map(|d| d.device.regions())
+            .map(|r| (r.x, r.y, r.width, r.height));
+        region_screens(regions)
+    }
+
+    /// Screens are known, so the controller can cross to us.
+    fn ready(&self) -> bool {
+        !self.screens().is_empty()
+    }
+
+    fn emulated(&mut self, device: &Device) -> Option<&mut Emulated> {
+        self.devices.iter_mut().find(|d| d.device == *device)
+    }
+
+    /// Follows the device lifecycle. Errors end the session.
+    fn handle(&mut self, event: EiEvent) -> Result<()> {
+        match event {
+            EiEvent::SeatAdded(e) => e.seat.bind_capabilities(wanted()),
+            EiEvent::DeviceAdded(e) => self.devices.push(Emulated {
+                device: e.device,
+                emulating: false,
+            }),
+            EiEvent::DeviceResumed(e) => {
+                let sequence = self.sequence;
+                if let Some(d) = self.emulated(&e.device)
+                    && !d.emulating
+                {
+                    d.device.device().start_emulating(e.serial, sequence);
+                    d.emulating = true;
+                    self.sequence = sequence.wrapping_add(1);
+                }
+            }
+            EiEvent::DevicePaused(e) => {
+                if let Some(d) = self.emulated(&e.device) {
+                    d.emulating = false;
+                }
+            }
+            EiEvent::DeviceRemoved(e) => self.devices.retain(|d| d.device != e.device),
+            EiEvent::Disconnected(e) => {
+                return Err(Error::Injection(format!(
+                    "the compositor disconnected EI ({:?}): {}",
+                    e.reason,
+                    e.explanation.unwrap_or_default()
+                )));
+            }
+            _ => return Ok(()),
+        }
+        set_session_screens(Some(self.screens()));
+        if let Err(e) = self.connection.flush() {
+            tracing::debug!("EI flush: {e}");
+        }
+        Ok(())
+    }
+
+    /// Sends one event as one EI frame. Failures are logged: the injector
+    /// already returned.
+    fn inject(&self, event: &InjectEvent) {
+        if let Err(e) = self.send(event) {
+            tracing::debug!("remote desktop input dropped: {e}");
+        }
+    }
+
+    fn send(&self, event: &InjectEvent) -> std::result::Result<(), String> {
+        let capability = match event {
+            InjectEvent::Key { .. } => DeviceCapability::Keyboard,
+            InjectEvent::Button { .. } => DeviceCapability::Button,
+            InjectEvent::Scroll { .. } => DeviceCapability::Scroll,
+            InjectEvent::MoveTo { .. } => DeviceCapability::PointerAbsolute,
+        };
+        let device = self
+            .device(capability)
+            .ok_or_else(|| format!("no EI device with {capability:?}"))?;
+        let missing = || format!("EI device without its {capability:?} interface");
+        match *event {
+            InjectEvent::Key { usage, down } => {
+                let Some(code) = keymap::hid_to_evdev(usage) else {
+                    return Err(format!("no evdev code for HID usage {usage:#x}"));
+                };
+                let state = if down {
+                    ei::keyboard::KeyState::Press
+                } else {
+                    ei::keyboard::KeyState::Released
+                };
+                let keyboard = device.interface::<ei::Keyboard>().ok_or_else(missing)?;
+                keyboard.key(code.into(), state);
+            }
+            InjectEvent::Button { button, down } => {
+                let state = if down {
+                    ei::button::ButtonState::Press
+                } else {
+                    ei::button::ButtonState::Released
+                };
+                let buttons = device.interface::<ei::Button>().ok_or_else(missing)?;
+                buttons.button(evdev_button(button), state);
+            }
+            InjectEvent::Scroll { dx, dy } => {
+                // EI takes 1/120 notch units directly. Its y axis is
+                // positive down (unverified on a compositor), the wire's
+                // positive up.
+                let scroll = device.interface::<ei::Scroll>().ok_or_else(missing)?;
+                scroll.scroll_discrete(dx, dy.saturating_neg());
+            }
+            InjectEvent::MoveTo { x, y } => {
+                let pointer = device
+                    .interface::<ei::PointerAbsolute>()
+                    .ok_or_else(missing)?;
+                pointer.motion_absolute(x as f32, y as f32);
+            }
+        }
+        device
+            .device()
+            .frame(self.connection.serial(), now_micros());
+        self.connection.flush().map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Live check of the real injector. It moves the real pointer and
+    /// presses Shift, so it only runs on a spare Linux desktop:
+    /// `--ignored` and `WSF_LIVE_INPUT_TESTS=1`. On Wayland the portal
+    /// dialog appears unless a restore token is stored.
+    #[test]
+    #[ignore = "moves the real pointer and injects real input; manual only"]
+    fn live_injector() {
+        if std::env::var("WSF_LIVE_INPUT_TESTS").as_deref() != Ok("1") {
+            eprintln!("skipped: set WSF_LIVE_INPUT_TESTS=1 on a spare machine");
+            return;
+        }
+        let home = std::env::temp_dir().join("wsf-live-injector");
+        let mut injector = injector(&home).unwrap();
+        let screens = screens().unwrap();
+        let primary = screens.iter().find(|s| s.primary).unwrap();
+        let (cx, cy) = (
+            primary.x + primary.width as i32 / 2,
+            primary.y + primary.height as i32 / 2,
+        );
+        injector
+            .inject(&InjectEvent::MoveTo { x: cx, y: cy })
+            .unwrap();
+        for down in [true, false] {
+            injector
+                .inject(&InjectEvent::Key {
+                    usage: keymap::LEFT_SHIFT,
+                    down,
+                })
+                .unwrap();
+        }
+    }
+}
