@@ -13,78 +13,71 @@ observed:
 | 6 | Tested on real hardware (two physical machines on a real network) |
 | 7 | Fully validated (level 6 across the supported OS versions, with measurements) |
 
-Last updated 2026-12-17. Test hosts so far: Windows 11 Pro (x86_64) and
-Ubuntu 26.04 under WSL2 on the same PC. No macOS machine and no second
-physical computer have been used yet.
+Last updated 2026-12-17, after the first session with two machines: a Windows 11
+Pro PC (x86_64, GeForce RTX 3080, Ethernet) and a MacBook Pro (Apple silicon,
+14-inch panel, Wi-Fi) on one LAN. "Hardware session" below means that one; its
+results are in [PROGRESS.md](PROGRESS.md). Linux has only run under WSL2 on the
+same PC. The macOS version was not recorded.
 
 ## Phase 1: network foundation
 
 | Capability | Windows | macOS | Linux | Evidence and notes |
 |---|---|---|---|---|
-| Identity, device ID, key file | 5 | 3 | 5 | Unit tests. Key file mode 0600 verified by test on Linux only |
-| Trust store | 5 | 3 | 5 | Unit tests |
-| QUIC sessions, mutual TLS, authorization | 5 | 3 | 5 | Integration tests on 127.0.0.1, including copied-certificate and wrong-version refusal |
-| Pairing (code comparison) | 5 | 3 | 5 | Integration tests; CLI demo test on Windows; two-process console demo on Linux |
-| Reconnection, restart, crash restart | 5 | 3 | 5 | Integration tests, including a UDP proxy with 10 % loss and a blackout |
-| Revocation | 5 | 3 | 5 | Integration tests and both console demos |
-| mDNS discovery | 4 | 3 | 5 | Linux: ignored test run explicitly, plus discovery between two processes on one host. Windows: never run, because binding mDNS triggers a firewall prompt |
-| Dual-stack `[::]` bind | 4 | 3 | 5 | Linux console demo listened on `[::]` and peers connected over IPv4. Windows tests bind 127.0.0.1 only |
-| CLI console | 5 | 3 | 5 | Windows: CLI demo test drives two `wsf run` processes. Linux: scripted two-node console demo |
+| Identity, device ID, key file | 6 | 6 | 5 | Unit tests. Key file mode 0600 verified by test on Linux only. Hardware session: both identities and their files were used across restarts. The key file mode was not looked at on the Mac |
+| Trust store | 6 | 6 | 5 | Unit tests. Hardware session: pairing and permissions survived restarts of both programs |
+| QUIC sessions, mutual TLS, authorization | 6 | 6 | 5 | Integration tests on 127.0.0.1, including copied-certificate and wrong-version refusal. Hardware session: sessions between the PC and the Mac. The refusals were not repeated there |
+| Pairing (code comparison) | 6 | 6 | 5 | Integration tests; CLI demo test on Windows; two-process console demo on Linux. Hardware session: paired once, same code on both screens |
+| Reconnection, restart, crash restart | 6 | 6 | 5 | Integration tests, including a UDP proxy with 10 % loss and a blackout. Hardware session: reconnected by itself after either program was restarted. No outage, sleep or crash was tried there |
+| Revocation | 5 | 4 | 5 | Integration tests and both console demos |
+| mDNS discovery | 6 | 6 | 5 | Hardware session: the PC found the Mac within seconds, with Tailscale running on the PC; what the Mac listed was not recorded. Linux: ignored test run explicitly, plus discovery between two processes on one host |
+| Dual-stack `[::]` bind | 6 | 6 | 5 | Hardware session: both listened on `[::]` and connected over IPv4. Linux console demo listened on `[::]` and peers connected over IPv4 |
+| CLI console | 6 | 6 | 5 | Windows: CLI demo test drives two `wsf run` processes. Linux: scripted two-node console demo. Hardware session: used on both |
 
-macOS is level 3 everywhere: the code has no macOS-specific paths, but it
-has not been compiled for macOS (since Phase 2b the whole workspace is
-type-checked for macOS, see below). The release workflow will build and test it
-on `macos-latest` at the first release; compile and run it on the MacBook
-before then.
-
-Level 6 for every row needs two real machines on the same LAN. See
-[PROGRESS.md](PROGRESS.md) for the manual test plan.
+Level 4 for macOS means built on the Mac but not used there. Whether the whole
+of `scripts/check.sh` passed on it was not recorded. See
+[PROGRESS.md](PROGRESS.md) for what the manual test plan still holds.
 
 ## Phase 2a, 2b and 2c: software KVM core, Windows, macOS and Linux adapters
 
 | Capability | Windows | macOS | Linux | Evidence and notes |
 |---|---|---|---|---|
-| Key code tables (HID to scan code, kVK, evdev) | 5 | 3 | 5 | Pure data in `wsf-core`; unit tests (round trips, duplicates, spot checks against the Chromium source) |
-| Ownership, permissions, release guarantees | 5 | 3 | 5 | Unit tests of the state machine; loopback integration tests with a recording injector, including network blackhole, session loss, unpair, deny, release, shutdown, hotkey |
-| Edge crossing, entry mapping, mixed scales | 5 | 3 | 5 | `KvmController` unit tests (multi-monitor, mixed resolutions and scales, corners, held buttons, return crossing, parking); one loopback round trip |
-| Input stream and pointer datagrams | 5 | 3 | 5 | Loopback integration tests, including stale and foreign datagrams and malformed streams |
-| Capture filter (lease, held keys, hotkey) | 5 | 3 | 5 | Unit tests; integration tests run it through a fake hook |
-| Screen enumeration | 4 | 3 | 4 | Windows: found the two monitors of one PC in the gated test of Phase 3c, at 100 % only. macOS: `CGGetActiveDisplayList` in points, type-checked only. Linux: X11 RandR 1.5 monitors (root window without them); on Wayland the regions of the RemoteDesktop session's EI absolute pointer device, in logical pixels. Compiled and region and primary-screen helpers unit-tested; never run on a desktop |
-| Input capture (low-level hooks, event tap) | 4 | 3 | 2 | Windows: compiled, never run; helper functions unit-tested. macOS: active HID-level `CGEventTap`, type-checked only; its state logic (flags-changed decoding, scroll units) unit-tested on Windows. Linux: not started (researched; returns `Unsupported`), next after 2c |
-| Input injection (`SendInput`, `CGEventPost`, EI, XTest) | 4 | 3 | 4 | Windows: compiled, never run; helper functions unit-tested. macOS: type-checked only; modifier flags, double-click counting and scroll accumulation unit-tested on Windows. Linux: GNOME 45+ and KDE Plasma 6.1+ on Wayland through the RemoteDesktop portal and EI (`ashpd`, `reis`), any X11 session through XTest (`x11rb`); compiled, keycode, button, wheel and restore-token helpers unit-tested, never run on a desktop. Hyprland, Sway and other wlroots compositors: unsupported (no RemoteDesktop portal) |
-| Permission report (`wsf run`) | n/a | 3 | 4 | macOS: Accessibility, Input Monitoring, Post Event preflight and request calls, type-checked only. Linux: session type, the RemoteDesktop portal (version 2, keyboard and pointer) on Wayland, an X display with XTEST on X11; on Wayland also the ScreenCast portal, the PipeWire library and the VA-API encoder; compiled only |
+| Key code tables (HID to scan code, kVK, evdev) | 6 | 6 | 5 | Pure data in `wsf-core`; unit tests (round trips, duplicates, spot checks against the Chromium source). Hardware session: US International keyboard on the PC, typed into the Mac; letters arrived right. Not tried: ABNT2, ISO, keypad, the direction from the Mac to the PC |
+| Ownership, permissions, release guarantees | 6 | 6 | 5 | Unit tests of the state machine; loopback integration tests with a recording injector, including network blackhole, session loss, unpair, deny, release, shutdown, hotkey. Hardware session: start, stop, hotkey and return, 12 episodes; no stuck key was reported. Network loss during control was not tried there |
+| Edge crossing, entry mapping, mixed scales | 5 | 4 | 5 | `KvmController` unit tests (multi-monitor, mixed resolutions and scales, corners, held buttons, return crossing, parking); one loopback round trip. Hardware session: crossing only through a picture (see Phase 3), never over the edge of a placed device |
+| Input stream and pointer datagrams | 6 | 6 | 5 | Loopback integration tests, including stale and foreign datagrams and malformed streams. Hardware session: over Wi-Fi, also beside a video stream |
+| Capture filter (lease, held keys, hotkey) | 6 | 4 | 5 | Unit tests; integration tests run it through a fake hook. Hardware session: the hotkey gave the PC its input back three times out of three |
+| Screen enumeration | 6 | 6 | 4 | Windows: found the two monitors of one PC in the gated test of Phase 3c, at 100 % only. macOS: `CGGetActiveDisplayList` in points. Hardware session: the built-in panel (1512x982 of 3024x1964), two external monitors that were later unplugged, and a virtual display, each noticed within seconds. Linux: X11 RandR 1.5 monitors (root window without them); on Wayland the regions of the RemoteDesktop session's EI absolute pointer device, in logical pixels. Compiled and region and primary-screen helpers unit-tested; never run on a desktop |
+| Input capture (low-level hooks, event tap) | 6 | 4 | 2 | Windows: hardware session, keyboard, mouse and wheel of one PC, about 3 minutes of control. macOS: active HID-level `CGEventTap`, built, never run; its state logic (flags-changed decoding, scroll units) unit-tested on Windows. Linux: not started (researched; returns `Unsupported`), next after 2c |
+| Input injection (`SendInput`, `CGEventPost`, EI, XTest) | 4 | 6 | 4 | Windows: compiled, never run; helper functions unit-tested. macOS: hardware session: pointer, clicks, double and right click, dragging, scrolling and letters worked. F keys did nothing (open problem 1 in [PROGRESS.md](PROGRESS.md)). Modifier flags, double-click counting and scroll accumulation unit-tested on Windows. Linux: GNOME 45+ and KDE Plasma 6.1+ on Wayland through the RemoteDesktop portal and EI (`ashpd`, `reis`), any X11 session through XTest (`x11rb`); compiled, keycode, button, wheel and restore-token helpers unit-tested, never run on a desktop. Hyprland, Sway and other wlroots compositors: unsupported (no RemoteDesktop portal) |
+| Permission report (`wsf run`) | n/a | 6 | 4 | macOS: Accessibility, Input Monitoring, Post Event and Screen Recording preflight and request calls. Hardware session: no line once the terminal had the permissions. What macOS asked the first time was not recorded. Linux: session type, the RemoteDesktop portal (version 2, keyboard and pointer) on Wayland, an X display with XTEST on X11; on Wayland also the ScreenCast portal, the PipeWire library and the VA-API encoder; compiled only |
 
-Level 4 for the Windows adapter is deliberate: its live test is ignored and
-also needs `WSF_LIVE_INPUT_TESTS=1`, because it moves the real cursor. It
-runs only during the manual hardware batch in [PROGRESS.md](PROGRESS.md).
+The live tests of the input adapters are ignored and also need
+`WSF_LIVE_INPUT_TESTS=1`, because they move the real cursor. They have not run.
 The Linux column is from `cargo test` under WSL2 (Ubuntu 26.04). WSL2 has no
 GNOME or KDE portal and nothing may inject input on that PC, so the Linux
 adapter was compiled, linted and its pure helpers unit-tested, but never
 run; its live test (`live_injector`) is ignored and gated like the others.
 
-The macOS adapter is level 3: type-checked, never built into a binary,
-never run. `cargo check` and `cargo clippy -D warnings` (all targets,
-including tests) pass for `aarch64-apple-darwin` and `x86_64-apple-darwin`
-on the Windows host. That proves the code matches the binding crates' types;
-it does not prove it links, and no code generation or Apple SDK was
-involved. `ring`'s build script needs a C compiler for the target, which
-Windows lacks, so the check ran with a stand-in compiler that writes empty
-objects (outside the repository; `check` never links). The first real
-macOS build is step 1 of the manual batch in [PROGRESS.md](PROGRESS.md).
+Between hardware sessions the macOS code is only type-checked, on the Windows
+host with `scripts/macos-typecheck/run.sh`: `cargo check` and `cargo clippy -D
+warnings` for `aarch64-apple-darwin` and `x86_64-apple-darwin`, with a stand-in
+C compiler and without linking. That proves that the code matches the binding
+crates' types, nothing more. Changes to it need another build and test on the
+Mac.
 
 ## Phase 3: display streaming
 
 | Capability | Windows | macOS | Linux | Evidence and notes |
 |---|---|---|---|---|
-| Media core (packets, recovery, rate control, timing, traits, counters) | 5 | 3 | 5 | Phase 3a. Unit tests and a simulated link in virtual time, run on Windows and Linux (WSL2) |
-| Streams between nodes (requests, permissions, media connection, retries, teardown) | 5 | 3 | 5 | Phase 3b. Loopback integration tests with synthetic capture, codec and window, including 2 % loss, an outage, failing and panicking adapters; a console test with two `wsf run --test-display` processes. Run on Windows and Linux (WSL2), never between two machines |
-| Control through a picture | 5 | 3 | 5 | Phase 3b. `KvmController` unit tests; loopback integration tests with a fake capture hook and two peers on two monitors. No real mouse used |
-| Decoding (H.264, HEVC, 4:2:0) | 5 | 2 | 2 | Phase 3c, Media Foundation. H.264 on the CPU in every test run: each frame gives its picture at once, odd sizes, size changes, damaged and reordered frames. H.264 and HEVC on a GPU (GeForce RTX 3080, driver 610.88) and on the CPU in a gated test: 2560x1440, 120 frames from NVIDIA's encoder. No other GPU vendor tried, no stream from another machine or a Mac |
-| Drawing decoded pictures | 5 | 2 | 2 | Phase 3c, Direct3D 11. Colors, pixel exactness, scaling and black bars checked on Microsoft's software rasterizer; on a GPU only drawn, never looked at or read back |
-| Capturing a display | 4 | 3 | 4 | Windows: Phase 3e, Desktop Duplication. Compiled, never run; the pointer shapes and the limit on the rate are unit-tested. macOS: Phase 3d, ScreenCaptureKit. Type-checked only; no Mac has run it. Linux: Phase 3f, ScreenCast portal and PipeWire. The PipeWire client ran (level 5) under WSL2 against private copies of PipeWire 1.6.2 and WirePlumber 0.5.13 with generated pictures: right pixels, damaged buffers skipped, a lost source and a killed daemon reported, 50 starts and stops without a leak. The portal part is level 4. No desktop was captured |
-| Encoding (H.264, HEVC, 4:2:0) | 5 | 3 | 4 | Windows: Phase 3e, Media Foundation. Conversion from the desktop's format and H.264 on the CPU in every test run, through the decoder and the drawing code, and once over a stream between two nodes on loopback. H.264 and HEVC on a GPU (GeForce RTX 3080, driver 610.88) in gated tests at 2560x1440, also between two nodes at 60 and 165 Hz. Generated pictures only; no other GPU vendor tried. macOS: Phase 3d, VideoToolbox. Type-checked only. The conversion to Annex B, the choice of references and the bitrate rule are unit-tested on Windows; the simulated link runs an encoder that picks its references the same way. Linux: Phase 3f, VA-API, H.264 only. Compiled, no GPU driver has run it; struct layouts and bit fields are compared with the C headers. Its parameter sets and slice headers are tested on Windows: Microsoft's decoder gives every picture at once, with the right size, range and bytes. The conversion to NV12 is unit-tested |
-| Virtual displays | 4 | 3 | 4 | Windows: Phase 3e, client of the driver below. Compiled, never run; its requests are tested against the driver's header. macOS: Phase 3d, `CGVirtualDisplay` (private API). Type-checked only, which cannot check private selectors; they are checked at run time. The pool and the removal after a minute are unit-tested on Windows with a fake display. Linux: Phase 3f, `VIRTUAL` sources of the ScreenCast portal on GNOME and KDE. Compiled only. KDE before Plasma 6.8 makes them 1920x1080 only, and a request for another size fails. Hyprland's portal lists the type but makes no monitor |
-| Fullscreen viewer window | 4 | 1 | 1 | Phase 3c. A gated test opened it on the second monitor of one PC, fed it 3 s of video and closed it. A screen saver covered both monitors, so Windows reported every picture as hidden: whether it looks right, keeps the focus and hides the cursor is open |
+| Media core (packets, recovery, rate control, timing, traits, counters) | 6 | 6 | 5 | Phase 3a. Unit tests and a simulated link in virtual time, run on Windows and Linux (WSL2). Hardware session: 5 GHz Wi-Fi with a very strong signal, some packets lost and all sent again in time, no frame dropped. A weak or busy network was not tried |
+| Streams between nodes (requests, permissions, media connection, retries, teardown) | 6 | 6 | 5 | Phase 3b. Loopback integration tests with synthetic capture, codec and window, including 2 % loss, an outage, failing and panicking adapters; a console test with two `wsf run --test-display` processes. Run on Windows and Linux (WSL2). Hardware session: the Mac as the source, the PC as the viewer, 2 minutes of generated pictures and 5 minutes of the real desktop. Not tried there: the other direction, an outage, two displays at once |
+| Control through a picture | 6 | 6 | 5 | Phase 3b. `KvmController` unit tests; loopback integration tests with a fake capture hook and two peers on two monitors. Hardware session: the pointer went from the PC's monitor into the picture of the Mac 9 times and back 8 times; it felt like one computer |
+| Decoding (H.264, HEVC, 4:2:0) | 6 | 2 | 2 | Phase 3c, Media Foundation. H.264 on the CPU in every test run: each frame gives its picture at once, odd sizes, size changes, damaged and reordered frames. H.264 and HEVC on a GPU (GeForce RTX 3080, driver 610.88) and on the CPU in a gated test: 2560x1440, 120 frames from NVIDIA's encoder. Hardware session: HEVC from VideoToolbox, 2560x1440 at 60 Hz, more than 16000 frames without an error. Not tried: H.264 from a Mac, another GPU vendor |
+| Drawing decoded pictures | 6 | 2 | 2 | Phase 3c, Direct3D 11. Colors, pixel exactness, scaling and black bars checked on Microsoft's software rasterizer; hardware session: the owner saw sharp text, normal colors and smooth movement, judged by eye |
+| Capturing a display | 4 | 6 | 4 | Windows: Phase 3e, Desktop Duplication. Compiled, never run; the pointer shapes and the limit on the rate are unit-tested. macOS: Phase 3d, ScreenCaptureKit. Hardware session: a virtual display of 2560x1440 at 60 Hz with its pointer, streamed for minutes. Not tried: an existing screen, HiDPI, other rates. Linux: Phase 3f, ScreenCast portal and PipeWire. The PipeWire client ran (level 5) under WSL2 against private copies of PipeWire 1.6.2 and WirePlumber 0.5.13 with generated pictures: right pixels, damaged buffers skipped, a lost source and a killed daemon reported, 50 starts and stops without a leak. The portal part is level 4. No desktop was captured |
+| Encoding (H.264, HEVC, 4:2:0) | 5 | 6 | 4 | Windows: Phase 3e, Media Foundation. Conversion from the desktop's format and H.264 on the CPU in every test run, through the decoder and the drawing code, and once over a stream between two nodes on loopback. H.264 and HEVC on a GPU (GeForce RTX 3080, driver 610.88) in gated tests at 2560x1440, also between two nodes at 60 and 165 Hz. Generated pictures only; no other GPU vendor tried. macOS: Phase 3d, VideoToolbox. Hardware session: HEVC, about 9 ms per frame, long-term references accepted. H.264 gave frames in the live test; nobody decoded them. The conversion to Annex B, the choice of references and the bitrate rule are unit-tested on Windows; the simulated link runs an encoder that picks its references the same way. Linux: Phase 3f, VA-API, H.264 only. Compiled, no GPU driver has run it; struct layouts and bit fields are compared with the C headers. Its parameter sets and slice headers are tested on Windows: Microsoft's decoder gives every picture at once, with the right size, range and bytes. The conversion to NV12 is unit-tested |
+| Virtual displays | 4 | 6 | 4 | Windows: Phase 3e, client of the driver below. Compiled, never run; its requests are tested against the driver's header. macOS: Phase 3d, `CGVirtualDisplay` (private API). Hardware session: created at 1920x1080 and 2560x1440, placed beside the built-in panel, gone 62 s after the view was closed. The private selectors are checked at run time. The pool and the removal after a minute are unit-tested on Windows with a fake display. Linux: Phase 3f, `VIRTUAL` sources of the ScreenCast portal on GNOME and KDE. Compiled only. KDE before Plasma 6.8 makes them 1920x1080 only, and a request for another size fails. Hyprland's portal lists the type but makes no monitor |
+| Fullscreen viewer window | 6 | 1 | 1 | Phase 3c. A gated test opened it on the second monitor of one PC: exact bounds, the focus stayed. Hardware session: the Mac's display filled the monitor, also while it was controlled through it. Not tried: unplugging the monitor, a lost graphics device, the screen saver |
 | Virtual display driver | 4 | n/a | n/a | Phase 3g, `drivers/windows-display` (IddCx 1.4, UMDF 2.25). Built with Microsoft's driver kit; the INF passes InfVerif and the catalog tool accepts the package; the monitor description is tested as an ordinary program. Never installed or loaded |
 
 Viewers on macOS and Linux have no code yet; see the table below for what is

@@ -6,11 +6,10 @@
 //! `wsf-core` (`kvm`, `topology`, `keymap`) so it is tested on every OS;
 //! adapters only translate between the OS and those types.
 //!
-//! Windows has adapters (input, capturing a screen and the client of the
-//! virtual display driver: compiled, never run; encoding and the display
-//! viewer: tested on one PC with generated video). macOS
-//! has adapters that were only type-checked from Windows (never built into a
-//! binary, never run). Linux has the receiver side (screens and injection on
+//! What has run where is in `docs/PLATFORM_SUPPORT.md`. In short: on hardware a
+//! Windows PC has captured its input to control a Mac and has shown a virtual
+//! display of that Mac. Input in the other direction, capturing a Windows screen
+//! and the client of the virtual display driver have not run. Linux has the receiver side (screens and injection on
 //! X11 and on GNOME or KDE Wayland) and the display host (Wayland); neither ran
 //! on a desktop. Its input capture and cursor warping return
 //! [`wsf_core::Error::Unsupported`].

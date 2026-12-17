@@ -2,10 +2,10 @@
 //! display space: origin at the top-left of the main display, y down, the
 //! orientation the core assumes. `scale_milli` is always 1000.
 //!
-//! Verification: type-checked (`cargo check` and `cargo clippy`) for
-//! aarch64-apple-darwin and x86_64-apple-darwin from Windows only. Never
-//! built into a binary, never run. See docs/PROGRESS.md for the manual test
-//! steps. State logic lives in `macos_state` and is tested on every OS.
+//! Verification: screens and injection ran on one Mac, controlled from a
+//! Windows PC; capture and cursor warping have not run. From Windows this can
+//! only be type-checked. See docs/PROGRESS.md for results and open problems.
+//! State logic lives in `macos_state` and is tested on every OS.
 //!
 //! This file has screens, permissions and input. Streaming a display is in
 //! [`host`] and the modules it joins.

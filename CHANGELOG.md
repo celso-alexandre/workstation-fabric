@@ -35,15 +35,15 @@ publish a version without a section in this file.
   input suppression is a lease that lapses on its own.
 - Emergency hotkey Ctrl+Alt+Shift+F12, detected inside the capture hook.
 - `wsf-platform` crate with Windows screen enumeration, low-level keyboard
-  and mouse hooks and `SendInput` injection (compiled, not yet run on real
-  hardware).
+  and mouse hooks (used once to control a Mac) and `SendInput` injection
+  (compiled, not yet run on real hardware).
 - Key code tables for Windows, macOS and Linux generated from Chromium (see
   `THIRD_PARTY_NOTICES.md`).
 - macOS adapter in `wsf-platform`: display enumeration in points, an active
   HID-level event tap for capture (emergency hotkey Control+Option+Shift+F12),
   `CGEventPost` injection with explicit modifier flags, double-click counts
-  and line scrolling, and cursor warping. Type-checked from Windows only;
-  never built into a binary or run.
+  and line scrolling, and cursor warping. Injection was used once
+  from a Windows PC, where F keys did nothing; capture has not run.
 - `wsf run` prints the macOS permissions it lacks (Accessibility, Input
   Monitoring, Post Event) and where to grant them; injection and `--kvm`
   ask macOS for them.
@@ -74,8 +74,7 @@ publish a version without a section in this file.
   that it creates (`CGVirtualDisplay`, private API, checked at run time),
   captured with ScreenCaptureKit and encoded with VideoToolbox as HEVC or
   H.264. `wsf run` reports and asks for the screen recording permission.
-  Type-checked from Windows only, never built or run. Needs macOS 12.3 or
-  later. New dependencies, macOS only: `objc2`, `block2`, `dispatch2`,
+  Used once with a Windows viewer, HEVC only. Needs macOS 12.3 or later. New dependencies, macOS only: `objc2`, `block2`, `dispatch2`,
   `objc2-foundation`, `objc2-screen-capture-kit`, `objc2-video-toolbox`,
   `objc2-core-media` and `objc2-core-video` (all usable under MIT).
 - Display source for Windows: streams an existing monitor, captured with

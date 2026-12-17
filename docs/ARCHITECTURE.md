@@ -284,7 +284,7 @@ orders decoding, drawing and presenting on the GPU.
 ### macOS source (Phase 3d)
 
 `wsf_platform::display_host` opens a `Pipeline` made of `ScreenCapture` and
-`VideoToolbox`, for an existing display or a virtual one. Type-checked only.
+`VideoToolbox`, for an existing display or a virtual one. Only virtual ones have run.
 
 ```text
  window server -> ScreenCaptureKit -> Output (queue "wsf-frames") -> Slot: newest only

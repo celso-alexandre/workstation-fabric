@@ -15,9 +15,8 @@ values and estimates are always labelled. Platform levels are in
 | Reconnect after a blackout | backoff 0.5 s doubling to 15 s, ±20 % jitter | Blackout test with shrunk timeouts | By configuration, tested |
 | `wsf` release binary | 5.5 MB (Linux x86_64) | `ls -la target/release/wsf` | Measured |
 
-Not measured yet: LAN round trip between two physical machines, idle CPU and
-memory of a running node, behavior over Wi-Fi. These need the two-machine
-test in [PROGRESS.md](PROGRESS.md).
+Two machines: see "First hardware session" below. Not measured yet: idle CPU and
+memory of a running node.
 
 ## Reproduce
 
@@ -204,6 +203,41 @@ Not measured: capture, upload, encoding and CPU use on a desktop.
 ```bash
 cargo test --release -p wsf-platform conversion_time -- --ignored --nocapture
 ```
+
+## First hardware session (2026-12-17)
+
+The Mac was the source, the PC the viewer (Core i7-12700K, RTX 3080, Ethernet).
+The Mac was on Wi-Fi: 802.11ax, 5 GHz, 80 MHz, 1200 Mbit/s link rate, -35 dBm,
+so next to the access point. Release builds. The counters are those of
+`displays`; averages, 99th percentile in brackets, of the last 256 frames.
+
+| Round trip (`ping`, 20 each) | Average | Range |
+|---|---|---|
+| Idle | 2.8 ms | 2.5 to 6.0 ms |
+| Beside a stream of 66 Mbit/s (10 pings) | 3.4 ms | 2.5 to 5.2 ms |
+| Beside a stream of 190 Mbit/s | 4.0 ms | 2.5 to 5.7 ms |
+
+| | Generated, 60 Hz | Generated, 165 Hz | Real desktop, 60 Hz |
+|---|---|---|---|
+| Size, codec | 2560x1440, synthetic | 2560x1440, synthetic | 2560x1440, HEVC |
+| Length | 70 s | 50 s | 190 s |
+| Sent | 66 Mbit/s | 190 Mbit/s | about 1.5 Mbit/s |
+| Frames received, dropped | 3659, 0 | 7754, 0 | 8412, 0 |
+| Frames completed by a resend | 26 | 45 | 11 |
+| Capture to encoded | 0.3 (0.4) ms | 0.3 (0.4) ms | 9.3 (11.7) ms |
+| First packet to complete | 4.9 (7.3) ms | 4.2 (6.8) ms | 0.4 (2.2) ms |
+| To decoded (the call; the GPU needs 2 to 4 ms more) | 0.1 ms | 0.1 ms | 0.4 (3.5) ms |
+| To presented | 2.9 (7.3) ms | 2.1 (4.1) ms | 2.0 (3.7) ms |
+| Between frames | 16.7 (20.4) ms | 6.1 (7.7) ms | 17.4 (21.2) ms |
+| Capture to presented, estimated | 9.8 ms | 8.6 ms | 13.9 ms |
+
+The estimate leaves out the GPU's decoding, the capture's own delay and the
+monitor. The largest stage of the real stream is VideoToolbox. `wsf` on the PC
+used 6 % of one core and 86 MB while it showed the real desktop.
+
+These were short runs with a very strong signal and little movement. They say
+nothing about another room, a busy network, a video in full screen or hours of
+use.
 
 ## Later-phase targets
 

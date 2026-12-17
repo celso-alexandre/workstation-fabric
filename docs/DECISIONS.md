@@ -217,6 +217,13 @@ keyboard therefore copy with Windows+C. A per-peer modifier table
 after real-hardware testing shows which mapping users want
 ([research](research/input.md#62-recommendation-i)).
 
+After the first hardware session (2026-12-17) the owner wants Windows habits on
+the Mac: Ctrl+C copies. A remapper on the Mac (Karabiner-Elements) does that for
+its own keyboard but did nothing for the keys that `wsf` posts. Open is how far
+it goes. Swapping Ctrl and the Windows key for everything also turns Ctrl+Tab
+into the app switcher and Ctrl+C in a terminal into copy. The owner's own
+Karabiner rules are to be read first.
+
 ## D22. Linux receiver first, through the portal and EI or XTest (2026-12-17)
 
 Phase 2c makes a Linux machine controllable; controlling peers from Linux

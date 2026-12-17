@@ -1,11 +1,11 @@
 //! Windows adapters. Units are physical virtual-screen pixels: the process
 //! is made per-monitor DPI aware (v2) before any of them run.
 //!
-//! Verification: input capture and injection are compiled only and never ran.
-//! The display viewer (`viewer` and the modules it uses), `convert` and
-//! `encode` are tested on the CPU and, gated, on a GPU. Capturing a monitor
+//! Verification: input capture and the display viewer (`viewer` and the modules
+//! it uses) ran on one PC with a Mac on the other end. `convert` and `encode`
+//! are tested on the CPU and, gated, on a GPU. Injection, capturing a monitor
 //! (`duplicate`) and the client of the display driver (`virtual_display`) never
-//! ran. See docs/PROGRESS.md for the manual test steps.
+//! ran. See docs/PROGRESS.md for results and the manual test steps.
 
 use std::cell::RefCell;
 use std::path::Path;

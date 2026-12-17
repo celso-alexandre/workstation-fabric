@@ -1,16 +1,66 @@
 # Progress
 
-Current phase: 3 (display streaming). Phase 3a, the media core without I/O, and
-Phase 3b, streams between nodes, are implemented and tested in simulation, and
-Phase 3c, the Windows viewer, on one PC with generated video. Phase 3d, the
-macOS source, is type-checked and waits for a Mac. Phase 3e, the Windows source,
-encodes and streams generated pictures on one PC; its capture has never run.
-Phase 3f, the Linux source, is compiled and waits for a Linux desktop; its
-PipeWire client ran with generated pictures. Of phase 2 (software KVM),
-Phase 2a (core logic and Windows adapter), Phase 2b (macOS adapter) and Phase
-2c (Linux adapter, receiver side) are implemented and wait for the hardware
-tests below; Linux as the controller (capture) is open. Criteria are from
-[ROADMAP.md](ROADMAP.md); levels from [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md).
+Current phase: 3 (display streaming), with its main goal reached once: a MacBook's
+virtual display, shown on the Windows PC over Wi-Fi and controlled from there.
+That was the first hardware session, below. The sources on Windows (3e) and
+Linux (3f), the Windows display driver (3g) and everything about Linux desktops
+have not met real hardware. Viewers on macOS and Linux do not exist. Criteria are
+from [ROADMAP.md](ROADMAP.md); levels from
+[PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md). Where a status table further down
+says "simulation" or "type-checked", the hardware session may have gone further.
+
+## First hardware session (2026-12-17)
+
+The Windows PC (two 2560x1440 monitors, Ethernet) and a MacBook Pro (Apple
+silicon, Wi-Fi), both built from `development` at `de35f37`. Numbers are in
+[PERFORMANCE.md](PERFORMANCE.md).
+
+| Test | Result |
+|---|---|
+| Build on the Mac | Worked. The result of `scripts/check.sh` and the macOS version were not recorded |
+| `live_virtual_display` on the Mac | Passed: HEVC and H.264, 60 frames each with one keyframe, display removed |
+| Viewer window alone on the PC | Passed: 355 of 360 pictures at 120 Hz on a 60 Hz monitor, focus kept |
+| Discovery, pairing, reconnection after a restart | Worked, on the local address although Tailscale was running |
+| Generated stream, 60 and 165 Hz | No frame dropped in 2 minutes |
+| Mac's virtual display on the PC | Full screen, sharp text, normal colors, smooth, pointer visible, as the owner saw it |
+| End of the view | The display left the Mac after 62 s |
+| PC controls the Mac | Pointer, clicks, double and right click, dragging, scrolling, letters: good. F keys: nothing |
+| Copy and paste on the Mac | With Windows+C and Windows+V only |
+| Emergency hotkey | 3 of 3 |
+| Control through the picture | In 9 times, out 8 times, no failure |
+
+### Open problems
+
+1. **F keys do nothing on the Mac.** F3 does not open Mission Control. Likely
+   cause, read in the code and not tried: `MacInjector::post` sets the event's
+   flags to the held modifiers alone and so removes the ones that
+   `CGEventCreateKeyboardEvent` gives F keys, arrows and keypad keys
+   (`SecondaryFn`, `NumericPad`). Keep those bits. The same may break Ctrl+arrow
+   shortcuts. Whether a plain F3 then opens Mission Control, or needs the key
+   code of that function, has to be tried.
+2. **Ctrl+C and Ctrl+V do not copy and paste on the Mac.** See
+   [DECISIONS.md](DECISIONS.md) D21.
+3. **No shared clipboard.** Planned in Phase 2, not started. The owner expected
+   it.
+4. **Encoding on the Mac takes about 9 ms**, the largest part of the delay. Look
+   at the encoder's settings and measure again.
+5. **Ctrl+Alt+Del and the lock screen do not end control.** Read in the code, not
+   tried: the capture has no notice of a session change, so after the security
+   screen the PC's input may be swallowed again. The ways out are the hotkey,
+   `release` or `quit` on the controlled device, and cutting the network.
+6. **Nothing keeps the screen saver and the display timeout away** while a
+   display is shown or a peer is controlled.
+
+### Not tried yet
+
+- Losing the network while controlling, and during a stream.
+- The Mac controlling the PC; crossing over the edge of a placed device.
+- Copy and paste over the picture, Ctrl+Up, password fields, the Mac's lock
+  screen.
+- An existing screen of the Mac, HiDPI, 120 Hz, H.264, two displays at once.
+- Closing the lid, sleep, stopping the recording from the menu bar.
+- Five minutes per rate as the plan below asks, another room, an hour of use.
+- Any AMD or Intel GPU, any Linux desktop, the PC as a source, the driver.
 
 ## Phase 3b status (2026-12-17)
 
@@ -25,11 +75,10 @@ tests below; Linux as the controller (capture) is open. Criteria are from
 | Input beside video under loss | Done in simulation | Integration test: at least 130 of 150 pointer positions arrive at 2 % loss, the episode stays alive |
 | Console (`view`, `unview`, `displays`, `allow` and `deny` per permission, `--test-display`) | Done in simulation | Console test with two processes |
 | Full rate on one PC | Seen once | Two release builds with `--test-display` over loopback on Windows, 2560x1440 at 165 Hz for 20 s: 185 Mbit/s, no loss, every frame shown, `ping` beside it 0.05 ms. Says nothing about a network |
-| Two real machines | Not run | Manual steps below |
+| Two real machines | Run once, short | First hardware session above; most of the steps below are open |
 | Real capture, codecs, windows and virtual displays | Not part of 3b | Phases 3c to 3g |
 
-Only generated pictures have been streamed, and only within one PC. The
-pictures of `--test-display` are counted, not shown.
+The pictures of `--test-display` are counted, not shown.
 
 ## Manual tests for Phase 3b: the connection between two machines
 
@@ -97,10 +146,10 @@ Nothing appears on either screen. Run the release build on both.
 | H.264 and HEVC decoding on the GPU | Run on one PC | Gated test `gpu_and_cpu_decode_h264_and_hevc`: RTX 3080, 2560x1440, 120 frames each, all compared with the original |
 | HEVC decoding on the CPU | Run on one PC | Same test, 20 frames |
 | Drawing (BT.601 and BT.709, full and limited range, crop, scaling) | Done in simulation | `video_tests` on the WARP rasterizer |
-| Fullscreen window | Opened, never seen | Gated test `gpu_window_shows_a_stream_without_taking_the_focus`: right bounds, 359 of 360 pictures presented, closed and removed. A screen saver was on, so nothing was visible and no window had the focus to lose |
+| Fullscreen window | Seen in the hardware session | Gated test `gpu_window_shows_a_stream_without_taking_the_focus`: right bounds, 359 of 360 pictures presented, closed and removed. In a second run without a screen saver the focus stayed where it was |
 | Decoder probe | Run on one PC | HEVC up to 8192x8192 and H.264 up to 4096x4096, both on the GPU. The path without the HEVC extension is compiled only |
 | Lost graphics device, unplugged monitor | Compiled, never run | Manual steps below |
-| Connection to the node | Compiled | `wsf run` hands this viewer to the node (3b). No source sends H.264 or HEVC yet, so no stream has reached it |
+| Connection to the node | Run on hardware | `wsf run` hands this viewer to the node (3b). HEVC from the Mac in the hardware session |
 
 ## Manual tests for Phase 3c: the viewer window on Windows
 
@@ -146,11 +195,11 @@ later).
 |---|---|---|
 | Refresh from a long-term reference (media core) | Done in simulation | Unit tests of `Sender` and `LongTerm`; the simulated link runs an encoder like VideoToolbox's, also with a reference that the viewer has forgotten. Run once over 6000 seeds of bad links and 9000 of single lost frames without a failure |
 | Encoded frames to Annex B, serial numbers of virtual displays, screen modes, bitrate rule, removal of unused displays | Done in simulation | `bitstream`, `macos_state` and `displays` unit tests, run on Windows |
-| Virtual displays (`CGVirtualDisplay`) | Type-checked, never run | The private selectors below are not covered by the type-check |
-| Capture (ScreenCaptureKit) | Type-checked, never run | `scripts/macos-typecheck/run.sh` for both macOS targets |
-| Encoding (VideoToolbox, H.264 and HEVC) | Type-checked, never run | Same |
-| Screen recording permission in `wsf run` | Type-checked, never run | Same |
-| Live test | Written, never run | `live_virtual_display` in `macos/host.rs`, ignored and gated by `WSF_LIVE_DISPLAY_TESTS=1` |
+| Virtual displays (`CGVirtualDisplay`) | Run on one Mac | First hardware session above. The private selectors below fit that macOS |
+| Capture (ScreenCaptureKit) | Run on one Mac | First hardware session above, virtual displays only |
+| Encoding (VideoToolbox, H.264 and HEVC) | Run on one Mac | HEVC up to the picture on the PC; H.264 only in the live test, not decoded |
+| Screen recording permission in `wsf run` | Run on one Mac | No line once granted; the prompt was not recorded |
+| Live test | Passed once | `live_virtual_display` in `macos/host.rs`, ignored and gated by `WSF_LIVE_DISPLAY_TESTS=1` |
 
 Private API used, all in `macos/virtual_display.rs`. It is looked up at run
 time with these argument types; anything missing or different makes virtual
@@ -477,28 +526,25 @@ Record results here and the levels in
 
 | Item | Status | Evidence |
 |---|---|---|
-| macOS screens (`CGGetActiveDisplayList`, points, `scale_milli` 1000) | Type-checked, never run | `cargo check` and `cargo clippy -D warnings` for `aarch64-apple-darwin` and `x86_64-apple-darwin` on Windows |
-| macOS injection (`CGEventPost` at the HID tap, tagged events, explicit modifier flags, click counts, line scrolling) | Type-checked, never run | As above; modifier flags, double-click counting and scroll accumulation unit-tested on Windows (`macos_state`) |
-| macOS capture (active HID-level event tap on its own run loop, shared `CaptureFilter` and lease, tap re-enabled after a timeout) | Type-checked, never run | As above; flags-changed decoding and button and scroll conversions unit-tested on Windows |
-| Cursor warp (`CGWarpMouseCursorPosition`, then re-association) | Type-checked, never run | As above |
-| Permission report and requests (Accessibility, Input Monitoring, Post Event) | Type-checked, never run | `wsf run` prints missing ones; `permissions()` is empty on other OSes |
+| macOS screens (`CGGetActiveDisplayList`, points, `scale_milli` 1000) | Run on one Mac | `cargo check` and `cargo clippy -D warnings` for `aarch64-apple-darwin` and `x86_64-apple-darwin` on Windows |
+| macOS injection (`CGEventPost` at the HID tap, tagged events, explicit modifier flags, click counts, line scrolling) | Run on one Mac, F keys fail | As above; modifier flags, double-click counting and scroll accumulation unit-tested on Windows (`macos_state`) |
+| macOS capture (active HID-level event tap on its own run loop, shared `CaptureFilter` and lease, tap re-enabled after a timeout) | Built, never run | As above; flags-changed decoding and button and scroll conversions unit-tested on Windows |
+| Cursor warp (`CGWarpMouseCursorPosition`, then re-association) | Built, never run | As above |
+| Permission report and requests (Accessibility, Input Monitoring, Post Event) | Run on one Mac | `wsf run` prints missing ones; `permissions()` is empty on other OSes |
 | Secure Event Input detection | Not done | No maintained binding exposes `IsSecureEventInputEnabled`; documented limitation in [SECURITY.md](SECURITY.md) |
-| Live adapter test | Written, never run | `live_adapters` in `macos.rs`, ignored and gated by `WSF_LIVE_INPUT_TESTS=1` |
+| Live adapter test | Built, never run | `live_adapters` in `macos.rs`, ignored and gated by `WSF_LIVE_INPUT_TESTS=1` |
 
-"Type-checked" means rustc and Clippy accepted the code against the binding
-crates' declarations. No macOS binary was produced, nothing was linked
-against Apple's frameworks, and no macOS code has run. `ring`'s build
-script needed a stand-in C compiler for the check (see
+On Windows this code can only be type-checked (see
 [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md)).
 
 ## Phase 2a status (2026-12-16)
 
 | Roadmap item | Status | Evidence |
 |---|---|---|
-| `wsf-platform` crate with capture and injection adapters | Windows compiled, never run; macOS type-checked in 2b, never run; Linux receiver side compiled in 2c, never run | Adapter helper unit tests; live tests ignored and gated by `WSF_LIVE_INPUT_TESTS=1` |
+| `wsf-platform` crate with capture and injection adapters | Windows capture and macOS injection run on hardware; the other halves and Linux never run | Adapter helper unit tests; live tests ignored and gated by `WSF_LIVE_INPUT_TESTS=1` |
 | Ownership state machine, loss of peer releases everything | Done in simulation | Unit tests; integration tests for Stop, silence (blackhole), session loss mid-drag, unpair, deny, release, shutdown, hotkey |
 | Edge transitions across a basic topology, mixed resolutions and scales | Done in simulation | `KvmController` unit tests; loopback crossing round trip |
-| Emergency local hotkey without the network | Done in simulation | Capture filter unit tests; integration tests on both roles. Windows hook path never run |
+| Emergency local hotkey without the network | Run on hardware, with the network up | Capture filter unit tests; integration tests on both roles. Three times on the PC in the hardware session |
 | Low-latency input channel (datagrams plus reliable stream), sub-second heartbeat | Done in simulation | 100 ms keepalives both ways, 500 ms silence timeout; datagram validation tests |
 | Input latency measurement | Not started | Out of scope for 2a (only counts of dropped capture events are logged) |
 | Clipboard sync | Not started | Out of scope for 2a |
@@ -517,8 +563,9 @@ counts as validated" below).
 
 These steps move the real cursor and swallow local input. Run them yourself,
 at both machines, with nothing open that matters; never let a script or a
-tool run them. Escape hatches: on Windows, Ctrl+Alt+Del always works. On the
-Mac, turn on Remote Login (System Settings > General > Sharing) first, so
+tool run them. Escape hatches: the hotkey, and `release` or `quit` on the
+controlled device. Ctrl+Alt+Del opens the security screen on Windows but does
+not end control (open problem 5 above). On the Mac, turn on Remote Login (System Settings > General > Sharing) first, so
 `ssh <mac> pkill -x wsf` from the PC ends everything if the Mac's keyboard
 and trackpad are swallowed.
 
@@ -674,9 +721,9 @@ batch as Phase 2a (see "Remaining before Phase 1 counts as validated").
 |---|---|---|---|
 | 1 | Private repo, `main` and `development`, release-only CI | Done, CI untested | Repo private. GitHub default branch `main` (owner's choice, 2026-12-17); all work targets `development` (see AGENTS.md). The release workflow has never run: it triggers only on a push to `main` |
 | 2 | Local gate passes | Done on Windows and Linux | `scripts/check.sh` on Windows 11; fmt, clippy, all tests including ignored, release build on Ubuntu 26.04 (WSL2) |
-| 3 | mDNS discovery between machines | Partly | Linux: two processes on one host discover each other. Not yet run on Windows, macOS, or between two machines |
-| 4 | Pairing code comparison | Done in simulation | Integration tests; console demos on Windows and Linux |
-| 5 | Automatic connection, names, platform, RTT | Done in simulation | Integration tests; console demos |
+| 3 | mDNS discovery between machines | Done for Windows and macOS | First hardware session above. Linux: two processes on one host discover each other |
+| 4 | Pairing code comparison | Done on hardware | Integration tests; console demos on Windows and Linux |
+| 5 | Automatic connection, names, platform, RTT | Done on hardware | Integration tests; console demos |
 | 6 | Unpaired, copied certificate, wrong version refused | Done in simulation | Integration tests |
 | 7 | Network loss detected, reconnection, restart | Done in simulation | UDP impairment proxy (10 % loss, blackout), graceful and crash restart tests |
 | 8 | Unpair is immediate on both sides | Done in simulation | Integration tests; console demos |
@@ -692,9 +739,8 @@ Deferred from the Phase 1 list, with reasons in [DECISIONS.md](DECISIONS.md):
 
 ## Remaining before Phase 1 counts as validated
 
-Postponed by the owner on 2026-12-16: real-hardware validation will run
-later as one batch together with Phase 2 work. Phase 2 development starts
-now on top of the simulation-tested Phase 1.
+Steps 1 to 4 were done once between the Windows PC and the MacBook on 2026-12-17.
+Steps 5 to 7 and every pair with a Linux machine are open.
 
 Run on real hardware, on the same LAN:
 
