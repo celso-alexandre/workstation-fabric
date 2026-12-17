@@ -5,6 +5,27 @@ No operating system is deferred to a later phase: every phase lands on
 Windows, macOS and Linux, or documents why a platform cannot do it.
 Progress against these items lives in [PROGRESS.md](PROGRESS.md).
 
+## Current priorities (owner, 2026-12-17)
+
+The phases below keep their content, but the work goes in this order:
+
+1. **Interface (Phase 5):** the background service, the tray and menu bar, and
+   the main window, as in the [mockups](mockups/interface.html). It starts with
+   the toolkit trial of [DECISIONS.md](DECISIONS.md) D11.
+2. **Build and release:** the release workflow on `main` produces an app that
+   installs and runs on each OS, not only bare binaries. Then `development` is
+   promoted to `main` for the first time, with the owner's approval of that
+   release ([RELEASING.md](RELEASING.md)). This pulls the installers forward
+   from Phase 7; signing and notarization stay there unless an app cannot run
+   without them.
+3. **Phase 3, where it stopped:** the next hardware session in
+   [PROGRESS.md](PROGRESS.md), viewers on macOS and Linux, the PC and Linux as
+   sources, the display driver.
+4. **Then Phases 4, 6 and 7** in order.
+
+This departs from the rule above that every phase lands on all three systems
+before the next: Phase 3 stays open meanwhile. See D36.
+
 ## Phase 1: repository and network foundation
 
 Acceptance criteria:

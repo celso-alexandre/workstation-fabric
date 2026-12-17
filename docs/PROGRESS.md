@@ -5,7 +5,9 @@ virtual display, shown on the Windows PC over Wi-Fi and controlled from there.
 That was the first hardware session, below; the second one tried the key map
 and the fixes made after the first. The sources on Windows (3e) and
 Linux (3f), the Windows display driver (3g) and everything about Linux desktops
-have not met real hardware. Viewers on macOS and Linux do not exist. Criteria are
+have not met real hardware. Viewers on macOS and Linux do not exist. Next, by the
+owner's priorities of 2026-12-17: the interface (Phase 5), then an installable
+release, then Phase 3 again ([ROADMAP.md](ROADMAP.md), D36). Criteria are
 from [ROADMAP.md](ROADMAP.md); levels from
 [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md). Where a status table further down
 says "simulation" or "type-checked", a hardware session may have gone further.

@@ -596,3 +596,20 @@ real hardware ask for it.
 - Linux later: Wayland needs the Clipboard interface of the RemoteDesktop
   portal inside a remote desktop session, or the data-control protocol of the
   compositor; X11 needs selection ownership with its own window.
+
+## D36. Interface and release before the rest of Phase 3 (2026-12-17)
+
+The owner moved the interface (Phase 5) and a release that people can install
+ahead of the rest of Phase 3. Testing through `wsf run` with a console fed by
+hand proved slow and tiring in the second hardware session. An app makes every
+later test "open it and try", and a release on `main` gives one build that
+everyone tests.
+
+- Order: interface, then build and release, then Phase 3 where it stopped,
+  then Phases 4, 6 and 7 ([ROADMAP.md](ROADMAP.md), "Current priorities").
+- Phase 3 stays open meanwhile: viewers on macOS and Linux, the PC and Linux as
+  sources and the display driver are not dropped, only later.
+- The installers come forward from Phase 7. Signing and notarization stay in
+  Phase 7 unless an app cannot run without them.
+- The first promotion of `development` to `main` still needs the owner's
+  approval of that specific release ([RELEASING.md](RELEASING.md)).
