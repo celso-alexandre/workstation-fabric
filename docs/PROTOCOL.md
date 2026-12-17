@@ -115,6 +115,7 @@ enum Control {
     Pong { nonce: u64 },
     Goodbye { reason: GoodbyeReason },
     Screens { screens: Vec<ScreenInfo> },   // see "Input"
+    Clipboard { share: bool },              // see "Clipboard"
 }
 enum GoodbyeReason { Shutdown, Revoked }
 ```
@@ -128,6 +129,7 @@ frame that says what it is for:
 enum StreamOpen {
     Input { episode: u32 },        // the same bytes as InputFrame::Open
     Display(DisplayRequest),       // see "Display streams"
+    Clipboard,                     // see "Clipboard"
 }
 ```
 
@@ -140,6 +142,13 @@ The effective minor version is `min(local, remote)`. A message variant added
 in minor version N is sent only when the effective minor version is at least
 N. Variants are only ever appended, never reordered or removed within a major
 version. Receiving an unknown variant is a `PROTOCOL_ERROR`.
+
+The minor version is still 0: nothing is released, and the variants added
+since were not gated. `Control::Clipboard` is the exception that matters
+between builds in use: a build without it closes the session when it arrives.
+So a node sends it only to a peer that its user allowed to share the clipboard
+(see "Clipboard"). A peer on an older build keeps its session unless the user
+turns the feature on for it.
 
 ### Duplicate connections
 
@@ -625,6 +634,62 @@ second once 3 s have passed without a cut (`video/rate.rs`).
 The source stops sending video when it has heard no feedback for 500 ms (2 s
 before the first report). It then sends only `Idle` every 100 ms; the next
 report restarts the video with a refresh.
+
+## Clipboard
+
+Plain text goes between two paired devices while both allow each other the
+`clipboard` permission. There is no request: each side pushes its own copies.
+
+### Announcement
+
+`Control::Clipboard { share }` on the control stream says whether the sender
+shares its clipboard with the receiver now. A node sends `share: true` when its
+user allows the peer, and at the start of every later session while the
+permission holds. It sends `share: false` when the user withdraws the
+permission. It never sends either to a peer whose permission its user never
+granted, because a build without the variant closes the session (see "Minor
+versions"). A node without a clipboard adapter sends nothing. After quick
+changes the last message sent matches the permission at that moment.
+
+The receiver keeps the peer's latest announcement for the session. It forgets
+it when the session ends or another session to that peer takes over; the peer
+announces again on the new one.
+
+The clipboard is shared with a peer while four things hold: the session is up,
+the local permission allows the peer, the peer's latest announcement is
+`share: true`, and this device has a clipboard adapter.
+
+### Text stream
+
+For each copy the sender opens a bidirectional stream on the session
+connection, writes `StreamOpen::Clipboard`, then the text as raw UTF-8 bytes,
+and finishes its side. There is no length prefix: the text ends with the
+stream. At most 1 MiB (`MAX_CLIPBOARD`, 1 048 576 bytes) is sent or accepted.
+
+The receiver reads to the end within 5 s. It drops text over 1 MiB, text that
+is not valid UTF-8, and text from a peer that it does not allow at the moment
+of writing; none of these closes the connection. Then it writes the text to the
+local clipboard. It finishes its own side of the stream once the text was
+handled, written or dropped, and sends nothing on it. The sender does not wait
+for that.
+
+### When a node sends
+
+- Only while the clipboard is shared with at least one peer. Only then does it
+  read the change counter of the local clipboard, every 250 ms. It reads the
+  content only after the counter changed and then stayed the same for one
+  more tick. If the counter moved during the read, the result is dropped and
+  read again later.
+- Not what was copied before sharing with a peer started: the counter at that
+  moment is the baseline.
+- To every peer the clipboard is shared with at that moment.
+- Not text that an app marked as private, not empty text, not text over 1 MiB.
+- Not text it last received from a peer or last sent. A node compares a hash of
+  the text, with CRLF read as LF. So text received from A is not sent back to A,
+  and not on to C.
+
+Line ends go as the sender's adapter gives them. The Windows adapter sends LF
+and writes CRLF.
 
 ## Pairing (`wsf-pair/1`)
 

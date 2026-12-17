@@ -34,6 +34,7 @@ pub fn timeouts() -> Timeouts {
         display_open: Duration::from_secs(5),
         display_silence: Duration::from_millis(1500),
         display_retry: Duration::from_millis(100),
+        clipboard_poll: Duration::from_millis(10),
     }
 }
 

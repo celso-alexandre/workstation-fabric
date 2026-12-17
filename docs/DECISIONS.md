@@ -509,3 +509,39 @@ real hardware ask for it.
 - Both `node.dont-reconnect` and `node.dont-fallback` are set on the stream. The
   rules of WirePlumber would otherwise connect it to another video source, such
   as a camera, when the screen is gone.
+
+## D35. Shared clipboard: mutual opt-in, pushed on change, polled only while shared (2026-12-17)
+
+- Plain text only for now. Images, rich text and files come later.
+- Each device has its own `clipboard` permission per peer, off by default.
+  Text flows between two devices only while both allow each other. Each tells
+  the other with `Control::Clipboard { share }`, sent only to a peer the user
+  allowed at some point, so a peer on an older build keeps its session unless
+  the user turns the feature on. Each still checks its own permission before
+  it writes text from the other. Rejected: one permission on the receiving
+  side, as for control. Copying is the sender's decision as much as pasting is
+  the receiver's, and each side must be able to stop it alone.
+- The sender pushes each copy on a new stream of the session: `StreamOpen::Clipboard`,
+  then the text, then the end of the stream. No offer and fetch: the text is
+  small, and one round trip less makes a paste right after a copy work.
+- Watching is polling the change counter every 250 ms (`GetClipboardSequenceNumber`,
+  `changeCount`), and only while the clipboard is shared with a connected
+  peer. The content is read only after a change that held still for one tick.
+  Windows has a notification (`AddClipboardFormatListener`); macOS has none,
+  and one rule for both is simpler. The thread that polls takes the counter
+  as the baseline before a newly shared peer is reported, so nothing copied
+  before reaches it.
+- A hash of the last text received or sent stops echoes and relays: text
+  written from A is not sent back to A, nor on to C. No chains, as with
+  control (D15).
+- At most 1 MiB: room for long texts, and small enough to hold in memory and
+  send in one go.
+- Marks of private content (Windows clipboard formats, nspasteboard.org types)
+  are decided in pure functions with tests per name, and an error while
+  checking counts as private.
+- Text from a peer is written as an ordinary copy, without such marks. On
+  Windows it can reach clipboard history and, if enabled, the cloud clipboard.
+  The owner chose this over keeping it out of either.
+- Linux later: Wayland needs the Clipboard interface of the RemoteDesktop
+  portal inside a remote desktop session, or the data-control protocol of the
+  compositor; X11 needs selection ownership with its own window.

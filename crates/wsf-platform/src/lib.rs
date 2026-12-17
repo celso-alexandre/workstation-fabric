@@ -26,19 +26,24 @@
 //!   granted (macOS and Linux; empty on Windows).
 //! - [`keep_awake`]: keeps the display on and the system awake while a
 //!   display is streamed or a device is controlled (Windows and macOS).
+//! - [`clipboard`]: the local clipboard as plain text, for sharing it with
+//!   peers (Windows and macOS). Content an app marked as private reads as
+//!   no text.
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 pub use windows::{
-    Capture, KeepAwake, display_host, display_viewer, injector, keep_awake, screens, warp_cursor,
+    Capture, KeepAwake, clipboard, display_host, display_viewer, injector, keep_awake, screens,
+    warp_cursor,
 };
 
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{
-    Capture, KeepAwake, display_host, injector, keep_awake, permissions, screens, warp_cursor,
+    Capture, KeepAwake, clipboard, display_host, injector, keep_awake, permissions, screens,
+    warp_cursor,
 };
 
 #[cfg(target_os = "linux")]
@@ -47,6 +52,8 @@ mod linux;
 pub use linux::{display_host, injector, permissions, screens};
 
 mod unsupported;
+#[cfg(not(any(windows, target_os = "macos")))]
+pub use unsupported::clipboard;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::display_host;
 #[cfg(not(windows))]
@@ -61,6 +68,11 @@ pub use unsupported::{injector, screens};
 // bitrates the Windows encoder.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod macos_state;
+
+// Pure rules of the clipboard adapters, compiled everywhere so their tests
+// run on every OS. Each OS uses its own part.
+#[allow(dead_code)]
+mod clipboard_marks;
 
 // Shared by the adapters that stream displays. Each uses its own part of
 // `bitstream`.

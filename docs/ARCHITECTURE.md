@@ -36,7 +36,7 @@ describes what exists today and the boundaries later phases build on.
 | Crate | Kind | Responsibility |
 |---|---|---|
 | `crates/wsf-core` | library | Identity, trust store, protocol, TLS, pairing, discovery, node and connection lifecycle, platform detection, KVM and display streaming logic (no I/O) |
-| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays. The only crate with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb`, `libc` on Linux) |
+| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays, the clipboard. The only crate with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb`, `libc` on Linux) |
 | `crates/wsf-cli` | binary `wsf` | Command-line front end and interactive console for testing |
 
 Outside the Rust workspace, `drivers/windows-display` holds the Windows virtual
@@ -87,7 +87,7 @@ which `block2` does not.
 | `tls` | rustls client and server configs, signature-only certificate verifiers |
 | `pairing` | Commit-reveal numeric comparison (both roles), SAS derivation |
 | `discovery` | mDNS / DNS-SD advertisement and browsing |
-| `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events; `node/input.rs`: control episodes; `node/display.rs`: display streams and assignments |
+| `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events; `node/input.rs`: control episodes; `node/display.rs`: display streams and assignments; `node/clipboard.rs`: the shared clipboard and its `Clipboard` adapter trait |
 | `platform` | `PlatformInfo` detection |
 | `keymap` | USB HID usage to Windows scan code, macOS `kVK` and Linux evdev tables, generated once from Chromium, with W3C key names; the ten Mac functions as consumer usages; `keymap/map.rs`: the key map a controller applies per peer (`KeyMap`, presets, name parsing, the per-episode `Mapping`) |
 | `kvm` | Input types, the `InputInjector` trait, the suppression lease, the capture filter run inside hooks, held-input tracking, the ownership state machine, the persisted layout |
@@ -115,11 +115,14 @@ which `block2` does not.
     `KvmController`;
   - one supervisor per display assignment, which is also the viewer's end of
     its stream, with a reader task for the replies;
-  - one task per display request of a peer, the source's end of the stream.
+  - one task per display request of a peer, the source's end of the stream;
+  - one task per clipboard text received, and one per text sent to a peer.
 - Display adapters may block, so they never run on the async threads: opening a
   display or a window and dropping what is left of one run on tokio's blocking
   pool, the rest on three kinds of `std` threads that live as long as a stream
-  (see "Display streams").
+  (see "Display streams"). The clipboard adapter is called from one `std`
+  thread that lives while the clipboard is shared, and from the blocking pool
+  for text received (see "Shared clipboard").
 - Observers subscribe to a broadcast channel of `NodeEvent`s (discovered,
   connected, disconnected, unpaired). The CLI prints them; the GUI will
   render them. `Connected` fires whenever a session becomes the active one
@@ -127,6 +130,8 @@ which `block2` does not.
   or a stale session after a crash, so it can repeat without a
   `Disconnected` in between. Consumers treat it as "connected now".
 - Idle cost: no busy polling. Tasks wait on sockets, timers or notifications.
+  The exception is the clipboard's change counter, read every 250 ms while the
+  clipboard is shared with a connected peer.
 
 ## Persistence
 
@@ -140,7 +145,7 @@ data directory (`%LOCALAPPDATA%\workstation-fabric`,
 | `identity.key` | Ed25519 private key, PKCS#8 DER. Mode 0600 on Unix |
 | `identity.crt` | Self-signed certificate, DER |
 | `node.json` | Device name (`wsf run --name` changes it) |
-| `peers.json` | Paired peers: id, name, paired time, last addresses, the permissions to control, view and extend |
+| `peers.json` | Paired peers: id, name, paired time, last addresses, the permissions to control, view, extend and share the clipboard |
 | `layout.json` | Where peers sit relative to this device (left, right, above, below), and what local monitors show: slot, peer, monitor, and a virtual display mode or a screen of the peer; the key map for keys sent to each peer, by key name (`keys`) |
 | `wsf.lock` | Exclusive lock held by the running node (`std::fs::File::try_lock`) |
 | `portal-restore-token` | Linux on Wayland only: the RemoteDesktop portal restore token, replaced after every session start. Mode 0600 |
@@ -402,11 +407,37 @@ them.
   since the node keeps it on those; without a remote desktop session control is
   refused anyway.
 
+## Shared clipboard
+
+- `node/clipboard.rs` holds the `Clipboard` adapter trait (`changes`, `read`,
+  `write`), the announcements, the text stream and the watcher. The node keeps
+  the adapter behind a mutex and calls it from one thread at a time, never
+  from the async threads.
+- Per peer the node keeps the peer's latest announcement. A peer counts as
+  shared while it announced `share: true`, the session is up, this device
+  allows it and has an adapter. Peers that stop qualifying are dropped at once
+  and reported; new ones are handed to the watcher.
+- The watcher is a `std` thread that runs only while at least one peer is
+  shared. It reads the change counter, reports the new peers after that read
+  (the baseline), then polls every 250 ms. A change that held still for one
+  tick is read, checked against the hash of the last text received or sent,
+  and pushed to every shared peer on a new stream. A watcher that is no longer
+  the current one stops at its next tick and reports nothing.
+- Text received goes through the receiver's checks (size, UTF-8, its own
+  permission at that moment) and is written on the blocking pool.
+- Adapters: `wsf-platform/src/windows/clipboard.rs` (a thread with a
+  message-only window does every open, read and write; the sequence number
+  is read directly), `src/macos/clipboard.rs` (the general pasteboard, an
+  autorelease pool per call). The marks of private content and the line ends
+  are pure functions in `src/clipboard_marks.rs`, tested on every OS. Linux
+  has none yet.
+
 ## Planned layers
 
 Later phases add, each behind its own module and permission:
 
-- input capture on Linux (after Phase 2c), clipboard;
+- input capture on Linux (after Phase 2c), the clipboard on Linux, images and
+  files on the clipboard;
 - display: streaming from Linux, viewers on macOS and Linux;
 - audio: capture, Opus streaming, mixing, virtual microphone;
 - topology: physical and virtual displays and which machine each shows;

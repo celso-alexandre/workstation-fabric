@@ -1,6 +1,6 @@
 //! What has no adapter yet: showing a display except on Windows, input capture
 //! and cursor warping on Linux (the controller side), keeping the display awake
-//! on Linux, and everything on other OSes.
+//! and the clipboard on Linux, and everything on other OSes.
 
 // Each OS uses only what it lacks.
 #![allow(dead_code)]
@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 use wsf_core::kvm::{Captured, InputInjector, Lease};
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{DisplayHost, DisplayViewer};
-use wsf_core::{Error, Result};
+use wsf_core::{Clipboard, Error, Result};
 
 fn unsupported(what: &str) -> Error {
     Error::Unsupported(format!("{what} on {}", std::env::consts::OS))
@@ -34,6 +34,13 @@ pub fn display_host(_home: &Path) -> Result<Box<dyn DisplayHost>> {
 /// Shows displays of peers.
 pub fn display_viewer() -> Result<Box<dyn DisplayViewer>> {
     Err(unsupported("showing a remote display"))
+}
+
+/// Linux needs the Clipboard interface of the portal inside a remote desktop
+/// session, or the data-control protocol, on Wayland, and selection
+/// ownership on X11. Not started.
+pub fn clipboard() -> Result<Box<dyn Clipboard>> {
+    Err(unsupported("sharing the clipboard"))
 }
 
 pub fn warp_cursor(_x: i32, _y: i32) -> Result<()> {

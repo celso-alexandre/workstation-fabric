@@ -192,6 +192,9 @@ async fn run(cli: Cli) -> Result<()> {
                     .ok()
             };
             let (display_host, display_viewer) = display_adapters(&home, test_display);
+            let clipboard = wsf_platform::clipboard()
+                .inspect_err(|e| println!("the clipboard cannot be shared: {e}"))
+                .ok();
             let displays = display_host.is_some() || display_viewer.is_some();
             let needs_screens = kvm || injector.is_some() || displays;
             let cfg = NodeConfig {
@@ -202,6 +205,7 @@ async fn run(cli: Cli) -> Result<()> {
                 injector,
                 display_host,
                 display_viewer,
+                clipboard,
                 ..NodeConfig::new(home)
             };
             let node = Arc::new(Node::start(cfg).await?);
@@ -341,7 +345,10 @@ grant them in System Settings > Privacy & Security, to the app macOS names
 - Screen & System Audio Recording (Screen Recording before macOS 15): its own
   list. Since macOS 15 it must be confirmed again about once a month. macOS 27
   may list the app under Remote Desktop instead; wsf cannot check that, so
-  ignore this line if peers see the display.";
+  ignore this line if peers see the display.
+- Paste from Other Apps (macOS 15.4 and later): set the app to Allow, or a
+  shared clipboard may ask at every copy. Only matters with
+  `allow <peer> clipboard`.";
 
 const LINUX_PERMISSION_HELP: &str = "\
 peers can control this device in a GNOME 45+ or KDE Plasma 6.1+ Wayland
@@ -467,10 +474,11 @@ fn describe_ownership(node: &Node) -> String {
 fn describe_permissions(peer: &PairedPeer) -> String {
     let word = |allowed| if allowed { "allowed" } else { "denied" };
     format!(
-        "control {} view {} extend {}",
+        "control {} view {} extend {} clipboard {}",
         word(peer.allow_control),
         word(peer.allow_view),
-        word(peer.allow_extend)
+        word(peer.allow_extend),
+        word(peer.allow_clipboard)
     )
 }
 
@@ -655,10 +663,13 @@ const HELP: &str = "commands:
   accept [secs]             open the pairing window (default 120 s)
   unpair <id-prefix>        remove a paired device
   ping <id-prefix> [count]  measure round-trip time
-  allow <id-prefix> [control|view|extend]  let the device control this keyboard
-                            and mouse (default), view the screens, or add
-                            virtual displays and view those
-  deny <id-prefix> [control|view|extend]  withdraw that (takes effect at once)
+  allow <id-prefix> [control|view|extend|clipboard]  let the device control
+                            this keyboard and mouse (default), view the
+                            screens, add virtual displays and view those, or
+                            share the clipboard (plain text, both ways, only
+                            while the device allows this one too)
+  deny <id-prefix> [control|view|extend|clipboard]  withdraw that (takes effect
+                            at once)
   place <id-prefix> left|right|above|below  where the device sits
   unplace <id-prefix>       remove the placement
   keymap                    devices with a key map for the keys sent to them
@@ -806,6 +817,14 @@ fn print_event(node: &Node, event: &NodeEvent) {
                 DisplayRole::Viewer => println!("not showing a display of {peer}: {reason}"),
             }
         }
+        NodeEvent::Clipboard { id, shared } => {
+            let peer = describe_peer(node, *id);
+            if *shared {
+                println!("clipboard shared with {peer}");
+            } else {
+                println!("clipboard no longer shared with {peer}");
+            }
+        }
     }
 }
 
@@ -833,8 +852,13 @@ async fn command(node: &Arc<Node>, line: &str, tx: &mpsc::Sender<Msg>) -> bool {
             }
             for p in peers {
                 let kvm = format!(
-                    "{} placed {}",
+                    "{}{} placed {}",
                     describe_permissions(&p.peer),
+                    if p.clipboard_shared {
+                        " (shared now)"
+                    } else {
+                        ""
+                    },
                     p.placement.map_or("-".into(), |s| s.to_string())
                 );
                 match p.session {
@@ -931,7 +955,13 @@ async fn command(node: &Arc<Node>, line: &str, tx: &mpsc::Sender<Msg>) -> bool {
         ("allow" | "deny", [prefix] | [prefix, _]) => args
             .get(1)
             .map_or(Ok(Capability::Control), |what| what.parse())
-            .and_then(|what| node.set_allow(node.resolve(prefix)?, what, cmd == "allow"))
+            .and_then(|what| {
+                node.set_allow(node.resolve(prefix)?, what, cmd == "allow")?;
+                if what == Capability::Clipboard && cmd == "allow" && !node.has_clipboard() {
+                    println!("this device has no clipboard adapter: nothing is shared");
+                }
+                Ok(())
+            })
             .map_err(Into::into),
         ("place", [prefix, side]) => side
             .parse::<Side>()

@@ -92,7 +92,16 @@ pub enum Control {
     Screens {
         screens: Vec<ScreenInfo>,
     },
+    /// Whether the sender shares its clipboard with the receiver. Sent only
+    /// to a peer the sender's user allowed at some point: an older build
+    /// closes the session on it.
+    Clipboard {
+        share: bool,
+    },
 }
+
+/// Largest clipboard text sent or accepted, in UTF-8 bytes.
+pub const MAX_CLIPBOARD: usize = 1024 * 1024;
 
 /// Most screens accepted from a peer.
 pub const MAX_SCREENS: usize = 16;
@@ -170,6 +179,9 @@ pub enum StreamOpen {
         episode: u32,
     },
     Display(DisplayRequest),
+    /// The sender's clipboard text follows as raw UTF-8 bytes until the end
+    /// of the stream, at most [`MAX_CLIPBOARD`].
+    Clipboard,
 }
 
 /// Viewer to source. The viewer ends the stream by finishing or resetting

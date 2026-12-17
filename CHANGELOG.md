@@ -126,3 +126,15 @@ publish a version without a section in this file.
   emergency hotkey stays on the physical keys. New dependency, macOS only:
   `objc2-app-kit` (Zlib OR Apache-2.0 OR MIT), for the system-defined events
   of the media, volume and brightness keys.
+- Shared clipboard for plain text between two paired devices, with its own
+  permission per peer, off by default: `allow <id-prefix> clipboard` on both
+  devices. A copy on one then lands on the other, up to 1 MiB. Content that an
+  app marks as private (password managers, Windows clipboard history and cloud
+  exclusion formats, nspasteboard.org types on macOS) is never sent. Text
+  received from a peer is never sent on. The console prints when sharing starts
+  and stops, and `peers` shows it. The clipboard is read only while it is
+  shared. Windows adapter compiled and unit-tested, never run against a real
+  clipboard; macOS adapter type-checked only; none on Linux yet. On macOS 15.4
+  and later `wsf run` reports when "Paste from Other Apps" would ask. No new
+  dependency: new features of `windows` (`Win32_System_DataExchange`,
+  `Win32_System_Memory`) and `objc2-app-kit` (`NSPasteboard`).

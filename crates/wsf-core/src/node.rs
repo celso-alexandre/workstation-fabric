@@ -6,8 +6,9 @@
 //! until then and connects on a later attempt.
 //!
 //! Control episodes (input stream, pointer datagrams) live in `input`,
-//! display streams in `display`.
+//! display streams in `display`, the shared clipboard in `clipboard`.
 
+mod clipboard;
 mod display;
 mod input;
 
@@ -44,6 +45,7 @@ use crate::{
     DeviceId, Error, Identity, PairedPeer, PlatformInfo, Result, TrustStore, lock_home, read_json,
     write_json,
 };
+pub use clipboard::Clipboard;
 pub use display::{DisplayRole, DisplayState, DisplayStats, DisplayStatus};
 
 /// Default UDP port.
@@ -87,6 +89,9 @@ pub struct Timeouts {
     /// First pause before an ended display stream is requested again. It
     /// doubles up to `backoff_max`.
     pub display_retry: Duration,
+    /// How often the local clipboard's change counter is read while the
+    /// clipboard is shared.
+    pub clipboard_poll: Duration,
 }
 
 impl Default for Timeouts {
@@ -105,6 +110,7 @@ impl Default for Timeouts {
             display_open: Duration::from_secs(30),
             display_silence: Duration::from_secs(3),
             display_retry: Duration::from_secs(1),
+            clipboard_poll: Duration::from_millis(250),
         }
     }
 }
@@ -129,6 +135,9 @@ pub struct NodeConfig {
     pub display_host: Option<Box<dyn DisplayHost>>,
     /// Shows displays of peers.
     pub display_viewer: Option<Box<dyn DisplayViewer>>,
+    /// Reads and writes the local clipboard. Without one, the clipboard
+    /// permission is kept but nothing is shared.
+    pub clipboard: Option<Box<dyn Clipboard>>,
 }
 
 impl NodeConfig {
@@ -143,6 +152,7 @@ impl NodeConfig {
             injector: None,
             display_host: None,
             display_viewer: None,
+            clipboard: None,
         }
     }
 }
@@ -205,6 +215,13 @@ pub enum NodeEvent {
         stream: u32,
         reason: String,
     },
+    /// The clipboard became shared with a peer (both allow each other, the
+    /// session is up, this device has a clipboard adapter), or stopped being
+    /// shared.
+    Clipboard {
+        id: DeviceId,
+        shared: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,6 +246,8 @@ pub struct PeerStatus {
     pub peer: PairedPeer,
     pub session: Option<SessionInfo>,
     pub placement: Option<Side>,
+    /// The clipboard is shared with this peer now.
+    pub clipboard_shared: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -292,6 +311,7 @@ struct State {
     sources: BTreeMap<u64, display::Source>,
     /// Display streams waiting for their media connection, by peer and stream.
     pending_media: HashMap<(DeviceId, u32), oneshot::Sender<quinn::Connection>>,
+    clipboard: clipboard::Sharing,
 }
 
 impl State {
@@ -340,6 +360,9 @@ struct Inner {
     can_view: bool,
     /// Notified when an entry left `State::views` or `State::sources`.
     display_ended: Notify,
+    /// Locked only on blocking threads: the adapter calls into the OS.
+    clipboard: Mutex<Option<clipboard::Local>>,
+    has_clipboard: bool,
 }
 
 /// A running node. Call [`shutdown`](Node::shutdown) to stop it gracefully;
@@ -414,6 +437,7 @@ impl Node {
                 views: BTreeMap::new(),
                 sources: BTreeMap::new(),
                 pending_media: HashMap::new(),
+                clipboard: clipboard::Sharing::default(),
             }),
             unauthenticated: Arc::new(Semaphore::new(MAX_UNAUTHENTICATED)),
             next_id: AtomicU64::new(1),
@@ -429,6 +453,8 @@ impl Node {
             display_host: Mutex::new(cfg.display_host),
             display_viewer: Mutex::new(cfg.display_viewer),
             display_ended: Notify::new(),
+            has_clipboard: cfg.clipboard.is_some(),
+            clipboard: Mutex::new(cfg.clipboard.map(clipboard::Local::new)),
         });
         info!(id = %inner.identity.id(), name = %inner.name, %local_addr, "node started");
         {
@@ -499,6 +525,7 @@ impl Node {
                     platform: s.hello.platform.clone(),
                 }),
                 placement: st.layout.side_of(peer.id),
+                clipboard_shared: st.clipboard.is_shared(peer.id),
             })
             .collect()
     }
@@ -677,6 +704,7 @@ impl Node {
         let episode_done = {
             let mut st = self.inner.lock();
             st.closing = true;
+            st.clipboard.stop_watching();
             self.inner
                 .end_episode(&mut st, None, "shutdown", RevokeReason::Shutdown);
             st.end_displays(None, "shutdown", DisplayEnd::Shutdown);
@@ -728,6 +756,7 @@ impl Node {
         self.accept_task.abort();
         let mut st = self.inner.lock();
         st.closing = true;
+        st.clipboard.stop_watching();
         st.end_displays(None, "shutdown", DisplayEnd::Shutdown);
         for (_, (_, task)) in st.supervisors.drain() {
             task.abort();
@@ -911,7 +940,7 @@ impl Inner {
     /// peer may still use it until it sees the winner, so its control stream
     /// is served (pings, goodbyes) until it closes.
     fn register(
-        &self,
+        self: &Arc<Self>,
         peer: DeviceId,
         conn: quinn::Connection,
         send: Arc<tokio::sync::Mutex<quinn::SendStream>>,
@@ -982,6 +1011,8 @@ impl Inner {
         st.sessions.insert(peer, session.clone());
         st.live.insert(session.sid, (peer, session.conn.clone()));
         st.wake_views(|v| v.peer == peer);
+        // A peer that still shares says so again on the new session.
+        self.forget_clipboard_offer(&mut st, peer);
         if let Err(e) = st
             .trust
             .record_session(peer, addr, &session.hello.device_name)
@@ -1000,7 +1031,7 @@ impl Inner {
 
     /// The peer revoked our pairing (authenticated `Goodbye { Revoked }` or
     /// close code `REVOKED`): remove it here too.
-    fn revoked_by_peer(&self, peer: DeviceId) {
+    fn revoked_by_peer(self: &Arc<Self>, peer: DeviceId) {
         let removed = {
             let mut st = self.lock();
             if let Some((_, task)) = st.supervisors.remove(&peer) {
@@ -1460,6 +1491,9 @@ async fn serve_streams(inner: Arc<Inner>, peer: DeviceId, conn: quinn::Connectio
                 Ok(Ok(StreamOpen::Display(request))) => {
                     display::serve(inner, peer, request, conn, (send, recv)).await;
                 }
+                Ok(Ok(StreamOpen::Clipboard)) => {
+                    clipboard::receive(inner, peer, send, recv).await;
+                }
                 Ok(Err(Error::Protocol(e))) => {
                     warn!(peer = %peer.short(), "invalid first frame of a stream: {e}");
                     conn.close(close::PROTOCOL_ERROR, b"");
@@ -1490,6 +1524,16 @@ async fn run_session(
     if let Err(e) = send_control(&session, &Control::Screens { screens }).await {
         debug!(peer = %peer.short(), "cannot send screens: {e}");
     }
+    // Only to a peer the user allowed: an older build closes the session on it.
+    if inner.has_clipboard
+        && inner
+            .lock()
+            .trust
+            .get(peer)
+            .is_some_and(|p| p.allow_clipboard)
+    {
+        clipboard::announce(&inner, &session, peer).await;
+    }
     let reason = loop {
         match read_frame::<Control, _>(&mut recv).await {
             Ok(Control::Ping { nonce }) => {
@@ -1510,6 +1554,7 @@ async fn run_session(
                 break "unpaired by peer".to_string();
             }
             Ok(Control::Screens { screens }) => inner.peer_screens(peer, valid_screens(screens)),
+            Ok(Control::Clipboard { share }) => inner.clipboard_offer(peer, share),
             Ok(Control::Goodbye {
                 reason: GoodbyeReason::Shutdown,
             }) => {
@@ -1543,6 +1588,7 @@ async fn run_session(
             st.sessions.remove(&peer);
             st.peer_screens.remove(&peer);
             st.kvm.set_peer_screens(peer, Vec::new());
+            inner.forget_clipboard_offer(&mut st, peer);
             inner.wake(&st, peer);
         }
         active

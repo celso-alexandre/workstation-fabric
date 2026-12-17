@@ -24,8 +24,8 @@ use std::path::{Path, PathBuf};
 pub use discovery::DiscoveredPeer;
 pub use identity::{DeviceId, Identity};
 pub use node::{
-    ControlRole, DEFAULT_PORT, DisplayRole, DisplayState, DisplayStats, DisplayStatus, Node,
-    NodeConfig, NodeEvent, PeerStatus, SessionInfo, Timeouts, device_name,
+    Clipboard, ControlRole, DEFAULT_PORT, DisplayRole, DisplayState, DisplayStats, DisplayStatus,
+    Node, NodeConfig, NodeEvent, PeerStatus, SessionInfo, Timeouts, device_name,
 };
 pub use pairing::PendingPairing;
 pub use platform::PlatformInfo;
@@ -96,6 +96,9 @@ pub enum Error {
     Control(String),
     #[error("video error: {0}")]
     Video(String),
+    /// Never carries clipboard content.
+    #[error("clipboard error: {0}")]
+    Clipboard(String),
 }
 
 impl From<quinn::ConnectionError> for Error {

@@ -51,7 +51,12 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
    is unit-tested and runs in a loopback test; the Mac's functions are
    type-checked only. Not tried on hardware.
 3. **No shared clipboard.** Planned in Phase 2, not started. The owner expected
-   it.
+   it. Changed since: plain text is shared between two devices that both
+   allow it (`allow <peer> clipboard`), with marks of private content
+   respected. The core runs in loopback tests; the Windows adapter is compiled
+   and never ran against a real clipboard; the macOS adapter is type-checked
+   only; Linux has none. See "Phase 2 clipboard status" below. Not tried on
+   hardware.
 4. **Encoding on the Mac takes about 9 ms**, the largest part of the delay. Look
    at the encoder's settings and measure again. The 9 ms are from the picture's
    presentation time to the encoded frame, so they include ScreenCaptureKit's
@@ -87,12 +92,13 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
 - Closing the lid, sleep, stopping the recording from the menu bar.
 - Five minutes per rate as the plan below asks, another room, an hour of use.
 - Any AMD or Intel GPU, any Linux desktop, the PC as a source, the driver.
+- The shared clipboard, in either direction.
 
 ### Second hardware session (planned)
 
 The PC and the MacBook from the first session, both on the same commit of
 `development`. About 25 minutes. It covers the fixes after the first session
-and the main points of "Not tried yet". Part B is optional.
+and the main points of "Not tried yet". Parts B and C are optional.
 
 The PC's input is taken over only in parts A and B, each started when the
 owner agrees and ended by a time limit (A: 15 minutes, B: 5 minutes): the
@@ -165,6 +171,22 @@ The PC's console gets `allow <Mac>`, and `deny <Mac>` after 5 minutes.
 4. Cut the Mac's Wi-Fi while a key is held on the PC: the PC releases it within
    half a second.
 
+#### Part C: the clipboard (optional)
+
+It replaces what is on both clipboards.
+
+1. `allow <Mac> clipboard` on the PC and `allow <PC> clipboard` on the Mac.
+   Both consoles print `clipboard shared with`. Record whether macOS asks about
+   "Paste from Other Apps", and what `wsf run` printed about it at start.
+2. Copy a line in Notepad and paste it in TextEdit. Then the other way, with a
+   few lines and an accented letter: the line ends and the letter arrive
+   intact.
+3. Copy a password from the password manager in use (KeePass, 1Password or
+   Bitwarden, on either machine) and paste on the other: the earlier text
+   arrives, not the password. Record which manager was tried.
+4. `deny <Mac> clipboard` on the PC: both consoles print `clipboard no longer
+   shared with`, and a new copy on either side stays there.
+
 #### Mac probe
 
 A throwaway Swift script outside the repository, not committed:
@@ -180,6 +202,19 @@ A throwaway Swift script outside the repository, not committed:
 3. Copy some text in Notes, then read the general pasteboard's string from the
    script without pasting. Record whether macOS asks or warns, and, if the
    property exists, the value of `NSPasteboard.general.accessBehavior`.
+
+## Phase 2 clipboard status (2026-12-17)
+
+| Item | Status | Evidence |
+|---|---|---|
+| Permission per peer, off by default, kept in `peers.json` | Done in simulation | Trust store unit test, also for files without the field |
+| Announcement, text stream, mutual opt-in, `deny` at once, no echo or relay, 1 MiB limit, baseline when sharing starts | Done in simulation | `tests/clipboard.rs` on loopback with a fake clipboard on both nodes and a raw peer for the receiver's checks |
+| Console: `allow` and `deny` with `clipboard`, events, `peers` | Compiled | Not run in a console test |
+| Marks of private content (Windows formats, nspasteboard.org types) and line ends | Unit-tested | Pure functions in `wsf-platform`, tested on every OS |
+| Windows adapter (message-only window, `CF_UNICODETEXT`, sequence number) | Compiled | Never ran against a real clipboard. Its live test is ignored and needs `WSF_LIVE_CLIPBOARD_TESTS=1`; it has not run |
+| macOS adapter (general pasteboard, "Paste from Other Apps" report) | Type-checked | Never built or run on a Mac |
+| Linux adapter | Not started | Needs the portal's Clipboard interface or data-control on Wayland, selection ownership on X11 |
+| Two real machines | Not tried | Part C of the second hardware session |
 
 ## Phase 3b status (2026-12-17)
 

@@ -77,6 +77,13 @@ screen). On the other `view <id-prefix> on 1`, then `displays` for what arrives,
 and `unview 1`. Virtual displays on Windows need the driver in
 [drivers/windows-display](drivers/windows-display/README.md).
 
+Clipboard (plain text, Windows and macOS): `allow <id-prefix> clipboard` on
+both devices. While both allow each other, a copy on one can be pasted on the
+other; the console prints `clipboard shared with` and `clipboard no longer
+shared with`, and `deny <id-prefix> clipboard` on either side stops it at once.
+Content that a password manager marks as private is not sent. It has not been
+tried on hardware yet.
+
 ## Documentation
 
 [Roadmap](docs/ROADMAP.md), [progress](docs/PROGRESS.md),

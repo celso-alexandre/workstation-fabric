@@ -15,6 +15,7 @@
 //! [`host`] and the modules it joins.
 
 mod capture;
+mod clipboard;
 mod encode;
 mod host;
 mod virtual_display;
@@ -58,6 +59,7 @@ use crate::macos_state::{
 };
 use crate::{CAPTURE_QUEUE, Permission};
 
+pub use clipboard::clipboard;
 pub use host::display_host;
 
 /// `kCGEventSourceUserData` of every event this process posts, so its own
@@ -165,8 +167,8 @@ impl Drop for KeepAwake {
     }
 }
 
-/// Accessibility, Input Monitoring, Post Event and screen recording, as this
-/// process has them.
+/// Accessibility, Input Monitoring, Post Event, screen recording and reading
+/// the pasteboard, as this process has them.
 pub fn permissions() -> Vec<Permission> {
     vec![
         Permission {
@@ -188,6 +190,11 @@ pub fn permissions() -> Vec<Permission> {
             name: "Screen & System Audio Recording",
             granted: CGPreflightScreenCaptureAccess(),
             needed_for: "showing this Mac's displays, virtual ones included, on a peer",
+        },
+        Permission {
+            name: "Paste from Other Apps",
+            granted: clipboard::paste_allowed(),
+            needed_for: "sharing the clipboard with peers without a question at every copy (macOS 15.4 and later)",
         },
     ]
 }

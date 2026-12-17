@@ -59,6 +59,14 @@ GNOME or KDE portal and nothing may inject input on that PC, so the Linux
 adapter was compiled, linted and its pure helpers unit-tested, but never
 run; its live test (`live_injector`) is ignored and gated like the others.
 
+### Shared clipboard (plain text)
+
+| Capability | Windows | macOS | Linux | Evidence and notes |
+|---|---|---|---|---|
+| Permission, announcement, text stream, limits, no echo or relay | 5 | 3 | 5 | Platform-independent code in `wsf-core`. Loopback integration tests with a fake clipboard on both nodes, run on Windows and on Linux (WSL2). Type-checked for macOS |
+| Marks of private content, line ends | 4 | 3 | n/a | Pure functions in `wsf-platform`, unit-tested on Windows for both conventions. Whether apps set the marks as documented was not observed |
+| Clipboard adapter | 4 | 3 | 1 | Windows: message-only window, `CF_UNICODETEXT`, sequence number; compiled, never run against a real clipboard (its live test is gated by `WSF_LIVE_CLIPBOARD_TESTS=1` and has not run). macOS: general pasteboard, type-checked only. Linux: not started; `wsf_platform::clipboard()` returns `Unsupported` |
+
 Between hardware sessions the macOS code is only type-checked, on the Windows
 host with `scripts/macos-typecheck/run.sh`: `cargo check` and `cargo clippy -D
 warnings` for `aarch64-apple-darwin` and `x86_64-apple-darwin`, with a stand-in

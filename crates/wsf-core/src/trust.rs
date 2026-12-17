@@ -29,6 +29,10 @@ pub struct PairedPeer {
     /// This peer may create virtual displays here and watch those.
     #[serde(default)]
     pub allow_extend: bool,
+    /// Copies here go to this peer, and its copies may land here, while it
+    /// allows this device too.
+    #[serde(default)]
+    pub allow_clipboard: bool,
 }
 
 impl PairedPeer {
@@ -42,6 +46,7 @@ impl PairedPeer {
             allow_control: false,
             allow_view: false,
             allow_extend: false,
+            allow_clipboard: false,
         }
     }
 
@@ -50,6 +55,7 @@ impl PairedPeer {
             Capability::Control => self.allow_control,
             Capability::View => self.allow_view,
             Capability::Extend => self.allow_extend,
+            Capability::Clipboard => self.allow_clipboard,
         }
     }
 }
@@ -60,6 +66,7 @@ pub enum Capability {
     Control,
     View,
     Extend,
+    Clipboard,
 }
 
 impl std::str::FromStr for Capability {
@@ -70,8 +77,9 @@ impl std::str::FromStr for Capability {
             "control" => Ok(Capability::Control),
             "view" => Ok(Capability::View),
             "extend" => Ok(Capability::Extend),
+            "clipboard" => Ok(Capability::Clipboard),
             _ => Err(Error::Config(format!(
-                "unknown permission {s:?}; use control, view or extend"
+                "unknown permission {s:?}; use control, view, extend or clipboard"
             ))),
         }
     }
@@ -164,6 +172,7 @@ impl TrustStore {
             Capability::Control => &mut peer.allow_control,
             Capability::View => &mut peer.allow_view,
             Capability::Extend => &mut peer.allow_extend,
+            Capability::Clipboard => &mut peer.allow_clipboard,
         };
         if *flag != allow {
             *flag = allow;
@@ -243,11 +252,11 @@ mod tests {
 
     #[test]
     fn permissions_persist_and_default_off() {
-        use Capability::{Control, Extend, View};
+        use Capability::{Clipboard, Control, Extend, View};
         let allowed = |home: &Path| {
             let store = TrustStore::load(home).unwrap();
             let peer = store.get(DeviceId([1; 32])).unwrap();
-            [Control, View, Extend].map(|what| peer.allows(what))
+            [Control, View, Extend, Clipboard].map(|what| peer.allows(what))
         };
         let home = crate::temp_dir("trust-allow");
         // A Phase 1 file without the fields loads with everything denied.
@@ -259,22 +268,26 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(allowed(&home), [false; 3]);
+        assert_eq!(allowed(&home), [false; 4]);
         let mut store = TrustStore::load(&home).unwrap();
         let id = DeviceId([1; 32]);
         assert!(!store.set_allow(DeviceId([2; 32]), Control, true).unwrap());
         // Each is granted and withdrawn on its own.
         assert!(store.set_allow(id, Control, true).unwrap());
-        assert_eq!(allowed(&home), [true, false, false]);
+        assert_eq!(allowed(&home), [true, false, false, false]);
         assert!(store.set_allow(id, View, true).unwrap());
-        assert_eq!(allowed(&home), [true, true, false]);
+        assert_eq!(allowed(&home), [true, true, false, false]);
         assert!(store.set_allow(id, Extend, true).unwrap());
         assert!(store.set_allow(id, View, false).unwrap());
-        assert_eq!(allowed(&home), [true, false, true]);
+        assert_eq!(allowed(&home), [true, false, true, false]);
+        assert!(store.set_allow(id, Clipboard, true).unwrap());
+        assert!(store.set_allow(id, Control, false).unwrap());
+        assert_eq!(allowed(&home), [false, false, true, true]);
+        assert_eq!("clipboard".parse::<Capability>().unwrap(), Clipboard);
         // Unpair removes the permissions with the peer.
         store.remove(id).unwrap();
         store.insert(peer(1)).unwrap();
-        assert_eq!(allowed(&home), [false; 3]);
+        assert_eq!(allowed(&home), [false; 4]);
         std::fs::remove_dir_all(home).unwrap();
     }
 

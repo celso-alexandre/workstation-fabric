@@ -120,7 +120,12 @@ impl Node {
     /// once, also if the change cannot be saved.
     pub fn set_allow(&self, id: DeviceId, what: Capability, allow: bool) -> Result<()> {
         let mut st = self.inner.lock();
+        let shared_before = st.trust.get(id).is_some_and(|p| p.allow_clipboard);
         let known = st.trust.set_allow(id, what, allow);
+        if what == Capability::Clipboard {
+            self.inner
+                .clipboard_allowed(&mut st, id, shared_before != allow);
+        }
         if !allow {
             st.end_sources(DisplayEnd::PermissionWithdrawn, |s| {
                 s.peer == id && s.needs() == what
@@ -245,9 +250,10 @@ impl Inner {
 
     /// A peer was unpaired: end its episode and display streams, drop its
     /// placement, assignments and screens.
-    pub(super) fn forget_peer(&self, st: &mut State, peer: DeviceId) {
+    pub(super) fn forget_peer(self: &Arc<Self>, st: &mut State, peer: DeviceId) {
         self.end_episode(st, Some(peer), "unpaired", RevokeReason::Unpaired);
         st.end_displays(Some(peer), "unpaired", DisplayEnd::Unpaired);
+        self.forget_clipboard_offer(st, peer);
         if let Err(e) = st.layout.forget(peer) {
             warn!("cannot save layout.json: {e}");
         }
