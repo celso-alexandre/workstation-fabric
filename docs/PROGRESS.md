@@ -12,12 +12,12 @@ says "simulation" or "type-checked", the hardware session may have gone further.
 ## First hardware session (2026-12-17)
 
 The Windows PC (two 2560x1440 monitors, Ethernet) and a MacBook Pro (Apple
-silicon, Wi-Fi), both built from `development` at `de35f37`. Numbers are in
-[PERFORMANCE.md](PERFORMANCE.md).
+silicon, macOS 27.2.1, Wi-Fi), both built from `development` at `de35f37`.
+Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
 
 | Test | Result |
 |---|---|
-| Build on the Mac | Worked. The result of `scripts/check.sh` and the macOS version were not recorded |
+| Build on the Mac | Worked. The result of `scripts/check.sh` was not recorded |
 | `live_virtual_display` on the Mac | Passed: HEVC and H.264, 60 frames each with one keyframe, display removed |
 | Viewer window alone on the PC | Passed: 355 of 360 pictures at 120 Hz on a 60 Hz monitor, focus kept |
 | Discovery, pairing, reconnection after a restart | Worked, on the local address although Tailscale was running |
@@ -38,8 +38,10 @@ silicon, Wi-Fi), both built from `development` at `de35f37`. Numbers are in
    (`SecondaryFn`, `NumericPad`). Keep those bits. The same may break Ctrl+arrow
    shortcuts. Whether a plain F3 then opens Mission Control, or needs the key
    code of that function, has to be tried.
-2. **Ctrl+C and Ctrl+V do not copy and paste on the Mac.** See
-   [DECISIONS.md](DECISIONS.md) D21.
+2. **No key map.** Ctrl+C and Ctrl+V do not copy and paste on the Mac. The map
+   must be configurable per device; [DECISIONS.md](DECISIONS.md) D21 has the
+   owner's. Print Screen, which that map uses, has no Mac key code in the table
+   yet and is dropped.
 3. **No shared clipboard.** Planned in Phase 2, not started. The owner expected
    it.
 4. **Encoding on the Mac takes about 9 ms**, the largest part of the delay. Look

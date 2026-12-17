@@ -15,9 +15,9 @@ observed:
 
 Last updated 2026-12-17, after the first session with two machines: a Windows 11
 Pro PC (x86_64, GeForce RTX 3080, Ethernet) and a MacBook Pro (Apple silicon,
-14-inch panel, Wi-Fi) on one LAN. "Hardware session" below means that one; its
-results are in [PROGRESS.md](PROGRESS.md). Linux has only run under WSL2 on the
-same PC. The macOS version was not recorded.
+macOS 27.2.1, 14-inch panel, Wi-Fi) on one LAN. "Hardware session" below means
+that one; its results are in [PROGRESS.md](PROGRESS.md). Linux has only run under WSL2 on the
+same PC.
 
 ## Phase 1: network foundation
 

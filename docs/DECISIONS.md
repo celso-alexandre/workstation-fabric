@@ -217,12 +217,33 @@ keyboard therefore copy with Windows+C. A per-peer modifier table
 after real-hardware testing shows which mapping users want
 ([research](research/input.md#62-recommendation-i)).
 
-After the first hardware session (2026-12-17) the owner wants Windows habits on
-the Mac: Ctrl+C copies. A remapper on the Mac (Karabiner-Elements) does that for
-its own keyboard but did nothing for the keys that `wsf` posts. Open is how far
-it goes. Swapping Ctrl and the Windows key for everything also turns Ctrl+Tab
-into the app switcher and Ctrl+C in a terminal into copy. The owner's own
-Karabiner rules are to be read first.
+After the first hardware session (2026-12-17) the owner asked for a key map that
+each user configures in Workstation Fabric. Nothing about it may be fixed in the
+code. It is not built yet. The owner's own map must be possible. It is what
+Karabiner-Elements does for the keyboards of the Mac, in every app, here with the
+names of a PC keyboard:
+
+| Pressed on the PC | Arrives on the Mac as |
+|---|---|
+| Left Ctrl | Left Command |
+| Left Windows | Left Option |
+| Left Alt | Left Control |
+| F4 | Print Screen |
+| Right-hand modifiers | unchanged |
+
+So Ctrl+C copies, Ctrl+Tab switches apps, Alt+Tab switches tabs, and Alt+C stops
+a program in a terminal.
+
+Proposed, not confirmed by the owner:
+
+- The map is a setting per device, from key to key, modifiers included. Without
+  one keys arrive as they do now. There are ready-made maps to start from.
+- Each direction has its own. A remapper on the controlling device changes keys
+  before `wsf` sees them; one on the controlled Mac did nothing for the keys that
+  `wsf` posts.
+- Whether F1 to F12 arrive as function keys or as the Mac's own functions (F3 as
+  Mission Control) is a choice too.
+- The emergency hotkey stays on the physical keys, whatever the map says.
 
 ## D22. Linux receiver first, through the portal and EI or XTest (2026-12-17)
 
