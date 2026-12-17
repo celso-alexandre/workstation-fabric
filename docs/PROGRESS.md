@@ -12,6 +12,12 @@ from [ROADMAP.md](ROADMAP.md); levels from
 [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md). Where a status table further down
 says "simulation" or "type-checked", a hardware session may have gone further.
 
+## Phase 5 status (2026-12-17)
+
+| Item | Status |
+|---|---|
+| Toolkit trial (D11) | Done: GPUI chosen. Trial apps tested on the Windows PC (tray menu, two windows on monitor 2 without focus, accessibility tree, idle CPU), compiled on Linux, type-checked for macOS with a stand-in shader file. Screen readers, the macOS menu bar and the Linux tray not tried |
+
 ## Second hardware session (2026-12-17)
 
 The same PC and MacBook, both on `092b1b9`. On the Mac `scripts/check.sh`

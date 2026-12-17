@@ -275,7 +275,7 @@ section.screen + section.screen { margin-top: 56px; }
 <header class="top">
   <div>
     <h1>Workstation Fabric: interface mockups</h1>
-    <p>Concept for Phase 5. Not built. Toolkit still open (GPUI on trial, egui as fallback, D11). Numbers come from the second hardware session.</p>
+    <p>Concept for Phase 5. Not built. Toolkit: GPUI, chosen after the trial of 2026-12-17 (D11). Numbers come from the second hardware session.</p>
   </div>
   <button type="button" id="theme">Switch light / dark</button>
 </header>
@@ -360,7 +360,7 @@ section.screen + section.screen { margin-top: 56px; }
         <li>The flyout lists paired devices only. Pairing a new one opens the main window.</li>
         <li>The emergency hotkey is printed in the footer, so it is never more than a glance away.</li>
         <li>On the Mac the permissions are what this Mac grants, the same as <code>allow</code> and <code>deny</code> there. A tick changes it at once, like <code>deny</code> does today.</li>
-        <li>D11: GPUI has no tray API yet. The tray may need a small native shim whichever toolkit wins.</li>
+        <li>D11: GPUI has no tray API. The tray uses <code>tray-icon</code> on Windows and macOS and <code>ksni</code> on Linux, beside GPUI.</li>
       </ul></div>
     </section>
 

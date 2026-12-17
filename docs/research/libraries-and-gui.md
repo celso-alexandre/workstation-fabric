@@ -141,6 +141,42 @@ What this means for each framework [I, untested]:
 - **GTK**: foreign look on Windows/macOS, LGPL bundling.
 - **Qt**: LGPL relinking obligations, or a commercial license, plus a C++ toolchain.
 
+### A6. Trial (2026-12-17)
+
+The trial ran on the gates above that matter now that video is drawn by native
+presenters (D26): tray, windows on a chosen monitor, idle CPU, accessibility,
+parity, plus the license policy. Results and the decision (GPUI) are in
+[DECISIONS.md](../DECISIONS.md) D11. How the numbers were taken:
+
+- Two throwaway apps, `gpui =0.3.0` with `gpui_platform =0.3.0`, and `eframe
+  =0.38.1` with `accesskit`, `wgpu`, `wayland`, `x11` and `system_fonts`; both with
+  `tray-icon` 0.28 (no default features) on Windows and macOS and `ksni` 0.3.9
+  (`blocking`, `async-io`) on Linux. Release profile as in the workspace.
+- Idle CPU: `Process.TotalProcessorTime` read 10 s after start and again 60 s
+  later, divided by the wall time; working set and thread count at the second
+  read. Nothing was clicked or focused during the sample.
+- Accessibility: `AutomationElement.FindAll(Descendants)` on each window of the
+  process, printing control type, name, keyboard focusability and supported
+  patterns. Read only.
+- Monitor placement: the windows' bounding rectangles from the same tree, and
+  `GetForegroundWindow` before and after start for focus.
+- Licenses: `cargo deny check licenses` with the workspace's `deny.toml` and
+  `[graph] targets` set to the six desktop triples. Without that setting
+  cargo-deny also walks iOS and WebAssembly crates, which the product does not
+  ship.
+- macOS: `cargo clippy --all-targets --target aarch64-apple-darwin` (and
+  `x86_64`) with the stand-in C compilers of `scripts/macos-typecheck`, then
+  again after writing an empty `shaders.metallib` into
+  `target/.../build/gpui_platform_apple/<hash>/out/`.
+- Linux: release builds in WSL (Ubuntu 26.04) with the X11 and Wayland
+  development packages already present there.
+
+Answers to the open questions below that the trial settled: 1 and 2 no longer
+apply (D26); 3: `ksni`, no GTK; 4: per-crate exceptions for `option-ext`,
+`cbindgen`, `dwrote` (MPL-2.0) and `ksni` (Unlicense), approved by the owner; 8:
+the workspace keeps pinning `rust-toolchain.toml` and bumps it when GPUI needs a
+newer release.
+
 ---
 
 ## Part B: Phase 1 networking dependencies

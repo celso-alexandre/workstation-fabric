@@ -10,8 +10,8 @@ Progress against these items lives in [PROGRESS.md](PROGRESS.md).
 The phases below keep their content, but the work goes in this order:
 
 1. **Interface (Phase 5):** the background service, the tray and menu bar, and
-   the main window, as in the [mockups](mockups/interface.html). It starts with
-   the toolkit trial of [DECISIONS.md](DECISIONS.md) D11.
+   the main window, as in the [mockups](mockups/interface.html). The toolkit
+   trial of [DECISIONS.md](DECISIONS.md) D11 chose GPUI.
 2. **Build and release:** the release workflow on `main` produces an app that
    installs and runs on each OS, not only bare binaries. Then `development` is
    promoted to `main` for the first time, with the owner's approval of that
@@ -106,8 +106,8 @@ NVDEC, the cursor drawn by the viewer, measurements on real hardware.
 - Device management, topology editor, display assignment, audio mixer,
   permissions, diagnostics, tray and menu bar.
 - Mockups of the main screens, accepted by the owner on 2026-12-17:
-  [mockups/interface.html](mockups/interface.html). The toolkit is still open
-  (D11).
+  [mockups/interface.html](mockups/interface.html). Toolkit: GPUI, chosen after
+  the trial of 2026-12-17 (D11).
 
 ## Phase 6: workstation contexts
 

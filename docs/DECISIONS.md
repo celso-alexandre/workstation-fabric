@@ -82,9 +82,71 @@ Windows). OS credential store integration is deferred until the background
 service exists, because that is the process that will need the key. Tracked
 as a gap in [SECURITY.md](SECURITY.md#key-storage).
 
-## D11. GUI framework: GPUI on trial, egui as fallback (2026-12-16, open)
+## D11. GUI framework: GPUI on trial, egui as fallback (2026-12-16, decided 2026-12-17: GPUI)
 
-Not decided yet; the GUI is Phase 5. Research
+Decided after the trial below: GPUI 0.3.0, pinned exactly with `gpui_platform`,
+without `gpui-component`. The owner chose it over egui knowing the costs listed
+under "Costs accepted". The original record follows the trial.
+
+### Trial (2026-12-17)
+
+Two small apps with the same scope, one per toolkit: a tray icon with Open and
+Quit, two windows of 520x360 placed on the second monitor without taking focus,
+a heading, a button and a switch with accessible names. Built with Rust 1.100.1.
+Run on the owner's Windows 11 PC (i7-12700K, RTX 3080, two 2560x1440 monitors at
+100 %), with the owner's permission, for about two minutes each.
+
+| Criterion | GPUI 0.3.0 | egui/eframe 0.38.1 |
+|---|---|---|
+| Windows build | Release build, 11.0 MB | Release build, 13.9 MB |
+| Tray menu into the app (Windows) | `tray-icon` 0.28 on GPUI's message loop; the owner clicked Open (a window opened) and Quit (the app quit) | Same, through `request_repaint` |
+| Windows on a chosen monitor | `WindowOptions::display_id` from `cx.displays()`: both windows on monitor 2 | `ViewportBuilder::with_position` in desktop coordinates: both on monitor 2; no monitor list of its own |
+| Focus | `focus: false` kept the user's window in front | Not determined: the launcher's console window took the foreground |
+| Accessibility (UI Automation tree read with `UIAutomationClient`; no screen reader was run) | Both windows: Pane, Text, Button with Invoke, the switch as Button with Toggle | Main window: Text, Button with Invoke, CheckBox with Toggle; the second window exposed no elements |
+| Idle CPU, two windows, not focused, one 60 s sample | 781 ms of CPU, 1.30 % of one core, 54 MB working set, 44 threads | 219 ms, 0.37 %, 217 MB, 30 threads |
+| Idle CPU, tray only, one 60 s sample | 109 ms, 0.18 %, 38 MB | Not measured: eframe needs a window |
+| Linux (WSL Ubuntu 26.04, X11 and Wayland features) | Release build; not run | Release build; not run |
+| macOS, type-checked from Windows | Fails as is: `gpui_platform_apple`'s build script compiles Metal shaders with `xcrun metal` on a Mac host only. With an empty stand-in `shaders.metallib` the whole tree and the trial code type-check for both Apple targets | Type-checks for both targets |
+| Licenses against `deny.toml`, six desktop targets | Four crates outside the list: `option-ext` (MPL-2.0, linked on Linux and macOS through `dirs` and `zed-font-kit`), `cbindgen` (MPL-2.0, macOS build script only), `dwrote` (MPL-2.0, listed by cargo-deny, built for no target), `ksni` (Unlicense) | `ksni` only, once the bundled fonts are off (`epaint_default_fonts` is OFL-1.1 and Ubuntu font license) |
+| Advisories | None | Not run |
+| Dependency tree (`cargo tree --target all`, lines) | 1648 | 1023 |
+
+`gpui-component` 1.0.0 was left out: it adds `lsp-types`, `markdown`,
+`notify`, a beta `ropey`, `rust-i18n`, `smol`, a community republish of GPUI's
+macros and 0BSD crates (1905 lines). The app draws its few controls itself.
+
+### Costs accepted
+
+- With the app, `deny.toml` checks the six desktop targets only and gets
+  per-crate exceptions for the three MPL-2.0 crates and `ksni`, as the owner
+  approved. MPL-2.0 obliges us to publish changes to those crates' files, which
+  we do not make; it never covers our own code.
+- macOS type-checks from Windows need the stand-in metallib, which
+  `scripts/macos-typecheck/run.sh` writes once the app is in the workspace. A
+  real Mac build needs Xcode's Metal toolchain, or
+  `gpui_platform/runtime_shaders`, which compiles the shaders when the app
+  starts instead.
+- Pre-1.0: breaking changes between releases, and GPUI follows the newest
+  stable Rust.
+- Idle with a window open costs more than egui (1.30 % against 0.37 % of a
+  core in one sample), so the main window is closed, not hidden, when the user
+  closes it; the tray then idles at 0.18 %.
+
+### Not established by the trial
+
+Screen readers (Narrator, NVDA, VoiceOver, Orca), the menu bar on macOS, the
+tray on Linux (StatusNotifierItem through `ksni`), Wayland and X11 at run time,
+mixed DPI. These are in the manual tests of [PROGRESS.md](PROGRESS.md).
+
+Fall back to egui if, on the Mac, the app cannot be built with or without
+`runtime_shaders`, the menu bar does not work beside GPUI's `NSApplication`,
+or VoiceOver cannot read the window; or if Orca cannot read it on Linux. To
+keep that cheap, what the app shows is computed from the service's snapshot by
+functions without GPUI types.
+
+### Original record (2026-12-16)
+
+Research
 ([libraries-and-gui.md](research/libraries-and-gui.md)) found GPUI 0.3.0 on
 crates.io (Apache-2.0) with Windows, macOS and Linux backends and screen
 reader support, but pre-1.0, no tray API, and zero-copy video textures only
