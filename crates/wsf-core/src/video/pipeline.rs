@@ -15,6 +15,9 @@ use crate::protocol::ScreenInfo;
 
 /// How often an unchanged picture is encoded again so that it becomes sharp.
 const STILL_REFINEMENTS: u32 = 10;
+/// Without frames for this long the last picture is shown again: only that
+/// tells whether the window is still open.
+const STILL_PRESENT: Duration = Duration::from_millis(500);
 
 #[derive(Debug)]
 pub struct Captured<F> {
@@ -28,6 +31,12 @@ pub trait Capture {
 
     /// Waits at most `timeout` for a change. `None`: nothing changed.
     fn next_frame(&mut self, timeout: Duration) -> Result<Option<Captured<Self::Frame>>>;
+
+    /// Where the captured screen is now in this device's pointer units, for
+    /// adapters that notice when it moves.
+    fn screen(&self) -> Option<ScreenInfo> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +65,11 @@ pub struct SourceFrame {
 pub trait VideoSource: Send {
     /// Waits at most one frame interval. `None`: nothing to send.
     fn next(&mut self, request: &EncodeRequest) -> Result<Option<SourceFrame>>;
+
+    /// See [`Capture::screen`].
+    fn screen(&self) -> Option<ScreenInfo> {
+        None
+    }
 }
 
 pub struct Pipeline<C: Capture, E> {
@@ -101,6 +115,10 @@ where
         };
         let encoded = self.encoder.encode(frame, request)?;
         Ok(encoded.map(|encoded| SourceFrame { captured, encoded }))
+    }
+
+    fn screen(&self) -> Option<ScreenInfo> {
+        self.capture.screen()
     }
 }
 
@@ -186,7 +204,17 @@ pub fn play(
     let mut broken = false;
     let mut last_shown: Option<Duration> = None;
     let mut next: Option<ReadyFrame> = None;
-    while let Some(ready) = next.take().or_else(|| frames.recv().ok()) {
+    loop {
+        let ready = match next.take() {
+            Some(ready) => ready,
+            None => match frames.recv_timeout(STILL_PRESENT) {
+                Ok(ready) => ready,
+                Err(mpsc::RecvTimeoutError::Timeout) if sink.present()? == Presented::Shown => {
+                    continue;
+                }
+                Err(_) => break,
+            },
+        };
         if broken && ready.frame.reference.is_some() {
             continue;
         }
@@ -410,6 +438,24 @@ mod tests {
     fn of_late_frames_only_the_latest_is_shown() {
         assert_eq!(play_late(None, 9), (vec![70], vec![], 7));
         assert_eq!(play_late(None, 0), (vec![], vec![], 7));
+    }
+
+    #[test]
+    fn a_window_closed_over_a_still_picture_ends_the_loop() {
+        struct Closed;
+        impl VideoSink for Closed {
+            fn decode(&mut self, _: &EncodedFrame) -> Result<bool> {
+                Ok(true)
+            }
+            fn present(&mut self) -> Result<Presented> {
+                Ok(Presented::Closed)
+            }
+        }
+        // The source has nothing new, but the stream goes on.
+        let (_frames, queue) = mpsc::channel();
+        let stats = Mutex::new(PlayStats::default());
+        play(&mut Closed, &queue, Instant::now(), &stats, |_| {}).unwrap();
+        assert_eq!(stats.lock().unwrap().shown, 0);
     }
 
     #[test]

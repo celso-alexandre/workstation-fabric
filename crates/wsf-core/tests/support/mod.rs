@@ -31,6 +31,9 @@ pub fn timeouts() -> Timeouts {
         input_keepalive: Duration::from_millis(100),
         input_silence: Duration::from_millis(600),
         suppress_lease: Duration::from_secs(1),
+        display_open: Duration::from_secs(5),
+        display_silence: Duration::from_millis(1500),
+        display_retry: Duration::from_millis(100),
     }
 }
 
@@ -120,13 +123,7 @@ pub async fn pair_and_connect(a: &Node, b: &Node) {
 pub fn trust(home: &std::path::Path, peer: DeviceId) {
     let mut store = TrustStore::load(home).unwrap();
     store
-        .insert(PairedPeer {
-            id: peer,
-            name: "trusted".into(),
-            paired_at: 0,
-            addrs: vec![],
-            allow_control: false,
-        })
+        .insert(PairedPeer::new(peer, "trusted", vec![]))
         .unwrap();
 }
 

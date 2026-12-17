@@ -18,8 +18,8 @@ describes what exists today and the boundaries later phases build on.
   injection). Decision logic stays in `wsf-core`, where it is tested on every
   OS; adapters only translate between the OS and core types. Adapter
   traits are defined in `wsf-core`. `InputInjector` has Windows, macOS and
-  Linux implementations and a test recorder; the display traits (Phase
-  3a) have only synthetic ones so far, and `VirtualDisplayDriver` none. State
+  Linux implementations and a test recorder; the display traits have
+  synthetic ones for tests and `--test-display`. State
   logic of an adapter that needs no OS call (macOS modifier flags, click
   counting, scroll accumulation) lives in a cfg-free module of
   `wsf-platform` (`macos_state`) so its tests run on every OS.
@@ -56,11 +56,11 @@ thin layer of OS calls; anything that can be decided without the OS lives in
 | `tls` | rustls client and server configs, signature-only certificate verifiers |
 | `pairing` | Commit-reveal numeric comparison (both roles), SAS derivation |
 | `discovery` | mDNS / DNS-SD advertisement and browsing |
-| `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events; `node/input.rs`: control episodes |
+| `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events; `node/input.rs`: control episodes; `node/display.rs`: display streams and assignments |
 | `platform` | `PlatformInfo` detection |
 | `keymap` | USB HID usage to Windows scan code, macOS `kVK` and Linux evdev tables, generated once from Chromium |
 | `kvm` | Input types, the `InputInjector` trait, the suppression lease, the capture filter run inside hooks, held-input tracking, the ownership state machine, the persisted layout |
-| `topology` | `KvmController`: edge crossing, entry mapping, pointer conversion between screens and scales |
+| `topology` | `KvmController`: edge crossing, entry mapping, pointer conversion between screens and scales, and the pointer on monitors that show a peer (`Projection`) |
 | `video` | Display streaming without I/O: `packet` (datagrams, Reed-Solomon parity), `send` and `receive` (the two state machines), `rate` (bitrate and parity), `playout` (presentation time), `negotiate` (codec and chroma), `pipeline` (adapter traits, `Pipeline`, `Player`), `pool` (virtual displays), `stats` (counters), `synthetic` (adapters without hardware) |
 
 ## Node runtime
@@ -81,7 +81,14 @@ thin layer of OS calls; anything that can be decided without the OS lives in
   - one task per control episode (controller or receiver side), with a
     reader task for its stream;
   - with local capture attached, one task feeding captured events to the
-    `KvmController`.
+    `KvmController`;
+  - one supervisor per display assignment, which is also the viewer's end of
+    its stream, with a reader task for the replies;
+  - one task per display request of a peer, the source's end of the stream.
+- Display adapters may block, so they never run on the async threads: opening a
+  display or a window and dropping what is left of one run on tokio's blocking
+  pool, the rest on three kinds of `std` threads that live as long as a stream
+  (see "Display streams").
 - Observers subscribe to a broadcast channel of `NodeEvent`s (discovered,
   connected, disconnected, unpaired). The CLI prints them; the GUI will
   render them. `Connected` fires whenever a session becomes the active one
@@ -102,8 +109,8 @@ data directory (`%LOCALAPPDATA%\workstation-fabric`,
 | `identity.key` | Ed25519 private key, PKCS#8 DER. Mode 0600 on Unix |
 | `identity.crt` | Self-signed certificate, DER |
 | `node.json` | Device name (`wsf run --name` changes it) |
-| `peers.json` | Paired peers: id, name, paired time, last addresses, control permission |
-| `layout.json` | Where peers sit relative to this device (left, right, above, below) |
+| `peers.json` | Paired peers: id, name, paired time, last addresses, the permissions to control, view and extend |
+| `layout.json` | Where peers sit relative to this device (left, right, above, below), and what local monitors show: slot, peer, monitor, and a virtual display mode or a screen of the peer |
 | `wsf.lock` | Exclusive lock held by the running node (`std::fs::File::try_lock`) |
 | `portal-restore-token` | Linux on Wayland only: the RemoteDesktop portal restore token, replaced after every session start. Mode 0600 |
 
@@ -117,7 +124,11 @@ SQLite is not used: the data is a handful of small records. See
 standard input. `--kvm` installs local input capture (Windows and macOS for
 now); without it nothing hooks local input. Injection is on wherever an
 injector exists; `--no-inject` turns it off. The screen layout is re-read
-every 2 s and announced to peers when it changes. On Wayland the injector
+every 2 s and announced to peers when it changes, if anything needs it: input
+or displays. `view`, `unview` and `displays` assign what local monitors show
+and print the streams with their counters; `--test-display` replaces the
+display adapters by the synthetic ones, so that the connection between two
+machines can be tested without codecs or windows. On Wayland the injector
 starts the RemoteDesktop portal session before the node, waiting for the
 permission dialog, because the screens come from that session. State
 changes (pair, accept, unpair) happen inside that process, so a single
@@ -166,7 +177,7 @@ without a running node; it takes the same lock and refuses while a node runs.
   tests drive two or three nodes on loopback with a recording injector and a
   fake capture that runs the real filter.
 
-## Display streams (Phase 3a: core only)
+## Display streams (Phase 3)
 
 ```text
  source                                              viewer
@@ -180,7 +191,27 @@ without a running node; it takes the same lock and refuses while a node runs.
 - `Sender` and `Receiver` are state machines like `KvmController`: they take
   the time as an argument, return datagrams, frames and the time they want to
   be called again, and never touch a clock, a thread or a socket. The node
-  will drive them from 3b on; until then nothing uses them.
+  drives them (`node/display.rs`).
+- Source: the capture thread waits until the `Sender` has room, captures and
+  encodes a frame and pushes it. The sender thread sends what is due, sleeping
+  in between. Both share the `Sender` behind a mutex and a condition variable.
+  The request's task feeds in the feedback, sends the statistics and waits for
+  whatever ends the stream.
+- Viewer: the assignment's supervisor asks for the display, opens the window,
+  and then runs the `Receiver` in its own task. Frames go through a queue of 32
+  to the play thread, which decodes and presents them. When the queue is full
+  the frame counts as not decodable, so that the source sends a keyframe.
+- The end is the same path for every reason. The source stops both threads,
+  tells the viewer, closes the media connection and waits until the capture is
+  dropped. The viewer takes the projection away, finishes the request, closes
+  the media connection and waits until the window is dropped. A thread that
+  panicked counts as ended with an error. Guards do the same if the task itself
+  is dropped.
+- A projection (the monitor, the peer, the rectangle of its screen) exists from
+  the first frame of a stream to its end. `KvmController` gets all of them after
+  every change and returns what to do, such as ending control.
+- `DisplayStarted` and `DisplayEnded` come from both ends. On the source the
+  latter means that the capture is gone.
 - Frames are surfaces that only an adapter knows. `Pipeline` and `Player` join
   two adapters with the same frame type; the node sees the object-safe
   halves `VideoSource` and `VideoSink` and the factories `DisplayHost` and
@@ -197,8 +228,8 @@ without a running node; it takes the same lock and refuses while a node runs.
 Later phases add, each behind its own module and permission:
 
 - input capture on Linux (after Phase 2c), clipboard;
-- display: the streams between nodes (3b), then the adapters for capture,
-  encode, decode, render and virtual displays;
+- display: the adapters for capture, encode, decode, render and virtual
+  displays;
 - audio: capture, Opus streaming, mixing, virtual microphone;
 - topology: physical and virtual displays and which machine each shows;
 - contexts and automation: typed, inspectable actions with per-machine

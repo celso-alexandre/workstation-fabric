@@ -96,6 +96,35 @@ pub struct SourceStats {
     pub parity_permille: u16,
 }
 
+impl fmt::Display for SourceStats {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "measured:  {}\n           \
+             capture to encoded {}, to first packet {}, {} frames sent, {} packets sent again",
+            self.rates(),
+            self.encode,
+            self.queue,
+            self.frames,
+            self.resent,
+        )
+    }
+}
+
+impl SourceStats {
+    fn rates(&self) -> String {
+        let mbit = |kbps| f64::from(kbps) / 1000.0;
+        let percent = |permille| f64::from(permille) / 10.0;
+        format!(
+            "{:.1} of {:.1} Mbit/s, loss {:.1} %, parity {:.1} %",
+            mbit(self.sent_kbps),
+            mbit(self.target_kbps),
+            percent(self.loss_permille),
+            percent(self.parity_permille),
+        )
+    }
+}
+
 /// The receiving part of the viewer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReceiveStats {
@@ -175,11 +204,13 @@ impl StreamStats {
             measured.decode,
             measured.present,
         ];
+        // The peer's values may be anything.
+        let sum = |sum: Duration, stage: &Summary| sum.saturating_add(stage.avg);
         StreamStats {
             measured,
             estimated: Estimated {
                 network,
-                capture_to_present: network + stages.iter().map(|s| s.avg).sum::<Duration>(),
+                capture_to_present: stages.iter().fold(network, sum),
             },
         }
     }
@@ -191,15 +222,10 @@ impl fmt::Display for StreamStats {
             source, receive, ..
         } = &self.measured;
         let m = &self.measured;
-        let mbit = |kbps| f64::from(kbps) / 1000.0;
-        let percent = |permille| f64::from(permille) / 10.0;
         writeln!(
             f,
-            "measured:  {:.1} of {:.1} Mbit/s, loss {:.1} %, parity {:.1} %, round trip {} ms",
-            mbit(source.sent_kbps),
-            mbit(source.target_kbps),
-            percent(source.loss_permille),
-            percent(source.parity_permille),
+            "measured:  {}, round trip {} ms",
+            source.rates(),
             ms(m.rtt),
         )?;
         writeln!(
@@ -293,5 +319,16 @@ mod tests {
         let (measured, estimated) = text.split_once("estimated:").unwrap();
         assert!(measured.starts_with("measured:") && measured.contains("round trip 6.0 ms"));
         assert!(estimated.contains("18.0 ms") && !measured.contains("18.0"));
+
+        // Values from the peer cannot overflow the sum.
+        let source = SourceStats {
+            encode: Summary {
+                avg: Duration::MAX,
+                ..Summary::default()
+            },
+            ..source
+        };
+        let stats = StreamStats::new(source, receive, &play, millis(6));
+        assert_eq!(stats.estimated.capture_to_present, Duration::MAX);
     }
 }

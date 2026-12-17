@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{DeviceId, Result, read_json, write_json};
+use crate::{DeviceId, Error, Result, read_json, unix_now, write_json};
 
 /// Most recent successful addresses kept per peer.
 const MAX_ADDRS: usize = 4;
@@ -23,6 +23,58 @@ pub struct PairedPeer {
     /// not grant it.
     #[serde(default)]
     pub allow_control: bool,
+    /// This peer may watch the screens of this device.
+    #[serde(default)]
+    pub allow_view: bool,
+    /// This peer may create virtual displays here and watch those.
+    #[serde(default)]
+    pub allow_extend: bool,
+}
+
+impl PairedPeer {
+    /// A peer paired now, without any permission.
+    pub fn new(id: DeviceId, name: &str, addrs: Vec<SocketAddr>) -> PairedPeer {
+        PairedPeer {
+            id,
+            name: name.to_string(),
+            paired_at: unix_now(),
+            addrs,
+            allow_control: false,
+            allow_view: false,
+            allow_extend: false,
+        }
+    }
+
+    pub fn allows(&self, what: Capability) -> bool {
+        match what {
+            Capability::Control => self.allow_control,
+            Capability::View => self.allow_view,
+            Capability::Extend => self.allow_extend,
+        }
+    }
+}
+
+/// What a peer may do with this device. Each is granted on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Capability {
+    Control,
+    View,
+    Extend,
+}
+
+impl std::str::FromStr for Capability {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Capability> {
+        match s {
+            "control" => Ok(Capability::Control),
+            "view" => Ok(Capability::View),
+            "extend" => Ok(Capability::Extend),
+            _ => Err(Error::Config(format!(
+                "unknown permission {s:?}; use control, view or extend"
+            ))),
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -102,14 +154,19 @@ impl TrustStore {
         self.save()
     }
 
-    /// Sets whether `id` may control this device and saves. Returns whether
+    /// Grants or withdraws a permission of `id` and saves. Returns whether
     /// the peer is paired.
-    pub fn set_allow_control(&mut self, id: DeviceId, allow: bool) -> Result<bool> {
+    pub fn set_allow(&mut self, id: DeviceId, what: Capability, allow: bool) -> Result<bool> {
         let Some(peer) = self.peers.iter_mut().find(|p| p.id == id) else {
             return Ok(false);
         };
-        if peer.allow_control != allow {
-            peer.allow_control = allow;
+        let flag = match what {
+            Capability::Control => &mut peer.allow_control,
+            Capability::View => &mut peer.allow_view,
+            Capability::Extend => &mut peer.allow_extend,
+        };
+        if *flag != allow {
+            *flag = allow;
             self.save()?;
         }
         Ok(true)
@@ -131,13 +188,7 @@ mod tests {
     use super::*;
 
     fn peer(byte: u8) -> PairedPeer {
-        PairedPeer {
-            id: DeviceId([byte; 32]),
-            name: format!("peer {byte}"),
-            paired_at: 1,
-            addrs: vec![],
-            allow_control: false,
-        }
+        PairedPeer::new(DeviceId([byte; 32]), &format!("peer {byte}"), vec![])
     }
 
     #[test]
@@ -191,9 +242,15 @@ mod tests {
     }
 
     #[test]
-    fn control_permission_persists_and_defaults_off() {
+    fn permissions_persist_and_default_off() {
+        use Capability::{Control, Extend, View};
+        let allowed = |home: &Path| {
+            let store = TrustStore::load(home).unwrap();
+            let peer = store.get(DeviceId([1; 32])).unwrap();
+            [Control, View, Extend].map(|what| peer.allows(what))
+        };
         let home = crate::temp_dir("trust-allow");
-        // A Phase 1 file without the field loads with control denied.
+        // A Phase 1 file without the fields loads with everything denied.
         std::fs::write(
             home.join("peers.json"),
             format!(
@@ -202,28 +259,22 @@ mod tests {
             ),
         )
         .unwrap();
+        assert_eq!(allowed(&home), [false; 3]);
         let mut store = TrustStore::load(&home).unwrap();
         let id = DeviceId([1; 32]);
-        assert!(!store.get(id).unwrap().allow_control);
-        assert!(store.set_allow_control(id, true).unwrap());
-        assert!(!store.set_allow_control(DeviceId([2; 32]), true).unwrap());
-        assert!(
-            TrustStore::load(&home)
-                .unwrap()
-                .get(id)
-                .unwrap()
-                .allow_control
-        );
-        // Unpair removes the permission with the peer.
+        assert!(!store.set_allow(DeviceId([2; 32]), Control, true).unwrap());
+        // Each is granted and withdrawn on its own.
+        assert!(store.set_allow(id, Control, true).unwrap());
+        assert_eq!(allowed(&home), [true, false, false]);
+        assert!(store.set_allow(id, View, true).unwrap());
+        assert_eq!(allowed(&home), [true, true, false]);
+        assert!(store.set_allow(id, Extend, true).unwrap());
+        assert!(store.set_allow(id, View, false).unwrap());
+        assert_eq!(allowed(&home), [true, false, true]);
+        // Unpair removes the permissions with the peer.
         store.remove(id).unwrap();
         store.insert(peer(1)).unwrap();
-        assert!(
-            !TrustStore::load(&home)
-                .unwrap()
-                .get(id)
-                .unwrap()
-                .allow_control
-        );
+        assert_eq!(allowed(&home), [false; 3]);
         std::fs::remove_dir_all(home).unwrap();
     }
 

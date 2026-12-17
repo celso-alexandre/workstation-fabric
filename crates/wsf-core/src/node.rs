@@ -5,11 +5,13 @@
 //! until the idle timeout; the restarted node may be refused as `DUPLICATE`
 //! until then and connects on a later attempt.
 //!
-//! Control episodes (input stream, pointer datagrams) live in `input`.
+//! Control episodes (input stream, pointer datagrams) live in `input`,
+//! display streams in `display`.
 
+mod display;
 mod input;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::future::Future;
 use std::net::{Ipv6Addr, SocketAddr};
@@ -30,23 +32,27 @@ use crate::discovery::{self, DiscoveredPeer, Discovery};
 use crate::kvm::{InputInjector, Layout, Lease, Ownership, Side};
 use crate::pairing::{self, Exchange, Local, PendingPairing, format_code};
 use crate::protocol::{
-    ALPN_PAIR, ALPN_SESSION, APP_VERSION, Control, GoodbyeReason, Hello, PROTOCOL_MINOR,
-    RevokeReason, ScreenInfo, close, encode_frame, read_frame, sanitize, valid_screens,
-    write_frame,
+    ALPN_MEDIA, ALPN_PAIR, ALPN_SESSION, APP_VERSION, Control, DisplayEnd, GoodbyeReason, Hello,
+    PROTOCOL_MINOR, RevokeReason, ScreenInfo, StreamOpen, close, encode_frame, read_frame,
+    sanitize, valid_screens, write_frame,
 };
 use crate::tls::{self, SERVER_NAME, peer_info};
 use crate::topology::KvmController;
-use crate::trust::canonical;
+use crate::trust::{Capability, canonical};
+use crate::video::{DisplayHost, DisplayTarget, DisplayViewer, StreamConfig};
 use crate::{
     DeviceId, Error, Identity, PairedPeer, PlatformInfo, Result, TrustStore, lock_home, read_json,
-    unix_now, write_json,
+    write_json,
 };
+pub use display::{DisplayRole, DisplayState, DisplayStats, DisplayStatus};
 
 /// Default UDP port.
 pub const DEFAULT_PORT: u16 = 47800;
 /// Cap on connections that are still handshaking or have not finished their
 /// `Hello` or pairing exchange. Extra incoming connections are refused.
 const MAX_UNAUTHENTICATED: usize = 32;
+/// Socket buffers. Windows defaults to 64 KiB, less than one keyframe.
+const SOCKET_BUFFER: usize = 4 * 1024 * 1024;
 
 /// Protocol timing. Production values are the defaults; tests shrink them.
 #[derive(Debug, Clone)]
@@ -69,6 +75,14 @@ pub struct Timeouts {
     pub input_silence: Duration,
     /// Length of the local suppression lease, renewed every keepalive tick.
     pub suppress_lease: Duration,
+    /// Bounds the answer to a display request: creating a virtual display or
+    /// a permission dialog on the source takes time.
+    pub display_open: Duration,
+    /// A display stream ends when no media datagram arrives for this long.
+    pub display_silence: Duration,
+    /// First pause before an ended display stream is requested again. It
+    /// doubles up to `backoff_max`.
+    pub display_retry: Duration,
 }
 
 impl Default for Timeouts {
@@ -84,11 +98,13 @@ impl Default for Timeouts {
             input_keepalive: Duration::from_millis(100),
             input_silence: Duration::from_millis(500),
             suppress_lease: Duration::from_millis(750),
+            display_open: Duration::from_secs(30),
+            display_silence: Duration::from_secs(3),
+            display_retry: Duration::from_secs(1),
         }
     }
 }
 
-#[derive(Debug)]
 pub struct NodeConfig {
     pub home: PathBuf,
     /// Default `[::]:47800`, dual stack, falling back to `0.0.0.0`.
@@ -104,6 +120,11 @@ pub struct NodeConfig {
     /// Injects input when a peer controls this device. Without one, control
     /// requests are answered `Unsupported`.
     pub injector: Option<Box<dyn InputInjector>>,
+    /// Streams this device's displays. Without one, display requests are
+    /// answered `Unsupported`.
+    pub display_host: Option<Box<dyn DisplayHost>>,
+    /// Shows displays of peers.
+    pub display_viewer: Option<Box<dyn DisplayViewer>>,
 }
 
 impl NodeConfig {
@@ -116,6 +137,8 @@ impl NodeConfig {
             manual_addrs: Vec::new(),
             timeouts: Timeouts::default(),
             injector: None,
+            display_host: None,
+            display_viewer: None,
         }
     }
 }
@@ -159,6 +182,23 @@ pub enum NodeEvent {
     ControlEnded {
         id: DeviceId,
         role: ControlRole,
+        reason: String,
+    },
+    /// `target` is a display of the source: of this device as the source, of
+    /// the peer as the viewer.
+    DisplayStarted {
+        id: DeviceId,
+        role: DisplayRole,
+        stream: u32,
+        config: StreamConfig,
+        target: DisplayTarget,
+    },
+    /// Also reported by the viewer for a request that was rejected or failed,
+    /// once while the reason stays the same.
+    DisplayEnded {
+        id: DeviceId,
+        role: DisplayRole,
+        stream: u32,
         reason: String,
     },
 }
@@ -242,6 +282,12 @@ struct State {
     layout: Layout,
     local_screens: Vec<ScreenInfo>,
     peer_screens: HashMap<DeviceId, Vec<ScreenInfo>>,
+    /// Displays of peers that this device shows or wants to show, oldest
+    /// first, and displays of this device that peers watch.
+    views: BTreeMap<u64, display::View>,
+    sources: BTreeMap<u64, display::Source>,
+    /// Display streams waiting for their media connection, by peer and stream.
+    pending_media: HashMap<(DeviceId, u32), oneshot::Sender<quinn::Connection>>,
 }
 
 impl State {
@@ -268,6 +314,7 @@ struct Inner {
     quic: Arc<QuicRuntime>,
     session_client: quinn::ClientConfig,
     pair_client: quinn::ClientConfig,
+    media_client: quinn::ClientConfig,
     events: broadcast::Sender<NodeEvent>,
     state: Mutex<State>,
     unauthenticated: Arc<Semaphore>,
@@ -281,6 +328,14 @@ struct Inner {
     inject_warned: AtomicBool,
     /// Moves the local cursor; set by `attach_capture`.
     warp: Mutex<Option<input::Warp>>,
+    /// Locked only on blocking threads: an adapter may wait for the user.
+    display_host: Mutex<Option<Box<dyn DisplayHost>>>,
+    display_viewer: Mutex<Option<Box<dyn DisplayViewer>>>,
+    can_stream: bool,
+    can_extend: bool,
+    can_view: bool,
+    /// Notified when an entry left `State::views` or `State::sources`.
+    display_ended: Notify,
 }
 
 /// A running node. Call [`shutdown`](Node::shutdown) to stop it gracefully;
@@ -318,7 +373,10 @@ impl Node {
         let local_addr = endpoint.local_addr()?;
         let session_client = tls::client_config(&identity, ALPN_SESSION, transport.clone())?;
         let pair_client = tls::client_config(&identity, ALPN_PAIR, transport)?;
+        let media = tls::media_transport_config(t.keep_alive, t.idle);
+        let media_client = tls::client_config(&identity, ALPN_MEDIA, media)?;
         let peers: Vec<DeviceId> = trust.peers().iter().map(|p| p.id).collect();
+        let views = layout.views().to_vec();
         let inner = Arc::new(Inner {
             rt: tokio::runtime::Handle::current(),
             identity,
@@ -331,6 +389,7 @@ impl Node {
             quic,
             session_client,
             pair_client,
+            media_client,
             events: broadcast::channel(256).0,
             state: Mutex::new(State {
                 trust,
@@ -348,6 +407,9 @@ impl Node {
                 layout,
                 local_screens: Vec::new(),
                 peer_screens: HashMap::new(),
+                views: BTreeMap::new(),
+                sources: BTreeMap::new(),
+                pending_media: HashMap::new(),
             }),
             unauthenticated: Arc::new(Semaphore::new(MAX_UNAUTHENTICATED)),
             next_id: AtomicU64::new(1),
@@ -357,12 +419,21 @@ impl Node {
             injector: Mutex::new(cfg.injector),
             inject_warned: AtomicBool::new(false),
             warp: Mutex::new(None),
+            can_stream: cfg.display_host.is_some(),
+            can_extend: cfg.display_host.as_ref().is_some_and(|h| h.can_extend()),
+            can_view: cfg.display_viewer.is_some(),
+            display_host: Mutex::new(cfg.display_host),
+            display_viewer: Mutex::new(cfg.display_viewer),
+            display_ended: Notify::new(),
         });
         info!(id = %inner.identity.id(), name = %inner.name, %local_addr, "node started");
         {
             let mut st = inner.lock();
             for id in peers {
                 inner.start_supervisor(&mut st, id);
+            }
+            for view in views {
+                inner.start_view(&mut st, view);
             }
         }
         let accept_task = inner.rt.spawn(accept_loop(inner.clone()));
@@ -601,16 +672,18 @@ impl Node {
         // Control ends first: local input is restored, held keys released.
         let episode_done = {
             let mut st = self.inner.lock();
+            st.closing = true;
             self.inner
                 .end_episode(&mut st, None, "shutdown", RevokeReason::Shutdown);
+            st.end_displays(None, "shutdown", DisplayEnd::Shutdown);
             st.episode.as_mut().and_then(|e| e.done.take())
         };
         if let Some(done) = episode_done {
             let _ = timeout(self.inner.timeouts.handshake, done).await;
         }
+        let _ = timeout(self.inner.timeouts.handshake, self.inner.close_displays()).await;
         let sessions: Vec<Session> = {
             let mut st = self.inner.lock();
-            st.closing = true;
             for (_, (_, task)) in st.supervisors.drain() {
                 task.abort();
             }
@@ -652,6 +725,7 @@ impl Node {
         self.accept_task.abort();
         let mut st = self.inner.lock();
         st.closing = true;
+        st.end_displays(None, "shutdown", DisplayEnd::Shutdown);
         for (_, (_, task)) in st.supervisors.drain() {
             task.abort();
         }
@@ -904,6 +978,7 @@ impl Inner {
         // crash, so it can repeat without a `Disconnected` in between.
         st.sessions.insert(peer, session.clone());
         st.live.insert(session.sid, (peer, session.conn.clone()));
+        st.wake_views(|v| v.peer == peer);
         if let Err(e) = st
             .trust
             .record_session(peer, addr, &session.hello.device_name)
@@ -1001,13 +1076,7 @@ impl Inner {
         name: &str,
         addr: SocketAddr,
     ) -> Result<PairedPeer> {
-        let peer = PairedPeer {
-            id,
-            name: name.to_string(),
-            paired_at: unix_now(),
-            addrs: vec![addr],
-            allow_control: false,
-        };
+        let peer = PairedPeer::new(id, name, vec![addr]);
         {
             let mut st = self.lock();
             st.trust.insert(peer.clone())?;
@@ -1115,6 +1184,14 @@ fn bind_socket(addr: SocketAddr) -> Result<std::net::UdpSocket> {
         if addr.is_ipv6() {
             socket.set_only_v6(false)?;
         }
+        // Best effort: the OS may give less.
+        let _ = socket.set_recv_buffer_size(SOCKET_BUFFER);
+        let _ = socket.set_send_buffer_size(SOCKET_BUFFER);
+        debug!(
+            receive = ?socket.recv_buffer_size(),
+            send = ?socket.send_buffer_size(),
+            "socket buffers"
+        );
         socket.bind(&addr.into())?;
         Ok(socket.into())
     };
@@ -1204,6 +1281,11 @@ async fn handle_incoming(
         conn.close(close::UNAUTHORIZED, b"");
         return;
     }
+    if alpn == ALPN_MEDIA {
+        inner.accept_media(conn, peer).await;
+        drop(permit);
+        return;
+    }
     let hello = timeout(inner.timeouts.handshake, async {
         let (send, mut recv) = conn.accept_bi().await?;
         let hello: Hello = read_frame(&mut recv).await?;
@@ -1246,17 +1328,7 @@ async fn dial(
             .endpoint()?
             .connect_with(inner.session_client.clone(), addr, SERVER_NAME)?;
     let conn = timeout(inner.timeouts.handshake, connecting).await??;
-    let found = peer_info(&conn).map(|(id, _)| id);
-    if found != Some(peer) {
-        conn.close(close::WRONG_PEER, b"");
-        return Err(match found {
-            Some(found) => Error::WrongPeer {
-                expected: peer,
-                found,
-            },
-            None => Error::Protocol("no peer certificate".into()),
-        });
-    }
+    expect_peer(&conn, peer)?;
     let result = timeout(inner.timeouts.handshake, async {
         let (mut send, mut recv) = conn.open_bi().await?;
         write_frame(&mut send, &inner.hello()).await?;
@@ -1282,6 +1354,22 @@ async fn dial(
             Err(e)
         }
     }
+}
+
+/// Closes a dialed connection that reached another device than `peer`.
+fn expect_peer(conn: &quinn::Connection, peer: DeviceId) -> Result<()> {
+    let found = peer_info(conn).map(|(id, _)| id);
+    if found == Some(peer) {
+        return Ok(());
+    }
+    conn.close(close::WRONG_PEER, b"");
+    Err(match found {
+        Some(found) => Error::WrongPeer {
+            expected: peer,
+            found,
+        },
+        None => Error::Protocol("no peer certificate".into()),
+    })
 }
 
 fn close_for(conn: &quinn::Connection, e: &Error) {
@@ -1342,13 +1430,41 @@ async fn supervise(inner: Arc<Inner>, peer: DeviceId, wake: Arc<Notify>) {
     }
 }
 
+fn random<const N: usize>() -> [u8; N] {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut bytes = [0; N];
+    let _ = SystemRandom::new().fill(&mut bytes);
+    bytes
+}
+
 /// ±20 % jitter.
 fn jitter(d: Duration) -> Duration {
-    use ring::rand::{SecureRandom, SystemRandom};
-    let mut byte = [0u8; 1];
-    let _ = SystemRandom::new().fill(&mut byte);
-    let factor = 0.8 + 0.4 * f64::from(byte[0]) / 255.0;
-    d.mul_f64(factor)
+    let [byte] = random();
+    d.mul_f64(0.8 + 0.4 * f64::from(byte) / 255.0)
+}
+
+/// Accepts the streams a peer opens on a session connection. The first frame
+/// says what each is for.
+async fn serve_streams(inner: Arc<Inner>, peer: DeviceId, conn: quinn::Connection) {
+    while let Ok((send, mut recv)) = conn.accept_bi().await {
+        let (inner, conn) = (inner.clone(), conn.clone());
+        inner.rt.clone().spawn(async move {
+            let wait = inner.timeouts.handshake;
+            match timeout(wait, read_frame(&mut recv)).await {
+                Ok(Ok(StreamOpen::Input { episode })) => {
+                    input::serve_input(inner, peer, episode, conn, (send, recv)).await;
+                }
+                Ok(Ok(StreamOpen::Display(request))) => {
+                    display::serve(inner, peer, request, conn, (send, recv)).await;
+                }
+                Ok(Err(Error::Protocol(e))) => {
+                    warn!(peer = %peer.short(), "invalid first frame of a stream: {e}");
+                    conn.close(close::PROTOCOL_ERROR, b"");
+                }
+                _ => {}
+            }
+        });
+    }
 }
 
 /// Reads the control stream until the session ends, then reports it.
@@ -1358,12 +1474,10 @@ async fn run_session(
     session: Session,
     mut recv: quinn::RecvStream,
 ) {
-    // Input streams and pointer datagrams on this connection; both end with it.
-    inner.rt.spawn(input::serve_streams(
-        inner.clone(),
-        peer,
-        session.conn.clone(),
-    ));
+    // Further streams and pointer datagrams on this connection; both end with it.
+    inner
+        .rt
+        .spawn(serve_streams(inner.clone(), peer, session.conn.clone()));
     inner.rt.spawn(input::serve_datagrams(
         inner.clone(),
         peer,
@@ -1452,13 +1566,7 @@ mod tests {
         node.inner
             .lock()
             .trust
-            .insert(PairedPeer {
-                id,
-                name: "peer".into(),
-                paired_at: 0,
-                addrs: vec![],
-                allow_control: false,
-            })
+            .insert(PairedPeer::new(id, "peer", vec![]))
             .unwrap();
     }
 
@@ -1476,8 +1584,25 @@ mod tests {
             "{err:?}"
         );
         assert!(a.peers()[0].session.is_none());
+        // Nor do the pictures of a display go to another device.
+        let media = display::dial_media(&a.inner, x, y.local_addr(), 1).await;
+        assert!(matches!(media, Err(Error::WrongPeer { .. })), "{media:?}");
         a.shutdown().await;
         y.shutdown().await;
+    }
+
+    /// Losses must not limit a media connection: the stream's own sender does
+    /// that (D24).
+    #[tokio::test]
+    async fn media_connections_have_no_congestion_window() {
+        let a = Node::start(config("media-a")).await.unwrap();
+        let b = Node::start(config("media-b")).await.unwrap();
+        trust(&b, a.id());
+        let media = display::dial_media(&a.inner, b.id(), b.local_addr(), 1);
+        let media = media.await.unwrap();
+        assert!(media.stats().path.cwnd > u64::from(u32::MAX));
+        a.shutdown().await;
+        b.shutdown().await;
     }
 
     /// An unpaired dialer gets `UNAUTHORIZED` from the listener.

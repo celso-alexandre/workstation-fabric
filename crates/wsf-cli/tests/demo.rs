@@ -1,5 +1,5 @@
-//! Drives two `wsf run` processes through the Phase 1 demo on loopback:
-//! pair, connect, ping, restart, reconnect, unpair.
+//! Drives two `wsf run` processes on loopback: the Phase 1 demo (pair,
+//! connect, ping, restart, reconnect, unpair) and a test display.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -19,6 +19,10 @@ struct Wsf {
 
 impl Wsf {
     fn start(name: &'static str, home: &Path, bind: &str) -> Wsf {
+        Wsf::start_with(name, home, bind, &[])
+    }
+
+    fn start_with(name: &'static str, home: &Path, bind: &str, args: &[&str]) -> Wsf {
         let mut child = Command::new(env!("CARGO_BIN_EXE_wsf"))
             .arg("--home")
             .arg(home)
@@ -31,6 +35,7 @@ impl Wsf {
                 "--no-discovery",
                 "--no-inject",
             ])
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -123,14 +128,9 @@ fn temp_home(tag: &str) -> PathBuf {
     dir
 }
 
-#[test]
-fn two_nodes_pair_ping_restart_unpair() {
-    let (home_a, home_b) = (temp_home("a"), temp_home("b"));
-    let mut a = Wsf::start("alpha", &home_a, "127.0.0.1:0");
-    let mut b = Wsf::start("beta", &home_b, "127.0.0.1:0");
-    let (_, _, a_short) = a.startup();
-    let (b_addr, _, b_short) = b.startup();
-
+/// Pairs `a` with `b`, which listens on `b_addr`, and waits until both are
+/// connected. The ids are the short ones.
+fn pair((a, a_id): (&mut Wsf, &str), (b, b_id): (&mut Wsf, &str), b_addr: &str) {
     b.send("accept 30");
     b.expect("pairing window open");
     a.send(&format!("pair {b_addr}"));
@@ -139,10 +139,95 @@ fn two_nodes_pair_ping_restart_unpair() {
     assert_eq!(code_a[5..12], code_b[5..12], "{code_a} / {code_b}");
     a.send("y");
     b.send("y");
-    a.expect(&format!("pairing succeeded with {b_short}"));
-    b.expect(&format!("pairing succeeded with {a_short}"));
-    a.expect(&format!("connected {b_short} beta"));
-    b.expect(&format!("connected {a_short} alpha"));
+    a.expect(&format!("pairing succeeded with {b_id}"));
+    b.expect(&format!("pairing succeeded with {a_id}"));
+    a.expect(&format!("connected {b_id} {}", b.name));
+    b.expect(&format!("connected {a_id} {}", a.name));
+}
+
+/// The viewer asks `displays` until it counts shown frames: there is no event
+/// for a frame.
+fn expect_frames(viewer: &mut Wsf) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        viewer.send("displays");
+        viewer.expect("  measured:");
+        let frames = viewer.expect("             frames:");
+        if !frames.contains(" 0 shown") {
+            return;
+        }
+        assert!(Instant::now() < deadline, "no frames: {frames}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Works without a screen: `--test-display` makes one up then.
+#[test]
+fn a_test_display_is_streamed_between_two_nodes() {
+    let (home_a, home_b) = (temp_home("view-a"), temp_home("view-b"));
+    let mut viewer = Wsf::start_with("alpha", &home_a, "127.0.0.1:0", &["--test-display"]);
+    let mut source = Wsf::start_with("beta", &home_b, "127.0.0.1:0", &["--test-display"]);
+    let (_, _, viewer_id) = viewer.startup();
+    let (addr, _, source_id) = source.startup();
+    pair((&mut viewer, &viewer_id), (&mut source, &source_id), &addr);
+    // The peer's screens tell that both have read their own.
+    viewer.expect(&format!("screens {source_id} 1: "));
+    source.expect(&format!("screens {viewer_id} 1: "));
+
+    viewer.send(&format!("view {source_id} on 1 320x200@30"));
+    viewer.expect(&format!(
+        "not showing a display of {source_id} beta: refused: not allowed"
+    ));
+    source.send(&format!("allow {viewer_id} extend"));
+    source.expect(&format!(
+        "{viewer_id} alpha is viewing a virtual display of this device (320x200 at 30 Hz"
+    ));
+    viewer.expect(&format!("showing a virtual display of {source_id} beta"));
+    expect_frames(&mut viewer);
+    source.send("displays");
+    source.expect(&format!(
+        "a virtual display of this device (320x200+0+0@100%) viewed by {viewer_id} alpha: running"
+    ));
+    source.expect("  measured:");
+    source.send("peers");
+    source.expect(&format!("{viewer_id} alpha connected"));
+
+    viewer.send("unview 1");
+    viewer.expect(&format!(
+        "not showing a display of {source_id} beta: stopped"
+    ));
+    source.expect(&format!(
+        "{viewer_id} alpha stopped viewing a display of this device: stopped by the viewer"
+    ));
+    source.send("displays");
+    source.expect("no displays");
+
+    // A screen of the peer, and the permission is withdrawn.
+    source.send(&format!("allow {viewer_id} view"));
+    viewer.send(&format!("view {source_id} on 1 screen 1"));
+    source.expect(&format!(
+        "{viewer_id} alpha is viewing a screen of this device"
+    ));
+    source.send(&format!("deny {viewer_id} view"));
+    source.expect(&format!("{viewer_id} alpha stopped viewing"));
+    viewer.expect(&format!(
+        "not showing a display of {source_id} beta: ended by peer: permission withdrawn"
+    ));
+
+    viewer.quit();
+    source.quit();
+    let _ = std::fs::remove_dir_all(home_a);
+    let _ = std::fs::remove_dir_all(home_b);
+}
+
+#[test]
+fn two_nodes_pair_ping_restart_unpair() {
+    let (home_a, home_b) = (temp_home("a"), temp_home("b"));
+    let mut a = Wsf::start("alpha", &home_a, "127.0.0.1:0");
+    let mut b = Wsf::start("beta", &home_b, "127.0.0.1:0");
+    let (_, _, a_short) = a.startup();
+    let (b_addr, _, b_short) = b.startup();
+    pair((&mut a, &a_short), (&mut b, &b_short), &b_addr);
 
     a.send(&format!("ping {b_short} 3"));
     a.expect(&format!("ping {b_short} min/avg/max"));

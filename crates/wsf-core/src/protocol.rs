@@ -4,10 +4,12 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::platform::PlatformInfo;
+use crate::video::{CodecCaps, DisplayTarget, SourceStats, StreamConfig};
 use crate::{Error, Result};
 
 pub const ALPN_SESSION: &[u8] = b"wsf/1";
 pub const ALPN_PAIR: &[u8] = b"wsf-pair/1";
+pub const ALPN_MEDIA: &[u8] = b"wsf-media/1";
 pub const PROTOCOL_MINOR: u16 = 0;
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -30,6 +32,7 @@ pub mod close {
     pub const PAIRING_CLOSED: VarInt = VarInt::from_u32(0x20);
     pub const PAIRING_REJECTED: VarInt = VarInt::from_u32(0x21);
     pub const PAIRING_FAILED: VarInt = VarInt::from_u32(0x22);
+    pub const NO_SUCH_STREAM: VarInt = VarInt::from_u32(0x30);
 
     pub fn name(code: VarInt) -> &'static str {
         match code {
@@ -43,6 +46,7 @@ pub mod close {
             PAIRING_CLOSED => "PAIRING_CLOSED",
             PAIRING_REJECTED => "PAIRING_REJECTED",
             PAIRING_FAILED => "PAIRING_FAILED",
+            NO_SUCH_STREAM => "NO_SUCH_STREAM",
             _ => "UNKNOWN",
         }
     }
@@ -133,6 +137,11 @@ impl ScreenInfo {
     pub fn contains(&self, x: i32, y: i32) -> bool {
         (self.x..self.right()).contains(&x) && (self.y..self.bottom()).contains(&y)
     }
+
+    /// Whether both have the same position and size.
+    pub fn same_place(&self, other: &ScreenInfo) -> bool {
+        (self.x, self.y, self.width, self.height) == (other.x, other.y, other.width, other.height)
+    }
 }
 
 /// Keeps the first [`MAX_SCREENS`] valid screens of a list from the network.
@@ -151,6 +160,105 @@ pub enum Button {
     Middle,
     Back,
     Forward,
+}
+
+/// First frame of every bidirectional stream after the control stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StreamOpen {
+    /// The same bytes as [`InputFrame::Open`].
+    Input {
+        episode: u32,
+    },
+    Display(DisplayRequest),
+}
+
+/// Viewer to source. The viewer ends the stream by finishing or resetting
+/// its side; it sends nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayRequest {
+    /// Chosen by the viewer, different for every request. Names the media
+    /// connection.
+    pub stream: u32,
+    /// The viewer's number for what it shows on one of its monitors. The
+    /// same number gets the same virtual display again.
+    pub slot: u32,
+    pub target: DisplayTarget,
+    pub decoders: Vec<CodecCaps>,
+}
+
+/// Source to viewer on the request stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DisplayReply {
+    /// `screen` is the streamed screen in the source's pointer units.
+    Accepted {
+        config: StreamConfig,
+        screen: ScreenInfo,
+    },
+    Rejected {
+        reason: DisplayReject,
+    },
+    /// The streamed screen is elsewhere now.
+    Screen(ScreenInfo),
+    /// Once a second.
+    Stats(SourceStats),
+    /// The last frame.
+    Ended {
+        reason: DisplayEnd,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DisplayReject {
+    /// The peer lacks the permission to view or to extend.
+    NotAllowed,
+    /// This device cannot stream that, or not in that mode.
+    Unsupported,
+    NoSuchScreen,
+    NoCommonCodec,
+    TooMany,
+    Failed,
+}
+
+/// Why the source ended a stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DisplayEnd {
+    /// The viewer ended it.
+    Stopped,
+    PermissionWithdrawn,
+    Unpaired,
+    Shutdown,
+    Failed,
+}
+
+impl std::fmt::Display for DisplayReject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            DisplayReject::NotAllowed => "not allowed",
+            DisplayReject::Unsupported => "unsupported",
+            DisplayReject::NoSuchScreen => "no such screen",
+            DisplayReject::NoCommonCodec => "no common codec",
+            DisplayReject::TooMany => "too many streams",
+            DisplayReject::Failed => "failed",
+        })
+    }
+}
+
+impl std::fmt::Display for DisplayEnd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            DisplayEnd::Stopped => "stopped by the viewer",
+            DisplayEnd::PermissionWithdrawn => "permission withdrawn",
+            DisplayEnd::Unpaired => "unpaired",
+            DisplayEnd::Shutdown => "shutdown",
+            DisplayEnd::Failed => "failed",
+        })
+    }
+}
+
+/// First frame on a media connection, from the source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaOpen {
+    pub stream: u32,
 }
 
 /// Controller to receiver on the input stream. The first frame is `Open`.
@@ -519,6 +627,98 @@ mod tests {
         let mut reader = bytes.as_slice();
         for f in frames {
             assert_eq!(read_frame::<InputFrame, _>(&mut reader).await.unwrap(), f);
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_opens_roundtrip_and_input_keeps_its_bytes() {
+        use crate::video::{Chroma, Codec, DisplayMode};
+        let input = encode_frame(&StreamOpen::Input { episode: 300 }).unwrap();
+        assert_eq!(
+            input,
+            encode_frame(&InputFrame::Open { episode: 300 }).unwrap()
+        );
+        let mode = DisplayMode {
+            width: 2560,
+            height: 1440,
+            refresh_mhz: 60_000,
+            scale_milli: 2000,
+        };
+        let request = DisplayRequest {
+            stream: 7,
+            slot: 1,
+            target: DisplayTarget::Virtual(mode),
+            decoders: vec![CodecCaps {
+                codec: Codec::Hevc,
+                chroma: Chroma::Yuv420,
+                max_width: 8192,
+                max_height: 8192,
+                hardware: true,
+            }],
+        };
+        let open = StreamOpen::Display(request);
+        let bytes = encode_frame(&open).unwrap();
+        assert_eq!(
+            read_frame::<StreamOpen, _>(&mut bytes.as_slice())
+                .await
+                .unwrap(),
+            open
+        );
+        // No other input frame passes for a stream's first one.
+        for frame in [
+            InputFrame::Key {
+                usage: 4,
+                down: true,
+            },
+            InputFrame::Keepalive,
+        ] {
+            let bytes = encode_frame(&frame).unwrap();
+            let read = read_frame::<StreamOpen, _>(&mut bytes.as_slice()).await;
+            assert!(matches!(read, Err(Error::Protocol(_))), "{frame:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn display_replies_roundtrip() {
+        use crate::video::{Chroma, Codec, DisplayMode};
+        let config = StreamConfig {
+            codec: Codec::H264,
+            chroma: Chroma::Yuv420,
+            mode: DisplayMode {
+                width: 320,
+                height: 200,
+                refresh_mhz: 30_000,
+                scale_milli: 1000,
+            },
+            max_bitrate_kbps: 5_000,
+        };
+        let replies = [
+            DisplayReply::Accepted {
+                config,
+                screen: screen(-320, 320),
+            },
+            DisplayReply::Rejected {
+                reason: DisplayReject::NoCommonCodec,
+            },
+            DisplayReply::Screen(screen(0, 320)),
+            DisplayReply::Stats(SourceStats {
+                frames: 9,
+                ..SourceStats::default()
+            }),
+            DisplayReply::Ended {
+                reason: DisplayEnd::PermissionWithdrawn,
+            },
+        ];
+        let mut bytes = Vec::new();
+        for reply in &replies {
+            bytes.extend(encode_frame(reply).unwrap());
+        }
+        let mut reader = bytes.as_slice();
+        for reply in replies {
+            assert_eq!(
+                read_frame::<DisplayReply, _>(&mut reader).await.unwrap(),
+                reply
+            );
         }
     }
 

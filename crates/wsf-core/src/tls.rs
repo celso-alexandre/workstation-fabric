@@ -2,9 +2,11 @@
 //! handshake signature (possession of the private key). Trust is decided after
 //! the handshake from the certificate hash, see `node`.
 
+use std::any::Any;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use quinn::congestion::{Controller, ControllerFactory};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
@@ -20,6 +22,9 @@ pub const SERVER_NAME: &str = "wsf";
 const MAX_BIDI_STREAMS: u32 = 8;
 /// Round-trip estimate before the first measurement.
 const INITIAL_RTT: Duration = Duration::from_millis(100);
+/// Datagrams waiting to be read, and on a media connection to be sent: more
+/// than one keyframe.
+const DATAGRAM_BUFFER: usize = 4 * 1024 * 1024;
 
 /// The rustls `ring` provider, the only one compiled in. rustls 0.23.48+
 /// deprecates it because `ring` has no post-quantum key exchange; see
@@ -144,21 +149,69 @@ impl ClientCertVerifier for SignatureVerifier {
     }
 }
 
+/// For every accepted connection and for dialed sessions and pairings.
 pub fn transport_config(keep_alive: Duration, idle: Duration) -> Arc<quinn::TransportConfig> {
+    Arc::new(common_transport(keep_alive, idle))
+}
+
+/// For dialing a media connection (DECISIONS.md D24).
+pub fn media_transport_config(keep_alive: Duration, idle: Duration) -> Arc<quinn::TransportConfig> {
+    let mut transport = common_transport(keep_alive, idle);
+    transport
+        .datagram_send_buffer_size(DATAGRAM_BUFFER)
+        .congestion_controller_factory(Arc::new(NoLimit));
+    Arc::new(transport)
+}
+
+/// A congestion window that never limits: the stream's own sender paces and
+/// adapts. Above `u32::MAX` quinn does not pace either.
+#[derive(Debug, Clone, Copy)]
+struct NoLimit;
+
+impl Controller for NoLimit {
+    fn on_congestion_event(&mut self, _: Instant, _: Instant, _: bool, _: u64) {}
+
+    fn on_mtu_update(&mut self, _: u16) {}
+
+    fn window(&self) -> u64 {
+        u64::from(u32::MAX) + 1
+    }
+
+    fn clone_box(&self) -> Box<dyn Controller> {
+        Box::new(*self)
+    }
+
+    fn initial_window(&self) -> u64 {
+        self.window()
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn Any> {
+        self
+    }
+}
+
+impl ControllerFactory for NoLimit {
+    fn build(self: Arc<Self>, _: Instant, _: u16) -> Box<dyn Controller> {
+        Box::new(NoLimit)
+    }
+}
+
+fn common_transport(keep_alive: Duration, idle: Duration) -> quinn::TransportConfig {
     let mut transport = quinn::TransportConfig::default();
     transport
         .keep_alive_interval(Some(keep_alive))
         .max_idle_timeout(quinn::IdleTimeout::try_from(idle).ok())
         .max_concurrent_uni_streams(0u32.into())
         .max_concurrent_bidi_streams(MAX_BIDI_STREAMS.into())
+        .datagram_receive_buffer_size(Some(DATAGRAM_BUFFER))
         // LAN round trips are a few milliseconds, far below the 333 ms
         // default meant for unknown paths. This speeds up recovery from a
         // lost handshake packet and shortens the drain of failed dials.
         .initial_rtt(INITIAL_RTT);
-    Arc::new(transport)
+    transport
 }
 
-/// Server side: offers both ALPNs, requires a client certificate.
+/// Server side: offers every ALPN, requires a client certificate.
 pub fn server_config(
     identity: &Identity,
     transport: Arc<quinn::TransportConfig>,
@@ -170,6 +223,7 @@ pub fn server_config(
     tls.alpn_protocols = vec![
         crate::protocol::ALPN_SESSION.to_vec(),
         crate::protocol::ALPN_PAIR.to_vec(),
+        crate::protocol::ALPN_MEDIA.to_vec(),
     ];
     // Every connection is a full handshake with certificates on both sides.
     tls.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});

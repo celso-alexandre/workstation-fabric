@@ -57,7 +57,20 @@ publish a version without a section in this file.
 - `wsf run` on Linux reports a missing RemoteDesktop portal or X display,
   naming the session type, and on Wayland waits for the permission dialog
   at start.
-- Display streaming core in `wsf-core` (not connected to a node yet): video
+- Display streams between paired devices: `view <id-prefix> on <n>` shows a new
+  virtual display or an existing screen of a peer on a local screen, `unview`
+  ends it, `displays` lists streams with their counters. Each stream has its own
+  QUIC connection beside the session. What a screen shows is remembered and
+  comes back after interruptions and restarts.
+- Permissions to view screens and to extend this device with virtual displays,
+  per peer, off by default, next to the one to control: `allow` and `deny` take
+  `control`, `view` or `extend`. `peers` shows all three, `screens` numbers the
+  screens.
+- Control through the picture: the pointer on a monitor that shows a peer
+  controls that peer, following the arrangement of the local monitors.
+- `wsf run --test-display`: generated pictures instead of real displays, to test
+  the connection between two devices. No real display can be streamed yet.
+- Display streaming core in `wsf-core`: video
   datagrams with resends, adaptive Reed-Solomon parity and refresh requests,
   pacing and adaptive bitrate, jitter handling, codec and chroma
   negotiation, counters that keep measured and estimated values apart, the

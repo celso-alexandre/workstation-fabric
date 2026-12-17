@@ -19,10 +19,12 @@ run. Phase 2c lets a Linux machine be controlled (GNOME and KDE on Wayland,
 X11), compiled and unit-tested but not yet run on a desktop; Linux as the
 controller comes later.
 
-Phase 3a (display streaming core): packets, loss recovery, adaptive bitrate,
-timing and codec negotiation, tested over a simulated link. No display is
-streamed yet. See [docs/ROADMAP.md](docs/ROADMAP.md) and
-[docs/PROGRESS.md](docs/PROGRESS.md).
+Phase 3a and 3b (display streaming): packets, loss recovery, adaptive bitrate
+and codec negotiation; streams between paired devices with their own
+permissions, automatic reconnection, and control of the other device through
+its picture. Tested in simulation with generated pictures. Capturing, encoding
+and showing real displays comes next. See [docs/ROADMAP.md](docs/ROADMAP.md)
+and [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Build and check
 
@@ -58,6 +60,11 @@ still needs (Input Monitoring, Post Event). The adapters have not been run
 on real hardware yet: follow the manual steps in
 [docs/PROGRESS.md](docs/PROGRESS.md) on spare machines. `wsf --help` lists the other commands (`id`,
 `discover`, `peers`, `unpair`).
+
+Displays: so far only the connection can be tried, with `wsf run
+--test-display` on both devices. On the one whose display is wanted `allow
+<id-prefix> extend` (a virtual display) or `view` (an existing screen). On the
+other `view <id-prefix> on 1`, then `displays` for what arrives, and `unview 1`.
 
 ## Documentation
 

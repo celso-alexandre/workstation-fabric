@@ -24,12 +24,12 @@ use std::path::{Path, PathBuf};
 pub use discovery::DiscoveredPeer;
 pub use identity::{DeviceId, Identity};
 pub use node::{
-    ControlRole, DEFAULT_PORT, Node, NodeConfig, NodeEvent, PeerStatus, SessionInfo, Timeouts,
-    device_name,
+    ControlRole, DEFAULT_PORT, DisplayRole, DisplayState, DisplayStats, DisplayStatus, Node,
+    NodeConfig, NodeEvent, PeerStatus, SessionInfo, Timeouts, device_name,
 };
 pub use pairing::PendingPairing;
 pub use platform::PlatformInfo;
-pub use trust::{PairedPeer, TrustStore};
+pub use trust::{Capability, PairedPeer, TrustStore};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 

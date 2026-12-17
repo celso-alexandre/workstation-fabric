@@ -5,9 +5,9 @@ implemented; change it in the same commit as the code.
 
 Until the first release (0.1.0) the protocol stays at 1.0 even when it
 changes: there are no deployed peers to stay compatible with. Phase 2a added
-`Control::Screens`, the input stream and pointer datagrams without bumping
-the minor version. From the first release on, the minor version rules below
-apply.
+`Control::Screens`, the input stream and pointer datagrams, Phase 3b display
+requests and media connections, without bumping the minor version. From the
+first release on, the minor version rules below apply.
 
 ## Transport
 
@@ -29,10 +29,13 @@ apply.
 - The round-trip estimate before the first measurement is 100 ms (LAN),
   instead of QUIC's 333 ms default for unknown paths.
 
+- The socket asks for 4 MiB send and receive buffers; the OS may give less.
+  Up to 4 MiB of received datagrams wait per connection.
+
 Input uses one extra bidirectional stream per control episode plus QUIC
-datagrams on the same connection (see "Input" below). Each display stream
-will get its own connection over the same socket, so that slow video never
-blocks input (see "Display streams").
+datagrams on the same connection (see "Input" below). Each display stream has
+its own connection over the same socket, so that slow video never blocks
+input (see "Display streams").
 
 ## Identity
 
@@ -50,6 +53,7 @@ blocks input (see "Display streams").
 |---|---|
 | `wsf/1` | Authenticated session between paired devices |
 | `wsf-pair/1` | Pairing of two unpaired devices |
+| `wsf-media/1` | Pictures of one display stream between paired devices |
 
 The major version lives in the ALPN string. A node that does not speak the
 peer's major version fails the TLS handshake with `no_application_protocol`,
@@ -65,17 +69,19 @@ Authorization runs right after the handshake, before any application data is
 read or written:
 
 1. Compute the peer `DeviceId` from the certificate it presented.
-2. Session ALPN: the `DeviceId` must be in the trust store. Otherwise close
-   with `UNAUTHORIZED`.
-3. Session ALPN, dialing side: the `DeviceId` must equal the device we meant
-   to reach. Otherwise close with `WRONG_PEER`.
+2. Session and media ALPN: the `DeviceId` must be in the trust store.
+   Otherwise close with `UNAUTHORIZED`.
+3. Session and media ALPN, dialing side: the `DeviceId` must equal the device
+   we meant to reach. Otherwise close with `WRONG_PEER`.
 4. Pairing ALPN: accepted only while the local pairing window is open and no
    other pairing attempt holds it. Otherwise close with `PAIRING_CLOSED`.
+5. Media ALPN: accepted only if this device waits for that stream from that
+   peer (see "Media connection"). Otherwise close with `NO_SUCH_STREAM`.
 
 Work before authentication is bounded: the QUIC handshake must finish within
-5 s, the `Hello` exchange within another 5 s, and each pairing step that does
-not wait for a user within 10 s. At most 32 incoming connections may be in
-that state at once; further ones are refused.
+5 s, the `Hello` exchange or `MediaOpen` within another 5 s, and each pairing
+step that does not wait for a user within 10 s. At most 32 incoming
+connections may be in that state at once; further ones are refused.
 
 ## Framing
 
@@ -112,6 +118,21 @@ enum Control {
 }
 enum GoodbyeReason { Shutdown, Revoked }
 ```
+
+### Further streams
+
+Every bidirectional stream opened after the control stream starts with one
+frame that says what it is for:
+
+```rust
+enum StreamOpen {
+    Input { episode: u32 },        // the same bytes as InputFrame::Open
+    Display(DisplayRequest),       // see "Display streams"
+}
+```
+
+Any other first frame closes the connection with `PROTOCOL_ERROR`. A stream
+whose first frame does not arrive within 5 s is dropped.
 
 ### Minor versions
 
@@ -214,7 +235,7 @@ the session connection. Frames use the session framing (4-byte length,
 `postcard`, 64 KiB cap).
 
 ```rust
-// Controller to receiver. The first frame is Open.
+// Controller to receiver. The first frame is Open (StreamOpen::Input).
 enum InputFrame {
     Open { episode: u32 },
     Key { usage: u16, down: bool },       // USB HID keyboard page (0x07) usage
@@ -254,8 +275,8 @@ punctuation, the ISO key, JIS keys, modifiers, navigation, keypad, F1 to F24,
 Pause, PrintScreen and the lock keys. Media and consumer keys are not
 forwarded. Scroll steps are capped at 100 notches per frame.
 
-A stream whose first frame is not `Open`, a second `Open`, or a frame that
-fails to decode closes the connection with `PROTOCOL_ERROR`.
+A second `Open` or a frame that fails to decode closes the connection with
+`PROTOCOL_ERROR`.
 
 ### Pointer datagrams
 
@@ -329,21 +350,149 @@ Done on the controller (`topology::KvmController`):
 - `control <peer>` starts at the centre of the peer's primary screen. Without
   a placement there is no return edge; use `stop` or the hotkey.
 
+### Through a picture
+
+While a local monitor shows a peer's display (see "Display streams"), the
+pointer on that monitor controls the peer. Nothing changes on the wire: the
+controller opens an episode and sends positions as above. On the controller
+([DECISIONS.md](DECISIONS.md) D28):
+
+- The position on the monitor maps in proportion to the peer's screen that it
+  shows, the first pixel to the first and the last to the last. Entering needs
+  no edge, but no button may be held.
+- The virtual cursor moves in local coordinates, one local pixel per pixel of
+  motion. The real cursor is parked in the middle of the monitor where control
+  was entered.
+- On an ordinary monitor control ends and the cursor continues there. On a
+  monitor that shows another peer the next motion starts control of that one.
+  Outside all monitors, and with a button held, the cursor stops at the border
+  of the peer's pictures.
+- After the hotkey, `stop`, a refusal or a lost episode, input stays local
+  until the cursor has been at a place without a crossing or a mouse button
+  was clicked on the picture.
+- When the picture goes away control ends, with the cursor at its position on
+  the monitor.
+- The peer's screens shown here are left out of the edge geometry above.
+- `control <peer>` starts in the middle of the first monitor that shows it.
+
 ## Display streams
 
-One device (the *source*) streams a display to another (the *viewer*).
-Implemented in `wsf-core` (`video`) as state machines without I/O. No
-connection carries these datagrams yet: the request for a stream, the media
-connection (`wsf-media/1`, [DECISIONS.md](DECISIONS.md) D24) and the
-permissions follow in Phase 3b.
+One device (the *source*) streams a display to another (the *viewer*). Only
+the viewer starts a stream. Implemented in `wsf-core` (`node/display.rs`; the
+packets and their recovery in `video`).
+
+### Display request
+
+For each stream the viewer opens a bidirectional stream on the session
+connection. Its first frame is `StreamOpen::Display`.
+
+```rust
+struct DisplayRequest {
+    stream: u32,               // random, different for every request
+    slot: u32,                 // the viewer's number for this assignment
+    target: DisplayTarget,
+    decoders: Vec<CodecCaps>,  // the source reads the first 32
+}
+enum DisplayTarget {
+    Virtual(DisplayMode),      // a new virtual display
+    Screen(ScreenInfo),        // one of the screens that the source announced
+}
+struct DisplayMode { width: u32, height: u32, refresh_mhz: u32, scale_milli: u32 }
+struct CodecCaps {
+    codec: Codec, chroma: Chroma,
+    max_width: u32, max_height: u32,
+    hardware: bool,
+}
+enum Codec { H264, Hevc, Av1, Synthetic }
+enum Chroma { Yuv420, Yuv444 }
+
+// Source to viewer on the same stream.
+enum DisplayReply {
+    Accepted { config: StreamConfig, screen: ScreenInfo },
+    Rejected { reason: DisplayReject },
+    Screen(ScreenInfo),        // the streamed screen is elsewhere now
+    Stats(SourceStats),        // once a second
+    Ended { reason: DisplayEnd },
+}
+struct StreamConfig { codec: Codec, chroma: Chroma, mode: DisplayMode, max_bitrate_kbps: u32 }
+enum DisplayReject { NotAllowed, Unsupported, NoSuchScreen, NoCommonCodec, TooMany, Failed }
+enum DisplayEnd { Stopped, PermissionWithdrawn, Unpaired, Shutdown, Failed }
+struct SourceStats {
+    encode: Summary,           // capture to encoded
+    queue: Summary,            // encoded to its first packet sent
+    frames: u32, resent: u32,
+    sent_kbps: u32, target_kbps: u32,
+    loss_permille: u16, parity_permille: u16,
+}
+struct Summary { avg: Duration, p50: Duration, p99: Duration, max: Duration }
+struct Duration { secs: u64, nanos: u32 }
+```
+
+1. The source checks, in this order: it has a display adapter that can do this
+   (`Unsupported`); the peer may view, for a screen, or extend, for a virtual
+   display (`NotAllowed`, see [SECURITY.md](SECURITY.md)); at most 4 streams to
+   this peer and 8 in total (`TooMany`); the mode is within 1 to 16384 pixels
+   per side, 1 to 500 Hz and 100 to 400 % scale (`Unsupported`), or the screen
+   equals one of its own now (`NoSuchScreen`); a codec in common
+   (`NoCommonCodec`). Then it opens the display, which may take a while or a
+   dialog (`Failed`). It chooses codec, chroma and bitrate
+   ([DECISIONS.md](DECISIONS.md) D27).
+2. It answers `Accepted`, with the streamed screen in its pointer units, and
+   dials the media connection. The viewer checks the answer: a codec that it
+   offered, a valid mode and a valid screen.
+3. The viewer ends the stream by finishing or resetting its side of the
+   request stream; it sends nothing else on it. The source ends it with
+   `Ended` as its last frame, or with the session. Both close the media
+   connection with `DONE`.
+
+A request for a slot of which the source still has a stream replaces that
+stream: the viewer may know of an end that has not reached the source.
+
+The source names a virtual display to its OS by the first 8 bytes of
+SHA-256(viewer's `DeviceId` || slot, big-endian), so the same slot gets the same
+display again after an interruption.
+
+### Media connection
+
+The source dials the address that the session comes from, with ALPN
+`wsf-media/1`, opens one bidirectional stream and sends one frame on it:
+
+```rust
+struct MediaOpen { stream: u32 }
+```
+
+The viewer takes the connection only if it waits for that stream from that
+peer, and only once. Otherwise it closes with `NO_SUCH_STREAM`. Everything
+after it is datagrams: pictures from the source, feedback from the viewer.
+
+The source uses a congestion window above `u32::MAX` on it, which never limits
+and turns quinn's pacing off ([DECISIONS.md](DECISIONS.md) D24); pacing and
+rate control are described under "Sending". A datagram lost on this connection
+never delays one on the session.
+
+### Assignments and retries
+
+What a monitor shows is stored by the viewer (`layout.json`) and requested
+whenever the peer is connected and the monitor is there. After an end or a
+refusal it asks again after 1 s, doubling to 15 s, and after 1 s again once a
+stream ran for 10 s. A new session with the peer and a change of the local
+screens make it ask at once.
+
+### Display timeouts
+
+| Timer | Default | Meaning |
+|---|---|---|
+| Display open | 30 s | The viewer waits this long for the answer to a request |
+| Handshake | 5 s | The media connection must arrive this long after `Accepted` |
+| Display silence | 3 s | The viewer ends the stream when no media datagram arrives for this long |
+
+### Media datagrams (source to viewer)
 
 Each stream has its own numbering and, on each side, its own clock that
 starts at 0 with the stream. Times on the wire are microseconds on the
 sender's clock; the two clocks are never compared directly.
 
-### Media datagrams (source to viewer)
-
-A `postcard` header, then the payload without a length:
+A datagram is a `postcard` header, then the payload without a length:
 
 ```rust
 enum MediaHeader {
@@ -531,3 +680,4 @@ result becomes `unnamed`.
 | 0x20 | `PAIRING_CLOSED` | No pairing window open |
 | 0x21 | `PAIRING_REJECTED` | A user rejected the code |
 | 0x22 | `PAIRING_FAILED` | Commitment mismatch or timeout |
+| 0x30 | `NO_SUCH_STREAM` | No display stream waits for this media connection |

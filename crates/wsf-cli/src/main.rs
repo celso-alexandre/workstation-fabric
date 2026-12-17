@@ -12,9 +12,13 @@ use clap::{ArgAction, Parser, Subcommand};
 use tokio::sync::{broadcast, mpsc};
 use wsf_core::kvm::{Ownership, Side};
 use wsf_core::protocol::ScreenInfo;
+use wsf_core::video::{
+    DisplayHost, DisplayMode, DisplayTarget, DisplayViewer, StreamConfig, SyntheticHost,
+    SyntheticViewer,
+};
 use wsf_core::{
-    DEFAULT_PORT, DeviceId, DiscoveredPeer, Identity, Node, NodeConfig, NodeEvent, PendingPairing,
-    TrustStore, discovery, lock_home,
+    Capability, DEFAULT_PORT, DeviceId, DiscoveredPeer, DisplayRole, Identity, Node, NodeConfig,
+    NodeEvent, PairedPeer, PendingPairing, TrustStore, discovery, lock_home,
 };
 
 /// How often the screen layout is re-read.
@@ -72,6 +76,11 @@ enum Command {
         /// Never let peers control this device, even with permission.
         #[arg(long)]
         no_inject: bool,
+        /// Stream generated pictures and only count those of peers, instead
+        /// of real displays and windows. Tests the connection between two
+        /// devices that both run with it.
+        #[arg(long)]
+        test_display: bool,
     },
 }
 
@@ -92,7 +101,12 @@ fn main() -> ExitCode {
         .init();
     let result = tokio::runtime::Runtime::new()
         .context("cannot start the async runtime")
-        .and_then(|rt| rt.block_on(run(cli)));
+        .and_then(|rt| {
+            let result = rt.block_on(run(cli));
+            // An adapter stuck in the OS must not keep the process alive.
+            rt.shutdown_background();
+            result
+        });
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -163,6 +177,7 @@ async fn run(cli: Cli) -> Result<()> {
             peer_addrs,
             kvm,
             no_inject,
+            test_display,
         } => {
             // Fail before any permission dialog if a node already runs on
             // this home. Node::start takes the lock for real below.
@@ -175,17 +190,22 @@ async fn run(cli: Cli) -> Result<()> {
                     .inspect_err(|e| println!("peers cannot control this device: {e}"))
                     .ok()
             };
-            let needs_screens = kvm || injector.is_some();
+            let (display_host, display_viewer) = display_adapters(&home, test_display);
+            let displays = display_host.is_some() || display_viewer.is_some();
+            let needs_screens = kvm || injector.is_some() || displays;
             let cfg = NodeConfig {
                 bind: bind_addr(bind.as_deref(), port)?,
                 device_name: name,
                 discovery: !no_discovery,
                 manual_addrs: peer_addrs,
                 injector,
+                display_host,
+                display_viewer,
                 ..NodeConfig::new(home)
             };
             let node = Arc::new(Node::start(cfg).await?);
-            let poll = needs_screens.then(|| tokio::spawn(poll_screens(node.clone())));
+            let poll =
+                needs_screens.then(|| tokio::spawn(poll_screens(node.clone(), test_display)));
             let capture = if kvm { start_capture(&node) } else { None };
             console(node).await;
             if let Some(poll) = poll {
@@ -202,19 +222,52 @@ async fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
-/// Announces this device's screens and re-reads them periodically.
+type DisplayAdapters = (Option<Box<dyn DisplayHost>>, Option<Box<dyn DisplayViewer>>);
+
+/// The two ends of display streaming, or a line for each that is missing.
+fn display_adapters(home: &std::path::Path, test: bool) -> DisplayAdapters {
+    if test {
+        println!("test displays: generated pictures, nothing of this screen is sent or shown");
+        return (
+            Some(Box::new(SyntheticHost::default())),
+            Some(Box::new(SyntheticViewer::default())),
+        );
+    }
+    let host = wsf_platform::display_host(home)
+        .inspect_err(|e| println!("peers cannot view or extend this device: {e}"));
+    let viewer = wsf_platform::display_viewer()
+        .inspect_err(|e| println!("this device cannot show displays of peers: {e}"));
+    (host.ok(), viewer.ok())
+}
+
+/// Announces this device's screens and re-reads them periodically. `test`: a
+/// device without a screen gets a made-up one.
 // ponytail: polling; a display-change notification if the delay matters.
-async fn poll_screens(node: Arc<Node>) {
+async fn poll_screens(node: Arc<Node>, test: bool) {
     let mut tick = tokio::time::interval(SCREEN_POLL);
     loop {
         tick.tick().await;
-        match wsf_platform::screens() {
-            Ok(screens) => node.set_local_screens(screens),
-            Err(e) => {
-                println!("cannot read the screen layout: {e}");
-                return;
+        let problem = match wsf_platform::screens() {
+            Ok(screens) if !screens.is_empty() || !test => {
+                node.set_local_screens(screens);
+                continue;
             }
+            Ok(_) => "no screen".to_string(),
+            Err(e) => e.to_string(),
+        };
+        println!("cannot read the screen layout: {problem}");
+        if test {
+            println!("using a made-up screen of 1920x1080");
+            node.set_local_screens(vec![ScreenInfo {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                scale_milli: 1000,
+                primary: true,
+            }]);
         }
+        return;
     }
 }
 
@@ -327,41 +380,143 @@ fn list<T: ToString>(items: &[T]) -> String {
         .join(",")
 }
 
+fn describe_screen(s: &ScreenInfo) -> String {
+    let (w, h, percent) = (s.width, s.height, s.scale_milli / 10);
+    let primary = if s.primary { "*" } else { "" };
+    format!("{w}x{h}{:+}{:+}@{percent}%{primary}", s.x, s.y)
+}
+
+/// Numbered as `view` takes them.
 fn describe_screens(screens: &[ScreenInfo]) -> String {
     if screens.is_empty() {
         return "none".into();
     }
     screens
         .iter()
-        .map(|s| {
-            format!(
-                "{}x{}{:+}{:+}@{}%{}",
-                s.width,
-                s.height,
-                s.x,
-                s.y,
-                s.scale_milli / 10,
-                if s.primary { "*" } else { "" }
-            )
-        })
+        .enumerate()
+        .map(|(i, s)| format!("{}: {}", i + 1, describe_screen(s)))
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(", ")
+}
+
+/// Short ID and name of a device.
+fn describe_peer(node: &Node, id: DeviceId) -> String {
+    let peer = node.peers().into_iter().find(|p| p.peer.id == id);
+    let name = peer.map(|p| p.peer.name).unwrap_or_default();
+    format!("{} {name}", id.short())
 }
 
 fn describe_ownership(node: &Node) -> String {
-    let name = |id: DeviceId| {
-        let name = node
-            .peers()
-            .into_iter()
-            .find(|p| p.peer.id == id)
-            .map(|p| p.peer.name)
-            .unwrap_or_default();
-        format!("{} {name}", id.short())
-    };
     match node.ownership() {
         Ownership::Local => "local".into(),
-        Ownership::Controlling { peer, .. } => format!("controlling {}", name(peer)),
-        Ownership::ControlledBy { peer, .. } => format!("controlled by {}", name(peer)),
+        Ownership::Controlling { peer, .. } => {
+            format!("controlling {}", describe_peer(node, peer))
+        }
+        Ownership::ControlledBy { peer, .. } => {
+            format!("controlled by {}", describe_peer(node, peer))
+        }
+    }
+}
+
+fn describe_permissions(peer: &PairedPeer) -> String {
+    let word = |allowed| if allowed { "allowed" } else { "denied" };
+    format!(
+        "control {} view {} extend {}",
+        word(peer.allow_control),
+        word(peer.allow_view),
+        word(peer.allow_extend)
+    )
+}
+
+fn describe_target(target: &DisplayTarget) -> &'static str {
+    match target {
+        DisplayTarget::Virtual(_) => "a virtual display",
+        DisplayTarget::Screen(_) => "a screen",
+    }
+}
+
+fn describe_config(config: &StreamConfig) -> String {
+    let m = &config.mode;
+    format!(
+        "{}x{} at {} Hz, {:?} {:?}",
+        m.width,
+        m.height,
+        f64::from(m.refresh_mhz) / 1000.0,
+        config.codec,
+        config.chroma
+    )
+}
+
+/// `WxH`, then optionally `@Hz`, then optionally `x2` for a HiDPI display.
+fn parse_mode(text: &str) -> Result<DisplayMode> {
+    let (rest, scale_milli) = match text.strip_suffix("x2") {
+        Some(rest) if rest.contains('x') => (rest, 2000),
+        _ => (text, 1000),
+    };
+    let (size, hz) = rest.split_once('@').unwrap_or((rest, "60"));
+    let mode = size.split_once('x').and_then(|(width, height)| {
+        Some(DisplayMode {
+            width: width.parse().ok()?,
+            height: height.parse().ok()?,
+            refresh_mhz: (hz.parse::<f64>().ok()? * 1000.0).round() as u32,
+            scale_milli,
+        })
+    });
+    mode.filter(DisplayMode::is_valid).with_context(|| {
+        format!("invalid display mode {text:?}; use WxH[@Hz][x2], for example 2560x1440@60")
+    })
+}
+
+/// Screen `number` of a list, counted from 1 as `screens` prints it.
+fn screen_number(screens: &[ScreenInfo], number: &str) -> Result<ScreenInfo> {
+    let index = number.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+    let screen = index.and_then(|i| screens.get(i)).copied();
+    screen.with_context(|| format!("no screen {number}; see `screens`"))
+}
+
+/// `view <id-prefix> on <n>`, followed by `what` to show there.
+fn view(node: &Node, prefix: &str, number: &str, what: &[&str]) -> Result<()> {
+    let peer = node.resolve(prefix)?;
+    let (local, peers) = node.screens();
+    let monitor = screen_number(&local, number)?;
+    let target = match what {
+        [] => DisplayTarget::Virtual(DisplayMode {
+            width: monitor.width,
+            height: monitor.height,
+            refresh_mhz: 60_000,
+            scale_milli: 1000,
+        }),
+        ["screen", number] => {
+            let screens = peers.into_iter().find(|(id, _)| *id == peer);
+            let screens = screens.map(|(_, screens)| screens).unwrap_or_default();
+            DisplayTarget::Screen(screen_number(&screens, number)?)
+        }
+        [mode] => DisplayTarget::Virtual(parse_mode(mode)?),
+        _ => bail!("usage: view <id-prefix> on <n> [WxH[@Hz][x2] | screen <k>]"),
+    };
+    Ok(node.view(peer, monitor, target)?)
+}
+
+fn print_displays(node: &Node) {
+    let displays = node.displays();
+    if displays.is_empty() {
+        println!("no displays");
+    }
+    for d in displays {
+        let peer = describe_peer(node, d.peer);
+        let target = describe_target(&d.target);
+        let place = d.screen.map_or("-".into(), |s| describe_screen(&s));
+        let config = d.config.map(|c| format!(", {}", describe_config(&c)));
+        let state = format!("{}{}", d.state, config.unwrap_or_default());
+        match d.role {
+            DisplayRole::Viewer => println!("{target} of {peer} on screen {place}: {state}"),
+            DisplayRole::Source => {
+                println!("{target} of this device ({place}) viewed by {peer}: {state}");
+            }
+        }
+        for line in d.stats.map(|s| s.to_string()).unwrap_or_default().lines() {
+            println!("  {line}");
+        }
     }
 }
 
@@ -384,13 +539,21 @@ const HELP: &str = "commands:
   accept [secs]             open the pairing window (default 120 s)
   unpair <id-prefix>        remove a paired device
   ping <id-prefix> [count]  measure round-trip time
-  allow <id-prefix>         let the device control this keyboard and mouse
-  deny <id-prefix>          withdraw that permission (ends control at once)
+  allow <id-prefix> [control|view|extend]  let the device control this keyboard
+                            and mouse (default), view the screens, or add
+                            virtual displays and view those
+  deny <id-prefix> [control|view|extend]  withdraw that (takes effect at once)
   place <id-prefix> left|right|above|below  where the device sits
   unplace <id-prefix>       remove the placement
   control <id-prefix>       control the device (needs its permission)
   stop                      stop controlling
   release                   end the control of this device by a peer
+  view <id-prefix> on <n> [WxH[@Hz][x2]]  show a new virtual display of the
+                            device on local screen n, by default of its size at
+                            60 Hz; x2: HiDPI (needs its `extend` permission)
+  view <id-prefix> on <n> screen <k>  show its screen k (needs `view`)
+  unview <n>                show nothing on local screen n any more
+  displays                  displays shown here and viewed by peers
   screens                   local and peers' screens
   quit                      shut down
 emergency release while controlling: Ctrl+Alt+Shift+F12";
@@ -451,7 +614,7 @@ async fn console(node: Arc<Node>) {
                 }
             },
             event = events.recv() => match event {
-                Ok(event) => print_event(&event),
+                Ok(event) => print_event(&node, &event),
                 Err(broadcast::error::RecvError::Lagged(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => break,
             },
@@ -463,7 +626,7 @@ async fn console(node: Arc<Node>) {
     println!("stopped");
 }
 
-fn print_event(event: &NodeEvent) {
+fn print_event(node: &Node, event: &NodeEvent) {
     match event {
         NodeEvent::Discovered(d) => println!("discovered {}", describe_discovered(d)),
         NodeEvent::DiscoveryLost { id } => println!("lost {}", id.short()),
@@ -487,6 +650,33 @@ fn print_event(event: &NodeEvent) {
         }
         NodeEvent::ControlEnded { id, reason, .. } => {
             println!("control ended {} {reason}", id.short());
+        }
+        NodeEvent::DisplayStarted {
+            id,
+            role,
+            config,
+            target,
+            ..
+        } => {
+            let peer = describe_peer(node, *id);
+            let (target, config) = (describe_target(target), describe_config(config));
+            match role {
+                DisplayRole::Source => {
+                    println!("{peer} is viewing {target} of this device ({config})");
+                }
+                DisplayRole::Viewer => println!("showing {target} of {peer} ({config})"),
+            }
+        }
+        NodeEvent::DisplayEnded {
+            id, role, reason, ..
+        } => {
+            let peer = describe_peer(node, *id);
+            match role {
+                DisplayRole::Source => {
+                    println!("{peer} stopped viewing a display of this device: {reason}");
+                }
+                DisplayRole::Viewer => println!("not showing a display of {peer}: {reason}"),
+            }
         }
     }
 }
@@ -515,12 +705,8 @@ async fn command(node: &Arc<Node>, line: &str, tx: &mpsc::Sender<Msg>) -> bool {
             }
             for p in peers {
                 let kvm = format!(
-                    "control {} placed {}",
-                    if p.peer.allow_control {
-                        "allowed"
-                    } else {
-                        "denied"
-                    },
+                    "{} placed {}",
+                    describe_permissions(&p.peer),
                     p.placement.map_or("-".into(), |s| s.to_string())
                 );
                 match p.session {
@@ -614,9 +800,10 @@ async fn command(node: &Arc<Node>, line: &str, tx: &mpsc::Sender<Msg>) -> bool {
                 (_, Err(_)) => Err(anyhow::anyhow!("usage: ping <id-prefix> [count]")),
             }
         }
-        ("allow" | "deny", [prefix]) => node
-            .resolve(prefix)
-            .and_then(|id| node.set_allow_control(id, cmd == "allow"))
+        ("allow" | "deny", [prefix] | [prefix, _]) => args
+            .get(1)
+            .map_or(Ok(Capability::Control), |what| what.parse())
+            .and_then(|what| node.set_allow(node.resolve(prefix)?, what, cmd == "allow"))
             .map_err(Into::into),
         ("place", [prefix, side]) => side
             .parse::<Side>()
@@ -632,6 +819,13 @@ async fn command(node: &Arc<Node>, line: &str, tx: &mpsc::Sender<Msg>) -> bool {
             .map_err(Into::into),
         ("stop", []) => node.stop_control().map_err(Into::into),
         ("release", []) => node.release().map_err(Into::into),
+        ("view", [prefix, "on", number, what @ ..]) => view(node, prefix, number, what),
+        ("unview", [number]) => screen_number(&node.screens().0, number)
+            .and_then(|monitor| node.unview(&monitor).map_err(Into::into)),
+        ("displays", []) => {
+            print_displays(node);
+            Ok(())
+        }
         ("screens", []) => {
             let (local, peers) = node.screens();
             println!("local {}", describe_screens(&local));
@@ -696,6 +890,35 @@ async fn pair_addr(node: &Node, target: &str) -> Result<(SocketAddr, Option<Devi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_modes() {
+        let parse = |text| {
+            let mode = parse_mode(text).ok()?;
+            Some((mode.width, mode.height, mode.refresh_mhz, mode.scale_milli))
+        };
+        for (text, mode) in [
+            ("2560x1440", (2560, 1440, 60_000, 1000)),
+            ("2560x1440@165", (2560, 1440, 165_000, 1000)),
+            ("1920x1080@59.94", (1920, 1080, 59_940, 1000)),
+            ("5120x2880x2", (5120, 2880, 60_000, 2000)),
+            ("5120x2880@120x2", (5120, 2880, 120_000, 2000)),
+            ("640x2", (640, 2, 60_000, 1000)),
+        ] {
+            assert_eq!(parse(text), Some(mode), "{text}");
+        }
+        for text in [
+            "",
+            "2560",
+            "0x100",
+            "2560x1440@",
+            "100x100@0",
+            "1x1x3",
+            "axb",
+        ] {
+            assert_eq!(parse(text), None, "{text}");
+        }
+    }
 
     #[test]
     fn bind_addr_honours_port_and_bind() {

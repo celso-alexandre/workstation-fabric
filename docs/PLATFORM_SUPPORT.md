@@ -76,11 +76,13 @@ macOS build is step 1 of the manual batch in [PROGRESS.md](PROGRESS.md).
 
 | Capability | Windows | macOS | Linux | Evidence and notes |
 |---|---|---|---|---|
-| Media core (packets, recovery, rate control, timing, traits, counters) | 5 | 3 | 5 | Phase 3a. Unit tests and a simulated link in virtual time, run on Windows and Linux (WSL2). Not connected to a node |
-| Streams between nodes | 1 | 1 | 1 | Phase 3b |
+| Media core (packets, recovery, rate control, timing, traits, counters) | 5 | 3 | 5 | Phase 3a. Unit tests and a simulated link in virtual time, run on Windows and Linux (WSL2) |
+| Streams between nodes (requests, permissions, media connection, retries, teardown) | 5 | 3 | 5 | Phase 3b. Loopback integration tests with synthetic capture, codec and window, including 2 % loss, an outage, failing and panicking adapters; a console test with two `wsf run --test-display` processes. Run on Windows and Linux (WSL2), never between two machines |
+| Control through a picture | 5 | 3 | 5 | Phase 3b. `KvmController` unit tests; loopback integration tests with a fake capture hook and two peers on two monitors. No real mouse used |
 
-Capture, encoding, decoding, windows and virtual displays have no code yet;
-see the table below.
+What these streams need from the OS, capture, encoding and virtual displays on
+the source, decoding and a window on the viewer, comes with later parts of
+Phase 3; see the table below for what is planned.
 
 ## Later phases
 

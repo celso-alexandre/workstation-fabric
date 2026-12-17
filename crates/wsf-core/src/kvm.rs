@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::keymap;
-use crate::protocol::{Button, RejectReason};
+use crate::protocol::{Button, RejectReason, ScreenInfo};
+use crate::video::DisplayTarget;
 use crate::{DeviceId, Result, read_json, write_json};
 
 /// What an injector performs on the controlled device. Coordinates are
@@ -441,53 +442,116 @@ pub struct Placement {
     pub side: Side,
 }
 
-#[derive(Default, Serialize, Deserialize)]
-struct LayoutFile {
-    peers: Vec<Placement>,
+/// What a local monitor shows of a peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewAssignment {
+    /// See [`DisplayRequest::slot`](crate::protocol::DisplayRequest::slot).
+    pub slot: u32,
+    pub peer: DeviceId,
+    /// Applies while a local screen has this position and size.
+    pub monitor: ScreenInfo,
+    pub target: DisplayTarget,
 }
 
-/// Where peers sit relative to this device, persisted as `layout.json`. At
-/// most one peer per side.
+#[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
+struct LayoutFile {
+    peers: Vec<Placement>,
+    #[serde(default)]
+    views: Vec<ViewAssignment>,
+}
+
+/// Where peers sit relative to this device (at most one per side) and which
+/// monitors show them (at most one thing each), persisted as `layout.json`.
 pub struct Layout {
     path: PathBuf,
-    peers: Vec<Placement>,
+    file: LayoutFile,
 }
 
 impl Layout {
     pub fn load(home: &Path) -> Result<Layout> {
         let path = home.join("layout.json");
-        let file: LayoutFile = read_json(&path)?.unwrap_or_default();
-        Ok(Layout {
-            path,
-            peers: file.peers,
-        })
+        let file = read_json(&path)?.unwrap_or_default();
+        Ok(Layout { path, file })
     }
 
     pub fn placements(&self) -> &[Placement] {
-        &self.peers
+        &self.file.peers
+    }
+
+    pub fn views(&self) -> &[ViewAssignment] {
+        &self.file.views
     }
 
     pub fn side_of(&self, id: DeviceId) -> Option<Side> {
-        self.peers.iter().find(|p| p.id == id).map(|p| p.side)
+        let placement = self.file.peers.iter().find(|p| p.id == id);
+        placement.map(|p| p.side)
+    }
+
+    /// Saves and takes over `file` if it differs.
+    fn set(&mut self, file: LayoutFile) -> Result<()> {
+        if self.file != file {
+            write_json(&self.path, &file)?;
+            self.file = file;
+        }
+        Ok(())
     }
 
     /// Places `id` on `side` (replacing any peer there), or removes it with
     /// `None`, and saves if something changed.
     pub fn place(&mut self, id: DeviceId, side: Option<Side>) -> Result<()> {
-        let before = self.peers.clone();
-        self.peers.retain(|p| p.id != id && Some(p.side) != side);
+        let mut file = self.file.clone();
+        file.peers.retain(|p| p.id != id && Some(p.side) != side);
         if let Some(side) = side {
-            self.peers.push(Placement { id, side });
+            file.peers.push(Placement { id, side });
         }
-        if self.peers == before {
-            return Ok(());
-        }
-        write_json(
-            &self.path,
-            &LayoutFile {
-                peers: self.peers.clone(),
-            },
-        )
+        self.set(file)
+    }
+
+    /// Shows `target` of `peer` on `monitor`, instead of what it shows now,
+    /// and saves. A replacement keeps the slot, so that the peer replaces its
+    /// virtual display as well.
+    pub fn view(
+        &mut self,
+        peer: DeviceId,
+        monitor: ScreenInfo,
+        target: DisplayTarget,
+    ) -> Result<ViewAssignment> {
+        let mut file = self.file.clone();
+        let views = &mut file.views;
+        let old = views.iter().position(|v| v.monitor.same_place(&monitor));
+        let slot = match old.map(|i| views.remove(i)) {
+            Some(old) => old.slot,
+            None => (0..)
+                .find(|slot| views.iter().all(|v| v.slot != *slot))
+                .unwrap_or_default(),
+        };
+        let view = ViewAssignment {
+            slot,
+            peer,
+            monitor,
+            target,
+        };
+        views.push(view);
+        self.set(file)?;
+        Ok(view)
+    }
+
+    /// Removes what `monitor` shows and saves. Returns whether there was
+    /// something.
+    pub fn unview(&mut self, monitor: &ScreenInfo) -> Result<bool> {
+        let mut file = self.file.clone();
+        file.views.retain(|v| !v.monitor.same_place(monitor));
+        let found = file != self.file;
+        self.set(file)?;
+        Ok(found)
+    }
+
+    /// Removes everything about a peer and saves.
+    pub fn forget(&mut self, id: DeviceId) -> Result<()> {
+        let mut file = self.file.clone();
+        file.peers.retain(|p| p.id != id);
+        file.views.retain(|v| v.peer != id);
+        self.set(file)
     }
 }
 
@@ -752,6 +816,48 @@ mod tests {
         assert_eq!(o, Ownership::Local, "rejections change nothing");
         o.start_controlling(DeviceId([2; 32]), 1).unwrap();
         assert_eq!(o.accept(a, 1, false, true), Err(RejectReason::NotAllowed));
+    }
+
+    #[test]
+    fn layout_stores_one_view_per_monitor() {
+        let home = crate::temp_dir("layout-views");
+        let (a, b) = (DeviceId([1; 32]), DeviceId([2; 32]));
+        // A file from before there were views.
+        let old = format!(r#"{{"peers":[{{"id":"{a}","side":"left"}}]}}"#);
+        std::fs::write(home.join("layout.json"), old).unwrap();
+        let mut layout = Layout::load(&home).unwrap();
+        assert_eq!(layout.side_of(a), Some(Side::Left));
+        assert!(layout.views().is_empty());
+
+        let monitor = |x, scale_milli| ScreenInfo {
+            x,
+            y: 0,
+            width: 2560,
+            height: 1440,
+            scale_milli,
+            primary: x == 0,
+        };
+        let target = DisplayTarget::Screen(monitor(0, 2000));
+        let first = layout.view(a, monitor(0, 1000), target).unwrap();
+        let second = layout.view(a, monitor(2560, 1000), target).unwrap();
+        assert_ne!(first.slot, second.slot);
+        // The same place at another scale is the same monitor. The slot stays,
+        // so the source replaces its virtual display too.
+        let replaced = layout.view(b, monitor(0, 1250), target).unwrap();
+        assert_eq!(replaced.slot, first.slot);
+        let stored = Layout::load(&home).unwrap();
+        assert_eq!(stored.views(), [second, replaced]);
+
+        assert!(layout.unview(&monitor(0, 1000)).unwrap());
+        assert!(!layout.unview(&monitor(0, 1000)).unwrap());
+        let third = layout.view(b, monitor(0, 1000), target).unwrap();
+        assert_ne!(third.slot, second.slot);
+        // Unpairing forgets both what it shows and where it sits.
+        layout.forget(a).unwrap();
+        let stored = Layout::load(&home).unwrap();
+        assert_eq!(stored.views(), [third]);
+        assert_eq!(stored.side_of(a), None);
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

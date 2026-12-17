@@ -13,7 +13,7 @@ use wsf_core::kvm::{InjectEvent, Ownership, Side};
 use wsf_core::protocol::{
     Button, Datagram, InputFrame, InputReply, RejectReason, close, read_frame, write_frame,
 };
-use wsf_core::{ControlRole, Error, Node, NodeEvent};
+use wsf_core::{Capability, ControlRole, Error, Node, NodeEvent};
 
 const A_KEY: u16 = 0x04;
 const SHIFT: u16 = 0xe1;
@@ -35,7 +35,7 @@ async fn pair(allow: bool) -> (Node, Node, std::sync::Arc<Recorder>) {
     let (a, _) = start_kvm(a_home, "ctl", false, &[b_id], &[b.local_addr()]).await;
     ready(&a, b_id).await;
     if allow {
-        b.set_allow_control(a_id, true).unwrap();
+        b.set_allow(a_id, Capability::Control, true).unwrap();
     }
     (a, b, recorder)
 }
@@ -88,7 +88,7 @@ async fn control_needs_permission_and_an_injector() {
     let (b, _) = start_kvm(b_home, "rcv", false, &[a_id], &[]).await;
     let (a, _) = start_kvm(a_home, "ctl", false, &[b_id], &[b.local_addr()]).await;
     ready(&a, b_id).await;
-    b.set_allow_control(a_id, true).unwrap();
+    b.set_allow(a_id, Capability::Control, true).unwrap();
     assert!(!b.can_inject());
     let mut ea = a.subscribe();
     a.control(b_id).unwrap();
@@ -161,9 +161,9 @@ async fn second_controller_gets_busy_and_chains_are_blocked() {
     ready(&c, b_id).await;
     ready(&c, a_id).await;
     ready(&b, c_id).await;
-    b.set_allow_control(a_id, true).unwrap();
-    b.set_allow_control(c_id, true).unwrap();
-    a.set_allow_control(c_id, true).unwrap();
+    b.set_allow(a_id, Capability::Control, true).unwrap();
+    b.set_allow(c_id, Capability::Control, true).unwrap();
+    a.set_allow(c_id, Capability::Control, true).unwrap();
     take_control(&a, &b).await;
 
     // A second controller of b gets Busy.
@@ -230,7 +230,7 @@ async fn keepalive_silence_releases_and_restores_local() {
     let sim = NetSim::start(b.local_addr()).await;
     let (a, _) = start_kvm(a_home, "ctl", false, &[b_id], &[sim.addr]).await;
     ready(&a, b_id).await;
-    b.set_allow_control(a_id, true).unwrap();
+    b.set_allow(a_id, Capability::Control, true).unwrap();
     let mut capture = FakeCapture::attach(&a);
     take_control(&a, &b).await;
     capture.key(SHIFT, true);
@@ -319,7 +319,7 @@ async fn deny_during_control_releases() {
         .wait_for("held", |_| recorder.actions().len() == 1)
         .await;
     let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
-    b.set_allow_control(a.id(), false).unwrap();
+    b.set_allow(a.id(), Capability::Control, false).unwrap();
     let ended = wait_for(&mut eb, "b ended", is_control_ended(a.id())).await;
     assert_eq!(ended_reason(&ended), "permission withdrawn");
     assert_eq!(recorder.actions(), [key(A_KEY, true), key(A_KEY, false)]);
@@ -478,7 +478,7 @@ async fn pointer_datagrams_are_validated() {
     let raw_id = wsf_core::Identity::generate().unwrap();
     let (b_home, _) = new_home("rcv");
     let (b, recorder) = start_kvm(b_home, "rcv", true, &[raw_id.id()], &[]).await;
-    b.set_allow_control(raw_id.id(), true).unwrap();
+    b.set_allow(raw_id.id(), Capability::Control, true).unwrap();
     let raw = raw_endpoint();
     let (conn, _control_send, _control_recv, _) =
         raw_session(&raw, &raw_id, b.local_addr()).await.unwrap();
@@ -667,7 +667,7 @@ async fn control_works_after_the_duplicate_session_race() {
     assert_eq!(a.screens().1, vec![(b.id(), vec![screen()])]);
     assert_eq!(b.screens().1, vec![(a.id(), vec![screen()])]);
 
-    b.set_allow_control(a.id(), true).unwrap();
+    b.set_allow(a.id(), Capability::Control, true).unwrap();
     let mut capture = FakeCapture::attach(&a);
     take_control(&a, &b).await;
     capture.key(A_KEY, true);

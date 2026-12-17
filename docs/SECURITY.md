@@ -5,17 +5,17 @@ clipboard contents between computers. A compromise means keylogging, screen
 surveillance or remote control. Security is a product requirement, not a
 feature.
 
-This document covers what is implemented in Phase 1 and Phase 2 (software
-KVM: 2a core and Windows, 2b macOS, 2c Linux receiver) and the model later
-phases must follow. The pairing protocol has not been audited by a third
-party.
+This document covers what is implemented in Phase 1, Phase 2 (software KVM: 2a
+core and Windows, 2b macOS, 2c Linux receiver) and Phase 3b (display streams
+between nodes) and the model later phases must follow. The pairing protocol
+has not been audited by a third party.
 
 ## Assets
 
 - Device identity keys (whoever holds one can impersonate the device).
 - Trust relationships (which devices may connect).
-- Live input (Phase 2a), video, audio, microphone and clipboard streams
-  (later phases).
+- Live input (Phase 2a), pictures of the screen (Phase 3b), audio, microphone
+  and clipboard streams (later phases).
 - The ability to inject input (Phase 2a) or run actions on a peer (later
   phases).
 - The Linux RemoteDesktop portal restore token (Phase 2c), which lets this
@@ -26,8 +26,9 @@ party.
 1. The local network. Untrusted. Anyone on it can send packets, advertise
    over mDNS, and attempt connections.
 2. A paired peer. Authenticated, but trusted only for what the user granted.
-   Pairing establishes identity, not permission. Phase 2a adds the first
-   per-peer permission, control of this device's input.
+   Pairing establishes identity, not permission. Permissions are per peer:
+   control of this device's input (Phase 2a), viewing its screens and extending
+   it with virtual displays (Phase 3b).
 3. Other local users and processes on the same computer. Protected by OS
    file permissions on the node home directory.
 
@@ -49,6 +50,10 @@ party.
 | Downgrade to an older protocol | The major version is part of the ALPN. There is no fallback negotiation |
 | A paired peer taking over the keyboard and mouse | Control needs the per-peer `allow_control` permission, off by default and never granted by pairing. Requests without it are rejected `NotAllowed` |
 | Injection loops between nodes | No chains: a controlled node cannot control another, a controlling node rejects controllers. Capture hooks pass injected events (`LLKHF_INJECTED`, `LLMHF_INJECTED`) through untouched, never forwarding or swallowing them. On macOS the tap passes the events this process posted (tagged with a fixed `kCGEventSourceUserData` value) |
+| A paired peer watching the screen | Viewing a screen needs the per-peer `allow_view` permission, adding a virtual display and viewing that one `allow_extend`. Both are off by default and never granted by pairing. Requests without them are rejected `NotAllowed`, before anything about the screens is checked |
+| A device pushing a picture onto a monitor | Only the viewer starts a stream. A media connection is taken only for a stream number that this device is waiting for, from the peer that it asked, once |
+| Hostile media datagrams or feedback from a paired peer | Every header field is checked; memory is bounded (64 frames, 64 MiB) and allocated for bytes received; malformed datagrams are dropped. Replies of the source are checked before use: codec, mode and screen |
+| A paired peer exhausting this device with streams | At most 4 streams to a peer and 8 in total; the codec list of a request is cut to 32 entries |
 | Malformed or hostile input from a controlling peer | Key usages outside the table are ignored; key releases only apply to keys the receiver pressed; clicks and pointer positions are clamped to local screens; scroll is capped; datagrams from another episode, stale sequence numbers and undecodable datagrams are dropped; malformed stream frames close the connection |
 
 ## Pairing caveats
@@ -180,6 +185,57 @@ standard function keys" is on; Fn is not forwarded and stays local.
 - Linux capture (controlling peers from Linux) is not implemented, so a
   Linux machine never swallows its own local input.
 
+## Display streams (Phase 3b)
+
+### Permissions
+
+Two flags on a paired peer, next to `allow_control` and independent of it:
+
+- `allow_view`: the peer may watch the existing screens of this device, with
+  everything on them.
+- `allow_extend`: the peer may create virtual displays here and watch those. It
+  sees what the user puts there, not the other screens. Creating one can make
+  the OS rearrange windows.
+
+`allow` and `deny` with `view` or `extend` change them. Withdrawing one ends
+that peer's streams of this kind at once: capture stops first, then the viewer
+is told. Unpairing, revocation by the peer and shutdown do the same for all
+streams of the peer.
+
+A viewer without the control permission only sees. With it, the pointer on the
+picture controls this device, with the same episodes, checks and release
+guarantees as over an edge. A compromised viewer can keep what it was sent;
+nothing here prevents recording on the other side.
+
+### Visible on both ends
+
+`wsf run` prints a line when a stream starts and ends on either device, naming
+the peer and whether it views a screen or a virtual display. `displays` lists
+what is running. A stream counts as running from the moment its display is
+open until the capture is gone. There is no indicator outside the console yet:
+that belongs to the GUI. Some systems, such as macOS and GNOME, show their own
+while a screen is captured; nothing here relies on it.
+
+### End of a stream
+
+Whatever ends a stream (either user, a withdrawn permission, unpairing,
+shutdown, a lost session, 3 s without data at the viewer, an error or a panic
+in an adapter), on both devices the threads that capture, send, decode and
+present end with it, and the adapter objects they own are dropped. A virtual
+display may linger for up to 60 s without a stream, so that an interruption
+does not move windows. The viewer takes the picture out of the pointer's path
+first, which ends control through it and gives local input back, before it
+waits for anything else. An adapter that hangs in the OS cannot be
+interrupted: the stream sends and shows nothing any more, but `displays` lists
+it as `ending` until the call returns.
+
+### Limits
+
+- A viewed screen is sent as it is, with notifications and whatever window
+  comes up. Protected content is left out by the OS.
+- `wsf run --test-display` streams generated pictures instead of the screen. It
+  still needs the permissions.
+
 ## Key storage
 
 - `identity.key` holds the Ed25519 private key as a PKCS#8 file in the node
@@ -197,8 +253,8 @@ standard function keys" is on; Fn is not forwarded and stays local.
 - No telemetry or analytics. Nothing is sent outside the local network.
 - No storage of keystrokes, screen content, audio, microphone data or
   clipboard history.
-- Logs contain device IDs, names and addresses, never key material, pairing
-  nonces or codes.
+- Logs contain device IDs, names and addresses, display modes and stream
+  statistics, never pictures, key material, pairing nonces or codes.
 
 ## Rules for later phases
 

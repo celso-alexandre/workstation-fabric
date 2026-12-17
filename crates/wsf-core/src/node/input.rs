@@ -10,7 +10,7 @@ use tokio::sync::mpsc;
 use super::*;
 use crate::keymap;
 use crate::kvm::{Captured, Held, InjectEvent, StartError};
-use crate::protocol::{Datagram, InputFrame, InputReply, seq_newer};
+use crate::protocol::{Datagram, InputFrame, InputReply, StreamOpen, seq_newer};
 use crate::topology::{Action, clamp_to_screens};
 
 /// Moves the local cursor to absolute coordinates.
@@ -81,7 +81,9 @@ impl Node {
             }
             st.local_screens = screens.clone();
             st.kvm.set_local_screens(screens.clone());
-            st.sessions.values().cloned().collect()
+            let sessions = st.sessions.values().cloned().collect();
+            self.inner.local_screens_changed(st);
+            sessions
         };
         for session in sessions {
             let msg = Control::Screens {
@@ -114,20 +116,28 @@ impl Node {
         self.inner.can_inject
     }
 
-    /// Grants or withdraws `id`'s permission to control this device.
-    /// Withdrawing it while `id` controls us ends control at once.
-    pub fn set_allow_control(&self, id: DeviceId, allow: bool) -> Result<()> {
+    /// Grants or withdraws a permission of `id`. What it was used for ends at
+    /// once, also if the change cannot be saved.
+    pub fn set_allow(&self, id: DeviceId, what: Capability, allow: bool) -> Result<()> {
         let mut st = self.inner.lock();
-        if !st.trust.set_allow_control(id, allow)? {
-            return Err(Error::UnknownDevice(id.to_string()));
+        let known = st.trust.set_allow(id, what, allow);
+        if !allow {
+            st.end_sources(DisplayEnd::PermissionWithdrawn, |s| {
+                s.peer == id && s.needs() == what
+            });
+            let controlled =
+                matches!(st.ownership, Ownership::ControlledBy { peer, .. } if peer == id);
+            if what == Capability::Control && controlled {
+                self.inner.end_episode(
+                    &mut st,
+                    Some(id),
+                    "permission withdrawn",
+                    RevokeReason::PermissionWithdrawn,
+                );
+            }
         }
-        if !allow && matches!(st.ownership, Ownership::ControlledBy { peer, .. } if peer == id) {
-            self.inner.end_episode(
-                &mut st,
-                Some(id),
-                "permission withdrawn",
-                RevokeReason::PermissionWithdrawn,
-            );
+        if !known? {
+            return Err(Error::UnknownDevice(id.to_string()));
         }
         Ok(())
     }
@@ -217,10 +227,12 @@ impl Inner {
         }
     }
 
-    /// A peer was unpaired: end its episode, drop its placement and screens.
+    /// A peer was unpaired: end its episode and display streams, drop its
+    /// placement, assignments and screens.
     pub(super) fn forget_peer(&self, st: &mut State, peer: DeviceId) {
         self.end_episode(st, Some(peer), "unpaired", RevokeReason::Unpaired);
-        if let Err(e) = st.layout.place(peer, None) {
+        st.end_displays(Some(peer), "unpaired", DisplayEnd::Unpaired);
+        if let Err(e) = st.layout.forget(peer) {
             warn!("cannot save layout.json: {e}");
         }
         let placements = st.layout.placements().to_vec();
@@ -253,7 +265,20 @@ impl Inner {
 
     /// Carries out controller actions. Suppression changes happen while the
     /// state lock is still held, so they cannot race an episode ending.
-    fn apply(self: &Arc<Self>, mut st: MutexGuard<'_, State>, actions: Vec<Action>) {
+    pub(super) fn apply(self: &Arc<Self>, mut st: MutexGuard<'_, State>, actions: Vec<Action>) {
+        // A cursor that goes elsewhere does so while input is still swallowed.
+        // Otherwise a motion in between would start from the parking point,
+        // which may be on a monitor that takes control.
+        let moves = |a: &Action| {
+            matches!(
+                a,
+                Action::StopControl {
+                    warp_local_to: Some(_),
+                    ..
+                }
+            )
+        };
+        let moves = actions.iter().any(moves);
         for action in &actions {
             match action {
                 // Refused while the hotkey latch is set; the next keepalive
@@ -261,7 +286,7 @@ impl Inner {
                 Action::SetSuppress(true) => {
                     self.lease.renew(self.timeouts.suppress_lease);
                 }
-                Action::SetSuppress(false) => self.lease.clear(),
+                Action::SetSuppress(false) if !moves => self.lease.clear(),
                 _ => {}
             }
         }
@@ -274,7 +299,7 @@ impl Inner {
             match action {
                 Action::StartControl { peer, at } => {
                     if let Err(e) = self.begin_control(&mut st, peer, at) {
-                        info!(peer = %peer.short(), "cannot start control: {e}");
+                        debug!(peer = %peer.short(), "cannot start control: {e}");
                     }
                 }
                 Action::SetSuppress(_) => {}
@@ -300,6 +325,7 @@ impl Inner {
                 } => {
                     if let Some((x, y)) = warp_local_to {
                         self.warp(x, y);
+                        self.lease.clear();
                     }
                     send(CtlMsg::Stop(reason));
                 }
@@ -327,7 +353,10 @@ impl Inner {
         st.next_episode = st.next_episode.wrapping_add(1);
         let episode = st.next_episode;
         if let Err(e) = st.ownership.start_controlling(peer, episode) {
-            st.kvm.ended();
+            match e {
+                StartError::AlreadyControlling => st.kvm.postponed(),
+                StartError::BeingControlled => st.kvm.ended(),
+            }
             return Err(kvm_error(e));
         }
         // A new episode is a new decision: a past emergency hotkey no longer
@@ -420,7 +449,7 @@ impl Inner {
 
 /// Writes one frame, bounded so a stalled connection cannot stop the
 /// episode's timers.
-async fn send_frame<T: Serialize>(
+pub(super) async fn send_frame<T: Serialize>(
     send: &mut quinn::SendStream,
     msg: &T,
     limit: Duration,
@@ -448,7 +477,7 @@ async fn run_controller(
     let reason: String = async {
         let opened = timeout(t.handshake, async {
             let (mut send, mut recv) = conn.open_bi().await?;
-            write_frame(&mut send, &InputFrame::Open { episode }).await?;
+            write_frame(&mut send, &StreamOpen::Input { episode }).await?;
             let reply: InputReply = read_frame(&mut recv).await?;
             Ok::<_, Error>((send, recv, reply))
         })
@@ -579,15 +608,6 @@ async fn run_controller(
     });
 }
 
-/// Accepts the input streams a peer opens on a session connection.
-pub(super) async fn serve_streams(inner: Arc<Inner>, peer: DeviceId, conn: quinn::Connection) {
-    while let Ok((send, recv)) = conn.accept_bi().await {
-        inner
-            .rt
-            .spawn(serve_input(inner.clone(), peer, conn.clone(), send, recv));
-    }
-}
-
 /// Applies pointer datagrams from the peer that controls us.
 pub(super) async fn serve_datagrams(inner: Arc<Inner>, peer: DeviceId, conn: quinn::Connection) {
     while let Ok(bytes) = conn.read_datagram().await {
@@ -633,23 +653,14 @@ impl Drop for ReleaseGuard {
 }
 
 /// Receiver side of one input stream.
-async fn serve_input(
+pub(super) async fn serve_input(
     inner: Arc<Inner>,
     peer: DeviceId,
+    episode: u32,
     conn: quinn::Connection,
-    mut send: quinn::SendStream,
-    mut recv: quinn::RecvStream,
+    (mut send, mut recv): (quinn::SendStream, quinn::RecvStream),
 ) {
     let t = inner.timeouts.clone();
-    let episode = match timeout(t.handshake, read_frame::<InputFrame, _>(&mut recv)).await {
-        Ok(Ok(InputFrame::Open { episode })) => episode,
-        Ok(Ok(_) | Err(Error::Protocol(_))) => {
-            warn!(peer = %peer.short(), "input stream did not start with Open");
-            conn.close(close::PROTOCOL_ERROR, b"");
-            return;
-        }
-        _ => return,
-    };
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (done_tx, done_rx) = oneshot::channel::<()>();
     let verdict = {
