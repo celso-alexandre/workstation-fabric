@@ -250,7 +250,10 @@ configures. Decided:
 - 2026-12-17: the macOS codes were corrected after the second hardware session
   and a probe of the MacBook's top row. Key events now carry Fn, F5 and F6 send
   Dictation and Do Not Disturb, and next and previous track are the NX keys
-  fast and rewind.
+  fast and rewind. A second probe posted key events from its own script, not
+  through `wsf`: Mission Control (0xA0 with Fn) opened; Spotlight (0x81 with
+  Fn) brought up a window owned by Siri, not confirmed as Spotlight's search
+  field.
 - Four presets, none on by default: `swap-ctrl-command`, `ctrl-is-command`,
   `mac-positions` and `mac-functions`. `use` replaces the map with presets
   merged in order.

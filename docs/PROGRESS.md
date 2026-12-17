@@ -68,6 +68,16 @@ was not recorded. Reading the general pasteboard
 from Terminal brought no prompt or warning; its `accessBehavior` was 2 (always
 allow) for Terminal.
 
+Second probe: the script posted key events from a private-state event source
+at the HID level and compared the window list before and after each. Key code
+0xA0 with the Fn flag (0x800000) opened Mission Control, the same WindowManager
+windows as Control+Up; 0xA0 without flags did nothing. Key codes 0x81 and 0xB1,
+each with Fn, each brought up one new window owned by "Siri" (layer 23, no
+name), which Escape hid; 0x81 without Fn did nothing. Nobody saw whether that
+window is Spotlight's search field. `wsf` posts from a source with the HID
+system state, not a private one, so this confirms the key codes and the flag,
+not `wsf`'s own posting.
+
 ## First hardware session (2026-12-17)
 
 The Windows PC (two 2560x1440 monitors, Ethernet) and a MacBook Pro (Apple
@@ -107,7 +117,9 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
    key events (Mission Control, Spotlight, Dictation, Do Not Disturb) now carry
    Fn. F5 and F6 send Dictation (0xB0) and Do Not Disturb (0xB2), as the probe
    saw. Next and previous track go out as the NX keys fast and rewind (19 and
-   20), which the real F9 and F7 send.
+   20), which the real F9 and F7 send. Second probe: 0xA0 posted with Fn
+   opened Mission Control, and without it did nothing. Not tried through `wsf`
+   yet.
 2. **No key map.** Ctrl+C and Ctrl+V do not copy and paste on the Mac. The map
    must be configurable per device; [DECISIONS.md](DECISIONS.md) D21 has the
    owner's. Changed since: the Mac injector sends Print Screen, Scroll Lock and
@@ -131,12 +143,17 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
    at the encoder's settings and measure again. The 9 ms are from the picture's
    presentation time to the encoded frame, so they include ScreenCaptureKit's
    delivery and the wait for the encoder. Changed since, type-checked only: the
-   encoder logs these three parts every 10 s at info level (`-v`), says which
-   rate control it opened, and prefers speed over quality when
-   `WSF_MACOS_ENCODER_SPEED=1` is set, to compare both in a stream.
+   encoder logs these three parts every 10 s at info level (`-v`) and says
+   which rate control it opened. A switch, `WSF_MACOS_ENCODER_SPEED=1`, made it
+   prefer speed over quality for a comparison.
    Second session: the encode call itself takes 8.2 to 9.1 ms on average;
    delivery and the wait before the call add less than 1 ms. Speed over
-   quality was not measured.
+   quality was not measured in a stream. Later, on the same Mac, the gated
+   test `live_virtual_display` timed 60 encode calls per setting on an
+   unchanged 1920x1080 picture. HEVC averaged 6.6 ms with quality over speed
+   and 6.9 ms with speed over quality; H.264 6.3 and 6.6 ms. Speed over quality
+   gave no shorter call, so `wsf` keeps the default and the switch was
+   removed. Still open: the encode call takes about 9 ms in a real stream.
 5. **Ctrl+Alt+Del and the lock screen do not end control.** Read in the code, not
    tried: the capture has no notice of a session change, so after the security
    screen the PC's input may be swallowed again. The ways out are the hotkey,
@@ -199,7 +216,9 @@ Mac: `RUST_LOG=info target/release/wsf run`, `allow <PC>` and
 1. F keys, with Music playing: F3 opens Mission Control, F4 the Spotlight
    search field, F5 starts dictation, F6 turns Do Not Disturb on, F7 to F9 go
    to the previous track, pause and the next track, F10 mutes, F11 and F12
-   change the volume with its overlay. Record which do nothing.
+   change the volume with its overlay. Record which do nothing. F4 should
+   also show whether the window owned by "Siri" that 0x81 with Fn brought up
+   in the second probe is Spotlight's search field.
 2. Lock the Mac with Alt+Ctrl+Q (Control+Command+Q), move the pointer back to
    the PC's monitor, then type the password on the Mac's own keyboard. Record
    whether it unlocks.

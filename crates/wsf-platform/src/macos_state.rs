@@ -73,8 +73,10 @@ pub enum MacFunction {
 /// (Do Not Disturb), all with Fn, and every NX key type (`ev_keymap.h`). Next
 /// and previous track are fast and rewind, like the real F9 and F7.
 /// Karabiner-Elements hid F4, so Spotlight's 0x81 comes from community key code
-/// lists. Posting the system-defined events worked for brightness; posting the
-/// key events is unconfirmed.
+/// lists. Posting the system-defined events worked for brightness. A probe that
+/// posted key events from its own script, not through `wsf`, opened Mission
+/// Control with 0xA0 and Fn; 0x81 with Fn brought up a window owned by Siri,
+/// not confirmed as Spotlight. The other key events are unconfirmed.
 pub fn mac_function(usage: u16) -> Option<MacFunction> {
     use MacFunction::{Key, System};
     Some(match usage {

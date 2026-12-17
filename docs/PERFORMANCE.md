@@ -293,11 +293,11 @@ On the Mac, "capture to encoded" starts at the picture's presentation time. So
 the 9.3 ms hold ScreenCaptureKit's delivery, the wait until the encoder takes
 the picture and the encode call itself. The split was not measured in that
 session. The encoder now logs the three parts on the Mac's clock every 10 s at
-info level (`wsf run -v`). For a comparison in a real stream,
-`WSF_MACOS_ENCODER_SPEED=1` makes VideoToolbox prefer speed over quality. That
-variable is a measurement switch and goes once both settings are measured.
-The gated test `live_virtual_display` also times the encode call per codec
-with and without it, on a picture that does not change.
+info level (`wsf run -v`). For a while, a measurement switch,
+`WSF_MACOS_ENCODER_SPEED=1`, made VideoToolbox prefer speed over quality. It
+was removed after the comparison in the next section. The gated test
+`live_virtual_display` times the encode call per codec on a picture that does
+not change.
 
 These were short runs with a very strong signal and little movement. They say
 nothing about another room, a busy network, a video in full screen or hours of
@@ -336,8 +336,21 @@ On the Mac's clock, logged every 10 s at info level, the 20 readings from 16:32 
 | The encode call, to the finished frame | 8.2 to 9.1 ms | 9.1 to 12.0 ms |
 
 So VideoToolbox's own work is the 9 ms of the first session; ScreenCaptureKit's
-delivery and the wait add less than a millisecond on average. Speed over
-quality was not measured.
+delivery and the wait add less than a millisecond on average.
+
+Speed over quality was never measured in a stream. The gated test
+`live_virtual_display` compared both settings on the same Mac, 60 encode calls
+each on an unchanged 1920x1080 picture (average, 99th percentile in brackets):
+
+| Codec | Quality over speed (default) | Speed over quality |
+|---|---|---|
+| HEVC | 6.6 (24.0) ms | 6.9 (20.5) ms |
+| H.264 | 6.3 (22.0) ms | 6.6 (20.3) ms |
+
+Speed over quality did not make the call shorter. `wsf` keeps the default, and
+the switch `WSF_MACOS_ENCODER_SPEED` was removed. A picture that does not
+change is not a real stream, so these numbers do not replace the 8.2 to 9.1 ms
+above.
 
 ## Glass to glass (not measured)
 

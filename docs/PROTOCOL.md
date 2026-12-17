@@ -314,8 +314,11 @@ Control, Spotlight, Dictation and Do Not Disturb as key events with the Fn
 flag, as a MacBook's real F3, F5 and F6 send them; the real Spotlight key was
 not seen. It performs the others as
 system-defined events. Next and previous track go out as the NX keys fast and
-rewind, like the real keys. Only brightness was seen working on a Mac; the rest
-is unconfirmed. Windows and Linux receivers skip them. A
+rewind, like the real keys. Through `wsf`, only brightness was seen working on
+a Mac. A probe that posted key events from its own script opened Mission
+Control with 0xA0 and Fn; 0x81 with Fn brought up a window owned by Siri, not
+confirmed as Spotlight. The rest is unconfirmed. Windows and Linux receivers
+skip them. A
 receiver built before the key map ignores them as unknown usages, so both
 machines need a build that knows them.
 

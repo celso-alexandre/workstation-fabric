@@ -124,8 +124,11 @@ publish a version without a section in this file.
   on macOS. Not on Linux yet.
 - The macOS encoder logs where the time of a picture goes (delivery, wait,
   encode call) every 10 s at info level and which rate control it opened.
-  `WSF_MACOS_ENCODER_SPEED=1` makes it prefer speed over quality, for
-  measuring; it will be removed.
+  For a while `WSF_MACOS_ENCODER_SPEED=1` made it prefer speed over quality,
+  for measuring. That switch is removed: in a live test on a MacBook, 60
+  encode calls on an unchanged 1920x1080 picture were not shorter with speed
+  over quality (HEVC 6.9 ms against 6.6 ms on average), so the encoder keeps
+  quality over speed.
 - Key map: the controlling device can send other keys to a peer than the ones
   pressed, one key to one key, stored by name in `layout.json`. Console command
   `keymap` with four presets (`swap-ctrl-command`, `ctrl-is-command`,

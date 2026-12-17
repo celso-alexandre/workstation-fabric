@@ -157,10 +157,9 @@ mod tests {
     /// Creates a virtual display, streams 60 frames of it and removes it. The
     /// desktop of the Mac rearranges itself for a moment. Writes nothing.
     ///
-    /// It also times the encode call per codec, with and without speed over
-    /// quality, on one picture of that display. The picture does not change, so
-    /// this compares the call on an unchanged picture only; a real stream with
-    /// `WSF_MACOS_ENCODER_SPEED=1` and without compares the rest.
+    /// It also times the encode call per codec, 60 calls on one picture of that
+    /// display. The picture does not change, so this times the call on an
+    /// unchanged picture only, not in a real stream.
     #[test]
     #[ignore = "adds a display to this Mac and records it; set WSF_LIVE_DISPLAY_TESTS=1"]
     fn live_virtual_display() {
@@ -211,20 +210,14 @@ mod tests {
                     break captured.frame;
                 }
             };
-            for speed in [false, true] {
-                let mut encoder = VideoToolbox::with_speed(&config, speed).unwrap();
-                let mut calls = Window::default();
-                for frame in 0..60 {
-                    let begun = Instant::now();
-                    encoder.encode(&picture, &request(frame)).unwrap();
-                    calls.push(begun.elapsed());
-                }
-                let codec = caps.codec;
-                println!(
-                    "{codec:?} encode call, speed over quality {speed}: {}",
-                    calls.summary()
-                );
+            let mut encoder = VideoToolbox::new(&config).unwrap();
+            let mut calls = Window::default();
+            for frame in 0..60 {
+                let begun = Instant::now();
+                encoder.encode(&picture, &request(frame)).unwrap();
+                calls.push(begun.elapsed());
             }
+            println!("{:?} encode call: {}", caps.codec, calls.summary());
         }
         drop(host);
         let start = Instant::now();
