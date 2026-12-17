@@ -1,0 +1,260 @@
+//! Wire protocol: ALPN strings, close codes, messages and framing.
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use tokio::io::{AsyncRead, AsyncReadExt};
+
+use crate::platform::PlatformInfo;
+use crate::{Error, Result};
+
+pub const ALPN_SESSION: &[u8] = b"wsf/1";
+pub const ALPN_PAIR: &[u8] = b"wsf-pair/1";
+pub const PROTOCOL_MINOR: u16 = 0;
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Largest accepted frame payload.
+pub const MAX_FRAME: usize = 64 * 1024;
+/// Longest device name kept from the network.
+pub const MAX_NAME_CHARS: usize = 64;
+
+/// Application close codes (`PROTOCOL.md`, "Close codes").
+pub mod close {
+    use quinn::VarInt;
+
+    pub const DONE: VarInt = VarInt::from_u32(0x00);
+    pub const PROTOCOL_ERROR: VarInt = VarInt::from_u32(0x01);
+    pub const UNAUTHORIZED: VarInt = VarInt::from_u32(0x10);
+    pub const WRONG_PEER: VarInt = VarInt::from_u32(0x11);
+    pub const DUPLICATE: VarInt = VarInt::from_u32(0x12);
+    pub const REVOKED: VarInt = VarInt::from_u32(0x13);
+    pub const SHUTDOWN: VarInt = VarInt::from_u32(0x14);
+    pub const PAIRING_CLOSED: VarInt = VarInt::from_u32(0x20);
+    pub const PAIRING_REJECTED: VarInt = VarInt::from_u32(0x21);
+    pub const PAIRING_FAILED: VarInt = VarInt::from_u32(0x22);
+
+    pub fn name(code: VarInt) -> &'static str {
+        match code {
+            DONE => "DONE",
+            PROTOCOL_ERROR => "PROTOCOL_ERROR",
+            UNAUTHORIZED => "UNAUTHORIZED",
+            WRONG_PEER => "WRONG_PEER",
+            DUPLICATE => "DUPLICATE",
+            REVOKED => "REVOKED",
+            SHUTDOWN => "SHUTDOWN",
+            PAIRING_CLOSED => "PAIRING_CLOSED",
+            PAIRING_REJECTED => "PAIRING_REJECTED",
+            PAIRING_FAILED => "PAIRING_FAILED",
+            _ => "UNKNOWN",
+        }
+    }
+}
+
+/// QUIC transport error for the TLS `no_application_protocol` alert (120):
+/// the peer does not speak our protocol major version.
+pub fn no_application_protocol() -> quinn::TransportErrorCode {
+    quinn::TransportErrorCode::crypto(120)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    pub protocol_minor: u16,
+    pub app_version: String,
+    pub device_name: String,
+    pub platform: PlatformInfo,
+}
+
+impl Hello {
+    pub(crate) fn sanitized(self) -> Hello {
+        Hello {
+            app_version: sanitize(&self.app_version),
+            device_name: sanitize(&self.device_name),
+            platform: self.platform.sanitized(),
+            ..self
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Control {
+    Ping { nonce: u64 },
+    Pong { nonce: u64 },
+    Goodbye { reason: GoodbyeReason },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GoodbyeReason {
+    Shutdown,
+    Revoked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairHello {
+    pub protocol_minor: u16,
+    pub device_name: String,
+    pub platform: PlatformInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairCommit {
+    pub device_name: String,
+    pub platform: PlatformInfo,
+    pub commitment: [u8; 32],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairNonce {
+    pub ni: [u8; 32],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairReveal {
+    pub nr: [u8; 32],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairDecision {
+    pub accept: bool,
+}
+
+/// Encodes one frame: 4-byte big-endian length, then the `postcard` payload.
+pub fn encode_frame<T: Serialize>(msg: &T) -> Result<Vec<u8>> {
+    let payload = postcard::to_stdvec(msg).map_err(|e| Error::Protocol(e.to_string()))?;
+    if payload.len() > MAX_FRAME {
+        return Err(Error::Protocol("frame too large".into()));
+    }
+    let mut frame = Vec::with_capacity(4 + payload.len());
+    frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    frame.extend_from_slice(&payload);
+    Ok(frame)
+}
+
+/// Reads one frame. The length is checked against [`MAX_FRAME`] before the
+/// payload buffer is allocated. Oversized, truncated and undecodable frames
+/// are [`Error::Protocol`].
+pub async fn read_frame<T: DeserializeOwned, R: AsyncRead + Unpin>(r: &mut R) -> Result<T> {
+    let mut header = [0; 4];
+    r.read_exact(&mut header).await.map_err(read_error)?;
+    let len = u32::from_be_bytes(header) as usize;
+    if len > MAX_FRAME {
+        return Err(Error::Protocol(format!(
+            "frame of {len} bytes is too large"
+        )));
+    }
+    let mut payload = vec![0; len];
+    r.read_exact(&mut payload).await.map_err(read_error)?;
+    postcard::from_bytes(&payload).map_err(|e| Error::Protocol(format!("undecodable frame: {e}")))
+}
+
+pub async fn write_frame<T: Serialize>(s: &mut quinn::SendStream, msg: &T) -> Result<()> {
+    s.write_all(&encode_frame(msg)?).await?;
+    Ok(())
+}
+
+fn read_error(e: std::io::Error) -> Error {
+    if e.kind() == std::io::ErrorKind::UnexpectedEof {
+        return Error::Protocol("truncated frame".into());
+    }
+    match e
+        .into_inner()
+        .map(|inner| inner.downcast::<quinn::ReadError>())
+    {
+        Some(Ok(read)) => (*read).into(),
+        Some(Err(other)) => Error::Io(std::io::Error::other(other)),
+        None => Error::Protocol("read failed".into()),
+    }
+}
+
+/// Makes a name received from the network safe to display: removes control
+/// characters (which neutralizes ANSI escapes, `\r` and `\n`) and bidi
+/// controls, trims, caps at [`MAX_NAME_CHARS`] characters. Empty becomes
+/// `unnamed`.
+pub fn sanitize(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+        })
+        .collect();
+    let capped: String = cleaned.trim().chars().take(MAX_NAME_CHARS).collect();
+    let capped = capped.trim_end();
+    if capped.is_empty() {
+        "unnamed".to_string()
+    } else {
+        capped.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn platform() -> PlatformInfo {
+        PlatformInfo::detect()
+    }
+
+    #[tokio::test]
+    async fn frame_roundtrip() {
+        let hello = Hello {
+            protocol_minor: 0,
+            app_version: "1.2.3".into(),
+            device_name: "desk".into(),
+            platform: platform(),
+        };
+        let mut bytes = encode_frame(&hello).unwrap();
+        bytes.extend(encode_frame(&Control::Ping { nonce: 7 }).unwrap());
+        let mut reader = bytes.as_slice();
+        assert_eq!(read_frame::<Hello, _>(&mut reader).await.unwrap(), hello);
+        assert_eq!(
+            read_frame::<Control, _>(&mut reader).await.unwrap(),
+            Control::Ping { nonce: 7 }
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_before_reading_payload() {
+        let mut bytes = ((MAX_FRAME + 1) as u32).to_be_bytes().to_vec();
+        bytes.extend([0; 16]);
+        let err = read_frame::<Control, _>(&mut bytes.as_slice()).await;
+        assert!(matches!(err, Err(Error::Protocol(m)) if m.contains("too large")));
+        // A huge length must not allocate: u32::MAX is rejected the same way.
+        let bytes = u32::MAX.to_be_bytes();
+        assert!(matches!(
+            read_frame::<Control, _>(&mut bytes.as_slice()).await,
+            Err(Error::Protocol(_))
+        ));
+        assert!(encode_frame(&vec![0u8; MAX_FRAME + 1]).is_err());
+    }
+
+    #[tokio::test]
+    async fn rejects_truncated_and_garbage() {
+        let frame = encode_frame(&Control::Pong { nonce: 1 }).unwrap();
+        for cut in [1, 3, frame.len() - 1] {
+            let err = read_frame::<Control, _>(&mut &frame[..cut]).await;
+            assert!(matches!(err, Err(Error::Protocol(m)) if m.contains("truncated")));
+        }
+        let mut garbage = 3u32.to_be_bytes().to_vec();
+        garbage.extend([0xff, 0xff, 0xff]);
+        let err = read_frame::<Control, _>(&mut garbage.as_slice()).await;
+        assert!(matches!(err, Err(Error::Protocol(m)) if m.contains("undecodable")));
+        // Unknown enum variant.
+        let mut unknown = 1u32.to_be_bytes().to_vec();
+        unknown.push(9);
+        assert!(
+            read_frame::<Control, _>(&mut unknown.as_slice())
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn sanitizes_untrusted_names() {
+        assert_eq!(sanitize("  desk  "), "desk");
+        assert_eq!(sanitize("\x1b[31mevil\r\nname\x07"), "[31mevilname");
+        assert_eq!(sanitize("a\u{202E}b\u{2066}c\u{200F}d"), "abcd");
+        assert_eq!(sanitize("\u{0085}\t\n"), "unnamed");
+        assert_eq!(sanitize(""), "unnamed");
+        let long = "é".repeat(100);
+        assert_eq!(sanitize(&long).chars().count(), MAX_NAME_CHARS);
+        assert_eq!(sanitize("日本語のPC"), "日本語のPC");
+    }
+}

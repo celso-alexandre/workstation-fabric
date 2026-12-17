@@ -1,0 +1,247 @@
+//! Network core of Workstation Fabric: identity, trust store, wire protocol,
+//! TLS, pairing, discovery and the node runtime. See `docs/ARCHITECTURE.md`
+//! and `docs/PROTOCOL.md`.
+
+pub mod discovery;
+pub mod identity;
+mod node;
+pub mod pairing;
+pub mod platform;
+pub mod protocol;
+pub mod tls;
+pub mod trust;
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+pub use discovery::DiscoveredPeer;
+pub use identity::{DeviceId, Identity};
+pub use node::{
+    DEFAULT_PORT, Node, NodeConfig, NodeEvent, PeerStatus, SessionInfo, Timeouts, device_name,
+};
+pub use pairing::PendingPairing;
+pub use platform::PlatformInfo;
+pub use trust::{PairedPeer, TrustStore};
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("I/O error: {0}")]
+    Io(#[from] io::Error),
+    #[error("a node is already running with home {0}")]
+    AlreadyRunning(PathBuf),
+    #[error("address {0} is already in use")]
+    AddrInUse(SocketAddr),
+    #[error("invalid file {path}: {reason}")]
+    InvalidFile { path: PathBuf, reason: String },
+    #[error("identity error: {0}")]
+    Identity(String),
+    #[error("TLS error: {0}")]
+    Tls(#[from] rustls::Error),
+    #[error("cannot connect: {0}")]
+    Connect(#[from] quinn::ConnectError),
+    #[error("connection error: {0}")]
+    Connection(quinn::ConnectionError),
+    #[error("the peer speaks an incompatible protocol version")]
+    IncompatibleVersion,
+    #[error("the peer refused the connection: not paired")]
+    Unauthorized,
+    #[error("reached device {found}, expected {expected}")]
+    WrongPeer { expected: DeviceId, found: DeviceId },
+    #[error("superseded by another session to the same peer")]
+    Duplicate,
+    #[error("the peer has no pairing window open")]
+    PairingClosed,
+    #[error("pairing rejected")]
+    PairingRejected,
+    #[error("pairing failed: {0}")]
+    PairingFailed(String),
+    #[error("a pairing window is already open")]
+    PairingBusy,
+    #[error("connection closed by peer: {0}")]
+    Closed(String),
+    #[error("timed out")]
+    Timeout,
+    #[error("protocol error: {0}")]
+    Protocol(String),
+    #[error("no known device matches {0:?}")]
+    UnknownDevice(String),
+    #[error("more than one device matches {0:?}")]
+    AmbiguousPrefix(String),
+    #[error(
+        "a device ID prefix needs at least {} characters",
+        identity::MIN_PREFIX
+    )]
+    PrefixTooShort,
+    #[error("not connected to {0}")]
+    NotConnected(DeviceId),
+    #[error("discovery error: {0}")]
+    Discovery(String),
+    #[error("configuration error: {0}")]
+    Config(String),
+}
+
+impl From<quinn::ConnectionError> for Error {
+    fn from(e: quinn::ConnectionError) -> Self {
+        use protocol::close;
+        use quinn::ConnectionError as CE;
+        match &e {
+            CE::ApplicationClosed(c) => match c.error_code {
+                close::UNAUTHORIZED => Error::Unauthorized,
+                close::PAIRING_CLOSED => Error::PairingClosed,
+                close::PAIRING_REJECTED => Error::PairingRejected,
+                close::PAIRING_FAILED => Error::PairingFailed("closed by peer".into()),
+                close::DUPLICATE => Error::Duplicate,
+                close::PROTOCOL_ERROR => Error::Protocol("closed by peer".into()),
+                code => Error::Closed(close::name(code).into()),
+            },
+            CE::ConnectionClosed(c) if c.error_code == protocol::no_application_protocol() => {
+                Error::IncompatibleVersion
+            }
+            CE::TimedOut => Error::Timeout,
+            _ => Error::Connection(e),
+        }
+    }
+}
+
+impl From<quinn::ReadExactError> for Error {
+    fn from(e: quinn::ReadExactError) -> Self {
+        match e {
+            quinn::ReadExactError::FinishedEarly(_) => Error::Protocol("truncated frame".into()),
+            quinn::ReadExactError::ReadError(e) => e.into(),
+        }
+    }
+}
+
+impl From<quinn::ReadError> for Error {
+    fn from(e: quinn::ReadError) -> Self {
+        match e {
+            quinn::ReadError::ConnectionLost(e) => e.into(),
+            e => Error::Protocol(e.to_string()),
+        }
+    }
+}
+
+impl From<quinn::WriteError> for Error {
+    fn from(e: quinn::WriteError) -> Self {
+        match e {
+            quinn::WriteError::ConnectionLost(e) => e.into(),
+            e => Error::Protocol(e.to_string()),
+        }
+    }
+}
+
+impl From<tokio::time::error::Elapsed> for Error {
+    fn from(_: tokio::time::error::Elapsed) -> Self {
+        Error::Timeout
+    }
+}
+
+/// Takes the exclusive instance lock of a node home. The lock is held until
+/// the returned file is dropped.
+pub fn lock_home(home: &Path) -> Result<File> {
+    fs::create_dir_all(home)?;
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.join("wsf.lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => Err(Error::AlreadyRunning(home.to_path_buf())),
+        Err(fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+/// Writes a file atomically: temporary file in the same directory, then
+/// rename. `private` files get mode 0600 on Unix.
+pub(crate) fn write_atomic(path: &Path, data: &[u8], private: bool) -> Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = dir.join(format!(".{file_name}.tmp"));
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    let mut file = options.open(&tmp)?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Reads a JSON file, `None` if it does not exist.
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| Error::InvalidFile {
+                path: path.to_path_buf(),
+                reason: e.to_string(),
+            }),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub(crate) fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
+    let mut data = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
+    data.push(b'\n');
+    write_atomic(path, &data, false)
+}
+
+/// Seconds since the Unix epoch.
+pub(crate) fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+#[cfg(test)]
+pub(crate) fn temp_dir(tag: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "wsf-unit-{tag}-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_is_exclusive() {
+        let home = temp_dir("lock");
+        let first = lock_home(&home).unwrap();
+        assert!(matches!(lock_home(&home), Err(Error::AlreadyRunning(_))));
+        drop(first);
+        lock_home(&home).unwrap();
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn atomic_write_replaces() {
+        let home = temp_dir("atomic");
+        let path = home.join("x.json");
+        write_atomic(&path, b"one", false).unwrap();
+        write_atomic(&path, b"two", true).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"two");
+        assert!(!home.join(".x.json.tmp").exists());
+        fs::remove_dir_all(home).unwrap();
+    }
+}
