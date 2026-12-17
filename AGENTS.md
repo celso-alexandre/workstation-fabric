@@ -4,12 +4,14 @@ Instructions for anyone, human or tool, who changes this repository.
 
 ## Branches
 
-- `development` is the default and only working branch. Commit finished,
-  locally validated milestones here.
-- `main` holds released versions only. Never commit to it directly, never
-  force-push it, and never merge `development` into it without the owner's
-  explicit approval of that specific release. See
-  [docs/RELEASING.md](docs/RELEASING.md).
+- All new work targets `development`, the only working branch. A fresh clone
+  checks out `main` (the GitHub default), so run `git switch development`
+  first. Commit finished, locally validated milestones to `development`,
+  branch from it, and open pull requests against it, never against `main`.
+- `main` is the GitHub default branch and holds released versions only.
+  Never commit to it directly, never force-push it, and never merge
+  `development` into it without the owner's explicit approval of that
+  specific release. See [docs/RELEASING.md](docs/RELEASING.md).
 - Short-lived feature branches may branch from `development` and must merge
   back into it. No other long-lived branches.
 
