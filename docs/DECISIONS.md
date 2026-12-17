@@ -199,6 +199,12 @@ meant hand-written FFI. The three crates add nothing else to the tree
 through a maintained binding; Secure Event Input stays a documented
 limitation instead of hand-written FFI (see [SECURITY.md](SECURITY.md)).
 
+`objc2-app-kit` 0.3.2, same family and licence, came with the key map (D21),
+with the `NSEvent` and `NSGraphicsContext` features only. The usual way to make
+the system-defined events of the media, volume and brightness keys is an
+`NSEvent`; its `CGEvent` is then posted like the others. It adds no other crate
+to the tree.
+
 The injector's event source uses the HID system state and posts at the HID
 tap, so posted events enter where hardware events do. Every posted event
 carries a fixed `kCGEventSourceUserData` tag and explicit modifier flags,
@@ -207,43 +213,62 @@ ones. The capture tap sits at the HID level, head of the chain, as an active
 (default) tap, so it can delete events before the cursor moves or keys are
 routed.
 
-## D21. No Ctrl/Cmd remapping yet (2026-12-17)
+## D21. A key map on the controlling device (2026-12-17)
 
 Keys travel as physical HID usages and every receiver applies them as they
 are: Windows Ctrl arrives as Control on a Mac, the Windows key as Command,
-Alt as Option, and the reverse. Mac users controlling a Mac from a Windows
-keyboard therefore copy with Windows+C. A per-peer modifier table
-(Ctrl to Command and back, AltGr never remapped) is planned as an option
-after real-hardware testing shows which mapping users want
+Alt as Option, and the reverse. Without a key map that stays so, and Mac users
+controlling a Mac from a Windows keyboard copy with Windows+C
 ([research](research/input.md#62-recommendation-i)).
 
-After the first hardware session (2026-12-17) the owner asked for a key map that
-each user configures in Workstation Fabric. Nothing about it may be fixed in the
-code. It is not built yet. The owner's own map must be possible. It is what
-Karabiner-Elements does for the keyboards of the Mac, in every app, here with the
-names of a PC keyboard:
+After the first hardware session the owner asked for a key map that each user
+configures. Decided:
+
+- The controlling device applies the map, one per controlled peer. So each
+  direction has its own: the PC keeps the map for the keys it sends to the Mac,
+  the Mac its own for the keys it sends to the PC. A remapper on the controlled
+  Mac does nothing for the keys that `wsf` posts there.
+- The map works on captured keys, after the capture filter. The emergency
+  hotkey and the filter's held-key tracking stay on the physical keys. On a Mac
+  these are the keys as a remapper such as Karabiner-Elements delivers them,
+  because the event tap sees its output; still to be confirmed.
+- One key to one key, modifiers included. No combinations, no disabling a key.
+  Two keys may send the same key; it is released when both are up.
+- An episode takes a snapshot of the map when it starts. An edit applies from
+  the next episode, so a key always releases what it pressed.
+- `fkeys` is `plain` (the default) or `mac`. With `mac` F1 to F12 send the
+  Mac's top-row functions: brightness down and up, Mission Control, Spotlight,
+  F5 and F6 unchanged until their codes are known, previous track, play or
+  pause, next track, mute, volume down and up. An entry for an F key wins over
+  `fkeys`.
+- The functions travel in `InputFrame::Key` as `0xC000 |` their HID consumer
+  page usage (option A). No new message, but both machines need a build that
+  knows them: an older receiver ignores them as unknown usages. Only the macOS
+  receiver performs them. Windows and Linux skip them.
+- Four presets, none on by default: `swap-ctrl-command`, `ctrl-is-command`,
+  `mac-positions` and `mac-functions`. `use` replaces the map with presets
+  merged in order.
+- The map is stored by key name in `layout.json`, readable and editable by
+  hand. A name the program does not know is skipped with a warning when the file
+  loads; it never stops the node.
+
+The owner's own map is the preset `ctrl-is-command`. It is what
+Karabiner-Elements does for the keyboards of the Mac, in every app, here with
+the names of a PC keyboard:
 
 | Pressed on the PC | Arrives on the Mac as |
 |---|---|
 | Left Ctrl | Left Command |
 | Left Windows | Left Option |
 | Left Alt | Left Control |
-| F4 | Print Screen |
 | Right-hand modifiers | unchanged |
 
 So Ctrl+C copies, Ctrl+Tab switches apps, Alt+Tab switches tabs, and Alt+C stops
 a program in a terminal.
 
-Proposed, not confirmed by the owner:
-
-- The map is a setting per device, from key to key, modifiers included. Without
-  one keys arrive as they do now. There are ready-made maps to start from.
-- Each direction has its own. A remapper on the controlling device changes keys
-  before `wsf` sees them; one on the controlled Mac did nothing for the keys that
-  `wsf` posts.
-- Whether F1 to F12 arrive as function keys or as the Mac's own functions (F3 as
-  Mission Control) is a choice too.
-- The emergency hotkey stays on the physical keys, whatever the map says.
+The other direction is open. The Mac's event tap sees the keys after
+Karabiner-Elements has changed them, so a Mac with the owner's setup that
+controls the PC could use `swap-ctrl-command`; to be confirmed on the Mac.
 
 ## D22. Linux receiver first, through the portal and EI or XTest (2026-12-17)
 

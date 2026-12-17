@@ -117,3 +117,12 @@ publish a version without a section in this file.
   encode call) every 10 s at info level and which rate control it opened.
   `WSF_MACOS_ENCODER_SPEED=1` makes it prefer speed over quality, for
   measuring; it will be removed.
+- Key map: the controlling device can send other keys to a peer than the ones
+  pressed, one key to one key, stored by name in `layout.json`. Console command
+  `keymap` with four presets (`swap-ctrl-command`, `ctrl-is-command`,
+  `mac-positions`, `mac-functions`), none on by default. `fkeys mac` sends F1
+  to F12 as the Mac's top-row functions, which travel as HID consumer usages;
+  only the macOS receiver performs them (type-checked, unverified). The
+  emergency hotkey stays on the physical keys. New dependency, macOS only:
+  `objc2-app-kit` (Zlib OR Apache-2.0 OR MIT), for the system-defined events
+  of the media, volume and brightness keys.

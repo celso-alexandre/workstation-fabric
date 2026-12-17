@@ -59,7 +59,11 @@ Software KVM (Windows and macOS for now): on the device to be controlled,
 `wsf run --kvm`, then `place <id-prefix> right` (or left, above, below) and
 move the pointer across that screen edge, or type `control <id-prefix>`.
 Ctrl+Alt+Shift+F12 (Control+Option+Shift+F12 on a Mac) always gives the
-local keyboard and mouse back. On macOS, `wsf run` lists the permissions it
+local keyboard and mouse back. Keys arrive as the same physical keys. To change
+that, the controlling device keeps a key map for each peer: `keymap presets`
+lists ready-made ones, `keymap <id-prefix> use ctrl-is-command` makes Ctrl
+copy and paste on a Mac, and `keymap <id-prefix> fkeys mac` turns F1 to F12
+into the Mac's top-row functions. On macOS, `wsf run` lists the permissions it
 still needs (Input Monitoring, Post Event). What works and what does not yet is in
 [docs/PROGRESS.md](docs/PROGRESS.md). `wsf --help` lists the other commands (`id`,
 `discover`, `peers`, `unpair`).

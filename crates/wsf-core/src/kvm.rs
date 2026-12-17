@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::keymap;
+use crate::keymap::{self, KeyMap};
 use crate::protocol::{Button, RejectReason, ScreenInfo};
 use crate::video::DisplayTarget;
 use crate::{DeviceId, Result, read_json, write_json};
@@ -20,7 +20,7 @@ use crate::{DeviceId, Result, read_json, write_json};
 /// absolute, in this device's pointer units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InjectEvent {
-    /// USB HID keyboard page usage.
+    /// USB HID keyboard page usage, or a Mac function (see `keymap`).
     Key {
         usage: u16,
         down: bool,
@@ -477,10 +477,21 @@ struct LayoutFile {
     peers: Vec<Placement>,
     #[serde(default)]
     views: Vec<ViewAssignment>,
+    #[serde(default)]
+    keys: Vec<PeerKeys>,
 }
 
-/// Where peers sit relative to this device (at most one per side) and which
-/// monitors show them (at most one thing each), persisted as `layout.json`.
+/// The key map for keys sent to `peer`.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct PeerKeys {
+    peer: DeviceId,
+    #[serde(flatten)]
+    map: KeyMap,
+}
+
+/// Where peers sit relative to this device (at most one per side), which
+/// monitors show them (at most one thing each) and the key maps for keys sent
+/// to them, persisted as `layout.json`.
 pub struct Layout {
     path: PathBuf,
     file: LayoutFile,
@@ -489,8 +500,25 @@ pub struct Layout {
 impl Layout {
     pub fn load(home: &Path) -> Result<Layout> {
         let path = home.join("layout.json");
-        let file = read_json(&path)?.unwrap_or_default();
+        let mut file: LayoutFile = read_json(&path)?.unwrap_or_default();
+        // Left empty by names that were skipped.
+        file.keys.retain(|k| !k.map.is_empty());
         Ok(Layout { path, file })
+    }
+
+    pub fn keymap(&self, id: DeviceId) -> Option<&KeyMap> {
+        self.file.keys.iter().find(|k| k.peer == id).map(|k| &k.map)
+    }
+
+    /// Sets the key map for `id`, or removes it with `None` or a map that
+    /// changes nothing, and saves if something changed.
+    pub fn set_keymap(&mut self, id: DeviceId, map: Option<KeyMap>) -> Result<()> {
+        let mut file = self.file.clone();
+        file.keys.retain(|k| k.peer != id);
+        if let Some(map) = map.filter(|m| !m.is_empty()) {
+            file.keys.push(PeerKeys { peer: id, map });
+        }
+        self.set(file)
     }
 
     pub fn placements(&self) -> &[Placement] {
@@ -570,6 +598,7 @@ impl Layout {
         let mut file = self.file.clone();
         file.peers.retain(|p| p.id != id);
         file.views.retain(|v| v.peer != id);
+        file.keys.retain(|k| k.peer != id);
         self.set(file)
     }
 }
@@ -913,6 +942,41 @@ mod tests {
         let stored = Layout::load(&home).unwrap();
         assert_eq!(stored.views(), [third]);
         assert_eq!(stored.side_of(a), None);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn layout_keeps_key_maps_by_name() {
+        let home = crate::temp_dir("layout-keys");
+        let (a, b, c) = (DeviceId([1; 32]), DeviceId([2; 32]), DeviceId([3; 32]));
+        // Edited by hand: an unknown name, and a map with nothing it knows.
+        let edited = format!(
+            r#"{{"peers":[],"keys":[
+                {{"peer":"{a}","fkeys":"mac","map":{{"ControlLeft":"MetaLeft","KeyQ":"Hyper"}}}},
+                {{"peer":"{b}","map":{{"Hyper":"KeyA"}}}}]}}"#
+        );
+        std::fs::write(home.join("layout.json"), edited).unwrap();
+        let mut layout = Layout::load(&home).unwrap();
+        let mut expected = KeyMap::default();
+        expected.set(keymap::LEFT_CTRL, keymap::LEFT_META).unwrap();
+        expected.fkeys = keymap::FKeys::Mac;
+        assert_eq!(layout.keymap(a), Some(&expected));
+        assert_eq!(layout.keymap(b), None);
+
+        let owner = KeyMap::presets(&["ctrl-is-command"]).unwrap();
+        layout.set_keymap(c, Some(owner.clone())).unwrap();
+        let text = std::fs::read_to_string(home.join("layout.json")).unwrap();
+        assert!(text.contains(r#""AltLeft": "ControlLeft""#), "{text}");
+        let mut layout = Layout::load(&home).unwrap();
+        assert_eq!(layout.keymap(c), Some(&owner));
+        layout.set_keymap(c, Some(KeyMap::default())).unwrap();
+        assert_eq!(
+            Layout::load(&home).unwrap().keymap(c),
+            None,
+            "empty map removed"
+        );
+        layout.forget(a).unwrap();
+        assert_eq!(Layout::load(&home).unwrap().keymap(a), None);
         std::fs::remove_dir_all(home).unwrap();
     }
 

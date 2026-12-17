@@ -1,13 +1,19 @@
 //! Key code tables: USB HID keyboard page (0x07) usages, which travel on the
 //! wire, and the native codes of each OS. Pure data, compiled and tested on
 //! every platform. The table is generated from Chromium, see `keymap/table.rs`.
+//! Besides the keys, ten Mac functions travel as HID consumer usages (see
+//! [`MISSION_CONTROL`] and the others). The key map a controller applies, its
+//! presets and the key names are in `keymap/map.rs`.
 //!
 //! Windows codes are set-1 scan codes with `0xe0` in the high byte for
 //! E0-prefixed (extended) keys. macOS codes are `kVK_*` virtual key codes.
 //! Linux codes are evdev `KEY_*` codes (XKB keycode = evdev + 8).
 
+mod map;
 mod table;
 
+pub(crate) use map::Mapping;
+pub use map::{FKeys, KeyMap, PRESETS, key_name, parse_key};
 use table::KEYS;
 
 /// HID usage of F12, part of the emergency hotkey.
@@ -15,17 +21,61 @@ pub const F12: u16 = 0x45;
 pub const LEFT_CTRL: u16 = 0xe0;
 pub const LEFT_SHIFT: u16 = 0xe1;
 pub const LEFT_ALT: u16 = 0xe2;
+pub const LEFT_META: u16 = 0xe3;
 pub const RIGHT_CTRL: u16 = 0xe4;
 pub const RIGHT_SHIFT: u16 = 0xe5;
 pub const RIGHT_ALT: u16 = 0xe6;
+pub const RIGHT_META: u16 = 0xe7;
 
-/// Whether `usage` is a key this product forwards.
-pub fn is_known(usage: u16) -> bool {
-    KEYS.iter().any(|row| row.0 == usage)
+// Mac functions: `0xc000 |` a HID consumer page (0x0c) usage. Only a key map
+// produces them; only the macOS receiver performs them.
+pub const BRIGHTNESS_UP: u16 = 0xc06f;
+pub const BRIGHTNESS_DOWN: u16 = 0xc070;
+pub const NEXT_TRACK: u16 = 0xc0b5;
+pub const PREVIOUS_TRACK: u16 = 0xc0b6;
+pub const PLAY_PAUSE: u16 = 0xc0cd;
+pub const MUTE: u16 = 0xc0e2;
+pub const VOLUME_UP: u16 = 0xc0e9;
+pub const VOLUME_DOWN: u16 = 0xc0ea;
+/// AC Search.
+pub const SPOTLIGHT: u16 = 0xc221;
+/// AC Desktop Show All Windows.
+pub const MISSION_CONTROL: u16 = 0xc29f;
+
+/// Function usage, names (the first is the one stored), label.
+const FUNCTIONS: [(u16, &[&str], &str); 10] = [
+    (BRIGHTNESS_DOWN, &["brightness-down"], "Brightness Down"),
+    (BRIGHTNESS_UP, &["brightness-up"], "Brightness Up"),
+    (MISSION_CONTROL, &["mission-control"], "Mission Control"),
+    (SPOTLIGHT, &["spotlight"], "Spotlight"),
+    (
+        PREVIOUS_TRACK,
+        &["previous", "media-previous", "previous-track"],
+        "Previous Track",
+    ),
+    (PLAY_PAUSE, &["play-pause", "play/pause"], "Play/Pause"),
+    (
+        NEXT_TRACK,
+        &["next", "media-next", "next-track"],
+        "Next Track",
+    ),
+    (MUTE, &["mute"], "Mute"),
+    (VOLUME_DOWN, &["volume-down"], "Volume Down"),
+    (VOLUME_UP, &["volume-up"], "Volume Up"),
+];
+
+/// Whether `usage` is one of the Mac functions.
+pub fn is_function(usage: u16) -> bool {
+    FUNCTIONS.iter().any(|f| f.0 == usage)
 }
 
-/// USB HID usage, evdev, Windows, macOS.
-type Row = (u16, Option<u16>, Option<u16>, Option<u16>);
+/// Whether `usage` is a key or function this product forwards.
+pub fn is_known(usage: u16) -> bool {
+    KEYS.iter().any(|row| row.0 == usage) || is_function(usage)
+}
+
+/// USB HID usage, evdev, Windows, macOS, W3C code name.
+type Row = (u16, Option<u16>, Option<u16>, Option<u16>, &'static str);
 type Column = fn(&Row) -> Option<u16>;
 
 const EVDEV: Column = |row| row.1;

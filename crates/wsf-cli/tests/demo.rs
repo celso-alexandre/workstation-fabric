@@ -244,6 +244,11 @@ fn two_nodes_pair_ping_restart_unpair() {
     a.expect(&format!("connected {b_short} beta"));
     b.expect(&format!("connected {a_short} alpha"));
 
+    a.send(&format!("keymap {b_short} use ctrl-is-command"));
+    a.expect(&format!("key map for {b_short} beta:"));
+    a.send("keymap");
+    a.expect(&format!("{b_short} beta 3 keys changed, fkeys plain"));
+
     a.send(&format!("unpair {b_short}"));
     a.expect(&format!("unpaired {b_short}"));
     a.expect(&format!("disconnected {b_short}"));

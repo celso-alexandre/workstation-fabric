@@ -8,7 +8,7 @@
 use tokio::sync::mpsc;
 
 use super::*;
-use crate::keymap;
+use crate::keymap::{self, KeyMap, Mapping};
 use crate::kvm::{Captured, Held, InjectEvent, StartError};
 use crate::protocol::{Datagram, InputFrame, InputReply, StreamOpen, seq_newer};
 use crate::topology::{Action, clamp_to_screens};
@@ -152,6 +152,22 @@ impl Node {
         let placements = st.layout.placements().to_vec();
         st.kvm.set_layout(&placements);
         Ok(())
+    }
+
+    /// The key map for keys this device sends to `id`, if it has one.
+    pub fn keymap(&self, id: DeviceId) -> Option<KeyMap> {
+        self.inner.lock().layout.keymap(id).cloned()
+    }
+
+    /// Sets the key map for keys sent to the paired peer `id`, or removes it
+    /// with `None` or a map that changes nothing. Applies from the next
+    /// control episode.
+    pub fn set_keymap(&self, id: DeviceId, map: Option<KeyMap>) -> Result<()> {
+        let mut st = self.inner.lock();
+        if !st.trust.contains(id) {
+            return Err(Error::UnknownDevice(id.to_string()));
+        }
+        st.layout.set_keymap(id, map)
     }
 
     /// Starts controlling `id` at the centre of its primary screen.
@@ -376,11 +392,13 @@ impl Inner {
             last_seq: None,
         });
         info!(peer = %peer.short(), episode, ?at, "requesting control");
+        let keys = Mapping::new(st.layout.keymap(peer).cloned().unwrap_or_default());
         self.rt.spawn(run_controller(
             self.clone(),
             peer,
             episode,
             conn,
+            keys,
             (tx, rx),
             done_tx,
         ));
@@ -468,6 +486,7 @@ async fn run_controller(
     peer: DeviceId,
     episode: u32,
     conn: quinn::Connection,
+    mut keys: Mapping,
     (tx, mut rx): (
         mpsc::UnboundedSender<CtlMsg>,
         mpsc::UnboundedReceiver<CtlMsg>,
@@ -526,9 +545,17 @@ async fn run_controller(
         loop {
             tokio::select! {
                 msg = rx.recv() => match msg {
-                    Some(CtlMsg::Send(frame)) => {
+                    Some(CtlMsg::Send(mut frame)) => {
                         let apply = match frame {
-                            InputFrame::Key { usage, down } => held.key(usage, down),
+                            // Mapped here, after the capture filter, so the
+                            // hotkey stays on the physical keys.
+                            InputFrame::Key { usage, down } => match keys.key(usage, down) {
+                                Some(usage) => {
+                                    frame = InputFrame::Key { usage, down };
+                                    held.key(usage, down)
+                                }
+                                None => false,
+                            },
                             InputFrame::Button { button, down, x, y } => {
                                 pos = (x, y);
                                 held.button(button, down)

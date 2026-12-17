@@ -53,6 +53,44 @@ pub fn mac_fallback(usage: u16) -> Option<u16> {
     }
 }
 
+/// How the injector performs a Mac function (`keymap::MISSION_CONTROL` and
+/// the others), which only a controller's key map sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MacFunction {
+    /// A key event with this key code.
+    Key(u16),
+    /// A system-defined event (`NSEvent` type 14, subtype 8) for this
+    /// `NX_KEYTYPE_*` key of IOKit's `ev_keymap.h`.
+    System(u8),
+}
+
+/// Unverified, none tried on a Mac yet: the two key codes come from community
+/// key code lists, the system-defined events from IOKit's `ev_keymap.h` and
+/// the way media key tools post them.
+pub fn mac_function(usage: u16) -> Option<MacFunction> {
+    use MacFunction::{Key, System};
+    Some(match usage {
+        keymap::MISSION_CONTROL => Key(0xa0),
+        keymap::SPOTLIGHT => Key(0x81),
+        keymap::VOLUME_UP => System(0),
+        keymap::VOLUME_DOWN => System(1),
+        keymap::BRIGHTNESS_UP => System(2),
+        keymap::BRIGHTNESS_DOWN => System(3),
+        keymap::MUTE => System(7),
+        keymap::PLAY_PAUSE => System(16),
+        keymap::NEXT_TRACK => System(17),
+        keymap::PREVIOUS_TRACK => System(18),
+        _ => return None,
+    })
+}
+
+/// `data1` of a system-defined event for an NX key: the key type in bits 16
+/// and up, 0xa (down) or 0xb (up) in bits 8 to 15.
+pub fn system_data1(key_type: u8, down: bool) -> isize {
+    let state = if down { 0xa } else { 0xb };
+    (isize::from(key_type) << 16) | (state << 8)
+}
+
 const CAPS_LOCK: u16 = 0x39;
 const LEFT_GUI: u16 = 0xe3;
 const RIGHT_GUI: u16 = 0xe7;
@@ -385,6 +423,32 @@ mod tests {
         assert_eq!(mac_fallback(0x47), Some(0x6b), "Scroll Lock");
         assert_eq!(mac_fallback(0x48), Some(0x71), "Pause");
         assert_eq!(mac_fallback(0x04), None);
+    }
+
+    #[test]
+    fn mac_functions_and_their_events() {
+        use MacFunction::{Key, System};
+        let expected = [
+            (keymap::MISSION_CONTROL, Key(0xa0)),
+            (keymap::SPOTLIGHT, Key(0x81)),
+            (keymap::VOLUME_UP, System(0)),
+            (keymap::VOLUME_DOWN, System(1)),
+            (keymap::BRIGHTNESS_UP, System(2)),
+            (keymap::BRIGHTNESS_DOWN, System(3)),
+            (keymap::MUTE, System(7)),
+            (keymap::PLAY_PAUSE, System(16)),
+            (keymap::NEXT_TRACK, System(17)),
+            (keymap::PREVIOUS_TRACK, System(18)),
+        ];
+        for (usage, function) in expected {
+            assert!(keymap::is_function(usage), "{usage:#x}");
+            assert_eq!(mac_function(usage), Some(function), "{usage:#x}");
+        }
+        assert_eq!(mac_function(0x3c), None, "plain F3");
+        // NX_KEYTYPE_PLAY (16) down and up.
+        assert_eq!(system_data1(16, true), 0x10_0a00);
+        assert_eq!(system_data1(16, false), 0x10_0b00);
+        assert_eq!(system_data1(0, true), 0x0a00);
     }
 
     #[test]

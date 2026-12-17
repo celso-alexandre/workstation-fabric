@@ -29,6 +29,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
+use objc2::rc::autoreleasepool;
+use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
 use objc2_application_services::{
     AXIsProcessTrusted, AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt,
 };
@@ -51,8 +53,8 @@ use wsf_core::protocol::{Button, ScreenInfo};
 use wsf_core::{Error, Result};
 
 use crate::macos_state::{
-    Clicks, FlagsChange, Modifiers, Scroll, button_from_number, button_number, flags_changed,
-    key_flags, mac_fallback, notch_units,
+    Clicks, FlagsChange, MacFunction, Modifiers, Scroll, button_from_number, button_number,
+    flags_changed, key_flags, mac_fallback, mac_function, notch_units, system_data1,
 };
 use crate::{CAPTURE_QUEUE, Permission};
 
@@ -308,7 +310,47 @@ impl MacInjector {
         CGEvent::post(CGEventTapLocation::HIDEventTap, event);
     }
 
+    /// Posts a Mac function (see [`mac_function`]), with the held modifiers.
+    fn function(&self, function: MacFunction, down: bool) -> Result<()> {
+        match function {
+            MacFunction::Key(code) => {
+                let event = created(
+                    CGEvent::new_keyboard_event(self.source(), code, down),
+                    "CGEventCreateKeyboardEvent",
+                )?;
+                self.post(&event, 0);
+            }
+            MacFunction::System(key_type) => {
+                let data1 = system_data1(key_type, down);
+                // NSEvent returns autoreleased objects; this thread has no pool.
+                autoreleasepool(|_| {
+                    let event = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+                        NSEventType::SystemDefined,
+                        CGPoint::new(0.0, 0.0),
+                        NSEventModifierFlags::empty(),
+                        0.0,
+                        0,
+                        None,
+                        8,
+                        data1,
+                        -1,
+                    );
+                    let event = event.and_then(|e| e.CGEvent()).ok_or_else(|| {
+                        Error::Injection("NSEvent otherEventWithType returned NULL".into())
+                    })?;
+                    // Media key tools also put the key state in the flags.
+                    self.post(&event, (data1 & 0xff00) as u64);
+                    Ok::<_, Error>(())
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     fn key(&mut self, usage: u16, down: bool) -> Result<()> {
+        if let Some(function) = mac_function(usage) {
+            return self.function(function, down);
+        }
         let Some(code) = keymap::hid_to_mac(usage).or_else(|| mac_fallback(usage)) else {
             tracing::debug!("no macOS key code for HID usage {usage:#x}");
             return Ok(());

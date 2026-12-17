@@ -235,6 +235,10 @@ struct WindowsInjector;
 impl InputInjector for WindowsInjector {
     fn inject(&mut self, event: &InjectEvent) -> Result<()> {
         let inputs: Vec<INPUT> = match *event {
+            InjectEvent::Key { usage, .. } if keymap::is_function(usage) => {
+                tracing::debug!("Mac function {usage:#x} skipped: Windows has none");
+                return Ok(());
+            }
             InjectEvent::Key { usage, down } => {
                 let native = keymap::hid_to_windows(usage).ok_or_else(|| {
                     Error::Injection(format!("no Windows scan code for HID usage {usage:#x}"))

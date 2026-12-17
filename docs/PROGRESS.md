@@ -43,10 +43,13 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
    keys and the arrows, as real ones do.
 2. **No key map.** Ctrl+C and Ctrl+V do not copy and paste on the Mac. The map
    must be configurable per device; [DECISIONS.md](DECISIONS.md) D21 has the
-   owner's. Print Screen, which that map uses, has no Mac key code in the table.
-   Changed since, type-checked only: the Mac injector sends Print Screen,
-   Scroll Lock and Pause as F13, F14 and F15, as macOS does with a PC keyboard.
-   The key map itself is still open.
+   owner's. Changed since: the Mac injector sends Print Screen, Scroll Lock and
+   Pause as F13, F14 and F15, as macOS does with a PC keyboard (type-checked
+   only). The key map is built: the console command `keymap`, one map per
+   controlled peer on the controlling device, four presets (the owner's is
+   `ctrl-is-command`) and `fkeys mac` for the Mac's top-row functions. The map
+   is unit-tested and runs in a loopback test; the Mac's functions are
+   type-checked only. Not tried on hardware.
 3. **No shared clipboard.** Planned in Phase 2, not started. The owner expected
    it.
 4. **Encoding on the Mac takes about 9 ms**, the largest part of the delay. Look
@@ -76,12 +79,107 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
 
 - Losing the network while controlling, and during a stream.
 - The Mac controlling the PC; crossing over the edge of a placed device.
+- The key map: `ctrl-is-command` from the PC to the Mac, `fkeys mac`, and a
+  map on the Mac for the PC.
 - Copy and paste over the picture, Ctrl+Up, password fields, the Mac's lock
   screen.
 - An existing screen of the Mac, HiDPI, 120 Hz, H.264, two displays at once.
 - Closing the lid, sleep, stopping the recording from the menu bar.
 - Five minutes per rate as the plan below asks, another room, an hour of use.
 - Any AMD or Intel GPU, any Linux desktop, the PC as a source, the driver.
+
+### Second hardware session (planned)
+
+The PC and the MacBook from the first session, both on the same commit of
+`development`. About 25 minutes. It covers the fixes after the first session
+and the main points of "Not tried yet". Part B is optional.
+
+The PC's input is taken over only in parts A and B, each started when the
+owner agrees and ended by a time limit (A: 15 minutes, B: 5 minutes): the
+console gets `stop` and `quit`, then `wsf` is ended. The emergency hotkey works
+throughout.
+
+#### Preparation on the Mac
+
+1. Pull, then `scripts/check.sh`, then `cargo build --release`. Record whether
+   the check passed.
+2. The probe in "Mac probe" below.
+3. `RUST_LOG=info target/release/wsf run`, then in its console `allow <PC>`
+   and `allow <PC> extend`.
+
+#### Preparation on the PC
+
+`wsf run --kvm` (release build) with its console fed from a file, then
+`keymap <Mac> use ctrl-is-command mac-functions` and `view <Mac> on 2`.
+
+#### Part A: the PC controls the Mac through the picture
+
+1. In TextEdit: type a line, then Ctrl+A, Ctrl+C, Ctrl+V and Ctrl+Z. With
+   `ctrl-is-command` these are Command+A, C, V and Z.
+2. Ctrl+Tab switches apps. In Terminal start `sleep 100` and stop it with
+   Alt+C (Control+C).
+3. Arrows, Shift+arrows, Home, End, Page Up and Down, keypad digits. Alt+Left
+   and Alt+Right (Control+arrows) move between spaces. Alt+Up (Control+Up)
+   opens Mission Control.
+4. F1 and F2 (brightness), F3 (Mission Control), F4 (Spotlight), F7 to F9
+   with Music playing, F10 to F12 (mute, volume). Record which do nothing.
+5. The PC's console gets `keymap <Mac> fkeys plain`. Move the pointer off the
+   picture and back (a map change applies from the next control). F11 now
+   shows the desktop (macOS's default), and F3 does nothing.
+6. A password field in Safari: type into it and record whether the letters
+   arrive.
+7. Lock the Mac with Alt+Ctrl+Q (Control+Command+Q) and type: record whether
+   anything reaches the lock screen. Unlock it on the Mac's own keyboard.
+8. Ctrl+Alt+Del on the PC while controlling. The security screen appears;
+   press Esc. The PC's keyboard and mouse are local at once, without the
+   hotkey. On the Mac's own keyboard, type a few letters: no modifier is stuck.
+9. Windows+L on the PC while controlling. Unlock the PC: same checks as step
+   8.
+10. Network loss: hold Shift in TextEdit through the picture and turn the
+    Mac's Wi-Fi off on the Mac itself for 5 s. Within about half a second the
+    PC's input is local again; the picture ends after about 3 s; on the Mac
+    Shift is not stuck. Wi-Fi on: the picture returns, and the pointer controls
+    the Mac again. Repeat with 30 s. Record how long each return took.
+11. During the stream: on the Mac `pmset -g assertions | grep -i workstation`
+    shows the assertion. On the PC, optionally, `powercfg /requests` in an
+    administrator prompt lists `wsf.exe`.
+12. Encoder: copy the Mac's log lines that start with `VideoToolbox` and `on
+    the Mac's clock` after a minute with a moving window, and the PC's
+    `displays`. Then restart `wsf` on the Mac with
+    `WSF_MACOS_ENCODER_SPEED=1`, wait for the picture, move the window again
+    for a minute and copy the same lines.
+
+#### Part B: the Mac controls the PC (optional)
+
+The PC's console gets `allow <Mac>`, and `deny <Mac>` after 5 minutes.
+
+1. On the Mac: quit `wsf`, start `RUST_LOG=info target/release/wsf run --kvm`,
+   then `keymap <PC> use swap-ctrl-command` and `place <PC> <side>`, the side
+   where the PC's monitors stand.
+2. Cross into the PC over that edge, and back. Type in Notepad. With
+   Karabiner-Elements on, the Mac's physical Control, Option and Command keys
+   should arrive as Ctrl, Windows and Alt: check Ctrl+C and Ctrl+V.
+3. The Mac's hotkey: Control+Option+Shift+F12 as the event tap sees them,
+   which with Karabiner-Elements are other physical keys; record which keys
+   worked.
+4. Cut the Mac's Wi-Fi while a key is held on the PC: the PC releases it within
+   half a second.
+
+#### Mac probe
+
+A throwaway Swift script outside the repository, not committed:
+
+1. A listen-only `CGEventTap` at the HID tap for key down, key up,
+   flags-changed and system-defined (type 14) events. Print type, key code,
+   flags in hex, and for type 14 the subtype and `data1`. For 60 s press, on the
+   MacBook's own keyboard: F1 to F12 without fn, F1 to F12 with fn, then left
+   Control, left Option and left Command (Karabiner-Elements on).
+2. Post, 3 s apart, and note what opens: key code 0xA0 down and up;
+   Control+Up with flags Control, 0x800000 and 0x200000 on the arrow; key code
+   0x81 down and up.
+3. Copy some text in Notes, then read the general pasteboard's string from the
+   script without pasting. Record whether macOS asks or warns, and, if the
+   property exists, the value of `NSPasteboard.general.accessBehavior`.
 
 ## Phase 3b status (2026-12-17)
 
@@ -206,8 +304,9 @@ later).
    decoders list has no HEVC, and a stream uses H.264.
 10. Leave the PC alone while it shows a stream for longer than its screen saver
     and display timeout, and do the same while controlling the peer with this
-    PC's mouse. Neither should start (open problem 6); `powercfg /requests`
-    should list the reason of `wsf` meanwhile, and nothing once both end.
+    PC's mouse. Neither should start (open problem 6). `powercfg /requests`,
+    run from an administrator prompt (it refuses otherwise), should list the
+    reason of `wsf` meanwhile, and nothing once both end.
 11. A PC with an AMD and one with an Intel GPU: step 1, and the decoder
     sizes.
 
@@ -572,9 +671,10 @@ On Windows this code can only be type-checked (see
 | Clipboard sync | Not started | Out of scope for 2a |
 
 Not in 2a or 2b by design: cross-machine drag, relative (raw) mouse mode for
-games, taking control back by local activity on the receiver, Ctrl/Cmd
-remapping ([D21](DECISIONS.md)), a GUI, a visible "being controlled"
-indicator beyond the console line.
+games, taking control back by local activity on the receiver, a GUI, a
+visible "being controlled" indicator beyond the console line. Ctrl/Cmd
+remapping came after the first hardware session as the key map
+([D21](DECISIONS.md)), level 5.
 
 ## Manual hardware tests for Phase 2a and 2b (weekend batch)
 

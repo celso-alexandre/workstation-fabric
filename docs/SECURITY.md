@@ -54,7 +54,7 @@ has not been audited by a third party.
 | A device pushing a picture onto a monitor | Only the viewer starts a stream. A media connection is taken only for a stream number that this device is waiting for, from the peer that it asked, once |
 | Hostile media datagrams or feedback from a paired peer | Every header field is checked; memory is bounded (64 frames, 64 MiB) and allocated for bytes received; malformed datagrams are dropped. Replies of the source are checked before use: codec, mode and screen |
 | A paired peer exhausting this device with streams | At most 4 streams to a peer and 8 in total; the codec list of a request is cut to 32 entries |
-| Malformed or hostile input from a controlling peer | Key usages outside the table are ignored; key releases only apply to keys the receiver pressed; clicks and pointer positions are clamped to local screens; scroll is capped; datagrams from another episode, stale sequence numbers and undecodable datagrams are dropped; malformed stream frames close the connection |
+| Malformed or hostile input from a controlling peer | Key usages outside the table and the ten Mac functions are ignored; a Mac function does nothing on Windows and Linux; key releases only apply to keys the receiver pressed; clicks and pointer positions are clamped to local screens; scroll is capped; datagrams from another episode, stale sequence numbers and undecodable datagrams are dropped; malformed stream frames close the connection |
 
 ## Pairing caveats
 
@@ -132,6 +132,13 @@ lease still bounds suppression) and logs how often that happened.
 On a Mac the hotkey is Control+Option+Shift+F12 (the same physical keys).
 Laptop keyboards send F12 only with Fn unless "Use F1, F2, etc. keys as
 standard function keys" is on; Fn is not forwarded and stays local.
+
+A key map (`keymap`) does not move the hotkey. The map is local to the
+controlling device and applies to captured keys after the capture filter, so
+the hotkey stays on the physical keys whatever the map sends. On a Mac these
+are the keys as a remapper such as Karabiner-Elements delivers them, because
+the event tap sees its output; still to be confirmed. The controlled device
+cannot tell a mapped key from a pressed one.
 
 ### Windows limits (by design, not worked around)
 
@@ -271,9 +278,10 @@ While a stream runs on a device, as viewer or source, or while it controls or
 is controlled, `wsf run` asks the OS to keep the display on and the system
 awake. Otherwise a screen saver or the display timeout would cover the
 picture. The request ends with the last stream and episode, and when `wsf`
-quits or dies. It is visible: on Windows `powercfg /requests` lists a display
-and a system request of `wsf.exe` with the reason "Workstation Fabric is
-showing or streaming a display, or a device is controlled", and on macOS
+quits or dies. It is visible: on Windows `powercfg /requests`, run from an
+administrator prompt (it refuses otherwise), lists a display and a system
+request of `wsf.exe` with the reason "Workstation Fabric is showing or
+streaming a display, or a device is controlled", and on macOS
 `pmset -g assertions` lists a `PreventUserIdleDisplaySleep` assertion with
 that name. It does not stop the user from locking the screen or putting the
 device to sleep. Linux has no such request yet. Compiled on Windows and

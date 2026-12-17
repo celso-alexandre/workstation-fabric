@@ -268,7 +268,9 @@ pub enum InputFrame {
     Open {
         episode: u32,
     },
-    /// USB HID keyboard page (0x07) usage.
+    /// USB HID keyboard page (0x07) usage, or a Mac function
+    /// ([`keymap::MISSION_CONTROL`](crate::keymap::MISSION_CONTROL) and the
+    /// others).
     Key {
         usage: u16,
         down: bool,

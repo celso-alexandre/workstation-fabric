@@ -223,6 +223,61 @@ async fn stop_releases_held_input_on_both_sides() {
 }
 
 #[tokio::test]
+async fn the_key_map_of_the_controller_applies_per_episode() {
+    use wsf_core::keymap::{self, KeyMap};
+    let (a, b, recorder) = pair(true).await;
+    let mut capture = FakeCapture::attach(&a);
+    let owner = KeyMap::presets(&["ctrl-is-command"]).unwrap();
+    a.set_keymap(b.id(), Some(owner.clone())).unwrap();
+    assert_eq!(a.keymap(b.id()), Some(owner));
+    assert!(b.keymap(a.id()).is_none(), "each direction has its own");
+    take_control(&a, &b).await;
+    capture.key(keymap::LEFT_CTRL, true);
+    capture.key(keymap::LEFT_ALT, true);
+    recorder
+        .wait_for("mapped presses", |_| {
+            recorder.actions() == [key(keymap::LEFT_META, true), key(keymap::LEFT_CTRL, true)]
+        })
+        .await;
+    // An edit applies from the next episode: Left Ctrl still releases what
+    // it pressed.
+    a.set_keymap(b.id(), None).unwrap();
+    capture.key(keymap::LEFT_CTRL, false);
+    recorder
+        .wait_for("mapped release", |_| recorder.actions().len() == 3)
+        .await;
+    assert_eq!(recorder.actions()[2], key(keymap::LEFT_META, false));
+    // Left Alt is still down when the episode ends: its target is released.
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    a.stop_control().unwrap();
+    wait_for(&mut eb, "b ended", is_control_ended(a.id())).await;
+    wait_for(&mut ea, "a ended", is_control_ended(b.id())).await;
+    assert_eq!(recorder.actions()[3..], [key(keymap::LEFT_CTRL, false)]);
+    capture.key(keymap::LEFT_ALT, false);
+
+    // F3 goes out as Mission Control with fkeys mac.
+    let mut functions = KeyMap::default();
+    functions.fkeys = keymap::FKeys::Mac;
+    a.set_keymap(b.id(), Some(functions)).unwrap();
+    take_control(&a, &b).await;
+    const F3: u16 = 0x3c;
+    capture.key(F3, true);
+    capture.key(F3, false);
+    recorder
+        .wait_for("Mission Control", |_| {
+            recorder.actions()[4..]
+                == [
+                    key(keymap::MISSION_CONTROL, true),
+                    key(keymap::MISSION_CONTROL, false),
+                ]
+        })
+        .await;
+    assert!(a.set_keymap(a.id(), None).is_err(), "only paired peers");
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
 async fn keepalive_silence_releases_and_restores_local() {
     let (a_home, a_id) = new_home("ctl");
     let (b_home, b_id) = new_home("rcv");

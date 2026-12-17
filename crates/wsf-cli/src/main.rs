@@ -10,6 +10,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::{ArgAction, Parser, Subcommand};
 use tokio::sync::{broadcast, mpsc};
+use wsf_core::keymap::{FKeys, KeyMap, PRESETS, key_name, parse_key};
 use wsf_core::kvm::{Ownership, Side};
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{
@@ -542,6 +543,76 @@ fn view(node: &Node, prefix: &str, number: &str, what: &[&str]) -> Result<()> {
     Ok(node.view(peer, monitor, target)?)
 }
 
+/// The key map for keys sent to `id`: keys pressed in this device's names,
+/// what goes out in the peer's (W3C names while it is offline).
+fn print_keymap(node: &Node, id: DeviceId) {
+    let peer = describe_peer(node, id);
+    let Some(map) = node.keymap(id) else {
+        println!("no key map for {peer}: all keys unchanged");
+        return;
+    };
+    let status = node.peers().into_iter().find(|p| p.peer.id == id);
+    let os = status.and_then(|p| p.session).map(|s| s.platform.os);
+    println!("key map for {peer}:");
+    for (from, to) in map.entries() {
+        let from = key_name(from, Some(env::consts::OS));
+        println!("  {from} -> {}", key_name(to, os.as_deref()));
+    }
+    let fkeys = match map.fkeys {
+        FKeys::Plain => "plain",
+        FKeys::Mac => "mac (F1 to F12 send the Mac's functions, F5 and F6 stay plain)",
+    };
+    println!("  fkeys {fkeys}");
+    println!("  all other keys unchanged");
+}
+
+/// `keymap [presets | <id-prefix> [...]]`
+fn keymap(node: &Node, args: &[&str]) -> Result<()> {
+    let (prefix, change) = match args {
+        [] => {
+            let peers = node.peers().into_iter();
+            let maps: Vec<_> = peers
+                .filter_map(|p| Some((node.keymap(p.peer.id)?, p.peer)))
+                .collect();
+            if maps.is_empty() {
+                println!("no key maps: keys go out unchanged");
+            }
+            for (map, peer) in maps {
+                let count = map.entries().count();
+                let (id, name, fkeys) = (peer.id.short(), peer.name, map.fkeys);
+                println!("{id} {name} {count} keys changed, fkeys {fkeys}");
+            }
+            return Ok(());
+        }
+        ["presets"] => {
+            for (name, about) in PRESETS {
+                println!("{name:<18} {about}");
+            }
+            return Ok(());
+        }
+        [prefix, change @ ..] => (prefix, change),
+    };
+    let id = node.resolve(prefix)?;
+    if change.is_empty() {
+        print_keymap(node, id);
+        return Ok(());
+    }
+    let mut map = node.keymap(id).unwrap_or_default();
+    match change {
+        ["use", presets @ ..] if !presets.is_empty() => map = KeyMap::presets(presets)?,
+        ["set", from, to] => map.set(parse_key(from)?, parse_key(to)?)?,
+        ["unset", key] => map.unset(parse_key(key)?),
+        ["fkeys", fkeys] => map.fkeys = fkeys.parse()?,
+        ["clear"] => map = KeyMap::default(),
+        _ => bail!(
+            "usage: keymap <id-prefix> [use <preset>... | set <key> <key> | unset <key> | fkeys plain|mac | clear]"
+        ),
+    }
+    node.set_keymap(id, Some(map))?;
+    print_keymap(node, id);
+    Ok(())
+}
+
 fn print_displays(node: &Node) {
     let displays = node.displays();
     if displays.is_empty() {
@@ -590,6 +661,18 @@ const HELP: &str = "commands:
   deny <id-prefix> [control|view|extend]  withdraw that (takes effect at once)
   place <id-prefix> left|right|above|below  where the device sits
   unplace <id-prefix>       remove the placement
+  keymap                    devices with a key map for the keys sent to them
+  keymap presets            the ready-made maps
+  keymap <id-prefix>        show the key map for keys sent to the device
+  keymap <id-prefix> use <preset> [preset...]  replace it with presets, merged
+                            in order
+  keymap <id-prefix> set <key> <key>  send the second key for the first
+                            (names such as KeyA, F4, left-ctrl, right-cmd,
+                            mission-control)
+  keymap <id-prefix> unset <key>  send that key unchanged again
+  keymap <id-prefix> fkeys plain|mac  F1 to F12 as F keys or Mac functions
+  keymap <id-prefix> clear  remove the key map
+                            key map changes apply from the next control
   control <id-prefix>       control the device (needs its permission)
   stop                      stop controlling
   release                   end the control of this device by a peer
@@ -854,6 +937,7 @@ async fn command(node: &Arc<Node>, line: &str, tx: &mpsc::Sender<Msg>) -> bool {
             .parse::<Side>()
             .and_then(|side| node.place(node.resolve(prefix)?, Some(side)))
             .map_err(Into::into),
+        ("keymap", args) => keymap(node, args),
         ("unplace", [prefix]) => node
             .resolve(prefix)
             .and_then(|id| node.place(id, None))

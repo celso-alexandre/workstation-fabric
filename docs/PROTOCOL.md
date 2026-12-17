@@ -238,7 +238,7 @@ the session connection. Frames use the session framing (4-byte length,
 // Controller to receiver. The first frame is Open (StreamOpen::Input).
 enum InputFrame {
     Open { episode: u32 },
-    Key { usage: u16, down: bool },       // USB HID keyboard page (0x07) usage
+    Key { usage: u16, down: bool },       // HID keyboard page (0x07) usage, or a Mac function
     Button { button: Button, down: bool, x: i32, y: i32 },
     Scroll { dx: i32, dy: i32, x: i32, y: i32 },  // 1/120 notch, + = right/up
     Keepalive,
@@ -272,8 +272,37 @@ them to its native codes and its own keyboard layout produces characters, so
 dead keys, AltGr and input methods behave as they do locally. The receiver
 ignores usages outside the key table (`keymap`): letters, digits,
 punctuation, the ISO key, JIS keys, modifiers, navigation, keypad, F1 to F24,
-Pause, PrintScreen and the lock keys. Media and consumer keys are not
-forwarded. Scroll steps are capped at 100 notches per frame.
+Pause, PrintScreen and the lock keys. Scroll steps are capped at 100 notches
+per frame.
+
+`Key` may also carry one of ten Mac functions as `0xC000 |` a HID consumer page
+(0x0C) usage. Only a controller's key map sends them (`fkeys mac`, or an
+entry), never a captured key: media and consumer keys of the controlling
+keyboard are not forwarded.
+
+| Function | Consumer usage | `usage` |
+|---|---|---|
+| Brightness up | 0x6F | 0xC06F |
+| Brightness down | 0x70 | 0xC070 |
+| Next track (Scan Next Track) | 0xB5 | 0xC0B5 |
+| Previous track (Scan Previous Track) | 0xB6 | 0xC0B6 |
+| Play/pause | 0xCD | 0xC0CD |
+| Mute | 0xE2 | 0xC0E2 |
+| Volume up | 0xE9 | 0xC0E9 |
+| Volume down | 0xEA | 0xC0EA |
+| Spotlight (AC Search) | 0x221 | 0xC221 |
+| Mission Control (AC Desktop Show All Windows) | 0x29F | 0xC29F |
+
+Receivers treat them like keys: a release applies only after a press, and all
+are released when the episode ends. The macOS receiver performs them, Mission
+Control and Spotlight as key events, the others as system-defined events; this
+is unverified, none has run on a Mac. Windows and Linux receivers skip them. A
+receiver built before the key map ignores them as unknown usages, so both
+machines need a build that knows them.
+
+The key map itself is local to the controller and changes nothing on the wire:
+it maps captured keys to other usages before they are sent (see
+[DECISIONS.md](DECISIONS.md) D21).
 
 A second `Open` or a frame that fails to decode closes the connection with
 `PROTOCOL_ERROR`.
