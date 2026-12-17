@@ -16,8 +16,9 @@ const MAX_FRAMES: u32 = 64;
 pub(super) const MAX_BYTES: usize = 4 * MAX_FRAME_BYTES;
 /// Charged per stored shard for its bookkeeping, so tiny shards count.
 const SHARD_OVERHEAD: usize = 64;
-/// Delivered frames that a later frame may still predict from.
-const REFERENCES: usize = 128;
+/// Delivered frames that a later frame may still predict from: 17 s at
+/// 60 fps, because a long-term reference can be old.
+pub(super) const REFERENCES: usize = 1024;
 
 const REPORT_INTERVAL: Duration = Duration::from_millis(20);
 const REPORT_MIN_GAP: Duration = Duration::from_millis(1);

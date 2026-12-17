@@ -21,7 +21,9 @@ controller comes later.
 
 Phase 3a (display streaming core): packets, loss recovery, adaptive bitrate,
 timing and codec negotiation, tested over a simulated link. No display is
-streamed yet. See [docs/ROADMAP.md](docs/ROADMAP.md) and
+streamed yet. Phase 3d adds the Mac as the source (virtual displays,
+ScreenCaptureKit, VideoToolbox; macOS 12.3 or later), so far only type-checked
+from Windows. See [docs/ROADMAP.md](docs/ROADMAP.md) and
 [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Build and check

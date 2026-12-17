@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use super::packet::{self, Feedback, MediaHeader, VideoHeader};
 use super::rate::{RateController, Sample};
+use super::receive::REFERENCES;
 use super::stats::{SourceStats, Window};
 use super::{EncodedFrame, StreamConfig};
 use crate::Result;
@@ -43,7 +44,8 @@ pub enum Next {
 pub enum Refresh {
     /// Predict from the previous frame as usual.
     None,
-    /// Predict from this frame, which the viewer has, or send a keyframe.
+    /// Predict from this frame or an older one that the viewer has, or send a
+    /// keyframe.
     From(u32),
     Keyframe,
 }
@@ -91,6 +93,15 @@ impl Stored {
     }
 }
 
+/// A frame that later ones may predict from.
+#[derive(Debug)]
+struct Reference {
+    frame: u32,
+    reference: Option<u32>,
+    /// The viewer has it.
+    delivered: bool,
+}
+
 /// Turns encoded frames into paced datagrams and answers the viewer's
 /// feedback. The caller pushes frames, sends what [`poll`](Sender::poll)
 /// returns and hands over every feedback datagram.
@@ -120,9 +131,15 @@ pub struct Sender {
     received: u32,
     /// Newest frame the viewer delivered.
     newest: Option<u32>,
+    /// The frames pushed last, ascending.
+    references: VecDeque<Reference>,
     refresh: bool,
-    /// The frame that answered the last refresh.
-    answer: Option<u32>,
+    /// Only a keyframe answers the refresh: predicting from a frame that the
+    /// viewer should have did not help.
+    keyframe: bool,
+    /// The frame that answered the last refresh, and whether it was a
+    /// keyframe.
+    answer: Option<(u32, bool)>,
     rate: RateController,
     encode: Window,
     waiting: Window,
@@ -150,7 +167,9 @@ impl Sender {
             highest_seq: None,
             received: 0,
             newest: None,
+            references: VecDeque::new(),
             refresh: true,
+            keyframe: false,
             answer: None,
             rate: RateController::new(config),
             encode: Window::default(),
@@ -175,8 +194,8 @@ impl Sender {
             bitrate_kbps: (self.rate.target_kbps() / share) as u32,
             refresh: match self.newest {
                 _ if !self.refresh => Refresh::None,
-                Some(newest) => Refresh::From(newest),
-                None => Refresh::Keyframe,
+                Some(newest) if !self.keyframe => Refresh::From(newest),
+                _ => Refresh::Keyframe,
             },
             acked: self.newest,
         }
@@ -194,13 +213,28 @@ impl Sender {
             0 => Vec::new(),
             _ => packet::parity_shards(&header, &frame.data)?,
         };
-        let answers = frame.reference.is_none() || frame.reference == self.newest;
-        if self.refresh && answers {
-            // The viewer drops everything older once it has this frame.
-            self.forget_frames();
-            self.refresh = false;
-            self.answer = Some(frame.frame);
+        if self.refresh {
+            let usable = |frame| !self.keyframe && self.delivered(frame);
+            if frame.reference.is_none_or(usable) {
+                // The viewer drops everything older once it has this frame.
+                self.forget_frames();
+                self.refresh = false;
+                self.keyframe = false;
+                self.answer = Some((frame.frame, frame.reference.is_none()));
+            } else if frame.reference != frame.frame.checked_sub(1) {
+                // The encoder has no reference that the viewer has. (One that
+                // started before the refresh predicts from the last frame.)
+                self.keyframe = true;
+            }
         }
+        if self.references.len() == REFERENCES {
+            self.references.pop_front();
+        }
+        self.references.push_back(Reference {
+            frame: frame.frame,
+            reference: frame.reference,
+            delivered: false,
+        });
         self.silent_at.get_or_insert(now + STALL_FIRST);
         self.frames += 1;
         self.pushed = Some(frame.frame);
@@ -352,12 +386,13 @@ impl Sender {
         }
         // A frame that was never sent cannot be predicted from.
         self.newest = feedback.newest.filter(|f| Some(*f) <= self.pushed);
+        self.mark_delivered();
         // A refresh on its way answers the loss of older frames, not its own.
-        if feedback
-            .refresh
-            .is_some_and(|lost| Some(lost) >= self.answer)
-        {
+        let answer = self.answer.map(|(frame, _)| frame);
+        if feedback.refresh.is_some_and(|lost| Some(lost) >= answer) {
             self.refresh = true;
+            let predicted = matches!(self.answer, Some((_, false)));
+            self.keyframe |= predicted && self.newest < answer;
         }
         for nack in &feedback.nacks {
             self.resend(now, nack.frame, &nack.shards, rtt);
@@ -380,6 +415,35 @@ impl Sender {
             sent: self.sent,
             delivered: feedback.bytes,
         });
+    }
+
+    /// The viewer delivers a frame only after its reference, so it has
+    /// `newest` and everything that predicts from. Without a `newest` it has
+    /// nothing.
+    fn mark_delivered(&mut self) {
+        if self.newest.is_none() {
+            self.references.iter_mut().for_each(|r| r.delivered = false);
+        }
+        let mut next = self.newest;
+        while let Some(index) = next.and_then(|frame| self.reference(frame)) {
+            let reference = &mut self.references[index];
+            if reference.delivered {
+                break;
+            }
+            reference.delivered = true;
+            next = reference.reference;
+        }
+    }
+
+    fn delivered(&self, frame: u32) -> bool {
+        self.reference(frame)
+            .is_some_and(|index| self.references[index].delivered)
+    }
+
+    fn reference(&self, frame: u32) -> Option<usize> {
+        self.references
+            .binary_search_by_key(&frame, |r| r.frame)
+            .ok()
     }
 
     fn resend(&mut self, now: Duration, frame: u32, ranges: &[(u16, u16)], rtt: Duration) {
@@ -462,6 +526,17 @@ mod tests {
             data: vec![n as u8; len],
         };
         sender.push(now, frame, 1200).unwrap();
+    }
+
+    /// Pushes frame `n` with that reference.
+    fn push_predicted(sender: &mut Sender, n: u32, reference: Option<u32>) {
+        let frame = EncodedFrame {
+            frame: n,
+            capture: ms(50),
+            reference,
+            data: vec![0; 100],
+        };
+        sender.push(ms(50), frame, 1200).unwrap();
     }
 
     /// Everything sent up to `until`: time, frame and shard; `None` for a
@@ -629,25 +704,68 @@ mod tests {
         };
         s.feedback(ms(50), &lost(0, 2), RTT);
         assert_eq!(s.request(4).refresh, Refresh::From(1));
-        let answer = EncodedFrame {
-            frame: 4,
-            capture: ms(50),
-            reference: Some(1),
-            data: vec![0; 100],
-        };
-        s.push(ms(50), answer, 1200).unwrap();
+        push_predicted(&mut s, 4, Some(1));
         // Frame 3 needed frame 2. The answer is still on its way.
         s.feedback(ms(55), &lost(1, 3), RTT);
         assert_eq!(s.request(5).refresh, Refresh::None);
-        // The answer is lost as well.
+        // The answer did not help either: no more guessing.
         s.feedback(ms(60), &lost(2, 4), RTT);
-        assert_eq!(s.request(5).refresh, Refresh::From(1));
-        // The viewer cannot have a frame that was never sent.
-        let wrong = Feedback {
-            newest: Some(5),
-            ..lost(3, 4)
-        };
-        s.feedback(ms(65), &wrong, RTT);
         assert_eq!(s.request(5).refresh, Refresh::Keyframe);
+        push_predicted(&mut s, 5, None);
+        assert_eq!(s.request(6).refresh, Refresh::None);
+        // A later loss starts over.
+        let later = Feedback {
+            newest: Some(5),
+            refresh: Some(6),
+            ..report(3)
+        };
+        push(&mut s, ms(60), 6, 100);
+        s.feedback(ms(70), &later, RTT);
+        assert_eq!(s.request(7).refresh, Refresh::From(5));
+    }
+
+    #[test]
+    fn the_viewer_cannot_have_a_frame_that_was_never_sent() {
+        let mut s = sender();
+        push(&mut s, ms(0), 0, 100);
+        let wrong = Feedback {
+            newest: Some(1),
+            refresh: Some(0),
+            ..report(0)
+        };
+        s.feedback(ms(5), &wrong, RTT);
+        assert_eq!(s.request(1).refresh, Refresh::Keyframe);
+    }
+
+    #[test]
+    fn an_answer_may_predict_from_any_frame_the_viewer_has() {
+        let mut s = sender();
+        for n in 0..6 {
+            push(&mut s, ms(0), n, 100);
+        }
+        let lost = Feedback {
+            newest: Some(3),
+            refresh: Some(5),
+            ..report(0)
+        };
+        s.feedback(ms(50), &lost, RTT);
+        // Its encoding began before the report.
+        push_predicted(&mut s, 6, Some(5));
+        assert_eq!(s.request(7).refresh, Refresh::From(3));
+        // 1 was never reported itself, but 3 needed it.
+        push_predicted(&mut s, 7, Some(1));
+        assert_eq!(s.request(8).refresh, Refresh::None);
+
+        // The viewer never got 5, so an encoder that predicts from it has
+        // nothing better: only a keyframe ends this.
+        let again = Feedback {
+            newest: Some(7),
+            refresh: Some(8),
+            ..report(1)
+        };
+        push_predicted(&mut s, 8, Some(7));
+        s.feedback(ms(70), &again, RTT);
+        push_predicted(&mut s, 9, Some(5));
+        assert_eq!(s.request(10).refresh, Refresh::Keyframe);
     }
 }

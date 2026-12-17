@@ -57,6 +57,14 @@ publish a version without a section in this file.
 - `wsf run` on Linux reports a missing RemoteDesktop portal or X display,
   naming the session type, and on Wayland waits for the permission dialog
   at start.
+- macOS source in `wsf-platform`: streams an existing display or a virtual one
+  that it creates (`CGVirtualDisplay`, private API, checked at run time),
+  captured with ScreenCaptureKit and encoded with VideoToolbox as HEVC or
+  H.264. `wsf run` reports and asks for the screen recording permission.
+  Type-checked from Windows only, never built or run. Needs macOS 12.3 or
+  later. New dependencies, macOS only: `objc2`, `block2`, `dispatch2`,
+  `objc2-foundation`, `objc2-screen-capture-kit`, `objc2-video-toolbox`,
+  `objc2-core-media` and `objc2-core-video` (all usable under MIT).
 - Display viewer for Windows in `wsf-platform` (not connected to a node yet):
   H.264 and HEVC decoding through Media Foundation, on the GPU where
   possible, shown in a fullscreen Direct3D 11 window that never takes the

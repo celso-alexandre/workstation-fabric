@@ -1,5 +1,5 @@
-//! OS adapters: screen enumeration, input capture, input injection and
-//! showing remote displays.
+//! OS adapters: screen enumeration, input capture, input injection, streaming
+//! displays and showing remote ones.
 //!
 //! The only crate allowed to use `unsafe` (see `docs/ARCHITECTURE.md`);
 //! every unsafe block carries a `// SAFETY:` comment. Decision logic lives in
@@ -21,7 +21,7 @@
 //!   suppression lease.
 //! - [`warp_cursor`]: moves the local cursor.
 //! - [`display_host`] and [`display_viewer`]: the two ends of display
-//!   streaming. So far only the viewer on Windows exists.
+//!   streaming. So far only the viewer on Windows and the host on macOS exist.
 //! - [`permissions`]: OS permissions the adapters need and whether they are
 //!   granted (macOS and Linux; empty on Windows).
 
@@ -33,7 +33,7 @@ pub use windows::{Capture, display_viewer, injector, screens, warp_cursor};
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{Capture, injector, permissions, screens, warp_cursor};
+pub use macos::{Capture, display_host, injector, permissions, screens, warp_cursor};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -41,6 +41,7 @@ mod linux;
 pub use linux::{injector, permissions, screens};
 
 mod unsupported;
+#[cfg(not(target_os = "macos"))]
 pub use unsupported::display_host;
 #[cfg(not(windows))]
 pub use unsupported::display_viewer;
@@ -53,6 +54,12 @@ pub use unsupported::{injector, screens};
 // every OS. Its `Scroll` also serves the X11 injector.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod macos_state;
+
+// Shared by the adapters that stream displays, so far macOS alone.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod bitstream;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod displays;
 
 // Pure helpers of the Linux adapter, compiled everywhere for the same reason.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]

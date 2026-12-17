@@ -7,6 +7,7 @@
 //! `Duration`s on a monotonic clock of the local device that starts with the
 //! stream; the two devices' clocks are never compared directly.
 
+mod long_term;
 mod negotiate;
 mod packet;
 mod pipeline;
@@ -24,6 +25,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+pub use long_term::LongTerm;
 pub use negotiate::{default_bitrate_kbps, negotiate};
 pub use packet::{Feedback, MAX_FRAME_BYTES, MediaHeader, Nack, VideoHeader};
 pub use pipeline::{

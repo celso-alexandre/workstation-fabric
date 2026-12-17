@@ -218,7 +218,7 @@ async fn poll_screens(node: Arc<Node>) {
     }
 }
 
-/// Prints OS permissions the input adapters lack (macOS and Linux).
+/// Prints OS permissions the adapters lack (macOS and Linux).
 fn report_permissions() {
     let missing: Vec<_> = wsf_platform::permissions()
         .into_iter()
@@ -248,7 +248,11 @@ grant them in System Settings > Privacy & Security, to the app macOS names
 - Post Event: under Accessibility on macOS 26 and earlier, Device Control and
   Data Access on 27.0 to 27.2, System & App Protection Override on 27.3 and
   later. On 27.3 there may be no prompt: add the app with +, accept each
-  warning, and expect a menu bar indicator while wsf runs.";
+  warning, and expect a menu bar indicator while wsf runs.
+- Screen & System Audio Recording (Screen Recording before macOS 15): its own
+  list. Since macOS 15 it must be confirmed again about once a month. macOS 27
+  may list the app under Remote Desktop instead; wsf cannot check that, so
+  ignore this line if peers see the display.";
 
 const LINUX_PERMISSION_HELP: &str = "\
 peers can control this device in a GNOME 45+ or KDE Plasma 6.1+ Wayland
