@@ -10,10 +10,15 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::{ArgAction, Parser, Subcommand};
 use tokio::sync::{broadcast, mpsc};
+use wsf_core::kvm::{Ownership, Side};
+use wsf_core::protocol::ScreenInfo;
 use wsf_core::{
     DEFAULT_PORT, DeviceId, DiscoveredPeer, Identity, Node, NodeConfig, NodeEvent, PendingPairing,
     TrustStore, discovery, lock_home,
 };
+
+/// How often the screen layout is re-read.
+const SCREEN_POLL: Duration = Duration::from_secs(2);
 
 #[derive(Parser)]
 #[command(name = "wsf", version, about = "Workstation Fabric node")]
@@ -60,6 +65,13 @@ enum Command {
         /// Extra address to try for paired devices (repeatable).
         #[arg(long = "peer-addr")]
         peer_addrs: Vec<SocketAddr>,
+        /// Capture the local keyboard and mouse to control peers (Windows
+        /// only for now). Without it nothing hooks local input.
+        #[arg(long)]
+        kvm: bool,
+        /// Never let peers control this device, even with permission.
+        #[arg(long)]
+        no_inject: bool,
     },
 }
 
@@ -149,18 +161,76 @@ async fn run(cli: Cli) -> Result<()> {
             name,
             no_discovery,
             peer_addrs,
+            kvm,
+            no_inject,
         } => {
+            let injector = if no_inject {
+                None
+            } else {
+                wsf_platform::injector()
+                    .inspect_err(|e| println!("peers cannot control this device: {e}"))
+                    .ok()
+            };
+            let needs_screens = kvm || injector.is_some();
             let cfg = NodeConfig {
                 bind: bind_addr(bind.as_deref(), port)?,
                 device_name: name,
                 discovery: !no_discovery,
                 manual_addrs: peer_addrs,
+                injector,
                 ..NodeConfig::new(home)
             };
-            console(Arc::new(Node::start(cfg).await?)).await;
+            let node = Arc::new(Node::start(cfg).await?);
+            let poll = needs_screens.then(|| tokio::spawn(poll_screens(node.clone())));
+            let capture = if kvm { start_capture(&node) } else { None };
+            console(node).await;
+            if let Some(poll) = poll {
+                poll.abort();
+            }
+            if let Some(capture) = capture {
+                let dropped = capture.stop();
+                if dropped > 0 {
+                    println!("input capture dropped {dropped} events (queue full)");
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// Announces this device's screens and re-reads them periodically.
+// ponytail: polling; a display-change notification if the delay matters.
+async fn poll_screens(node: Arc<Node>) {
+    let mut tick = tokio::time::interval(SCREEN_POLL);
+    loop {
+        tick.tick().await;
+        match wsf_platform::screens() {
+            Ok(screens) => node.set_local_screens(screens),
+            Err(e) => {
+                println!("cannot read the screen layout: {e}");
+                return;
+            }
+        }
+    }
+}
+
+/// Starts local input capture, or explains why it is unavailable.
+fn start_capture(node: &Node) -> Option<wsf_platform::Capture> {
+    match wsf_platform::Capture::start(node.suppression()) {
+        Ok((capture, events)) => {
+            node.attach_capture(events, |x, y| {
+                if let Err(e) = wsf_platform::warp_cursor(x, y) {
+                    tracing::debug!("cannot move the cursor: {e}");
+                }
+            });
+            println!("input capture on; emergency release: Ctrl+Alt+Shift+F12");
+            Some(capture)
+        }
+        Err(e) => {
+            println!("input capture unavailable, continuing without it: {e}");
+            None
+        }
+    }
 }
 
 fn home_dir(arg: Option<PathBuf>) -> Result<PathBuf> {
@@ -209,6 +279,44 @@ fn list<T: ToString>(items: &[T]) -> String {
         .join(",")
 }
 
+fn describe_screens(screens: &[ScreenInfo]) -> String {
+    if screens.is_empty() {
+        return "none".into();
+    }
+    screens
+        .iter()
+        .map(|s| {
+            format!(
+                "{}x{}{:+}{:+}@{}%{}",
+                s.width,
+                s.height,
+                s.x,
+                s.y,
+                s.scale_milli / 10,
+                if s.primary { "*" } else { "" }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn describe_ownership(node: &Node) -> String {
+    let name = |id: DeviceId| {
+        let name = node
+            .peers()
+            .into_iter()
+            .find(|p| p.peer.id == id)
+            .map(|p| p.peer.name)
+            .unwrap_or_default();
+        format!("{} {name}", id.short())
+    };
+    match node.ownership() {
+        Ownership::Local => "local".into(),
+        Ownership::Controlling { peer, .. } => format!("controlling {}", name(peer)),
+        Ownership::ControlledBy { peer, .. } => format!("controlled by {}", name(peer)),
+    }
+}
+
 fn describe_discovered(d: &DiscoveredPeer) -> String {
     let mut line = format!("{} {} {}", d.id.short(), d.name, list(&d.addrs));
     if d.paired {
@@ -228,7 +336,16 @@ const HELP: &str = "commands:
   accept [secs]             open the pairing window (default 120 s)
   unpair <id-prefix>        remove a paired device
   ping <id-prefix> [count]  measure round-trip time
-  quit                      shut down";
+  allow <id-prefix>         let the device control this keyboard and mouse
+  deny <id-prefix>          withdraw that permission (ends control at once)
+  place <id-prefix> left|right|above|below  where the device sits
+  unplace <id-prefix>       remove the placement
+  control <id-prefix>       control the device (needs its permission)
+  stop                      stop controlling
+  release                   end the control of this device by a peer
+  screens                   local and peers' screens
+  quit                      shut down
+emergency release while controlling: Ctrl+Alt+Shift+F12";
 
 /// Messages from background tasks to the console loop.
 enum Msg {
@@ -314,6 +431,15 @@ fn print_event(event: &NodeEvent) {
         NodeEvent::PairingWindow { open } => {
             println!("pairing window {}", if *open { "open" } else { "closed" });
         }
+        NodeEvent::PeerScreens { id, screens } => {
+            println!("screens {} {}", id.short(), describe_screens(screens));
+        }
+        NodeEvent::ControlStarted { id, role } => {
+            println!("control started {} ({role})", id.short());
+        }
+        NodeEvent::ControlEnded { id, reason, .. } => {
+            println!("control ended {} {reason}", id.short());
+        }
     }
 }
 
@@ -340,9 +466,18 @@ async fn command(node: &Arc<Node>, line: &str, tx: &mpsc::Sender<Msg>) -> bool {
                 println!("no paired devices");
             }
             for p in peers {
+                let kvm = format!(
+                    "control {} placed {}",
+                    if p.peer.allow_control {
+                        "allowed"
+                    } else {
+                        "denied"
+                    },
+                    p.placement.map_or("-".into(), |s| s.to_string())
+                );
                 match p.session {
                     Some(s) => println!(
-                        "{} {} connected {} rtt {:.1} ms {} dialed by {}",
+                        "{} {} connected {} rtt {:.1} ms {} dialed by {} {kvm}",
                         p.peer.id.short(),
                         p.peer.name,
                         s.addr,
@@ -351,13 +486,14 @@ async fn command(node: &Arc<Node>, line: &str, tx: &mpsc::Sender<Msg>) -> bool {
                         if s.dialed_by_self { "us" } else { "peer" }
                     ),
                     None => println!(
-                        "{} {} offline last {}",
+                        "{} {} offline last {} {kvm}",
                         p.peer.id.short(),
                         p.peer.name,
                         list(&p.peer.addrs)
                     ),
                 }
             }
+            println!("input {}", describe_ownership(node));
             Ok(())
         }
         ("discovered", _) => {
@@ -429,6 +565,32 @@ async fn command(node: &Arc<Node>, line: &str, tx: &mpsc::Sender<Msg>) -> bool {
                 (Err(e), _) => Err(e.into()),
                 (_, Err(_)) => Err(anyhow::anyhow!("usage: ping <id-prefix> [count]")),
             }
+        }
+        ("allow" | "deny", [prefix]) => node
+            .resolve(prefix)
+            .and_then(|id| node.set_allow_control(id, cmd == "allow"))
+            .map_err(Into::into),
+        ("place", [prefix, side]) => side
+            .parse::<Side>()
+            .and_then(|side| node.place(node.resolve(prefix)?, Some(side)))
+            .map_err(Into::into),
+        ("unplace", [prefix]) => node
+            .resolve(prefix)
+            .and_then(|id| node.place(id, None))
+            .map_err(Into::into),
+        ("control", [prefix]) => node
+            .resolve(prefix)
+            .and_then(|id| node.control(id))
+            .map_err(Into::into),
+        ("stop", []) => node.stop_control().map_err(Into::into),
+        ("release", []) => node.release().map_err(Into::into),
+        ("screens", []) => {
+            let (local, peers) = node.screens();
+            println!("local {}", describe_screens(&local));
+            for (id, screens) in peers {
+                println!("{} {}", id.short(), describe_screens(&screens));
+            }
+            Ok(())
         }
         _ => Err(anyhow::anyhow!("unknown command or arguments; type `help`")),
     };

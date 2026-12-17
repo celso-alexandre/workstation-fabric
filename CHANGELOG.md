@@ -22,3 +22,20 @@ publish a version without a section in this file.
   advisory policy (`deny.toml`).
 - Architecture, protocol, security, platform support and feasibility
   documentation.
+- Software KVM core: control a paired device's keyboard and mouse, with a
+  per-peer control permission (`allow`, `deny`), side-by-side placement
+  (`place`, `unplace`), edge crossing across mixed resolutions and scales,
+  `control`, `stop` and `release` commands, and `wsf run --kvm` and
+  `--no-inject`.
+- Input over a per-episode QUIC stream (keys as USB HID usages, buttons,
+  scroll) plus pointer datagrams with absolute positions; screens exchanged
+  after `Hello`.
+- Release guarantees: held keys and buttons are released on every end of
+  control, including network loss (500 ms keepalive silence), and local
+  input suppression is a lease that lapses on its own.
+- Emergency hotkey Ctrl+Alt+Shift+F12, detected inside the capture hook.
+- `wsf-platform` crate with Windows screen enumeration, low-level keyboard
+  and mouse hooks and `SendInput` injection (compiled, not yet run on real
+  hardware). macOS and Linux report the adapters as unsupported for now.
+- Key code tables for Windows, macOS and Linux generated from Chromium (see
+  `THIRD_PARTY_NOTICES.md`).

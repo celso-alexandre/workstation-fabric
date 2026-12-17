@@ -4,6 +4,10 @@
 //! After a crash (no `Goodbye`) the surviving side keeps a stale session
 //! until the idle timeout; the restarted node may be refused as `DUPLICATE`
 //! until then and connects on a later attempt.
+//!
+//! Control episodes (input stream, pointer datagrams) live in `input`.
+
+mod input;
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -11,7 +15,7 @@ use std::future::Future;
 use std::net::{Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
@@ -23,12 +27,15 @@ use tokio::time::{Instant, sleep, timeout};
 use tracing::{debug, info, warn};
 
 use crate::discovery::{self, DiscoveredPeer, Discovery};
+use crate::kvm::{InputInjector, Layout, Lease, Ownership, Side};
 use crate::pairing::{self, Exchange, Local, PendingPairing, format_code};
 use crate::protocol::{
-    ALPN_PAIR, ALPN_SESSION, APP_VERSION, Control, GoodbyeReason, Hello, PROTOCOL_MINOR, close,
-    encode_frame, read_frame, sanitize, write_frame,
+    ALPN_PAIR, ALPN_SESSION, APP_VERSION, Control, GoodbyeReason, Hello, PROTOCOL_MINOR,
+    RevokeReason, ScreenInfo, close, encode_frame, read_frame, sanitize, valid_screens,
+    write_frame,
 };
 use crate::tls::{self, SERVER_NAME, peer_info};
+use crate::topology::KvmController;
 use crate::trust::canonical;
 use crate::{
     DeviceId, Error, Identity, PairedPeer, PlatformInfo, Result, TrustStore, lock_home, read_json,
@@ -54,6 +61,14 @@ pub struct Timeouts {
     pub pairing_step: Duration,
     /// Bounds a whole pairing attempt, including the user decision.
     pub pairing: Duration,
+    /// Each side of a control episode sends `Keepalive` when nothing else
+    /// went out on the input stream for this long.
+    pub input_keepalive: Duration,
+    /// A control episode ends when nothing arrives on the input stream for
+    /// this long.
+    pub input_silence: Duration,
+    /// Length of the local suppression lease, renewed every keepalive tick.
+    pub suppress_lease: Duration,
 }
 
 impl Default for Timeouts {
@@ -66,11 +81,14 @@ impl Default for Timeouts {
             handshake: Duration::from_secs(5),
             pairing_step: Duration::from_secs(10),
             pairing: Duration::from_secs(120),
+            input_keepalive: Duration::from_millis(100),
+            input_silence: Duration::from_millis(500),
+            suppress_lease: Duration::from_millis(750),
         }
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct NodeConfig {
     pub home: PathBuf,
     /// Default `[::]:47800`, dual stack, falling back to `0.0.0.0`.
@@ -83,6 +101,9 @@ pub struct NodeConfig {
     /// Extra dial candidates tried for every paired peer.
     pub manual_addrs: Vec<SocketAddr>,
     pub timeouts: Timeouts,
+    /// Injects input when a peer controls this device. Without one, control
+    /// requests are answered `Unsupported`.
+    pub injector: Option<Box<dyn InputInjector>>,
 }
 
 impl NodeConfig {
@@ -94,6 +115,7 @@ impl NodeConfig {
             discovery: true,
             manual_addrs: Vec::new(),
             timeouts: Timeouts::default(),
+            injector: None,
         }
     }
 }
@@ -124,12 +146,45 @@ pub enum NodeEvent {
     PairingWindow {
         open: bool,
     },
+    /// A peer announced its screens.
+    PeerScreens {
+        id: DeviceId,
+        screens: Vec<ScreenInfo>,
+    },
+    ControlStarted {
+        id: DeviceId,
+        role: ControlRole,
+    },
+    /// Also reported for a request that was rejected or failed.
+    ControlEnded {
+        id: DeviceId,
+        role: ControlRole,
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlRole {
+    /// This device sends its input to the peer.
+    Controlling,
+    /// The peer sends its input to this device.
+    Controlled,
+}
+
+impl std::fmt::Display for ControlRole {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ControlRole::Controlling => "controlling",
+            ControlRole::Controlled => "controlled",
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct PeerStatus {
     pub peer: PairedPeer,
     pub session: Option<SessionInfo>,
+    pub placement: Option<Side>,
 }
 
 #[derive(Debug, Clone)]
@@ -179,6 +234,14 @@ struct State {
     window: Window,
     window_generation: u64,
     closing: bool,
+    ownership: Ownership,
+    /// The control episode in either direction (at most one exists).
+    episode: Option<input::Episode>,
+    next_episode: u32,
+    kvm: KvmController,
+    layout: Layout,
+    local_screens: Vec<ScreenInfo>,
+    peer_screens: HashMap<DeviceId, Vec<ScreenInfo>>,
 }
 
 impl State {
@@ -210,6 +273,14 @@ struct Inner {
     unauthenticated: Arc<Semaphore>,
     next_id: AtomicU64,
     discovery: Mutex<Option<Discovery>>,
+    /// Local input suppression, read by the capture hooks.
+    lease: Arc<Lease>,
+    injector: Mutex<Option<Box<dyn InputInjector>>>,
+    can_inject: bool,
+    /// An injection failure was logged in this episode.
+    inject_warned: AtomicBool,
+    /// Moves the local cursor; set by `attach_capture`.
+    warp: Mutex<Option<input::Warp>>,
 }
 
 /// A running node. Call [`shutdown`](Node::shutdown) to stop it gracefully;
@@ -228,6 +299,9 @@ impl Node {
         let identity = Identity::load_or_create(&cfg.home)?;
         let name = device_name(&cfg.home, cfg.device_name.as_deref())?;
         let trust = TrustStore::load(&cfg.home)?;
+        let layout = Layout::load(&cfg.home)?;
+        let mut kvm = KvmController::default();
+        kvm.set_layout(layout.placements());
         let socket = bind_socket(cfg.bind)?;
         let t = cfg.timeouts.clone();
         let transport = tls::transport_config(t.keep_alive, t.idle);
@@ -267,10 +341,22 @@ impl Node {
                 window: Window::Closed,
                 window_generation: 0,
                 closing: false,
+                ownership: Ownership::Local,
+                episode: None,
+                next_episode: 0,
+                kvm,
+                layout,
+                local_screens: Vec::new(),
+                peer_screens: HashMap::new(),
             }),
             unauthenticated: Arc::new(Semaphore::new(MAX_UNAUTHENTICATED)),
             next_id: AtomicU64::new(1),
             discovery: Mutex::new(None),
+            lease: Arc::default(),
+            can_inject: cfg.injector.is_some(),
+            injector: Mutex::new(cfg.injector),
+            inject_warned: AtomicBool::new(false),
+            warp: Mutex::new(None),
         });
         info!(id = %inner.identity.id(), name = %inner.name, %local_addr, "node started");
         {
@@ -337,6 +423,7 @@ impl Node {
                     app_version: s.hello.app_version.clone(),
                     platform: s.hello.platform.clone(),
                 }),
+                placement: st.layout.side_of(peer.id),
             })
             .collect()
     }
@@ -443,6 +530,7 @@ impl Node {
             if let Some((_, task)) = st.supervisors.remove(&id) {
                 task.abort();
             }
+            self.inner.forget_peer(&mut st, id);
             (st.sessions.remove(&id), st.connections_to(id))
         };
         info!(peer = %id.short(), "unpaired");
@@ -509,6 +597,16 @@ impl Node {
         // Refuse new connections from now on (stateless, nothing to drain).
         if let Ok(endpoint) = self.inner.endpoint() {
             endpoint.set_server_config(None);
+        }
+        // Control ends first: local input is restored, held keys released.
+        let episode_done = {
+            let mut st = self.inner.lock();
+            self.inner
+                .end_episode(&mut st, None, "shutdown", RevokeReason::Shutdown);
+            st.episode.as_mut().and_then(|e| e.done.take())
+        };
+        if let Some(done) = episode_done {
+            let _ = timeout(self.inner.timeouts.handshake, done).await;
         }
         let sessions: Vec<Session> = {
             let mut st = self.inner.lock();
@@ -833,6 +931,7 @@ impl Inner {
             for conn in st.connections_to(peer) {
                 conn.close(close::DONE, b"");
             }
+            self.forget_peer(&mut st, peer);
             st.trust.remove(peer).unwrap_or_else(|e| {
                 warn!("cannot save peers.json: {e}");
                 true
@@ -907,6 +1006,7 @@ impl Inner {
             name: name.to_string(),
             paired_at: unix_now(),
             addrs: vec![addr],
+            allow_control: false,
         };
         {
             let mut st = self.lock();
@@ -1258,6 +1358,21 @@ async fn run_session(
     session: Session,
     mut recv: quinn::RecvStream,
 ) {
+    // Input streams and pointer datagrams on this connection; both end with it.
+    inner.rt.spawn(input::serve_streams(
+        inner.clone(),
+        peer,
+        session.conn.clone(),
+    ));
+    inner.rt.spawn(input::serve_datagrams(
+        inner.clone(),
+        peer,
+        session.conn.clone(),
+    ));
+    let screens = inner.lock().local_screens.clone();
+    if let Err(e) = send_control(&session, &Control::Screens { screens }).await {
+        debug!(peer = %peer.short(), "cannot send screens: {e}");
+    }
     let reason = loop {
         match read_frame::<Control, _>(&mut recv).await {
             Ok(Control::Ping { nonce }) => {
@@ -1277,6 +1392,7 @@ async fn run_session(
                 session.conn.close(close::DONE, b"");
                 break "unpaired by peer".to_string();
             }
+            Ok(Control::Screens { screens }) => inner.peer_screens(peer, valid_screens(screens)),
             Ok(Control::Goodbye {
                 reason: GoodbyeReason::Shutdown,
             }) => {
@@ -1308,6 +1424,8 @@ async fn run_session(
         let active = st.sessions.get(&peer).is_some_and(|s| s.sid == session.sid);
         if active {
             st.sessions.remove(&peer);
+            st.peer_screens.remove(&peer);
+            st.kvm.set_peer_screens(peer, Vec::new());
             inner.wake(&st, peer);
         }
         active
@@ -1339,6 +1457,7 @@ mod tests {
                 name: "peer".into(),
                 paired_at: 0,
                 addrs: vec![],
+                allow_control: false,
             })
             .unwrap();
     }

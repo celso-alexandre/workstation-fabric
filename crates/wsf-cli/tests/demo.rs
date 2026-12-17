@@ -22,7 +22,15 @@ impl Wsf {
         let mut child = Command::new(env!("CARGO_BIN_EXE_wsf"))
             .arg("--home")
             .arg(home)
-            .args(["run", "--bind", bind, "--name", name, "--no-discovery"])
+            .args([
+                "run",
+                "--bind",
+                bind,
+                "--name",
+                name,
+                "--no-discovery",
+                "--no-inject",
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())

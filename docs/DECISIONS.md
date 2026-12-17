@@ -58,12 +58,16 @@ process writes the trust store and no local IPC needs securing yet. The GUI
 phase introduces a background service with an authenticated local control
 channel, and the CLI becomes one of its clients.
 
-## D8. Platform adapter traits deferred to Phase 2 (2026-12-16)
+## D8. Platform adapter traits deferred to Phase 2 (2026-12-16, done)
 
 Phase 1 exchanges `PlatformInfo` (OS, architecture, Linux session type and
 desktop) but defines no adapter traits. Traits written before the first real
 adapter (input capture and injection) would be guesses. They land with that
 adapter in a `wsf-platform` crate.
+
+Done in Phase 2a: the only trait is `InputInjector` (Windows, test
+recorder, Phase 2b macOS and Linux). Capture and screens are plain
+functions per OS; their decision logic lives in `wsf-core`.
 
 ## D9. Release-only CI (2026-12-16)
 
@@ -106,3 +110,69 @@ could be decrypted by a future quantum attacker.
 
 Revisit before the first public release, or when `ring` gains ML-KEM: switch
 to `aws-lc-rs` (X25519MLKEM768) or another provider with hybrid key exchange.
+
+## D13. Absolute pointer positions in datagrams (2026-12-16)
+
+The controller keeps a virtual cursor in the receiver's pointer units and
+sends absolute positions in unreliable QUIC datagrams with a sequence
+number. Relative motion would pass through the receiver's pointer
+acceleration a second time and drift after every lost packet; absolute
+positions make loss harmless (the next datagram supersedes it). Clicks and
+scrolls on the reliable stream carry the position too.
+
+Revisit for games that read raw relative input: they need a relative mode
+(out of scope for 2a).
+
+## D14. USB HID usages on the wire (2026-12-16)
+
+Keys travel as USB HID keyboard page usages (physical key positions). Each
+receiver maps them to its native code and its own layout produces the
+characters, so dead keys, AltGr and input methods work as they do locally.
+Character forwarding breaks shortcuts and games; the Deskflow-style hybrid
+is the source of most of its layout bugs ([research](research/input.md#6-layout-strategy)).
+
+The tables (Windows scan codes, macOS `kVK`, Linux evdev) are generated once
+from Chromium's `dom_code_data.inc` at a recorded commit and checked in, not
+written from memory. Chromium's BSD-3-Clause notice is in
+`THIRD_PARTY_NOTICES.md`.
+
+## D15. No control chains (2026-12-16)
+
+A controlled node cannot control another node, and a controlling node
+rejects controllers with `Busy`. Chains (A controls B which controls C)
+would need routing and invite loops; nothing in the product needs them.
+
+## D16. Emergency hotkey Ctrl+Alt+Shift+F12, detected in the hook (2026-12-16)
+
+The combination is unlikely in normal use, exists on every full keyboard
+(Pause, which the input research suggested, is missing on many laptops) and
+avoids Super+Shift+Escape, which GNOME and KWin use for their own capture
+escape. That it collides with no application shortcut on the target systems
+is an assumption to check during hardware testing. The hook
+recognises it from modifier state it tracks itself and clears the
+suppression lease immediately, without the async runtime or the network.
+Not yet configurable.
+
+## D17. Suppression is a lease (2026-12-16)
+
+Capture hooks swallow local input only until a deadline that the
+controller renews every keepalive tick (100 ms, lease 750 ms). A hung
+runtime, a panic in another task or a deadlock therefore returns local input
+on its own, without relying on any code path running.
+
+## D18. `unsafe` only in `wsf-platform` (2026-12-16)
+
+The workspace forbids `unsafe`. `wsf-platform`, which calls the OS, opts out
+of the workspace lints with its own table (`unsafe_op_in_unsafe_fn` and
+Clippy's `undocumented_unsafe_blocks` denied), and every unsafe block has a
+`// SAFETY:` comment. Logic that does not need the OS (key tables, capture
+filter, ownership, edge crossing) stays in `wsf-core`, where it is tested on
+every OS without unsafe code.
+
+## D19. Keepalives in both directions on the input stream (2026-12-16)
+
+The plan had only the controller send keepalives. The receiver sends them
+too, so a controller detects a dead network within the 500 ms silence
+timeout and restores local input, instead of keeping the keyboard
+suppressed until QUIC's 8 s idle timeout. Cost: one 5-byte frame per 100 ms
+per active episode.

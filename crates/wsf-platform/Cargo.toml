@@ -1,0 +1,24 @@
+[package]
+name = "wsf-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The only crate allowed to use `unsafe`, so it does not inherit the
+# workspace lints (`unsafe_code = "forbid"` cannot be relaxed). Every unsafe
+# block carries a `// SAFETY:` comment.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[dependencies]
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
+wsf-core.workspace = true
+
+[target."cfg(windows)".dependencies]
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_System_LibraryLoader", "Win32_System_Threading"] }

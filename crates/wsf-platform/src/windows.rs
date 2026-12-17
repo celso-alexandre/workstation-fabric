@@ -1,0 +1,625 @@
+//! Windows adapters. Units are physical virtual-screen pixels: the process
+//! is made per-monitor DPI aware (v2) before any of them run.
+//!
+//! Verification: compiled only. None of this has run on real hardware; see
+//! docs/PROGRESS.md for the manual test steps.
+
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Once};
+use std::thread::JoinHandle;
+
+use tokio::sync::mpsc;
+use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
+    SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSE_EVENT_FLAGS,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
+    MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, GetMessageW, GetSystemMetrics, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_EXTENDED,
+    LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED, MONITORINFOF_PRIMARY, MSG, MSLLHOOKSTRUCT,
+    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetCursorPos, SetWindowsHookExW, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER,
+    WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
+};
+use windows::core::{BOOL, PCWSTR};
+use wsf_core::keymap;
+use wsf_core::kvm::{CaptureFilter, Captured, InjectEvent, InputInjector, Lease, Verdict};
+use wsf_core::protocol::{Button, ScreenInfo};
+use wsf_core::{Error, Result};
+
+use crate::CAPTURE_QUEUE;
+
+/// Makes the process per-monitor DPI aware (v2) once, so screens, hooks,
+/// `SendInput` and `SetCursorPos` all use physical pixels.
+fn dpi_aware() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: takes a constant context and no pointers. It fails
+        // harmlessly when the awareness was already set (for example by a
+        // manifest); that is ignored.
+        let _ =
+            unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    });
+}
+
+fn os_error(what: &str, e: impl std::fmt::Display) -> Error {
+    Error::Io(std::io::Error::other(format!("{what}: {e}")))
+}
+
+/// This device's monitors: physical pixels, DPI scale.
+pub fn screens() -> Result<Vec<ScreenInfo>> {
+    dpi_aware();
+    let mut list: Vec<ScreenInfo> = Vec::new();
+    // SAFETY: `monitor` only runs during this call and receives a pointer to
+    // `list`, which outlives the call.
+    let ok =
+        unsafe { EnumDisplayMonitors(None, None, Some(monitor), LPARAM(&raw mut list as isize)) };
+    if !ok.as_bool() {
+        return Err(os_error(
+            "EnumDisplayMonitors",
+            windows::core::Error::from_thread(),
+        ));
+    }
+    Ok(list)
+}
+
+unsafe extern "system" fn monitor(hmon: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+    // SAFETY: `data` is the `&mut Vec<ScreenInfo>` passed by `screens`, valid
+    // and not otherwise borrowed while the enumeration runs.
+    let list = unsafe { &mut *(data.0 as *mut Vec<ScreenInfo>) };
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info` is a writable MONITORINFO with `cbSize` set.
+    if unsafe { GetMonitorInfoW(hmon, &mut info) }.as_bool() {
+        let (mut dpi_x, mut dpi_y) = (96, 96);
+        // SAFETY: both out pointers are valid u32s. On failure the 96 DPI
+        // (100 %) defaults stay.
+        let _ = unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
+        let r = info.rcMonitor;
+        list.push(ScreenInfo {
+            x: r.left,
+            y: r.top,
+            width: r.right.saturating_sub(r.left).max(0) as u32,
+            height: r.bottom.saturating_sub(r.top).max(0) as u32,
+            scale_milli: dpi_x.saturating_mul(1000) / 96,
+            primary: info.dwFlags & MONITORINFOF_PRIMARY != 0,
+        });
+    }
+    true.into()
+}
+
+/// Moves the local cursor (physical pixels).
+pub fn warp_cursor(x: i32, y: i32) -> Result<()> {
+    dpi_aware();
+    // SAFETY: plain call with two integers.
+    unsafe { SetCursorPos(x, y) }.map_err(|e| os_error("SetCursorPos", e))
+}
+
+/// Injects with `SendInput`.
+pub fn injector() -> Result<Box<dyn InputInjector>> {
+    dpi_aware();
+    Ok(Box::new(WindowsInjector))
+}
+
+#[derive(Debug)]
+struct WindowsInjector;
+
+impl InputInjector for WindowsInjector {
+    fn inject(&mut self, event: &InjectEvent) -> Result<()> {
+        let inputs: Vec<INPUT> = match *event {
+            InjectEvent::Key { usage, down } => {
+                let native = keymap::hid_to_windows(usage).ok_or_else(|| {
+                    Error::Injection(format!("no Windows scan code for HID usage {usage:#x}"))
+                })?;
+                let (scan, extended) = scan_parts(native);
+                let mut flags = KEYEVENTF_SCANCODE;
+                if extended {
+                    flags |= KEYEVENTF_EXTENDEDKEY;
+                }
+                if !down {
+                    flags |= KEYEVENTF_KEYUP;
+                }
+                vec![keyboard(scan, flags)]
+            }
+            InjectEvent::Button { button, down } => {
+                let (flags, data) = button_flags(button, down);
+                vec![mouse(0, 0, data, flags)]
+            }
+            InjectEvent::Scroll { dx, dy } => {
+                let mut list = Vec::new();
+                if dy != 0 {
+                    list.push(mouse(0, 0, dy as u32, MOUSEEVENTF_WHEEL));
+                }
+                if dx != 0 {
+                    list.push(mouse(0, 0, dx as u32, MOUSEEVENTF_HWHEEL));
+                }
+                list
+            }
+            InjectEvent::MoveTo { x, y } => {
+                // SAFETY: plain calls with constant indices.
+                let (left, top, width, height) = unsafe {
+                    (
+                        GetSystemMetrics(SM_XVIRTUALSCREEN),
+                        GetSystemMetrics(SM_YVIRTUALSCREEN),
+                        GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                        GetSystemMetrics(SM_CYVIRTUALSCREEN),
+                    )
+                };
+                vec![mouse(
+                    normalize(x, left, width),
+                    normalize(y, top, height),
+                    0,
+                    MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                )]
+            }
+        };
+        if inputs.is_empty() {
+            return Ok(());
+        }
+        // SAFETY: `inputs` is a slice of fully initialized INPUT structs and
+        // `cbsize` is the size of one.
+        let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+        if sent as usize != inputs.len() {
+            // UIPI blocks silently (elevated window or secure desktop).
+            return Err(Error::Injection(format!(
+                "SendInput accepted {sent} of {} events (blocked by an elevated window or the secure desktop?)",
+                inputs.len()
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn keyboard(scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0),
+                wScan: scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn mouse(dx: i32, dy: i32, data: u32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: data,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+/// A table scan code (`0xe0xx` for E0-prefixed keys) as `wScan` plus the
+/// extended flag.
+fn scan_parts(native: u16) -> (u16, bool) {
+    (native & 0xff, native & 0xff00 == 0xe000)
+}
+
+/// The table code of a hooked key: low byte of the scan code (which also
+/// drops AltGr's 0x200 marker), `0xe0` high byte when extended.
+fn native_scan(scan_code: u32, extended: bool) -> u16 {
+    (scan_code & 0xff) as u16 | if extended { 0xe000 } else { 0 }
+}
+
+/// Pixel coordinate to `SendInput`'s 0..=65535 absolute range over a span of
+/// `size` pixels starting at `origin`. Rounds up so that Windows' mapping
+/// back (`n * size / 65536`, rounded down) lands on the same pixel.
+fn normalize(v: i32, origin: i32, size: i32) -> i32 {
+    if size <= 0 {
+        return 0;
+    }
+    let offset = i64::from(v) - i64::from(origin);
+    let n = (offset * 65536 + i64::from(size) - 1) / i64::from(size);
+    n.clamp(0, 65535) as i32
+}
+
+fn button_flags(button: Button, down: bool) -> (MOUSE_EVENT_FLAGS, u32) {
+    let pick = |d, u| if down { d } else { u };
+    match button {
+        Button::Left => (pick(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP), 0),
+        Button::Right => (pick(MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP), 0),
+        Button::Middle => (pick(MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP), 0),
+        Button::Back => (
+            pick(MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP),
+            u32::from(XBUTTON1),
+        ),
+        Button::Forward => (
+            pick(MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP),
+            u32::from(XBUTTON2),
+        ),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MouseEvent {
+    Move,
+    Button(Button, bool),
+    Wheel { dx: i32, dy: i32 },
+}
+
+/// Decodes a low-level mouse hook message.
+fn mouse_event(msg: u32, data: u32) -> Option<MouseEvent> {
+    let high = (data >> 16) as u16;
+    let delta = i32::from(high as i16);
+    Some(match msg {
+        WM_MOUSEMOVE => MouseEvent::Move,
+        WM_LBUTTONDOWN => MouseEvent::Button(Button::Left, true),
+        WM_LBUTTONUP => MouseEvent::Button(Button::Left, false),
+        WM_RBUTTONDOWN => MouseEvent::Button(Button::Right, true),
+        WM_RBUTTONUP => MouseEvent::Button(Button::Right, false),
+        WM_MBUTTONDOWN => MouseEvent::Button(Button::Middle, true),
+        WM_MBUTTONUP => MouseEvent::Button(Button::Middle, false),
+        WM_XBUTTONDOWN | WM_XBUTTONUP => {
+            let button = match high {
+                XBUTTON1 => Button::Back,
+                XBUTTON2 => Button::Forward,
+                _ => return None,
+            };
+            MouseEvent::Button(button, msg == WM_XBUTTONDOWN)
+        }
+        WM_MOUSEWHEEL => MouseEvent::Wheel { dx: 0, dy: delta },
+        WM_MOUSEHWHEEL => MouseEvent::Wheel { dx: delta, dy: 0 },
+        _ => return None,
+    })
+}
+
+/// State of the hook thread, reached from the hook procedures.
+struct HookState {
+    filter: CaptureFilter,
+    lease: Arc<Lease>,
+    tx: mpsc::Sender<Captured>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl HookState {
+    /// Queues the report (dropping it when the queue is full) and returns
+    /// whether to swallow the event.
+    fn apply(&self, verdict: Verdict) -> bool {
+        if let Some(event) = verdict.report
+            && self.tx.try_send(event).is_err()
+        {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        verdict.suppress
+    }
+}
+
+thread_local! {
+    static HOOK: RefCell<Option<HookState>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` on the hook state; passes the event through if there is none
+/// or it is busy (never panics inside a hook).
+fn with_hook(f: impl FnOnce(&mut HookState) -> bool) -> bool {
+    HOOK.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut state) => state.as_mut().is_some_and(f),
+        Err(_) => false,
+    })
+}
+
+/// Whether to swallow a keyboard event.
+fn on_key(info: &KBDLLHOOKSTRUCT) -> bool {
+    // Our own and other software's injected events pass untouched.
+    if info.flags.contains(LLKHF_INJECTED) {
+        return false;
+    }
+    let down = !info.flags.contains(LLKHF_UP);
+    with_hook(|state| {
+        // AltGr arrives as a fake left Ctrl (scan code bit 0x200) plus right
+        // Alt. The fake Ctrl is swallowed while suppressing, never forwarded.
+        if info.scanCode & 0x200 != 0 {
+            return state.lease.active();
+        }
+        let native = native_scan(info.scanCode, info.flags.contains(LLKHF_EXTENDED));
+        // Keys outside the table stay local.
+        let Some(usage) = keymap::windows_to_hid(native) else {
+            return false;
+        };
+        let verdict = state.filter.key(usage, down, &state.lease);
+        state.apply(verdict)
+    })
+}
+
+/// Whether to swallow a mouse event.
+fn on_mouse(msg: u32, info: &MSLLHOOKSTRUCT) -> bool {
+    if info.flags & LLMHF_INJECTED != 0 {
+        return false;
+    }
+    let Some(event) = mouse_event(msg, info.mouseData) else {
+        return false;
+    };
+    with_hook(|state| {
+        let verdict = match event {
+            MouseEvent::Move => state.filter.motion(info.pt.x, info.pt.y, &state.lease),
+            MouseEvent::Button(button, down) => state.filter.button(button, down, &state.lease),
+            MouseEvent::Wheel { dx, dy } => state.filter.scroll(dx, dy, &state.lease),
+        };
+        state.apply(verdict)
+    })
+}
+
+unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // SAFETY: for HC_ACTION, `lparam` points to a KBDLLHOOKSTRUCT that is
+        // valid for the duration of this call.
+        let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        if on_key(info) {
+            return LRESULT(1);
+        }
+    }
+    // SAFETY: passes the unchanged arguments on; the hook handle is ignored.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // SAFETY: for HC_ACTION, `lparam` points to an MSLLHOOKSTRUCT that is
+        // valid for the duration of this call.
+        let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+        if on_mouse(wparam.0 as u32, info) {
+            return LRESULT(1);
+        }
+    }
+    // SAFETY: passes the unchanged arguments on; the hook handle is ignored.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Low-level keyboard and mouse hooks on a dedicated thread with a message
+/// loop. Dropping it unhooks and joins the thread. If the process dies,
+/// Windows removes the hooks, so local input always returns.
+pub struct Capture {
+    thread_id: u32,
+    thread: Option<JoinHandle<()>>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl Capture {
+    /// Installs the hooks. Events arrive on the returned queue; the hooks
+    /// swallow input only while `lease` is active.
+    pub fn start(lease: Arc<Lease>) -> Result<(Capture, mpsc::Receiver<Captured>)> {
+        dpi_aware();
+        let (tx, rx) = mpsc::channel(CAPTURE_QUEUE);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let state = HookState {
+            filter: CaptureFilter::default(),
+            lease,
+            tx,
+            dropped: dropped.clone(),
+        };
+        let thread = std::thread::Builder::new()
+            .name("wsf-capture".into())
+            .spawn(move || hook_thread(state, ready_tx))?;
+        match ready_rx.recv() {
+            Ok(Ok(thread_id)) => Ok((
+                Capture {
+                    thread_id,
+                    thread: Some(thread),
+                    dropped,
+                },
+                rx,
+            )),
+            Ok(Err(e)) => {
+                let _ = thread.join();
+                Err(e)
+            }
+            Err(_) => {
+                let _ = thread.join();
+                Err(os_error("capture thread", "ended during start"))
+            }
+        }
+    }
+
+    /// Unhooks and stops the thread. Returns how many events were dropped
+    /// because the queue was full. Dropping the capture also unhooks.
+    pub fn stop(self) -> u64 {
+        let dropped = self.dropped.load(Ordering::Relaxed);
+        drop(self);
+        dropped
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        // SAFETY: plain call; the thread has a message queue (created before
+        // it reported its ID).
+        let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn hook_thread(state: HookState, ready: std::sync::mpsc::Sender<Result<u32>>) {
+    HOOK.with(|cell| *cell.borrow_mut() = Some(state));
+    // SAFETY: a null name returns this executable's module handle.
+    let module = unsafe { GetModuleHandleW(PCWSTR::null()) }
+        .ok()
+        .map(HINSTANCE::from);
+    // SAFETY: the procedures are plain functions that live for the whole
+    // program; the hooks are removed on this thread before it exits.
+    let keyboard = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0) };
+    // SAFETY: as above.
+    let mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0) };
+    let (keyboard, mouse) = match (keyboard, mouse) {
+        (Ok(k), Ok(m)) => (k, m),
+        (k, m) => {
+            for hook in [k.ok(), m.ok()].into_iter().flatten() {
+                // SAFETY: a hook installed above on this thread.
+                let _ = unsafe { UnhookWindowsHookEx(hook) };
+            }
+            let _ = ready.send(Err(os_error(
+                "SetWindowsHookExW",
+                windows::core::Error::from_thread(),
+            )));
+            HOOK.with(|cell| cell.borrow_mut().take());
+            return;
+        }
+    };
+    let mut msg = MSG::default();
+    // SAFETY: `msg` is a writable MSG. PM_NOREMOVE only makes sure this
+    // thread has a message queue, so PostThreadMessageW reaches it.
+    let _ = unsafe { PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE) };
+    // SAFETY: plain call.
+    let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
+    // The hook procedures run inside GetMessageW. 0 is WM_QUIT, -1 an error.
+    // SAFETY: `msg` is a writable MSG.
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {}
+    // SAFETY: hooks installed above on this thread.
+    unsafe {
+        let _ = UnhookWindowsHookEx(keyboard);
+        let _ = UnhookWindowsHookEx(mouse);
+    }
+    HOOK.with(|cell| cell.borrow_mut().take());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_codes_split_and_join() {
+        assert_eq!(scan_parts(0x001e), (0x1e, false));
+        assert_eq!(scan_parts(0xe038), (0x38, true));
+        assert_eq!(native_scan(0x38, true), 0xe038);
+        // AltGr's fake Ctrl marker is dropped from the code.
+        assert_eq!(native_scan(0x21d, false), 0x001d);
+        for usage in [0x04u16, 0x28, 0x46, 0x48, 0x53, 0x65, 0xe4, 0xe6, 0xe7] {
+            let native = keymap::hid_to_windows(usage).unwrap();
+            let (scan, extended) = scan_parts(native);
+            assert_eq!(
+                keymap::windows_to_hid(native_scan(u32::from(scan), extended)),
+                Some(usage),
+                "{usage:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn absolute_coordinates_land_on_the_same_pixel() {
+        for (origin, size) in [(0, 1920), (-1920, 4480), (0, 3840), (-2560, 7), (100, 1)] {
+            for v in origin..origin + size {
+                let n = normalize(v, origin, size);
+                assert!((0..=65535).contains(&n));
+                // Windows maps back with n * size / 65536, rounded down.
+                let back = origin + ((i64::from(n) * i64::from(size)) >> 16) as i32;
+                assert_eq!(back, v, "origin {origin} size {size}");
+            }
+        }
+        assert_eq!(normalize(0, 0, 1920), 0);
+        assert_eq!(normalize(-5, 0, 1920), 0, "clamped");
+        assert_eq!(normalize(5000, 0, 1920), 65535, "clamped");
+        assert_eq!(normalize(5, 0, 0), 0);
+    }
+
+    #[test]
+    fn buttons_map_to_flags() {
+        assert_eq!(button_flags(Button::Left, true), (MOUSEEVENTF_LEFTDOWN, 0));
+        assert_eq!(
+            button_flags(Button::Middle, false),
+            (MOUSEEVENTF_MIDDLEUP, 0)
+        );
+        assert_eq!(button_flags(Button::Back, true), (MOUSEEVENTF_XDOWN, 1));
+        assert_eq!(button_flags(Button::Forward, false), (MOUSEEVENTF_XUP, 2));
+    }
+
+    #[test]
+    fn mouse_messages_decode() {
+        assert_eq!(mouse_event(WM_MOUSEMOVE, 0), Some(MouseEvent::Move));
+        assert_eq!(
+            mouse_event(WM_RBUTTONUP, 0),
+            Some(MouseEvent::Button(Button::Right, false))
+        );
+        assert_eq!(
+            mouse_event(WM_XBUTTONDOWN, 2 << 16),
+            Some(MouseEvent::Button(Button::Forward, true))
+        );
+        assert_eq!(mouse_event(WM_XBUTTONUP, 3 << 16), None);
+        // Wheel delta is the signed high word: -120 is one notch down.
+        assert_eq!(
+            mouse_event(WM_MOUSEWHEEL, (-120i16 as u16 as u32) << 16),
+            Some(MouseEvent::Wheel { dx: 0, dy: -120 })
+        );
+        assert_eq!(
+            mouse_event(WM_MOUSEHWHEEL, 240 << 16),
+            Some(MouseEvent::Wheel { dx: 240, dy: 0 })
+        );
+        assert_eq!(mouse_event(0x0201 + 100, 0), None);
+    }
+
+    /// Live check of the real adapters. It enumerates screens, installs the
+    /// hooks, moves the real cursor and injects a Shift press, so it only
+    /// runs on a spare machine: `--ignored` and `WSF_LIVE_INPUT_TESTS=1`.
+    #[test]
+    #[ignore = "moves the real cursor and hooks real input; manual only"]
+    fn live_adapters() {
+        if std::env::var("WSF_LIVE_INPUT_TESTS").as_deref() != Ok("1") {
+            eprintln!("skipped: set WSF_LIVE_INPUT_TESTS=1 on a spare machine");
+            return;
+        }
+        let screens = screens().unwrap();
+        assert!(screens.iter().any(|s| s.primary), "{screens:?}");
+        let lease = Arc::new(Lease::default());
+        let (capture, mut rx) = Capture::start(lease).unwrap();
+        let primary = screens.iter().find(|s| s.primary).unwrap();
+        let (cx, cy) = (
+            primary.x + primary.width as i32 / 2,
+            primary.y + primary.height as i32 / 2,
+        );
+        let mut injector = injector().unwrap();
+        injector
+            .inject(&InjectEvent::MoveTo { x: cx, y: cy })
+            .unwrap();
+        injector
+            .inject(&InjectEvent::Key {
+                usage: keymap::LEFT_SHIFT,
+                down: true,
+            })
+            .unwrap();
+        injector
+            .inject(&InjectEvent::Key {
+                usage: keymap::LEFT_SHIFT,
+                down: false,
+            })
+            .unwrap();
+        warp_cursor(cx + 10, cy).unwrap();
+        drop(capture);
+        // Injected events pass through the hooks unreported.
+        while let Ok(event) = rx.try_recv() {
+            assert!(
+                !matches!(event, Captured::Key { .. }),
+                "injected key reported: {event:?}"
+            );
+        }
+    }
+}

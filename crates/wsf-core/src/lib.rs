@@ -1,14 +1,18 @@
 //! Network core of Workstation Fabric: identity, trust store, wire protocol,
-//! TLS, pairing, discovery and the node runtime. See `docs/ARCHITECTURE.md`
+//! TLS, pairing, discovery, the node runtime and the platform-independent
+//! software KVM logic. See `docs/ARCHITECTURE.md`
 //! and `docs/PROTOCOL.md`.
 
 pub mod discovery;
 pub mod identity;
+pub mod keymap;
+pub mod kvm;
 mod node;
 pub mod pairing;
 pub mod platform;
 pub mod protocol;
 pub mod tls;
+pub mod topology;
 pub mod trust;
 
 use std::fs::{self, File, OpenOptions};
@@ -19,7 +23,8 @@ use std::path::{Path, PathBuf};
 pub use discovery::DiscoveredPeer;
 pub use identity::{DeviceId, Identity};
 pub use node::{
-    DEFAULT_PORT, Node, NodeConfig, NodeEvent, PeerStatus, SessionInfo, Timeouts, device_name,
+    ControlRole, DEFAULT_PORT, Node, NodeConfig, NodeEvent, PeerStatus, SessionInfo, Timeouts,
+    device_name,
 };
 pub use pairing::PendingPairing;
 pub use platform::PlatformInfo;
@@ -82,6 +87,12 @@ pub enum Error {
     Discovery(String),
     #[error("configuration error: {0}")]
     Config(String),
+    #[error("not supported on this platform: {0}")]
+    Unsupported(String),
+    #[error("input injection failed: {0}")]
+    Injection(String),
+    #[error("cannot control: {0}")]
+    Control(String),
 }
 
 impl From<quinn::ConnectionError> for Error {

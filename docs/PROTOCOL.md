@@ -3,6 +3,12 @@
 Protocol major version 1, minor version 0. This document describes what is
 implemented; change it in the same commit as the code.
 
+Until the first release (0.1.0) the protocol stays at 1.0 even when it
+changes: there are no deployed peers to stay compatible with. Phase 2a added
+`Control::Screens`, the input stream and pointer datagrams without bumping
+the minor version. From the first release on, the minor version rules below
+apply.
+
 ## Transport
 
 - QUIC (RFC 9000) through `quinn`, over UDP. Default port 47800, configurable.
@@ -23,10 +29,10 @@ implemented; change it in the same commit as the code.
 - The round-trip estimate before the first measurement is 100 ms (LAN),
   instead of QUIC's 333 ms default for unknown paths.
 
-Later phases add more streams and QUIC datagrams to the same connection
-(input on datagrams plus a reliable stream, video on datagrams, audio on
-datagrams). Each gets its own stream or datagram tag so a slow video stream
-never blocks input.
+Input uses one extra bidirectional stream per control episode plus QUIC
+datagrams on the same connection (see "Input" below). Later phases add video
+and audio the same way. Each gets its own stream or datagram tag so a slow
+video stream never blocks input.
 
 ## Identity
 
@@ -102,6 +108,7 @@ enum Control {
     Ping { nonce: u64 },
     Pong { nonce: u64 },
     Goodbye { reason: GoodbyeReason },
+    Screens { screens: Vec<ScreenInfo> },   // see "Input"
 }
 enum GoodbyeReason { Shutdown, Revoked }
 ```
@@ -156,6 +163,166 @@ authenticated `Goodbye { Revoked }`, or an authenticated close with code
 sends `Goodbye { Shutdown }` the same way and closes with `SHUTDOWN`.
 Revocation is immediate: an unpaired peer's next handshake fails
 authorization.
+
+## Input
+
+Software KVM: one device's keyboard and mouse control another paired
+device. Implemented in `wsf-core` (`node/input.rs`, `kvm`, `topology`,
+`keymap`); OS adapters in `wsf-platform`.
+
+### Screens
+
+Each side sends `Control::Screens` on the control stream right after the
+`Hello` exchange and again whenever its screens change.
+
+```rust
+struct ScreenInfo {
+    x: i32, y: i32,          // top-left, in the sender's pointer units
+    width: u32, height: u32,
+    scale_milli: u32,        // pointer units per logical pixel x1000
+    primary: bool,
+}
+```
+
+Pointer units are what the sender's OS uses to position the pointer:
+physical virtual-screen pixels on Windows and X11 (`scale_milli` is the DPI
+scale, 1500 = 150 %), points on macOS (`scale_milli` = 1000). A receiver keeps
+at most 16 screens and drops invalid ones: zero width or height, coordinates
+or sizes beyond ±1 000 000, or a scale outside 100..=10 000.
+
+### Ownership
+
+Each node is exactly one of `Local`, `Controlling(peer)` or
+`ControlledBy(peer)`. There are no chains: a node that is controlled cannot
+start controlling, and a node that controls (including while its request is
+pending) answers `Busy` to every request. This rules out routing loops.
+
+A receiver accepts a request only if this device can inject input, the
+requesting peer has the control permission (`allow_control`, see
+[SECURITY.md](SECURITY.md)) and the receiver is `Local`. Otherwise it answers,
+checked in this order, `Unsupported`, `NotAllowed` or `Busy`.
+
+### Input stream
+
+For each control episode the controller opens a new bidirectional stream on
+the session connection. Frames use the session framing (4-byte length,
+`postcard`, 64 KiB cap).
+
+```rust
+// Controller to receiver. The first frame is Open.
+enum InputFrame {
+    Open { episode: u32 },
+    Key { usage: u16, down: bool },       // USB HID keyboard page (0x07) usage
+    Button { button: Button, down: bool, x: i32, y: i32 },
+    Scroll { dx: i32, dy: i32, x: i32, y: i32 },  // 1/120 notch, + = right/up
+    Keepalive,
+    Stop,
+}
+enum Button { Left, Right, Middle, Back, Forward }
+
+// Receiver to controller.
+enum InputReply {
+    Accepted,
+    Rejected { reason: RejectReason },
+    Revoked { reason: RevokeReason },     // the receiver ended control
+    Keepalive,
+}
+enum RejectReason { NotAllowed, Busy, Unsupported }
+enum RevokeReason { Released, PermissionWithdrawn, Unpaired, Shutdown, Hotkey }
+```
+
+1. The controller sends `Open { episode }`; `episode` is a counter of the
+   controller's episodes and tags this episode's pointer datagrams.
+2. The receiver answers `Accepted`, or `Rejected` and finishes the stream.
+   The controller must get the answer within the handshake timeout (5 s).
+3. The controller sends input frames. `Button` and `Scroll` carry the
+   absolute receiver position; the receiver moves the pointer there before it
+   injects them, so a lost pointer datagram never misplaces a click.
+4. Either side ends the episode. The controller sends `Stop` and finishes the
+   stream; the receiver sends `Revoked { reason }` and finishes it.
+
+Keys travel as USB HID usages: the physical key position. The receiver maps
+them to its native codes and its own keyboard layout produces characters, so
+dead keys, AltGr and input methods behave as they do locally. The receiver
+ignores usages outside the key table (`keymap`): letters, digits,
+punctuation, the ISO key, JIS keys, modifiers, navigation, keypad, F1 to F24,
+Pause, PrintScreen and the lock keys. Media and consumer keys are not
+forwarded. Scroll steps are capped at 100 notches per frame.
+
+A stream whose first frame is not `Open`, a second `Open`, or a frame that
+fails to decode closes the connection with `PROTOCOL_ERROR`.
+
+### Pointer datagrams
+
+Pointer motion travels in QUIC datagrams, not on the stream:
+
+```rust
+enum Datagram {
+    Pointer { episode: u32, seq: u32, x: i32, y: i32 },
+}
+```
+
+`postcard` encoded; the variant index is the 1-byte type tag. Positions are
+absolute, in receiver pointer units, so the receiver's pointer acceleration
+is never applied twice and a lost datagram is harmless: the next one
+supersedes it. A receiver applies a datagram only if it is controlled by the
+sending peer in that `episode` and `seq` is newer than the last applied one
+(wrapping comparison: `(seq - last) as i32 > 0`). It clamps the position to
+its screens. Datagrams that fail to decode are dropped.
+
+### Timeouts
+
+| Timer | Default | Meaning |
+|---|---|---|
+| Input keepalive | 100 ms | Each side sends `Keepalive` when nothing else went out on the input stream for this long |
+| Input silence | 500 ms | Each side ends the episode when nothing arrived on the input stream for this long |
+| Suppression lease | 750 ms | Local capture swallows input only until the lease expires; the controller renews it every keepalive tick |
+
+All three are in `Timeouts`; Wi-Fi may need longer values. Pointer
+datagrams do not count as activity. The receiver also sends keepalives
+(`InputReply::Keepalive`), so a controller notices a dead network within the
+silence timeout instead of the 8 s QUIC idle timeout.
+
+### Ending control
+
+A receiver ends control on `Stop`, input silence, loss of the stream or
+session, unpair, withdrawn permission, shutdown, the local `release`
+command and the local emergency hotkey (when it runs capture). It always
+injects releases for every key and button it injected as down first, then
+sends `Revoked` (for local reasons) and finishes the stream. The same
+releases run if the episode task is dropped.
+
+A controller ends control on its emergency hotkey, the cursor crossing back,
+the `stop` command, rejection, `Revoked`, input silence, loss of the stream
+or session, unpair and shutdown. It always turns local suppression off
+first, then sends best effort releases for keys and buttons it forwarded as
+down, then `Stop`.
+
+### Edge crossing
+
+Done on the controller (`topology::KvmController`):
+
+- Each peer can be placed `left`, `right`, `above` or `below` this device
+  (`layout.json`), at most one per side.
+- Only the outer edges of the union of local screens count: a pointer on
+  the right edge of the rightmost screen with a peer placed `right` starts a
+  request. Crossing is blocked while any mouse button is held, so there is no
+  cross-machine drag.
+- Entry is proportional: the position along the bounding box of our screens
+  on that axis maps to the same fraction along the peer's, onto its opposite
+  outer edge.
+- While controlling, the local cursor is parked at the centre of the
+  primary local screen and the capture reports offsets from that point.
+  Offsets convert through logical pixels, `delta_peer = delta_local /
+  local_scale * peer_scale`, into a virtual cursor in the peer's pointer
+  units, clamped to the peer's screens. An offset beyond a quarter of the
+  primary screen means the cursor left the parking point: it is parked again
+  and that sample dropped.
+- Pushing past the peer's edge that faces us ends control and puts the local
+  cursor at the proportional point on our edge. Crossing is disarmed after
+  any end of control until the cursor leaves the edge.
+- `control <peer>` starts at the centre of the peer's primary screen. Without
+  a placement there is no return edge; use `stop` or the hotkey.
 
 ## Pairing (`wsf-pair/1`)
 
@@ -226,7 +393,8 @@ The whole exchange times out after 120 s.
 
 Device names and platform strings received from the network (mDNS TXT,
 `PairHello`, `PairCommit`, `Hello`) are sanitized where they enter the node:
-control characters (which neutralizes ANSI escapes, `` and `
+control characters (which neutralizes ANSI escapes, `
+` and `
 `) and bidi
 controls (U+200E, U+200F, U+061C, U+202A to U+202E, U+2066 to U+2069) are
 removed, the result is trimmed and capped at 64 characters, and an empty

@@ -1,0 +1,786 @@
+//! Control episodes: the input stream, pointer datagrams, the suppression
+//! lease and local capture. See PROTOCOL.md, "Input".
+//!
+//! Safety rules: a receiver always releases every key and button it injected
+//! before anything else when an episode ends, however it ends; a controller
+//! always turns local suppression off before it sends `Stop`.
+
+use tokio::sync::mpsc;
+
+use super::*;
+use crate::keymap;
+use crate::kvm::{Captured, Held, InjectEvent, StartError};
+use crate::protocol::{Datagram, InputFrame, InputReply, seq_newer};
+use crate::topology::{Action, clamp_to_screens};
+
+/// Moves the local cursor to absolute coordinates.
+pub(super) type Warp = Box<dyn Fn(i32, i32) + Send + Sync>;
+
+/// Largest scroll step injected per frame, in 1/120 notch units.
+const MAX_SCROLL: i32 = 120 * 100;
+
+pub(super) struct Episode {
+    id: u32,
+    tx: EpisodeTx,
+    /// Resolves (with an error) when the episode task has finished.
+    pub(super) done: Option<oneshot::Receiver<()>>,
+    /// Newest pointer datagram applied (receiver).
+    last_seq: Option<u32>,
+}
+
+enum EpisodeTx {
+    Controller(mpsc::UnboundedSender<CtlMsg>),
+    Receiver(mpsc::UnboundedSender<RcvMsg>),
+}
+
+enum CtlMsg {
+    Send(InputFrame),
+    Pointer(i32, i32),
+    Reply(InputReply),
+    ReadFailed(String),
+    Stop(&'static str),
+}
+
+enum RcvMsg {
+    Frame(InputFrame),
+    ReadFailed(Error),
+    Revoke(RevokeReason),
+}
+
+impl Node {
+    /// The suppression lease the capture hooks must consult.
+    pub fn suppression(&self) -> Arc<Lease> {
+        self.inner.lease.clone()
+    }
+
+    /// Feeds events from a local capture into edge detection and
+    /// forwarding. `warp` moves the local cursor (parking, return crossing).
+    pub fn attach_capture(
+        &self,
+        mut events: mpsc::Receiver<Captured>,
+        warp: impl Fn(i32, i32) + Send + Sync + 'static,
+    ) {
+        *lock(&self.inner.warp) = Some(Box::new(warp));
+        let weak = Arc::downgrade(&self.inner);
+        self.inner.rt.spawn(async move {
+            while let Some(event) = events.recv().await {
+                let Some(inner) = weak.upgrade() else { break };
+                inner.on_captured(event);
+            }
+        });
+    }
+
+    /// Sets this device's screens (invalid ones are dropped) and announces
+    /// them to every connected peer if they changed.
+    pub fn set_local_screens(&self, screens: Vec<ScreenInfo>) {
+        let screens = valid_screens(screens);
+        let sessions: Vec<Session> = {
+            let mut st = self.inner.lock();
+            if st.local_screens == screens {
+                return;
+            }
+            st.local_screens = screens.clone();
+            st.kvm.set_local_screens(screens.clone());
+            st.sessions.values().cloned().collect()
+        };
+        for session in sessions {
+            let msg = Control::Screens {
+                screens: screens.clone(),
+            };
+            self.inner.rt.spawn(async move {
+                let _ = send_control(&session, &msg).await;
+            });
+        }
+    }
+
+    /// Local screens and the screens of connected peers.
+    pub fn screens(&self) -> (Vec<ScreenInfo>, Vec<(DeviceId, Vec<ScreenInfo>)>) {
+        let st = self.inner.lock();
+        let mut peers: Vec<_> = st
+            .peer_screens
+            .iter()
+            .map(|(id, s)| (*id, s.clone()))
+            .collect();
+        peers.sort_by_key(|(id, _)| *id);
+        (st.local_screens.clone(), peers)
+    }
+
+    pub fn ownership(&self) -> Ownership {
+        self.inner.lock().ownership
+    }
+
+    /// Whether this node can be controlled (has an injector).
+    pub fn can_inject(&self) -> bool {
+        self.inner.can_inject
+    }
+
+    /// Grants or withdraws `id`'s permission to control this device.
+    /// Withdrawing it while `id` controls us ends control at once.
+    pub fn set_allow_control(&self, id: DeviceId, allow: bool) -> Result<()> {
+        let mut st = self.inner.lock();
+        if !st.trust.set_allow_control(id, allow)? {
+            return Err(Error::UnknownDevice(id.to_string()));
+        }
+        if !allow && matches!(st.ownership, Ownership::ControlledBy { peer, .. } if peer == id) {
+            self.inner.end_episode(
+                &mut st,
+                Some(id),
+                "permission withdrawn",
+                RevokeReason::PermissionWithdrawn,
+            );
+        }
+        Ok(())
+    }
+
+    /// Places a paired peer next to this device, or removes it with `None`.
+    pub fn place(&self, id: DeviceId, side: Option<Side>) -> Result<()> {
+        let mut st = self.inner.lock();
+        if side.is_some() && !st.trust.contains(id) {
+            return Err(Error::UnknownDevice(id.to_string()));
+        }
+        st.layout.place(id, side)?;
+        let placements = st.layout.placements().to_vec();
+        st.kvm.set_layout(&placements);
+        Ok(())
+    }
+
+    /// Starts controlling `id` at the centre of its primary screen.
+    pub fn control(&self, id: DeviceId) -> Result<()> {
+        let mut st = self.inner.lock();
+        if st.ownership != Ownership::Local {
+            let e = match st.ownership {
+                Ownership::ControlledBy { .. } => kvm_error(StartError::BeingControlled),
+                _ => kvm_error(StartError::AlreadyControlling),
+            };
+            return Err(e);
+        }
+        if !st.sessions.contains_key(&id) {
+            return Err(Error::NotConnected(id));
+        }
+        let at = st
+            .kvm
+            .start_manual(id)
+            .map_err(|e| Error::Control(e.into()))?;
+        self.inner.begin_control(&mut st, id, at)
+    }
+
+    /// Stops controlling a peer.
+    pub fn stop_control(&self) -> Result<()> {
+        let mut st = self.inner.lock();
+        if !matches!(st.ownership, Ownership::Controlling { .. }) {
+            return Err(Error::Control("not controlling a peer".into()));
+        }
+        self.inner
+            .end_episode(&mut st, None, "stopped", RevokeReason::Released);
+        Ok(())
+    }
+
+    /// Ends a peer's control of this device.
+    pub fn release(&self) -> Result<()> {
+        let mut st = self.inner.lock();
+        if !matches!(st.ownership, Ownership::ControlledBy { .. }) {
+            return Err(Error::Control("not being controlled".into()));
+        }
+        self.inner
+            .end_episode(&mut st, None, "released", RevokeReason::Released);
+        Ok(())
+    }
+}
+
+fn kvm_error(e: StartError) -> Error {
+    Error::Control(e.to_string())
+}
+
+impl Inner {
+    /// Asks the current episode (with `peer`, or any) to end. A controller
+    /// also restores local input right here.
+    pub(super) fn end_episode(
+        &self,
+        st: &mut State,
+        peer: Option<DeviceId>,
+        reason: &'static str,
+        revoke: RevokeReason,
+    ) {
+        if peer.is_some() && st.ownership.peer() != peer {
+            return;
+        }
+        match st.episode.as_ref().map(|e| &e.tx) {
+            Some(EpisodeTx::Controller(tx)) => {
+                self.lease.clear();
+                st.kvm.ended();
+                let _ = tx.send(CtlMsg::Stop(reason));
+            }
+            Some(EpisodeTx::Receiver(tx)) => {
+                let _ = tx.send(RcvMsg::Revoke(revoke));
+            }
+            None => {}
+        }
+    }
+
+    /// A peer was unpaired: end its episode, drop its placement and screens.
+    pub(super) fn forget_peer(&self, st: &mut State, peer: DeviceId) {
+        self.end_episode(st, Some(peer), "unpaired", RevokeReason::Unpaired);
+        if let Err(e) = st.layout.place(peer, None) {
+            warn!("cannot save layout.json: {e}");
+        }
+        let placements = st.layout.placements().to_vec();
+        st.kvm.set_layout(&placements);
+        st.peer_screens.remove(&peer);
+        st.kvm.set_peer_screens(peer, Vec::new());
+    }
+
+    pub(super) fn peer_screens(&self, peer: DeviceId, screens: Vec<ScreenInfo>) {
+        {
+            let mut st = self.lock();
+            st.peer_screens.insert(peer, screens.clone());
+            st.kvm.set_peer_screens(peer, screens.clone());
+        }
+        debug!(peer = %peer.short(), count = screens.len(), "peer screens");
+        self.emit(NodeEvent::PeerScreens { id: peer, screens });
+    }
+
+    fn on_captured(self: &Arc<Self>, event: Captured) {
+        let mut st = self.lock();
+        if event == Captured::Hotkey {
+            info!("emergency hotkey");
+            if matches!(st.ownership, Ownership::ControlledBy { .. }) {
+                self.end_episode(&mut st, None, "", RevokeReason::Hotkey);
+            }
+        }
+        let actions = st.kvm.on_captured(event);
+        self.apply(st, actions);
+    }
+
+    /// Carries out controller actions. Suppression changes happen while the
+    /// state lock is still held, so they cannot race an episode ending.
+    fn apply(self: &Arc<Self>, mut st: MutexGuard<'_, State>, actions: Vec<Action>) {
+        for action in &actions {
+            match action {
+                Action::SetSuppress(true) => self.lease.renew(self.timeouts.suppress_lease),
+                Action::SetSuppress(false) => self.lease.clear(),
+                _ => {}
+            }
+        }
+        let tx = match st.episode.as_ref().map(|e| &e.tx) {
+            Some(EpisodeTx::Controller(tx)) => Some(tx.clone()),
+            _ => None,
+        };
+        let mut rest = Vec::new();
+        for action in actions {
+            match action {
+                Action::StartControl { peer, at } => {
+                    if let Err(e) = self.begin_control(&mut st, peer, at) {
+                        info!(peer = %peer.short(), "cannot start control: {e}");
+                    }
+                }
+                Action::SetSuppress(_) => {}
+                other => rest.push(other),
+            }
+        }
+        // The cursor warp calls into the OS: not under the state lock.
+        drop(st);
+        let send = |msg| {
+            if let Some(tx) = &tx {
+                let _ = tx.send(msg);
+            }
+        };
+        for action in rest {
+            match action {
+                Action::StartControl { .. } | Action::SetSuppress(_) => {}
+                Action::Warp { x, y } => self.warp(x, y),
+                Action::Pointer { x, y } => send(CtlMsg::Pointer(x, y)),
+                Action::Forward(frame) => send(CtlMsg::Send(frame)),
+                Action::StopControl {
+                    warp_local_to,
+                    reason,
+                } => {
+                    if let Some((x, y)) = warp_local_to {
+                        self.warp(x, y);
+                    }
+                    send(CtlMsg::Stop(reason));
+                }
+            }
+        }
+    }
+
+    fn warp(&self, x: i32, y: i32) {
+        if let Some(warp) = lock(&self.warp).as_ref() {
+            warp(x, y);
+        }
+    }
+
+    /// Starts a controller episode towards `peer`, entering at `at`.
+    fn begin_control(
+        self: &Arc<Self>,
+        st: &mut State,
+        peer: DeviceId,
+        at: (i32, i32),
+    ) -> Result<()> {
+        let Some(conn) = st.sessions.get(&peer).map(|s| s.conn.clone()) else {
+            st.kvm.ended();
+            return Err(Error::NotConnected(peer));
+        };
+        st.next_episode = st.next_episode.wrapping_add(1);
+        let episode = st.next_episode;
+        if let Err(e) = st.ownership.start_controlling(peer, episode) {
+            st.kvm.ended();
+            return Err(kvm_error(e));
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (done_tx, done_rx) = oneshot::channel();
+        st.episode = Some(Episode {
+            id: episode,
+            tx: EpisodeTx::Controller(tx.clone()),
+            done: Some(done_rx),
+            last_seq: None,
+        });
+        info!(peer = %peer.short(), episode, ?at, "requesting control");
+        self.rt.spawn(run_controller(
+            self.clone(),
+            peer,
+            episode,
+            conn,
+            (tx, rx),
+            done_tx,
+        ));
+        Ok(())
+    }
+
+    /// The peer accepted episode `episode`. Returns whether it is still ours.
+    fn control_accepted(self: &Arc<Self>, peer: DeviceId, episode: u32) -> bool {
+        let mut st = self.lock();
+        if st.ownership != (Ownership::Controlling { peer, episode }) {
+            return false;
+        }
+        let actions = st.kvm.accepted(peer);
+        if actions.is_empty() {
+            return false;
+        }
+        self.apply(st, actions);
+        true
+    }
+
+    /// Renews the suppression lease while episode `episode` is accepted and
+    /// forwarding. Returns whether the episode is still current.
+    fn renew_lease(&self, peer: DeviceId, episode: u32) -> bool {
+        let st = self.lock();
+        if st.ownership != (Ownership::Controlling { peer, episode }) {
+            return false;
+        }
+        if st.kvm.controlling() == Some(peer) {
+            self.lease.renew(self.timeouts.suppress_lease);
+        }
+        true
+    }
+
+    /// A controller episode ended: local input first.
+    fn control_ended(&self, episode: u32) {
+        let mut st = self.lock();
+        self.lease.clear();
+        if st.ownership.end_controlling(episode) {
+            st.kvm.ended();
+        }
+        if st
+            .episode
+            .as_ref()
+            .is_some_and(|e| e.id == episode && matches!(e.tx, EpisodeTx::Controller(_)))
+        {
+            st.episode = None;
+        }
+    }
+
+    fn inject(&self, event: InjectEvent) {
+        let mut injector = lock(&self.injector);
+        let Some(injector) = injector.as_mut() else {
+            return;
+        };
+        if let Err(e) = injector.inject(&event) {
+            if self.inject_warned.swap(true, Ordering::Relaxed) {
+                debug!("input injection failed: {e}");
+            } else {
+                warn!("input injection failed: {e}");
+            }
+        }
+    }
+
+    /// Clamps a position from the controller to the local screens.
+    fn clamp_local(&self, x: i32, y: i32) -> (i32, i32) {
+        clamp_to_screens(&self.lock().local_screens, x, y)
+    }
+}
+
+/// Writes one frame, bounded so a stalled connection cannot stop the
+/// episode's timers.
+async fn send_frame<T: Serialize>(
+    send: &mut quinn::SendStream,
+    msg: &T,
+    limit: Duration,
+) -> Result<()> {
+    timeout(limit, write_frame(send, msg)).await?
+}
+
+/// Controller side of one episode.
+async fn run_controller(
+    inner: Arc<Inner>,
+    peer: DeviceId,
+    episode: u32,
+    conn: quinn::Connection,
+    (tx, mut rx): (
+        mpsc::UnboundedSender<CtlMsg>,
+        mpsc::UnboundedReceiver<CtlMsg>,
+    ),
+    _done: oneshot::Sender<()>,
+) {
+    let t = inner.timeouts.clone();
+    let mut held = Held::default();
+    let mut pos = (0, 0);
+    let mut stream = None;
+    let mut reader = None;
+    let reason: String = async {
+        let opened = timeout(t.handshake, async {
+            let (mut send, mut recv) = conn.open_bi().await?;
+            write_frame(&mut send, &InputFrame::Open { episode }).await?;
+            let reply: InputReply = read_frame(&mut recv).await?;
+            Ok::<_, Error>((send, recv, reply))
+        })
+        .await
+        .map_err(Error::from)
+        .and_then(|r| r);
+        let (send, mut recv) = match opened {
+            Ok((send, recv, InputReply::Accepted)) => (send, recv),
+            Ok((_, _, InputReply::Rejected { reason })) => return format!("rejected: {reason}"),
+            Ok((_, _, reply)) => return format!("unexpected reply {reply:?}"),
+            Err(e) => return e.to_string(),
+        };
+        let send = stream.insert(send);
+        if !inner.control_accepted(peer, episode) {
+            return "stopped".to_string();
+        }
+        reader = Some(inner.rt.spawn(async move {
+            loop {
+                match read_frame::<InputReply, _>(&mut recv).await {
+                    Ok(reply) => {
+                        if tx.send(CtlMsg::Reply(reply)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(CtlMsg::ReadFailed(e.to_string()));
+                        break;
+                    }
+                }
+            }
+        }));
+        info!(peer = %peer.short(), episode, "control started (controlling)");
+        inner.emit(NodeEvent::ControlStarted {
+            id: peer,
+            role: ControlRole::Controlling,
+        });
+        let mut seq = 0u32;
+        let mut tick = tokio::time::interval(t.input_keepalive);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let (mut last_sent, mut last_heard) = (Instant::now(), Instant::now());
+        loop {
+            tokio::select! {
+                msg = rx.recv() => match msg {
+                    Some(CtlMsg::Send(frame)) => {
+                        let apply = match frame {
+                            InputFrame::Key { usage, down } => held.key(usage, down),
+                            InputFrame::Button { button, down, x, y } => {
+                                pos = (x, y);
+                                held.button(button, down)
+                            }
+                            _ => true,
+                        };
+                        if apply {
+                            if let Err(e) = send_frame(send, &frame, t.input_silence).await {
+                                return e.to_string();
+                            }
+                            last_sent = Instant::now();
+                        }
+                    }
+                    Some(CtlMsg::Pointer(x, y)) => {
+                        pos = (x, y);
+                        seq = seq.wrapping_add(1);
+                        let datagram = Datagram::Pointer { episode, seq, x, y };
+                        if let Ok(bytes) = postcard::to_stdvec(&datagram)
+                            && let Err(e) = conn.send_datagram(bytes.into())
+                        {
+                            debug!("cannot send pointer datagram: {e}");
+                        }
+                    }
+                    Some(CtlMsg::Reply(InputReply::Keepalive)) => last_heard = Instant::now(),
+                    Some(CtlMsg::Reply(InputReply::Revoked { reason })) => {
+                        return format!("revoked by peer: {reason}");
+                    }
+                    Some(CtlMsg::Reply(reply)) => return format!("unexpected reply {reply:?}"),
+                    Some(CtlMsg::ReadFailed(e)) => return format!("input stream closed: {e}"),
+                    Some(CtlMsg::Stop(reason)) => return reason.to_string(),
+                    None => return "stopped".to_string(),
+                },
+                _ = tick.tick() => {
+                    if !inner.renew_lease(peer, episode) {
+                        return "stopped".to_string();
+                    }
+                    if last_heard.elapsed() >= t.input_silence {
+                        return "input timeout".to_string();
+                    }
+                    if last_sent.elapsed() >= t.input_keepalive {
+                        if let Err(e) = send_frame(send, &InputFrame::Keepalive, t.input_silence).await {
+                            return e.to_string();
+                        }
+                        last_sent = Instant::now();
+                    }
+                }
+            }
+        }
+    }
+    .await;
+    // Local input first, then releases and Stop, best effort.
+    inner.control_ended(episode);
+    if let Some(reader) = reader {
+        reader.abort();
+    }
+    if let Some(mut send) = stream {
+        let _ = timeout(t.handshake, async {
+            for event in held.release() {
+                let frame = match event {
+                    InjectEvent::Key { usage, down } => InputFrame::Key { usage, down },
+                    InjectEvent::Button { button, down } => InputFrame::Button {
+                        button,
+                        down,
+                        x: pos.0,
+                        y: pos.1,
+                    },
+                    _ => continue,
+                };
+                write_frame(&mut send, &frame).await?;
+            }
+            write_frame(&mut send, &InputFrame::Stop).await?;
+            let _ = send.finish();
+            Ok::<_, Error>(())
+        })
+        .await;
+    }
+    info!(peer = %peer.short(), episode, "control ended (controlling): {reason}");
+    inner.emit(NodeEvent::ControlEnded {
+        id: peer,
+        role: ControlRole::Controlling,
+        reason,
+    });
+}
+
+/// Accepts the input streams a peer opens on a session connection.
+pub(super) async fn serve_streams(inner: Arc<Inner>, peer: DeviceId, conn: quinn::Connection) {
+    while let Ok((send, recv)) = conn.accept_bi().await {
+        inner
+            .rt
+            .spawn(serve_input(inner.clone(), peer, conn.clone(), send, recv));
+    }
+}
+
+/// Applies pointer datagrams from the peer that controls us.
+pub(super) async fn serve_datagrams(inner: Arc<Inner>, peer: DeviceId, conn: quinn::Connection) {
+    while let Ok(bytes) = conn.read_datagram().await {
+        let Ok(Datagram::Pointer { episode, seq, x, y }) = postcard::from_bytes(&bytes) else {
+            debug!(peer = %peer.short(), "dropping undecodable datagram");
+            continue;
+        };
+        let target = {
+            let mut st = inner.lock();
+            let current = st.ownership == (Ownership::ControlledBy { peer, episode });
+            match st.episode.as_mut() {
+                Some(e) if current && e.id == episode && seq_newer(seq, e.last_seq) => {
+                    e.last_seq = Some(seq);
+                    Some(clamp_to_screens(&st.local_screens, x, y))
+                }
+                _ => None,
+            }
+        };
+        if let Some((x, y)) = target {
+            inner.inject(InjectEvent::MoveTo { x, y });
+        }
+    }
+}
+
+/// Releases everything injected in an episode, also if the task is dropped.
+struct ReleaseGuard {
+    inner: Arc<Inner>,
+    held: Held,
+}
+
+impl ReleaseGuard {
+    fn release(&mut self) {
+        for event in self.held.release() {
+            self.inner.inject(event);
+        }
+    }
+}
+
+impl Drop for ReleaseGuard {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// Receiver side of one input stream.
+async fn serve_input(
+    inner: Arc<Inner>,
+    peer: DeviceId,
+    conn: quinn::Connection,
+    mut send: quinn::SendStream,
+    mut recv: quinn::RecvStream,
+) {
+    let t = inner.timeouts.clone();
+    let episode = match timeout(t.handshake, read_frame::<InputFrame, _>(&mut recv)).await {
+        Ok(Ok(InputFrame::Open { episode })) => episode,
+        Ok(Ok(_) | Err(Error::Protocol(_))) => {
+            warn!(peer = %peer.short(), "input stream did not start with Open");
+            conn.close(close::PROTOCOL_ERROR, b"");
+            return;
+        }
+        _ => return,
+    };
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (done_tx, done_rx) = oneshot::channel::<()>();
+    let verdict = {
+        let mut st = inner.lock();
+        let allowed = st.trust.get(peer).is_some_and(|p| p.allow_control);
+        let verdict = st
+            .ownership
+            .accept(peer, episode, allowed, inner.can_inject);
+        if verdict.is_ok() {
+            st.episode = Some(Episode {
+                id: episode,
+                tx: EpisodeTx::Receiver(tx.clone()),
+                done: Some(done_rx),
+                last_seq: None,
+            });
+        }
+        verdict
+    };
+    if let Err(reason) = verdict {
+        info!(peer = %peer.short(), "control request rejected: {reason}");
+        let _ = send_frame(&mut send, &InputReply::Rejected { reason }, t.handshake).await;
+        let _ = send.finish();
+        return;
+    }
+    inner.inject_warned.store(false, Ordering::Relaxed);
+    let mut guard = ReleaseGuard {
+        inner: inner.clone(),
+        held: Held::default(),
+    };
+    let mut reader = None;
+    let (reason, revoke): (String, Option<RevokeReason>) = async {
+        if let Err(e) = send_frame(&mut send, &InputReply::Accepted, t.handshake).await {
+            return (e.to_string(), None);
+        }
+        reader = Some(inner.rt.spawn(async move {
+            loop {
+                match read_frame::<InputFrame, _>(&mut recv).await {
+                    Ok(frame) => {
+                        if tx.send(RcvMsg::Frame(frame)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(RcvMsg::ReadFailed(e));
+                        break;
+                    }
+                }
+            }
+        }));
+        info!(peer = %peer.short(), episode, "control started (controlled)");
+        inner.emit(NodeEvent::ControlStarted {
+            id: peer,
+            role: ControlRole::Controlled,
+        });
+        let mut tick = tokio::time::interval(t.input_keepalive);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let (mut last_sent, mut last_heard) = (Instant::now(), Instant::now());
+        loop {
+            tokio::select! {
+                msg = rx.recv() => match msg {
+                    Some(RcvMsg::Frame(frame)) => {
+                        last_heard = Instant::now();
+                        match frame {
+                            InputFrame::Key { usage, down } => {
+                                if keymap::is_known(usage) && guard.held.key(usage, down) {
+                                    inner.inject(InjectEvent::Key { usage, down });
+                                }
+                            }
+                            InputFrame::Button { button, down, x, y } => {
+                                let (x, y) = inner.clamp_local(x, y);
+                                inner.inject(InjectEvent::MoveTo { x, y });
+                                if guard.held.button(button, down) {
+                                    inner.inject(InjectEvent::Button { button, down });
+                                }
+                            }
+                            InputFrame::Scroll { dx, dy, x, y } => {
+                                let (x, y) = inner.clamp_local(x, y);
+                                inner.inject(InjectEvent::MoveTo { x, y });
+                                inner.inject(InjectEvent::Scroll {
+                                    dx: dx.clamp(-MAX_SCROLL, MAX_SCROLL),
+                                    dy: dy.clamp(-MAX_SCROLL, MAX_SCROLL),
+                                });
+                            }
+                            InputFrame::Keepalive => {}
+                            InputFrame::Stop => return ("stopped by peer".to_string(), None),
+                            InputFrame::Open { .. } => {
+                                conn.close(close::PROTOCOL_ERROR, b"");
+                                return ("protocol error: second Open".to_string(), None);
+                            }
+                        }
+                    }
+                    Some(RcvMsg::ReadFailed(e)) => {
+                        if matches!(&e, Error::Protocol(m) if m != "truncated frame") {
+                            conn.close(close::PROTOCOL_ERROR, b"");
+                        }
+                        return (format!("input stream closed: {e}"), None);
+                    }
+                    Some(RcvMsg::Revoke(reason)) => return (reason.to_string(), Some(reason)),
+                    None => return ("stopped".to_string(), None),
+                },
+                _ = tick.tick() => {
+                    if last_heard.elapsed() >= t.input_silence {
+                        return ("input timeout".to_string(), None);
+                    }
+                    if last_sent.elapsed() >= t.input_keepalive {
+                        if let Err(e) = send_frame(&mut send, &InputReply::Keepalive, t.input_silence).await {
+                            return (e.to_string(), None);
+                        }
+                        last_sent = Instant::now();
+                    }
+                }
+            }
+        }
+    }
+    .await;
+    // Release first, then tell the controller.
+    guard.release();
+    if let Some(reader) = reader {
+        reader.abort();
+    }
+    if let Some(reason) = revoke {
+        let _ = send_frame(&mut send, &InputReply::Revoked { reason }, t.handshake).await;
+    }
+    let _ = send.finish();
+    {
+        let mut st = inner.lock();
+        st.ownership.end_controlled(peer, episode);
+        if st
+            .episode
+            .as_ref()
+            .is_some_and(|e| e.id == episode && matches!(e.tx, EpisodeTx::Receiver(_)))
+        {
+            st.episode = None;
+        }
+    }
+    info!(peer = %peer.short(), episode, "control ended (controlled): {reason}");
+    inner.emit(NodeEvent::ControlEnded {
+        id: peer,
+        role: ControlRole::Controlled,
+        reason,
+    });
+    drop(done_tx);
+}

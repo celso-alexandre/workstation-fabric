@@ -13,22 +13,34 @@ describes what exists today and the boundaries later phases build on.
 - All traffic is local. No cloud service, account or relay is required.
 - Discovery never grants access. Trust comes only from explicit pairing.
 - Failure is safe: losing a peer releases everything that peer was holding.
-- Platform-specific code will live behind Rust traits in a `wsf-platform`
-  crate, introduced in Phase 2 together with the first real adapter (input
-  capture and injection). Traits are written against a working adapter, not
-  ahead of one. Phase 1 ships only platform detection (`PlatformInfo`).
+- Platform-specific code lives in the `wsf-platform` crate, introduced in
+  Phase 2a with the first real adapter (Windows input capture and
+  injection). Decision logic stays in `wsf-core`, where it is tested on every
+  OS; adapters only translate between the OS and core types. The one
+  adapter trait, `InputInjector`, is defined in `wsf-core` and has a Windows
+  implementation, a test recorder and (Phase 2b) macOS and Linux ones.
 
 ## Workspace
 
 | Crate | Kind | Responsibility |
 |---|---|---|
-| `crates/wsf-core` | library | Identity, trust store, protocol, TLS, pairing, discovery, node and connection lifecycle, platform detection |
+| `crates/wsf-core` | library | Identity, trust store, protocol, TLS, pairing, discovery, node and connection lifecycle, platform detection, KVM logic (no I/O) |
+| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection. The only crate with `unsafe` and OS-specific dependencies (`windows`) |
 | `crates/wsf-cli` | binary `wsf` | Command-line front end and interactive console for testing |
 
-Platform detection is a module of `wsf-core` today. It moves to a
-`wsf-platform` crate when Phase 2 adds the first OS-specific dependency
-(input capture and injection), so `windows`, `objc2` and Linux portal crates
-never leak into the network core.
+`windows`, and later `objc2` and Linux portal crates, never leak into the
+network core. Platform detection (`PlatformInfo`, standard library only)
+stays in `wsf-core`.
+
+## Unsafe code
+
+The workspace forbids `unsafe` (`unsafe_code = "forbid"`). `wsf-platform` is
+the exception: it does not inherit the workspace lints (a crate cannot
+relax an inherited `forbid`) and sets its own, `unsafe_op_in_unsafe_fn =
+"deny"` and Clippy's `undocumented_unsafe_blocks = "deny"`. Every unsafe
+block states why it is sound in a `// SAFETY:` comment. Unsafe code stays a
+thin layer of OS calls; anything that can be decided without the OS lives in
+`wsf-core`.
 
 ## `wsf-core` modules
 
@@ -40,8 +52,11 @@ never leak into the network core.
 | `tls` | rustls client and server configs, signature-only certificate verifiers |
 | `pairing` | Commit-reveal numeric comparison (both roles), SAS derivation |
 | `discovery` | mDNS / DNS-SD advertisement and browsing |
-| `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events |
+| `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events; `node/input.rs`: control episodes |
 | `platform` | `PlatformInfo` detection |
+| `keymap` | USB HID usage to Windows scan code, macOS `kVK` and Linux evdev tables, generated once from Chromium |
+| `kvm` | Input types, the `InputInjector` trait, the suppression lease, the capture filter run inside hooks, held-input tracking, the ownership state machine, the persisted layout |
+| `topology` | `KvmController`: edge crossing, entry mapping, pointer conversion between screens and scales |
 
 ## Node runtime
 
@@ -56,7 +71,12 @@ never leak into the network core.
   - one dial supervisor per paired peer: dials while disconnected, with
     backoff, and sleeps on a notification while connected;
   - discovery task: advertises this node and records address hints for
-    peers.
+    peers;
+  - per session connection, an input stream acceptor and a datagram reader;
+  - one task per control episode (controller or receiver side), with a
+    reader task for its stream;
+  - with local capture attached, one task feeding captured events to the
+    `KvmController`.
 - Observers subscribe to a broadcast channel of `NodeEvent`s (discovered,
   connected, disconnected, unpaired). The CLI prints them; the GUI will
   render them. `Connected` fires whenever a session becomes the active one
@@ -77,7 +97,8 @@ data directory (`%LOCALAPPDATA%\workstation-fabric`,
 | `identity.key` | Ed25519 private key, PKCS#8 DER. Mode 0600 on Unix |
 | `identity.crt` | Self-signed certificate, DER |
 | `node.json` | Device name (`wsf run --name` changes it) |
-| `peers.json` | Paired peers: id, name, paired time, last addresses |
+| `peers.json` | Paired peers: id, name, paired time, last addresses, control permission |
+| `layout.json` | Where peers sit relative to this device (left, right, above, below) |
 | `wsf.lock` | Exclusive lock held by the running node (`std::fs::File::try_lock`) |
 
 Writes go to a temporary file in the same directory followed by a rename.
@@ -87,15 +108,43 @@ SQLite is not used: the data is a handful of small records. See
 ## CLI
 
 `wsf run` starts a node in the foreground and reads console commands from
-standard input. State changes (pair, accept, unpair) happen inside that
+standard input. `--kvm` installs local input capture (Windows only for now);
+without it nothing hooks local input. Injection is on wherever an injector
+exists; `--no-inject` turns it off. The screen layout is re-read every 2 s
+and announced to peers when it changes. State changes (pair, accept, unpair) happen inside that
 process, so a single writer owns the trust store. `wsf unpair` also works
 without a running node; it takes the same lock and refuses while a node runs.
+
+## Software KVM (Phase 2a)
+
+```text
+ controller                                           receiver
+ hooks (wsf-platform, hook thread)                    InputInjector
+   CaptureFilter: lease, held keys, hotkey              ^
+   | bounded queue (drops when full)                    | releases on every end
+ KvmController (sans-IO) -> actions                   Held tracker
+   | Forward / Pointer / StopControl                    ^
+ episode task --- input stream (Open, Key, Button, Scroll, Keepalive, Stop)
+              --- QUIC datagrams (Pointer, absolute)
+              <-- input stream (Accepted, Rejected, Revoked, Keepalive)
+```
+
+- Hooks decide synchronously, on their own thread, whether to swallow an
+  event. They swallow only while the suppression lease is active; the
+  controller's episode task renews it every keepalive tick, so a hung runtime
+  returns local input within the lease (750 ms).
+- The emergency hotkey (Ctrl+Alt+Shift+F12) is recognised inside the hook
+  from modifier state the hook tracks itself, and clears the lease there.
+- The ownership state machine, edge crossing, held-key tracking and the
+  capture filter have no I/O and are unit-tested exhaustively; integration
+  tests drive two or three nodes on loopback with a recording injector and a
+  fake capture that runs the real filter.
 
 ## Planned layers
 
 Later phases add, each behind its own module and permission:
 
-- input: capture, ownership state machine, forwarding, injection;
+- input on macOS and Linux (Phase 2b), clipboard;
 - display: virtual display adapters, capture, encode, decode, render;
 - audio: capture, Opus streaming, mixing, virtual microphone;
 - topology: physical and virtual displays and which machine each shows;

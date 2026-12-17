@@ -20,3 +20,4 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", 
 tracing.workspace = true
 tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt"] }
 wsf-core.workspace = true
+wsf-platform.workspace = true

@@ -13,6 +13,7 @@ publish = false
 tokio = "1.54.2"
 tracing = "0.1.45"
 wsf-core = { path = "crates/wsf-core" }
+wsf-platform = { path = "crates/wsf-platform" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

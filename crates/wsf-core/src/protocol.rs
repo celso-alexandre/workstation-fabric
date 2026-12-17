@@ -75,9 +75,186 @@ impl Hello {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Control {
-    Ping { nonce: u64 },
-    Pong { nonce: u64 },
-    Goodbye { reason: GoodbyeReason },
+    Ping {
+        nonce: u64,
+    },
+    Pong {
+        nonce: u64,
+    },
+    Goodbye {
+        reason: GoodbyeReason,
+    },
+    /// The sender's screens, after `Hello` and whenever they change.
+    Screens {
+        screens: Vec<ScreenInfo>,
+    },
+}
+
+/// Most screens accepted from a peer.
+pub const MAX_SCREENS: usize = 16;
+/// Bound on screen coordinates and sizes accepted from a peer.
+const MAX_COORD: i32 = 1_000_000;
+
+/// One screen in the sender's pointer units (Windows and X11: physical
+/// virtual-screen pixels; macOS: points).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenInfo {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    /// Pointer units per logical pixel x1000: Windows and X11 DPI scale
+    /// (1500 = 150 %), macOS points = 1000.
+    pub scale_milli: u32,
+    pub primary: bool,
+}
+
+impl ScreenInfo {
+    /// Non-zero size, coordinates and sizes within ±1 000 000, scale between
+    /// 10 % and 1000 %.
+    pub fn is_valid(&self) -> bool {
+        let bound = MAX_COORD.unsigned_abs();
+        self.x.unsigned_abs() <= bound
+            && self.y.unsigned_abs() <= bound
+            && (1..=bound).contains(&self.width)
+            && (1..=bound).contains(&self.height)
+            && (100..=10_000).contains(&self.scale_milli)
+    }
+
+    pub fn right(&self) -> i32 {
+        self.x + self.width as i32
+    }
+
+    pub fn bottom(&self) -> i32 {
+        self.y + self.height as i32
+    }
+
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        (self.x..self.right()).contains(&x) && (self.y..self.bottom()).contains(&y)
+    }
+}
+
+/// Keeps the first [`MAX_SCREENS`] valid screens of a list from the network.
+pub fn valid_screens(screens: Vec<ScreenInfo>) -> Vec<ScreenInfo> {
+    screens
+        .into_iter()
+        .filter(ScreenInfo::is_valid)
+        .take(MAX_SCREENS)
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Button {
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+}
+
+/// Controller to receiver on the input stream. The first frame is `Open`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InputFrame {
+    /// Requests control. `episode` also tags this episode's pointer datagrams.
+    Open {
+        episode: u32,
+    },
+    /// USB HID keyboard page (0x07) usage.
+    Key {
+        usage: u16,
+        down: bool,
+    },
+    /// The receiver moves the pointer to `x`, `y` first.
+    Button {
+        button: Button,
+        down: bool,
+        x: i32,
+        y: i32,
+    },
+    /// 1/120 notch units, positive is right and up. The receiver moves the
+    /// pointer to `x`, `y` first.
+    Scroll {
+        dx: i32,
+        dy: i32,
+        x: i32,
+        y: i32,
+    },
+    Keepalive,
+    Stop,
+}
+
+/// Receiver to controller on the input stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InputReply {
+    Accepted,
+    Rejected {
+        reason: RejectReason,
+    },
+    /// The receiver ended control.
+    Revoked {
+        reason: RevokeReason,
+    },
+    Keepalive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RejectReason {
+    /// The peer does not have permission to control this device.
+    NotAllowed,
+    /// Another controller, or this device controls someone itself.
+    Busy,
+    /// This device cannot inject input.
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RevokeReason {
+    /// The local user released control.
+    Released,
+    PermissionWithdrawn,
+    Unpaired,
+    Shutdown,
+    /// The local emergency hotkey.
+    Hotkey,
+}
+
+impl std::fmt::Display for RejectReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            RejectReason::NotAllowed => "not allowed",
+            RejectReason::Busy => "busy",
+            RejectReason::Unsupported => "unsupported",
+        })
+    }
+}
+
+impl std::fmt::Display for RevokeReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            RevokeReason::Released => "released",
+            RevokeReason::PermissionWithdrawn => "permission withdrawn",
+            RevokeReason::Unpaired => "unpaired",
+            RevokeReason::Shutdown => "shutdown",
+            RevokeReason::Hotkey => "emergency hotkey",
+        })
+    }
+}
+
+/// QUIC datagrams, `postcard` encoded; the variant index is the 1-byte tag.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Datagram {
+    /// Absolute pointer position in receiver pointer units.
+    Pointer {
+        episode: u32,
+        seq: u32,
+        x: i32,
+        y: i32,
+    },
+}
+
+/// Whether `seq` is newer than `last` in wrapping order.
+pub fn seq_newer(seq: u32, last: Option<u32>) -> bool {
+    last.is_none_or(|last| (seq.wrapping_sub(last) as i32) > 0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,6 +421,104 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    fn screen(x: i32, width: u32) -> ScreenInfo {
+        ScreenInfo {
+            x,
+            y: 0,
+            width,
+            height: 1080,
+            scale_milli: 1000,
+            primary: false,
+        }
+    }
+
+    #[test]
+    fn screen_validation_drops_invalid_and_caps() {
+        let bad = [
+            screen(0, 0),
+            ScreenInfo {
+                height: 0,
+                ..screen(0, 10)
+            },
+            screen(1_000_001, 10),
+            screen(-1_000_001, 10),
+            screen(0, 1_000_001),
+            ScreenInfo {
+                scale_milli: 0,
+                ..screen(0, 10)
+            },
+            ScreenInfo {
+                y: i32::MIN,
+                ..screen(0, 10)
+            },
+        ];
+        assert!(bad.iter().all(|s| !s.is_valid()));
+        assert!(screen(-1_000_000, 1_000_000).is_valid());
+        let mut list = bad.to_vec();
+        list.extend((0..20).map(|i| screen(i * 1920, 1920)));
+        let kept = valid_screens(list);
+        assert_eq!(kept.len(), MAX_SCREENS);
+        assert_eq!(kept[0], screen(0, 1920));
+    }
+
+    #[test]
+    fn pointer_datagram_has_one_byte_tag() {
+        let d = Datagram::Pointer {
+            episode: 1,
+            seq: 2,
+            x: -3,
+            y: 4,
+        };
+        let bytes = postcard::to_stdvec(&d).unwrap();
+        assert_eq!(bytes[0], 0);
+        assert_eq!(postcard::from_bytes::<Datagram>(&bytes).unwrap(), d);
+        assert!(postcard::from_bytes::<Datagram>(&[1, 0, 0, 0, 0]).is_err());
+    }
+
+    #[test]
+    fn seq_ordering_wraps() {
+        assert!(seq_newer(0, None));
+        assert!(seq_newer(5, Some(4)));
+        assert!(!seq_newer(4, Some(4)));
+        assert!(!seq_newer(3, Some(4)));
+        assert!(seq_newer(0, Some(u32::MAX)));
+        assert!(seq_newer(10, Some(u32::MAX - 10)));
+        assert!(!seq_newer(u32::MAX, Some(0)));
+    }
+
+    #[tokio::test]
+    async fn input_frames_roundtrip() {
+        let frames = [
+            InputFrame::Open { episode: 9 },
+            InputFrame::Key {
+                usage: 0xe6,
+                down: true,
+            },
+            InputFrame::Button {
+                button: Button::Forward,
+                down: false,
+                x: -1920,
+                y: 5,
+            },
+            InputFrame::Scroll {
+                dx: -120,
+                dy: 240,
+                x: 0,
+                y: 0,
+            },
+            InputFrame::Keepalive,
+            InputFrame::Stop,
+        ];
+        let mut bytes = Vec::new();
+        for f in &frames {
+            bytes.extend(encode_frame(f).unwrap());
+        }
+        let mut reader = bytes.as_slice();
+        for f in frames {
+            assert_eq!(read_frame::<InputFrame, _>(&mut reader).await.unwrap(), f);
+        }
     }
 
     #[test]

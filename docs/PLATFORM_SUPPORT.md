@@ -39,6 +39,25 @@ before then.
 Level 6 for every row needs two real machines on the same LAN. See
 [PROGRESS.md](PROGRESS.md) for the manual test plan.
 
+## Phase 2a: software KVM core and Windows adapter
+
+| Capability | Windows | macOS | Linux | Evidence and notes |
+|---|---|---|---|---|
+| Key code tables (HID to scan code, kVK, evdev) | 5 | 3 | 5 | Pure data in `wsf-core`; unit tests (round trips, duplicates, spot checks against the Chromium source) |
+| Ownership, permissions, release guarantees | 5 | 3 | 5 | Unit tests of the state machine; loopback integration tests with a recording injector, including network blackhole, session loss, unpair, deny, release, shutdown, hotkey |
+| Edge crossing, entry mapping, mixed scales | 5 | 3 | 5 | `KvmController` unit tests (multi-monitor, mixed resolutions and scales, corners, held buttons, return crossing, parking); one loopback round trip |
+| Input stream and pointer datagrams | 5 | 3 | 5 | Loopback integration tests, including stale and foreign datagrams and malformed streams |
+| Capture filter (lease, held keys, hotkey) | 5 | 3 | 5 | Unit tests; integration tests run it through a fake hook |
+| Screen enumeration | 4 | 2 | 2 | Windows: compiled, never run. macOS, Linux: returns `Unsupported` |
+| Input capture (low-level hooks) | 4 | 2 | 2 | Windows: compiled, never run; helper functions unit-tested. macOS, Linux: Phase 2b |
+| Input injection (`SendInput`) | 4 | 2 | 2 | Windows: compiled, never run; helper functions unit-tested. macOS, Linux: Phase 2b |
+
+Level 4 for the Windows adapter is deliberate: its live test is ignored and
+also needs `WSF_LIVE_INPUT_TESTS=1`, because it moves the real cursor. It
+runs only during the manual hardware batch in [PROGRESS.md](PROGRESS.md).
+The Linux column is from `cargo test` under WSL2 (Ubuntu 26.04), where the
+adapters are the `Unsupported` stubs.
+
 ## Later phases
 
 All at level 2 (researched). Details and sources in
@@ -46,8 +65,8 @@ All at level 2 (researched). Details and sources in
 
 | Capability | Windows | macOS | Linux |
 |---|---|---|---|
-| Input capture | Low-level hooks | Active `CGEventTap`; macOS 27.3 permission flow | InputCapture portal (GNOME, KDE, Hyprland), XInput2 on X11; Sway needs edge-window capture |
-| Input injection | `SendInput`; not into elevated windows without a service | `CGEventPost` | RemoteDesktop portal plus libei, wlroots virtual devices, XTest, uinput |
+| Input capture | Phase 2a above | Active `CGEventTap`; macOS 27.3 permission flow | InputCapture portal (GNOME, KDE, Hyprland), XInput2 on X11; Sway needs edge-window capture |
+| Input injection | Phase 2a above; not into elevated windows without a service | `CGEventPost` | RemoteDesktop portal plus libei, wlroots virtual devices, XTest, uinput |
 | Secure desktop, login screen | Signed system service needed | Login window unverified | Compositor-dependent |
 | Virtual displays | Own IddCx driver (user mode), Microsoft signing required | `CGVirtualDisplay` (private API) | ScreenCast portal virtual source (GNOME, KDE), compositor IPC (Sway, Hyprland), EVDI fallback |
 | Screen capture | Desktop Duplication, Windows.Graphics.Capture | ScreenCaptureKit | PipeWire through the portal |

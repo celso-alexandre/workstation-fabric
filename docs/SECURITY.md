@@ -5,24 +5,26 @@ clipboard contents between computers. A compromise means keylogging, screen
 surveillance or remote control. Security is a product requirement, not a
 feature.
 
-This document covers what is implemented in Phase 1 and the model later
-phases must follow. The pairing protocol has not been audited by a third
+This document covers what is implemented in Phase 1 and Phase 2a (software
+KVM) and the model later phases must follow. The pairing protocol has not been audited by a third
 party.
 
 ## Assets
 
 - Device identity keys (whoever holds one can impersonate the device).
 - Trust relationships (which devices may connect).
-- Live input, video, audio, microphone and clipboard streams (later phases).
-- The ability to inject input or run actions on a peer (later phases).
+- Live input (Phase 2a), video, audio, microphone and clipboard streams
+  (later phases).
+- The ability to inject input (Phase 2a) or run actions on a peer (later
+  phases).
 
 ## Trust boundaries
 
 1. The local network. Untrusted. Anyone on it can send packets, advertise
    over mDNS, and attempt connections.
 2. A paired peer. Authenticated, but trusted only for what the user granted.
-   Pairing establishes identity, not permission. Later phases add per-peer,
-   per-capability permissions.
+   Pairing establishes identity, not permission. Phase 2a adds the first
+   per-peer permission, control of this device's input.
 3. Other local users and processes on the same computer. Protected by OS
    file permissions on the node home directory.
 
@@ -42,6 +44,9 @@ party.
 | Terminal escape injection through device names | Names from the network are stripped of control and bidi characters and capped at 64 characters |
 | Revoked device reconnecting | Revocation removes the trust entry immediately. The next handshake fails authorization |
 | Downgrade to an older protocol | The major version is part of the ALPN. There is no fallback negotiation |
+| A paired peer taking over the keyboard and mouse | Control needs the per-peer `allow_control` permission, off by default and never granted by pairing. Requests without it are rejected `NotAllowed` |
+| Injection loops between nodes | No chains: a controlled node cannot control another, a controlling node rejects controllers. Capture hooks pass injected events (`LLKHF_INJECTED`, `LLMHF_INJECTED`) through untouched, never forwarding or swallowing them |
+| Malformed or hostile input from a controlling peer | Key usages outside the table are ignored; key releases only apply to keys the receiver pressed; clicks and pointer positions are clamped to local screens; scroll is capped; datagrams from another episode, stale sequence numbers and undecodable datagrams are dropped; malformed stream frames close the connection |
 
 ## Pairing caveats
 
@@ -50,6 +55,67 @@ party.
   Unpair and pair again to fix it.
 - The pairing code proves the two screens show the same session. The user
   must actually compare both codes.
+
+## Software KVM (Phase 2a)
+
+### Control permission
+
+`allow_control` on a paired peer means "this peer may control this device's
+keyboard and mouse". It defaults to off, pairing does not grant it, the
+`allow` and `deny` console commands change it, and unpairing removes it with
+the peer. Withdrawing it while that peer controls this device ends control
+at once (releasing everything first).
+
+The 2a model is this single flag on the receiving side. The finer split in
+the rules below (separate "send input" and "receive input" capabilities per
+peer) is a later refinement; a device needs no permission to control a peer
+that allows it.
+
+### Release guarantees
+
+- A receiver tracks every key and button it injected as down. Whenever an
+  episode ends (`Stop`, 500 ms input silence, stream or session loss,
+  unpair, withdrawn permission, shutdown, `release`, hotkey), it injects the
+  matching releases before doing anything else. The same release runs if the
+  episode task is dropped. Injectors stay dumb.
+- A controller turns local suppression off before it sends anything when an
+  episode ends.
+- Both sides send keepalives every 100 ms and end the episode after 500 ms
+  of silence, so a dead network releases the receiver's keys and restores
+  the controller's local input within about half a second.
+- Suppression is a lease, not a flag: hooks swallow local input only until a
+  deadline the controller renews every 100 ms (750 ms lease). If the
+  process's async runtime hangs, local input returns on its own.
+- Keys and buttons already held when control starts stay local: their
+  repeats and releases go to the local OS and are not forwarded.
+
+### Emergency hotkey
+
+Ctrl+Alt+Shift+F12 always restores local input. The capture hook recognises
+it from the key presses and releases it sees itself (swallowed ones
+included), not from `GetAsyncKeyState`, which Microsoft documents as not yet
+updated inside a low-level keyboard hook. The hook clears the suppression
+lease on the spot, without waiting for the rest of the program, swallows the
+F12 press and reports the hotkey; the core then ends control. On a device
+that is being controlled and runs capture, the hotkey ends being controlled
+(`Revoked { Hotkey }`). The combination is reserved: it is swallowed even
+when no control is active.
+
+Platform safety nets beyond it: Windows removes the hooks when the process
+dies, and silently removes a hook that times out; Ctrl+Alt+Del is always
+handled by Windows.
+
+### Windows limits (by design, not worked around)
+
+- `SendInput` cannot inject into elevated windows (UIPI) or the secure
+  desktop (UAC prompts, lock and login screens). UIPI failures are silent,
+  so the injector reports `SendInput` accepting fewer events than sent as an
+  error, logged once per episode. A signed UIAccess build or a service would
+  be needed and is out of scope.
+- Low-level hooks do not see input on the secure desktop; whether they see
+  input while an elevated window has focus is undocumented and on the
+  manual test list.
+- Anti-cheat systems may ignore or flag injected input.
 
 ## Key storage
 
@@ -87,7 +153,8 @@ party.
 - Run unprivileged. Isolate anything that needs elevation (drivers,
   installers) in a narrow component.
 - An emergency local hotkey must restore local input regardless of network
-  state, and losing a peer must release all keys and buttons it held.
+  state, and losing a peer must release all keys and buttons it held
+  (implemented in Phase 2a, see above).
 
 ## Reporting
 

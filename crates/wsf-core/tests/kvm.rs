@@ -1,0 +1,588 @@
+//! Loopback integration tests for control episodes: permissions, ownership,
+//! forwarding, pointer datagrams and the release guarantees. Receivers use a
+//! recording injector and controllers a fake capture hook, so no real input
+//! is touched. Everything binds 127.0.0.1.
+
+mod support;
+
+use std::time::Duration;
+
+use support::*;
+use tokio::time::{Instant, timeout};
+use wsf_core::kvm::{InjectEvent, Ownership, Side};
+use wsf_core::protocol::{
+    Button, Datagram, InputFrame, InputReply, RejectReason, close, read_frame, write_frame,
+};
+use wsf_core::{ControlRole, Error, Node, NodeEvent};
+
+const A_KEY: u16 = 0x04;
+const SHIFT: u16 = 0xe1;
+
+fn key(usage: u16, down: bool) -> InjectEvent {
+    InjectEvent::Key { usage, down }
+}
+
+fn button(button: Button, down: bool) -> InjectEvent {
+    InjectEvent::Button { button, down }
+}
+
+/// Controller `a` (dials) and receiver `b` (records), connected, `b` knowing
+/// nothing it must dial. `allow`: `b` lets `a` control it.
+async fn pair(allow: bool) -> (Node, Node, std::sync::Arc<Recorder>) {
+    let (a_home, a_id) = new_home("ctl");
+    let (b_home, b_id) = new_home("rcv");
+    let (b, recorder) = start_kvm(b_home, "rcv", true, &[a_id], &[]).await;
+    let (a, _) = start_kvm(a_home, "ctl", false, &[b_id], &[b.local_addr()]).await;
+    ready(&a, b_id).await;
+    if allow {
+        b.set_allow_control(a_id, true).unwrap();
+    }
+    (a, b, recorder)
+}
+
+/// `a` takes control of `b` and both report it.
+async fn take_control(a: &Node, b: &Node) {
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    a.control(b.id()).unwrap();
+    wait_for(&mut ea, "a controlling", |e| {
+        *e == NodeEvent::ControlStarted {
+            id: b.id(),
+            role: ControlRole::Controlling,
+        }
+    })
+    .await;
+    wait_for(&mut eb, "b controlled", |e| {
+        *e == NodeEvent::ControlStarted {
+            id: a.id(),
+            role: ControlRole::Controlled,
+        }
+    })
+    .await;
+    assert!(
+        a.suppression().active(),
+        "controller suppresses local input"
+    );
+}
+
+fn assert_local(node: &Node) {
+    assert_eq!(node.ownership(), Ownership::Local);
+    assert!(!node.suppression().active(), "local input restored");
+}
+
+#[tokio::test]
+async fn control_needs_permission_and_an_injector() {
+    let (a, b, recorder) = pair(false).await;
+    let mut ea = a.subscribe();
+    a.control(b.id()).unwrap();
+    let ended = wait_for(&mut ea, "rejection", is_control_ended(b.id())).await;
+    assert_eq!(ended_reason(&ended), "rejected: not allowed");
+    assert_local(&a);
+    assert_local(&b);
+    assert!(recorder.events().is_empty());
+    a.shutdown().await;
+    b.shutdown().await;
+
+    // Allowed, but the receiver cannot inject.
+    let (a_home, a_id) = new_home("ctl");
+    let (b_home, b_id) = new_home("rcv");
+    let (b, _) = start_kvm(b_home, "rcv", false, &[a_id], &[]).await;
+    let (a, _) = start_kvm(a_home, "ctl", false, &[b_id], &[b.local_addr()]).await;
+    ready(&a, b_id).await;
+    b.set_allow_control(a_id, true).unwrap();
+    assert!(!b.can_inject());
+    let mut ea = a.subscribe();
+    a.control(b_id).unwrap();
+    let ended = wait_for(&mut ea, "rejection", is_control_ended(b_id)).await;
+    assert_eq!(ended_reason(&ended), "rejected: unsupported");
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn input_arrives_in_order_and_pointer_moves() {
+    let (a, b, recorder) = pair(true).await;
+    let mut capture = FakeCapture::attach(&a);
+    take_control(&a, &b).await;
+    // Entry at the centre of b's screen; a parks its cursor at its centre.
+    recorder
+        .wait_for("entry position", |e| {
+            e.contains(&InjectEvent::MoveTo { x: 960, y: 540 })
+        })
+        .await;
+    assert_eq!(capture.warps.lock().unwrap().as_slice(), &[(960, 540)]);
+
+    assert!(capture.key(A_KEY, true), "swallowed locally");
+    capture.key(A_KEY, false);
+    capture.button(Button::Left, true);
+    capture.button(Button::Left, false);
+    capture.scroll(0, -120);
+    capture.button(Button::Back, true);
+    capture.button(Button::Back, false);
+    let expected = vec![
+        key(A_KEY, true),
+        key(A_KEY, false),
+        button(Button::Left, true),
+        button(Button::Left, false),
+        InjectEvent::Scroll { dx: 0, dy: -120 },
+        button(Button::Back, true),
+        button(Button::Back, false),
+    ];
+    recorder
+        .wait_for("keys, buttons, scroll", |_| recorder.actions() == expected)
+        .await;
+
+    // Motion is the offset from the parking point, sent as datagrams.
+    capture.motion(970, 545);
+    recorder
+        .wait_for("pointer moved", |e| {
+            e.last() == Some(&InjectEvent::MoveTo { x: 970, y: 545 })
+        })
+        .await;
+    capture.motion(950, 540);
+    recorder
+        .wait_for("pointer moved back", |e| {
+            e.last() == Some(&InjectEvent::MoveTo { x: 960, y: 545 })
+        })
+        .await;
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn second_controller_gets_busy_and_chains_are_blocked() {
+    let (a_home, a_id) = new_home("ctl");
+    let (b_home, b_id) = new_home("rcv");
+    let (c_home, c_id) = new_home("third");
+    let (b, _) = start_kvm(b_home, "rcv", true, &[a_id, c_id], &[]).await;
+    let (a, _) = start_kvm(a_home, "ctl", true, &[b_id, c_id], &[b.local_addr()]).await;
+    let addrs = [b.local_addr(), a.local_addr()];
+    let (c, _) = start_kvm(c_home, "third", true, &[a_id, b_id], &addrs).await;
+    ready(&a, b_id).await;
+    ready(&c, b_id).await;
+    ready(&c, a_id).await;
+    ready(&b, c_id).await;
+    b.set_allow_control(a_id, true).unwrap();
+    b.set_allow_control(c_id, true).unwrap();
+    a.set_allow_control(c_id, true).unwrap();
+    take_control(&a, &b).await;
+
+    // A second controller of b gets Busy.
+    let mut ec = c.subscribe();
+    c.control(b_id).unwrap();
+    let ended = wait_for(&mut ec, "c rejected by b", is_control_ended(b_id)).await;
+    assert_eq!(ended_reason(&ended), "rejected: busy");
+    // a, which controls b, rejects controllers with Busy.
+    c.control(a_id).unwrap();
+    let ended = wait_for(&mut ec, "c rejected by a", is_control_ended(a_id)).await;
+    assert_eq!(ended_reason(&ended), "rejected: busy");
+    // b, which is controlled, cannot start controlling.
+    let err = b.control(c_id).unwrap_err();
+    assert!(matches!(err, Error::Control(_)), "{err:?}");
+    // a cannot control a second peer at once.
+    assert!(matches!(a.control(c_id), Err(Error::Control(_))));
+    assert_eq!(
+        b.ownership(),
+        Ownership::ControlledBy {
+            peer: a_id,
+            episode: 1
+        }
+    );
+    for n in [a, b, c] {
+        n.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn stop_releases_held_input_on_both_sides() {
+    let (a, b, recorder) = pair(true).await;
+    let mut capture = FakeCapture::attach(&a);
+    take_control(&a, &b).await;
+    capture.key(SHIFT, true);
+    capture.button(Button::Left, true);
+    recorder
+        .wait_for("held", |_| {
+            recorder.actions() == [key(SHIFT, true), button(Button::Left, true)]
+        })
+        .await;
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    a.stop_control().unwrap();
+    assert!(!a.suppression().active(), "suppression ends at once");
+    let ended = wait_for(&mut eb, "b ended", is_control_ended(a.id())).await;
+    assert_eq!(ended_reason(&ended), "stopped by peer");
+    wait_for(&mut ea, "a ended", is_control_ended(b.id())).await;
+    assert_eq!(
+        recorder.actions()[2..],
+        [key(SHIFT, false), button(Button::Left, false)]
+    );
+    assert_local(&a);
+    assert_local(&b);
+    // Keys released after control ended stay local.
+    assert!(!capture.key(SHIFT, false));
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn keepalive_silence_releases_and_restores_local() {
+    let (a_home, a_id) = new_home("ctl");
+    let (b_home, b_id) = new_home("rcv");
+    let (b, recorder) = start_kvm(b_home, "rcv", true, &[a_id], &[]).await;
+    let sim = NetSim::start(b.local_addr()).await;
+    let (a, _) = start_kvm(a_home, "ctl", false, &[b_id], &[sim.addr]).await;
+    ready(&a, b_id).await;
+    b.set_allow_control(a_id, true).unwrap();
+    let mut capture = FakeCapture::attach(&a);
+    take_control(&a, &b).await;
+    capture.key(SHIFT, true);
+    capture.button(Button::Right, true);
+    recorder
+        .wait_for("held", |_| recorder.actions().len() == 2)
+        .await;
+
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    sim.set_blackhole(true);
+    let started = Instant::now();
+    let t = timeouts();
+    let ended = wait_for(&mut eb, "b timed out", is_control_ended(a_id)).await;
+    assert_eq!(ended_reason(&ended), "input timeout");
+    assert!(
+        started.elapsed() < t.input_silence + Duration::from_millis(900),
+        "released after {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        recorder.actions()[2..],
+        [key(SHIFT, false), button(Button::Right, false)]
+    );
+    let ended = wait_for(&mut ea, "a timed out", is_control_ended(b_id)).await;
+    assert_eq!(ended_reason(&ended), "input timeout");
+    assert!(started.elapsed() < t.idle, "before the session is lost");
+    assert_local(&a);
+    assert_local(&b);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn session_loss_mid_drag_releases_the_button() {
+    let (a, b, recorder) = pair(true).await;
+    let mut capture = FakeCapture::attach(&a);
+    take_control(&a, &b).await;
+    capture.button(Button::Left, true);
+    capture.motion(1000, 600);
+    recorder
+        .wait_for("dragging", |_| {
+            recorder.actions() == [button(Button::Left, true)]
+        })
+        .await;
+    let mut eb = b.subscribe();
+    let a_id = a.id();
+    // Dropping the node closes its endpoint without Stop or Goodbye.
+    drop(capture);
+    drop(a);
+    wait_for(&mut eb, "b ended", is_control_ended(a_id)).await;
+    assert_eq!(
+        recorder.actions(),
+        [button(Button::Left, true), button(Button::Left, false)]
+    );
+    assert_local(&b);
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn unpair_during_control_releases() {
+    let (a, b, recorder) = pair(true).await;
+    let mut capture = FakeCapture::attach(&a);
+    take_control(&a, &b).await;
+    capture.key(A_KEY, true);
+    recorder
+        .wait_for("held", |_| recorder.actions().len() == 1)
+        .await;
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    b.unpair(a.id()).await.unwrap();
+    wait_for(&mut eb, "b ended", is_control_ended(a.id())).await;
+    assert_eq!(recorder.actions(), [key(A_KEY, true), key(A_KEY, false)]);
+    wait_for(&mut ea, "a ended", is_control_ended(b.id())).await;
+    assert_local(&a);
+    assert_local(&b);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn deny_during_control_releases() {
+    let (a, b, recorder) = pair(true).await;
+    let mut capture = FakeCapture::attach(&a);
+    take_control(&a, &b).await;
+    capture.key(A_KEY, true);
+    recorder
+        .wait_for("held", |_| recorder.actions().len() == 1)
+        .await;
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    b.set_allow_control(a.id(), false).unwrap();
+    let ended = wait_for(&mut eb, "b ended", is_control_ended(a.id())).await;
+    assert_eq!(ended_reason(&ended), "permission withdrawn");
+    assert_eq!(recorder.actions(), [key(A_KEY, true), key(A_KEY, false)]);
+    let ended = wait_for(&mut ea, "a ended", is_control_ended(b.id())).await;
+    assert_eq!(
+        ended_reason(&ended),
+        "revoked by peer: permission withdrawn"
+    );
+    assert_local(&a);
+    // The permission is gone: the next request is refused.
+    a.control(b.id()).unwrap();
+    let ended = wait_for(&mut ea, "rejected", is_control_ended(b.id())).await;
+    assert_eq!(ended_reason(&ended), "rejected: not allowed");
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn receiver_release_ends_control_on_both_sides() {
+    let (a, b, recorder) = pair(true).await;
+    let mut capture = FakeCapture::attach(&a);
+    take_control(&a, &b).await;
+    capture.key(SHIFT, true);
+    recorder
+        .wait_for("held", |_| recorder.actions().len() == 1)
+        .await;
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    b.release().unwrap();
+    let ended = wait_for(&mut eb, "b ended", is_control_ended(a.id())).await;
+    assert_eq!(ended_reason(&ended), "released");
+    let ended = wait_for(&mut ea, "a ended", is_control_ended(b.id())).await;
+    assert_eq!(ended_reason(&ended), "revoked by peer: released");
+    assert_eq!(recorder.actions(), [key(SHIFT, true), key(SHIFT, false)]);
+    assert_local(&a);
+    assert_local(&b);
+    assert!(matches!(b.release(), Err(Error::Control(_))));
+    assert!(matches!(a.stop_control(), Err(Error::Control(_))));
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn shutdown_during_control_releases() {
+    // Controller shuts down: the receiver gets Stop.
+    let (a, b, recorder) = pair(true).await;
+    let mut capture = FakeCapture::attach(&a);
+    take_control(&a, &b).await;
+    capture.key(SHIFT, true);
+    recorder
+        .wait_for("held", |_| recorder.actions().len() == 1)
+        .await;
+    let mut eb = b.subscribe();
+    a.shutdown().await;
+    assert!(!a.suppression().active());
+    // Stop or the session close, whichever b reads first, ends it.
+    wait_for(&mut eb, "b ended", is_control_ended(a.id())).await;
+    assert_eq!(recorder.actions(), [key(SHIFT, true), key(SHIFT, false)]);
+    b.shutdown().await;
+
+    // Receiver shuts down: it releases before it goes.
+    let (a, b, recorder) = pair(true).await;
+    let mut capture = FakeCapture::attach(&a);
+    take_control(&a, &b).await;
+    capture.button(Button::Middle, true);
+    recorder
+        .wait_for("held", |_| recorder.actions().len() == 1)
+        .await;
+    let mut ea = a.subscribe();
+    b.shutdown().await;
+    assert_eq!(
+        recorder.actions(),
+        [button(Button::Middle, true), button(Button::Middle, false)]
+    );
+    wait_for(&mut ea, "a ended", is_control_ended(b.id())).await;
+    assert_local(&a);
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn hotkey_ends_control_on_either_side() {
+    // On the controller: suppression is off before the core even hears.
+    let (a, b, recorder) = pair(true).await;
+    let mut capture = FakeCapture::attach(&a);
+    take_control(&a, &b).await;
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    capture.hotkey();
+    assert!(!a.suppression().active());
+    let ended = wait_for(&mut ea, "a ended", is_control_ended(b.id())).await;
+    assert_eq!(ended_reason(&ended), "emergency hotkey");
+    wait_for(&mut eb, "b ended", is_control_ended(a.id())).await;
+    // The modifiers forwarded before F12 were released on b.
+    recorder
+        .wait_for("modifiers released", |_| {
+            let actions = recorder.actions();
+            actions.len() == 6
+                && actions[3..]
+                    .iter()
+                    .all(|e| matches!(e, InjectEvent::Key { down: false, .. }))
+        })
+        .await;
+    assert_local(&a);
+
+    // On a controlled node running capture: it ends being controlled.
+    let mut b_capture = FakeCapture::attach(&b);
+    take_control(&a, &b).await;
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    b_capture.hotkey();
+    let ended = wait_for(&mut eb, "b ended", is_control_ended(a.id())).await;
+    assert_eq!(ended_reason(&ended), "emergency hotkey");
+    let ended = wait_for(&mut ea, "a ended", is_control_ended(b.id())).await;
+    assert_eq!(ended_reason(&ended), "revoked by peer: emergency hotkey");
+    assert_local(&a);
+    assert_local(&b);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn edge_crossing_round_trip() {
+    let (a, b, recorder) = pair(true).await;
+    a.place(b.id(), Some(Side::Right)).unwrap();
+    assert_eq!(a.peers()[0].placement, Some(Side::Right));
+    let mut capture = FakeCapture::attach(&a);
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    assert!(!capture.motion(1000, 300), "inside: nothing");
+    capture.motion(1919, 300);
+    wait_for(&mut ea, "a controlling", is_control_started(b.id())).await;
+    wait_for(&mut eb, "b controlled", is_control_started(a.id())).await;
+    // Proportional entry on b's left edge.
+    recorder
+        .wait_for("entry", |e| {
+            e.contains(&InjectEvent::MoveTo { x: 0, y: 300 })
+        })
+        .await;
+    // Moving left past b's left edge returns to a's right edge.
+    capture.motion(950, 540);
+    let ended = wait_for(&mut ea, "a returned", is_control_ended(b.id())).await;
+    assert_eq!(ended_reason(&ended), "returned");
+    assert_eq!(
+        capture.warps.lock().unwrap().as_slice(),
+        &[(960, 540), (1919, 300)],
+        "parked, then warped back to the crossing point"
+    );
+    wait_for(&mut eb, "b ended", is_control_ended(a.id())).await;
+    assert_local(&a);
+    assert_eq!(a.peers()[0].placement, Some(Side::Right));
+    a.place(b.id(), None).unwrap();
+    assert_eq!(a.peers()[0].placement, None);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// A raw client that `b` lets control it: datagrams from another episode
+/// and stale sequence numbers are dropped; a stream not starting with Open
+/// closes the connection.
+#[tokio::test]
+async fn pointer_datagrams_are_validated() {
+    let raw_id = wsf_core::Identity::generate().unwrap();
+    let (b_home, _) = new_home("rcv");
+    let (b, recorder) = start_kvm(b_home, "rcv", true, &[raw_id.id()], &[]).await;
+    b.set_allow_control(raw_id.id(), true).unwrap();
+    let raw = raw_endpoint();
+    let (conn, _control_send, _control_recv, _) =
+        raw_session(&raw, &raw_id, b.local_addr()).await.unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    write_frame(&mut send, &InputFrame::Open { episode: 7 })
+        .await
+        .unwrap();
+    let reply: InputReply = read_frame(&mut recv).await.unwrap();
+    assert_eq!(reply, InputReply::Accepted);
+    let send = input_writer(send);
+    let datagram = |episode, seq, x| {
+        let d = Datagram::Pointer {
+            episode,
+            seq,
+            x,
+            y: 10,
+        };
+        conn.send_datagram(postcard::to_stdvec(&d).unwrap().into())
+            .unwrap();
+    };
+    datagram(7, 5, 100);
+    recorder
+        .wait_for("first move", |e| {
+            e == [InjectEvent::MoveTo { x: 100, y: 10 }]
+        })
+        .await;
+    datagram(6, 9, 200); // other episode
+    datagram(7, 4, 300); // stale
+    datagram(7, 5, 400); // duplicate
+    conn.send_datagram(vec![9, 9, 9].into()).unwrap(); // garbage
+    datagram(7, 6, 5000); // newer, clamped to the screen
+    recorder
+        .wait_for("clamped move", |e| {
+            e.last() == Some(&InjectEvent::MoveTo { x: 1919, y: 10 })
+        })
+        .await;
+    assert_eq!(recorder.events().len(), 2, "{:?}", recorder.events());
+    // Keys outside the table are ignored; stray releases are dropped.
+    for (usage, down) in [(0x7f, true), (A_KEY, false), (SHIFT, true)] {
+        send.send(InputFrame::Key { usage, down }).unwrap();
+    }
+    recorder
+        .wait_for("shift", |e| e.last() == Some(&key(SHIFT, true)))
+        .await;
+    assert_eq!(recorder.events().len(), 3);
+
+    // A second input stream that does not start with Open is a protocol
+    // error; b releases Shift as the connection goes.
+    let (mut bad, _bad_recv) = conn.open_bi().await.unwrap();
+    write_frame(&mut bad, &InputFrame::Keepalive).await.unwrap();
+    match timeout(WAIT, conn.closed()).await.unwrap() {
+        quinn::ConnectionError::ApplicationClosed(c) => {
+            assert_eq!(c.error_code, close::PROTOCOL_ERROR)
+        }
+        other => panic!("unexpected close: {other:?}"),
+    }
+    recorder
+        .wait_for("released", |e| e.last() == Some(&key(SHIFT, false)))
+        .await;
+    b.shutdown().await;
+}
+
+/// Writes frames to an input stream and sends keepalives like a controller.
+fn input_writer(mut send: quinn::SendStream) -> tokio::sync::mpsc::UnboundedSender<InputFrame> {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_millis(100));
+        loop {
+            let frame = tokio::select! {
+                frame = rx.recv() => match frame {
+                    Some(frame) => frame,
+                    None => break,
+                },
+                _ = tick.tick() => InputFrame::Keepalive,
+            };
+            if write_frame(&mut send, &frame).await.is_err() {
+                break;
+            }
+        }
+    });
+    tx
+}
+
+/// A rejection carries its reason on the wire and changes nothing.
+#[tokio::test]
+async fn rejection_reason_reaches_a_raw_client() {
+    let raw_id = wsf_core::Identity::generate().unwrap();
+    let (b_home, _) = new_home("rcv");
+    let (b, _) = start_kvm(b_home, "rcv", true, &[raw_id.id()], &[]).await;
+    let raw = raw_endpoint();
+    let (conn, _s, _r, _) = raw_session(&raw, &raw_id, b.local_addr()).await.unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    write_frame(&mut send, &InputFrame::Open { episode: 1 })
+        .await
+        .unwrap();
+    let reply: InputReply = read_frame(&mut recv).await.unwrap();
+    assert_eq!(
+        reply,
+        InputReply::Rejected {
+            reason: RejectReason::NotAllowed
+        }
+    );
+    assert_eq!(b.ownership(), Ownership::Local);
+    b.shutdown().await;
+}

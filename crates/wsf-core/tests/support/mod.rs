@@ -3,13 +3,14 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::net::UdpSocket;
-use tokio::sync::broadcast;
-use wsf_core::protocol::{ALPN_SESSION, Hello, read_frame, write_frame};
+use tokio::sync::{Notify, broadcast, mpsc};
+use wsf_core::kvm::{CaptureFilter, Captured, InjectEvent, InputInjector, Lease, Verdict};
+use wsf_core::protocol::{ALPN_SESSION, Button, Hello, ScreenInfo, read_frame, write_frame};
 use wsf_core::{
     DeviceId, Identity, Node, NodeConfig, NodeEvent, PairedPeer, PlatformInfo, Timeouts,
     TrustStore, tls,
@@ -27,6 +28,9 @@ pub fn timeouts() -> Timeouts {
         handshake: Duration::from_secs(3),
         pairing_step: Duration::from_secs(3),
         pairing: Duration::from_secs(10),
+        input_keepalive: Duration::from_millis(100),
+        input_silence: Duration::from_millis(600),
+        suppress_lease: Duration::from_secs(1),
     }
 }
 
@@ -121,8 +125,209 @@ pub fn trust(home: &std::path::Path, peer: DeviceId) {
             name: "trusted".into(),
             paired_at: 0,
             addrs: vec![],
+            allow_control: false,
         })
         .unwrap();
+}
+
+/// Waits until `cond` holds, re-checking after every event.
+pub async fn until(
+    rx: &mut broadcast::Receiver<NodeEvent>,
+    what: &str,
+    mut cond: impl FnMut() -> bool,
+) {
+    let result = tokio::time::timeout(WAIT, async {
+        while !cond() {
+            if let Err(broadcast::error::RecvError::Closed) = rx.recv().await {
+                panic!("event channel closed");
+            }
+        }
+    })
+    .await;
+    result.unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+}
+
+/// A fresh home with its identity already created.
+pub fn new_home(tag: &str) -> (PathBuf, DeviceId) {
+    let home = temp_home(tag);
+    let id = Identity::load_or_create(&home).unwrap().id();
+    (home, id)
+}
+
+/// One 1920x1080 screen at 100 %.
+pub fn screen() -> ScreenInfo {
+    ScreenInfo {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+        scale_milli: 1000,
+        primary: true,
+    }
+}
+
+/// Starts a node in `home` that trusts `trusted` and dials only `dial`
+/// (so exactly one session forms per pair), with one screen. With `inject`
+/// it records injected input instead of touching the OS.
+pub async fn start_kvm(
+    home: PathBuf,
+    name: &str,
+    inject: bool,
+    trusted: &[DeviceId],
+    dial: &[SocketAddr],
+) -> (Node, Arc<Recorder>) {
+    for id in trusted {
+        trust(&home, *id);
+    }
+    let recorder = Arc::new(Recorder::default());
+    let mut cfg = config(home, localhost(), name);
+    cfg.manual_addrs = dial.to_vec();
+    if inject {
+        cfg.injector = Some(Box::new(RecordingInjector(recorder.clone())));
+    }
+    let node = Node::start(cfg).await.unwrap();
+    node.set_local_screens(vec![screen()]);
+    (node, recorder)
+}
+
+/// Waits until `node` has a session to `peer` and knows its screens.
+pub async fn ready(node: &Node, peer: DeviceId) {
+    let mut rx = node.subscribe();
+    until(&mut rx, "session with screens", || {
+        let connected = node
+            .peers()
+            .iter()
+            .any(|p| p.peer.id == peer && p.session.is_some());
+        connected && node.screens().1.iter().any(|(id, _)| *id == peer)
+    })
+    .await;
+}
+
+pub fn is_control_started(id: DeviceId) -> impl FnMut(&NodeEvent) -> bool {
+    move |e| matches!(e, NodeEvent::ControlStarted { id: i, .. } if *i == id)
+}
+
+pub fn is_control_ended(id: DeviceId) -> impl FnMut(&NodeEvent) -> bool {
+    move |e| matches!(e, NodeEvent::ControlEnded { id: i, .. } if *i == id)
+}
+
+/// The reason of a `ControlEnded` event.
+pub fn ended_reason(event: &NodeEvent) -> &str {
+    match event {
+        NodeEvent::ControlEnded { reason, .. } => reason,
+        other => panic!("not ControlEnded: {other:?}"),
+    }
+}
+
+/// Injected input, recorded instead of reaching the OS.
+#[derive(Debug, Default)]
+pub struct Recorder {
+    events: Mutex<Vec<InjectEvent>>,
+    changed: Notify,
+}
+
+impl Recorder {
+    pub fn events(&self) -> Vec<InjectEvent> {
+        self.events.lock().unwrap().clone()
+    }
+
+    /// Recorded events other than pointer moves.
+    pub fn actions(&self) -> Vec<InjectEvent> {
+        self.events()
+            .into_iter()
+            .filter(|e| !matches!(e, InjectEvent::MoveTo { .. }))
+            .collect()
+    }
+
+    pub async fn wait_for(&self, what: &str, mut pred: impl FnMut(&[InjectEvent]) -> bool) {
+        let result = tokio::time::timeout(WAIT, async {
+            loop {
+                let changed = self.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if pred(&self.events()) {
+                    return;
+                }
+                changed.await;
+            }
+        })
+        .await;
+        result.unwrap_or_else(|_| panic!("timed out waiting for {what}: {:?}", self.events()));
+    }
+}
+
+#[derive(Debug)]
+pub struct RecordingInjector(pub Arc<Recorder>);
+
+impl InputInjector for RecordingInjector {
+    fn inject(&mut self, event: &InjectEvent) -> wsf_core::Result<()> {
+        self.0.events.lock().unwrap().push(*event);
+        self.0.changed.notify_waiters();
+        Ok(())
+    }
+}
+
+/// Plays the part of a platform capture hook: runs the real capture filter
+/// against the node's lease and queues the reports for the node.
+pub struct FakeCapture {
+    filter: CaptureFilter,
+    lease: Arc<Lease>,
+    tx: mpsc::Sender<Captured>,
+    pub warps: Arc<Mutex<Vec<(i32, i32)>>>,
+}
+
+impl FakeCapture {
+    pub fn attach(node: &Node) -> FakeCapture {
+        let (tx, rx) = mpsc::channel(1024);
+        let warps = Arc::new(Mutex::new(Vec::new()));
+        let recorded = warps.clone();
+        node.attach_capture(rx, move |x, y| recorded.lock().unwrap().push((x, y)));
+        FakeCapture {
+            filter: CaptureFilter::default(),
+            lease: node.suppression(),
+            tx,
+            warps,
+        }
+    }
+
+    /// Returns whether the hook would have swallowed the event.
+    fn report(&self, verdict: Verdict) -> bool {
+        if let Some(event) = verdict.report {
+            self.tx.try_send(event).unwrap();
+        }
+        verdict.suppress
+    }
+
+    pub fn key(&mut self, usage: u16, down: bool) -> bool {
+        let v = self.filter.key(usage, down, &self.lease);
+        self.report(v)
+    }
+
+    pub fn button(&mut self, button: Button, down: bool) -> bool {
+        let v = self.filter.button(button, down, &self.lease);
+        self.report(v)
+    }
+
+    pub fn scroll(&mut self, dx: i32, dy: i32) -> bool {
+        let v = self.filter.scroll(dx, dy, &self.lease);
+        self.report(v)
+    }
+
+    pub fn motion(&mut self, x: i32, y: i32) -> bool {
+        let v = self.filter.motion(x, y, &self.lease);
+        self.report(v)
+    }
+
+    /// Presses and releases Ctrl+Alt+Shift+F12.
+    pub fn hotkey(&mut self) {
+        use wsf_core::keymap::{F12, LEFT_ALT, LEFT_CTRL, LEFT_SHIFT};
+        for k in [LEFT_CTRL, LEFT_ALT, LEFT_SHIFT, F12] {
+            self.key(k, true);
+        }
+        for k in [F12, LEFT_SHIFT, LEFT_ALT, LEFT_CTRL] {
+            self.key(k, false);
+        }
+    }
 }
 
 /// A bare quinn client endpoint on loopback.

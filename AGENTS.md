@@ -29,7 +29,13 @@ scripts/check.sh
 
 It runs `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, a
 release build and `cargo deny check`. Add `--with-ignored` to include tests
-that need multicast or real network interfaces.
+that need multicast or real network interfaces; on Windows the mDNS test
+then triggers a firewall prompt the first time.
+
+Tests that touch real keyboard, mouse or cursor are ignored and also skip
+unless `WSF_LIVE_INPUT_TESTS=1` is set. Never set it on a machine someone is
+working on, and never run `wsf run --kvm` or the console `control` command
+there.
 
 ## Dependencies
 

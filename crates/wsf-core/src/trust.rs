@@ -19,6 +19,10 @@ pub struct PairedPeer {
     /// Most recent successful addresses, newest first.
     #[serde(default)]
     pub addrs: Vec<SocketAddr>,
+    /// This peer may control this device's keyboard and mouse. Pairing does
+    /// not grant it.
+    #[serde(default)]
+    pub allow_control: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -98,6 +102,19 @@ impl TrustStore {
         self.save()
     }
 
+    /// Sets whether `id` may control this device and saves. Returns whether
+    /// the peer is paired.
+    pub fn set_allow_control(&mut self, id: DeviceId, allow: bool) -> Result<bool> {
+        let Some(peer) = self.peers.iter_mut().find(|p| p.id == id) else {
+            return Ok(false);
+        };
+        if peer.allow_control != allow {
+            peer.allow_control = allow;
+            self.save()?;
+        }
+        Ok(true)
+    }
+
     pub fn resolve_prefix(&self, prefix: &str) -> Result<DeviceId> {
         DeviceId::resolve_prefix(prefix, self.peers.iter().map(|p| p.id))
     }
@@ -119,6 +136,7 @@ mod tests {
             name: format!("peer {byte}"),
             paired_at: 1,
             addrs: vec![],
+            allow_control: false,
         }
     }
 
@@ -168,6 +186,43 @@ mod tests {
         assert_eq!(
             addrs,
             ["10.0.0.9:7", "10.0.0.1:3", "10.0.0.1:5", "10.0.0.1:4"]
+        );
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn control_permission_persists_and_defaults_off() {
+        let home = crate::temp_dir("trust-allow");
+        // A Phase 1 file without the field loads with control denied.
+        std::fs::write(
+            home.join("peers.json"),
+            format!(
+                r#"{{"peers":[{{"id":"{}","name":"old","paired_at":1}}]}}"#,
+                DeviceId([1; 32])
+            ),
+        )
+        .unwrap();
+        let mut store = TrustStore::load(&home).unwrap();
+        let id = DeviceId([1; 32]);
+        assert!(!store.get(id).unwrap().allow_control);
+        assert!(store.set_allow_control(id, true).unwrap());
+        assert!(!store.set_allow_control(DeviceId([2; 32]), true).unwrap());
+        assert!(
+            TrustStore::load(&home)
+                .unwrap()
+                .get(id)
+                .unwrap()
+                .allow_control
+        );
+        // Unpair removes the permission with the peer.
+        store.remove(id).unwrap();
+        store.insert(peer(1)).unwrap();
+        assert!(
+            !TrustStore::load(&home)
+                .unwrap()
+                .get(id)
+                .unwrap()
+                .allow_control
         );
         std::fs::remove_dir_all(home).unwrap();
     }
