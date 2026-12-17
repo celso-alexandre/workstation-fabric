@@ -1,0 +1,31 @@
+# Build output
+/target/
+**/*.rs.bk
+
+# Local node homes, databases and diagnostics (never commit)
+/.wsf/
+/wsf-home*/
+*.db
+*.sqlite
+*.sqlite3
+*.log
+/captures/
+/recordings/
+
+# Secrets and keys
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
+*.der
+*.crt
+secrets/
+
+# Editors and OS files
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
