@@ -70,8 +70,11 @@ publish a version without a section in this file.
   controls that peer, following the arrangement of the local monitors.
 - `wsf run --test-display`: generated pictures instead of real displays, to test
   the connection between two devices. No real display can be streamed yet.
-- Display streaming core in `wsf-core`: video
-  datagrams with resends, adaptive Reed-Solomon parity and refresh requests,
+- Display viewer for Windows: H.264 and HEVC decoding through Media Foundation,
+  on the GPU where possible, shown in a fullscreen Direct3D 11 window that never takes the
+  focus. Tested on the CPU and on one PC with an NVIDIA GPU, with generated
+  video.
+- Display streaming core in `wsf-core`: video datagrams with resends, adaptive Reed-Solomon parity and refresh requests,
   pacing and adaptive bitrate, jitter handling, codec and chroma
   negotiation, counters that keep measured and estimated values apart, the
   adapter traits with synthetic implementations, and a pool that keeps

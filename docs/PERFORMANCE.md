@@ -89,6 +89,42 @@ not how fast anything runs on a real network.
 The limits in `video/rate.rs` are reasoned, not measured. They are to be
 adjusted with the first measurements on real hardware.
 
+## Windows viewer (Phase 3c)
+
+Measured on one PC on 2026-12-17: GeForce RTX 3080 (driver 610.88), Core
+i7-12700K, Windows 11 build 26300, otherwise idle. Generated 2560x1440 video
+at 120 frames per second and 150 Mbit/s, encoded by the GPU's own encoder. A
+quarter of every picture is new noise, so a frame has about 165 KiB. Three
+runs of 120 frames on the GPU and 20 on the CPU, one frame at a time; the
+values are the range over the runs. Test build (no optimization), which
+matters little because the work happens in Windows and on the GPU.
+
+| Decoder | Median | 99th percentile | Maximum (first frame) |
+|---|---|---|---|
+| H.264, GPU: until the picture is finished | 3.8 ms | 4.9 to 5.0 ms | 20 ms |
+| HEVC, GPU: until the picture is finished | 2.4 ms | 3.7 to 4.3 ms | 9 to 10 ms |
+| H.264, GPU: until the decode call returns | 0.3 ms | 0.5 to 0.7 ms | 15 ms |
+| HEVC, GPU: until the decode call returns | 0.4 ms | 1.0 to 1.7 ms | 5 to 6 ms |
+| H.264, CPU, with the upload | 19 to 21 ms | 31 ms (maximum) | |
+| HEVC, CPU, with the upload | 16 to 17 ms | 32 to 37 ms (maximum) | |
+
+"Finished" was timed by reading two pixels back, which waits for the decoder.
+The stream counters do not do that: their `decode` ends when the call
+returns, so on a GPU it leaves out the 2 to 4 ms that the GPU still needs,
+and `capture_to_present` is too low by as much.
+
+| Window | Value | Kind |
+|---|---|---|
+| Probing the decoders, once | 0.12 s | Measured |
+| Opening decoder and window | 26 to 29 ms | Measured |
+| Between presents, 120 frames per second for 3 s | average 8.33 ms, 99th percentile 8.8 to 8.9 ms | Measured, but a screen saver covered the monitor: Windows took the pictures and displayed none |
+
+Not measured yet: presenting to a visible monitor, other GPUs, other sizes.
+
+```bash
+WSF_LIVE_GPU_TESTS=1 cargo test -p wsf-platform -- --ignored --nocapture --test-threads 1 gpu_
+```
+
 ## Later-phase targets
 
 These are goals, not claims. A mode counts as supported only after it has

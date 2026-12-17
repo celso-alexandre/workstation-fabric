@@ -1,8 +1,9 @@
 # Progress
 
 Current phase: 3 (display streaming). Phase 3a, the media core without I/O, and
-Phase 3b, streams between nodes, are implemented and tested in simulation; the
-adapters for real displays follow (3c on). Of phase 2 (software KVM),
+Phase 3b, streams between nodes, are implemented and tested in simulation, and
+Phase 3c, the Windows viewer, on one PC with generated video; the adapters that
+capture and encode real displays follow (3d on). Of phase 2 (software KVM),
 Phase 2a (core logic and Windows adapter), Phase 2b (macOS adapter) and Phase
 2c (Linux adapter, receiver side) are implemented and wait for the hardware
 tests below; Linux as the controller (capture) is open. Criteria are from
@@ -84,6 +85,57 @@ Nothing appears on either screen. Run the release build on both.
 | Counters, measured and estimated apart | Done in simulation | `video::stats` unit tests; no real stream measured yet |
 | Streams between nodes, permissions, console commands | See above | Phase 3b |
 | Real capture, codecs, windows and virtual displays | Not part of 3a | Phases 3c to 3g |
+
+## Phase 3c status (2026-12-17)
+
+| Item | Status | Evidence |
+|---|---|---|
+| H.264 decoding on the CPU | Done in simulation | `video_tests`: Microsoft's software encoder to `MfDecoder`, every frame gives its picture at once, sizes that are not multiples of 16, size changes, 300 rounds of damaged and reordered frames |
+| H.264 and HEVC decoding on the GPU | Run on one PC | Gated test `gpu_and_cpu_decode_h264_and_hevc`: RTX 3080, 2560x1440, 120 frames each, all compared with the original |
+| HEVC decoding on the CPU | Run on one PC | Same test, 20 frames |
+| Drawing (BT.601 and BT.709, full and limited range, crop, scaling) | Done in simulation | `video_tests` on the WARP rasterizer |
+| Fullscreen window | Opened, never seen | Gated test `gpu_window_shows_a_stream_without_taking_the_focus`: right bounds, 359 of 360 pictures presented, closed and removed. A screen saver was on, so nothing was visible and no window had the focus to lose |
+| Decoder probe | Run on one PC | HEVC up to 8192x8192 and H.264 up to 4096x4096, both on the GPU. The path without the HEVC extension is compiled only |
+| Lost graphics device, unplugged monitor | Compiled, never run | Manual steps below |
+| Connection to the node | Compiled | `wsf run` hands this viewer to the node (3b). No source sends H.264 or HEVC yet, so no stream has reached it |
+
+## Manual tests for Phase 3c: the viewer window on Windows
+
+Steps 1 to 4 need only the PC with two monitors, unlocked, with no screen
+saver running. The others need a stream from another device (Phases 3b and
+later).
+
+1. `WSF_LIVE_GPU_TESTS=1 cargo test -p wsf-platform -- --ignored --nocapture
+   --test-threads 1 gpu_` in Git Bash. For 3 s the second monitor shows gray
+   gradients with a band of noise, a checkerboard below and a white box that
+   moves down to the right, without tearing or stutter. It covers the taskbar
+   and leaves no black or white border. The output must not contain `nothing
+   is visible`; record the `between presents` line in
+   [PERFORMANCE.md](PERFORMANCE.md).
+2. Focus: while it runs, keep typing in an editor on the primary monitor. No
+   character is lost, and the editor stays the active window. Click on the
+   picture: the editor still keeps the focus.
+3. Cursor: move the pointer onto the second monitor while it runs. It
+   disappears over the picture and is back when the window closes.
+4. Swap the primary monitor in the Windows settings and repeat step 1, so
+   that both monitors have shown the picture.
+5. At 165 Hz: stream at the monitor's own refresh rate, full screen, and
+   watch a slowly scrolling page. Record the stream statistics.
+6. Text at 100 % and 150 % scale: one pixel lines must be sharp. Blur means
+   that the picture is scaled; compare the stream's size with the monitor's.
+7. Unplug the monitor, or turn it off, while it shows a stream: the stream
+   ends (`Closed`), and no window is left on the other monitor. Do the same
+   with a resolution change.
+8. Win+Ctrl+Shift+B restarts the graphics driver: the stream ends with
+   `Direct3D 11 device lost` or continues. It must not freeze on a black
+   window.
+9. Remove the "HEVC Video Extensions" app on a PC that can spare it: the
+   decoders list has no HEVC, and a stream uses H.264.
+10. Leave the PC alone while it shows a stream until the screen saver or the
+    display timeout starts, and do the same while controlling the peer with
+    this PC's mouse. Nothing keeps the display on yet: record what happens.
+11. A PC with an AMD and one with an Intel GPU: step 1, and the decoder
+    sizes.
 
 ## Phase 2c status (2026-12-17)
 

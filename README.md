@@ -22,8 +22,9 @@ controller comes later.
 Phase 3a and 3b (display streaming): packets, loss recovery, adaptive bitrate
 and codec negotiation; streams between paired devices with their own
 permissions, automatic reconnection, and control of the other device through
-its picture. Tested in simulation with generated pictures. Capturing, encoding
-and showing real displays comes next. See [docs/ROADMAP.md](docs/ROADMAP.md)
+its picture. Tested in simulation with generated pictures. Phase 3c adds the
+Windows viewer: hardware decoding and a fullscreen window, tested on one PC with
+generated video. Capturing and encoding real displays comes next. See [docs/ROADMAP.md](docs/ROADMAP.md)
 and [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Build and check

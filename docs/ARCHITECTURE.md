@@ -18,8 +18,10 @@ describes what exists today and the boundaries later phases build on.
   injection). Decision logic stays in `wsf-core`, where it is tested on every
   OS; adapters only translate between the OS and core types. Adapter
   traits are defined in `wsf-core`. `InputInjector` has Windows, macOS and
-  Linux implementations and a test recorder; the display traits have
-  synthetic ones for tests and `--test-display`. State
+  Linux implementations and a test recorder. Of the display traits, `Decoder`,
+  `Presenter` and `DisplayViewer` have a Windows implementation. All but
+  `VirtualDisplayDriver`, which has none yet, have synthetic ones for tests and
+  `--test-display`. State
   logic of an adapter that needs no OS call (macOS modifier flags, click
   counting, scroll accumulation) lives in a cfg-free module of
   `wsf-platform` (`macos_state`) so its tests run on every OS.
@@ -29,7 +31,7 @@ describes what exists today and the boundaries later phases build on.
 | Crate | Kind | Responsibility |
 |---|---|---|
 | `crates/wsf-core` | library | Identity, trust store, protocol, TLS, pairing, discovery, node and connection lifecycle, platform detection, KVM and display streaming logic (no I/O) |
-| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection. The only crate with `unsafe` and OS-specific dependencies (`windows`; `objc2-core-graphics`, `objc2-core-foundation`, `objc2-application-services` on macOS; `ashpd`, `reis`, `x11rb` on Linux) |
+| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows). The only crate with `unsafe` and OS-specific dependencies (`windows`; `objc2-core-graphics`, `objc2-core-foundation`, `objc2-application-services` on macOS; `ashpd`, `reis`, `x11rb` on Linux) |
 | `crates/wsf-cli` | binary `wsf` | Command-line front end and interactive console for testing |
 
 `windows`, `objc2` and the Linux portal, EI and X11 crates never leak into
@@ -45,6 +47,15 @@ relax an inherited `forbid`) and sets its own, `unsafe_op_in_unsafe_fn =
 block states why it is sound in a `// SAFETY:` comment. Unsafe code stays a
 thin layer of OS calls; anything that can be decided without the OS lives in
 `wsf-core`.
+
+On Windows most of it is in the display viewer (`src/windows/`): COM calls to
+Direct3D 11, DXGI and Media Foundation in `gpu`, `mf`, `decode`, `present` and
+`viewer`. Two types there are declared `Send` by hand, `MfDecoder` and
+`Picture`. They hold Media Foundation objects, which the bindings do not mark.
+Those objects work on any thread of COM's multithreaded apartment. `mf` keeps
+that apartment alive for the whole process, and every thread that does not
+choose another one is in it. The Direct3D device is multithread protected,
+because the decoder uses it from its own threads.
 
 ## `wsf-core` modules
 
@@ -222,6 +233,32 @@ without a running node; it takes the same lock and refuses while a node runs.
   factories with generated, checksummed bytes. Tests run `Sender`,
   `Receiver` and the synthetic codec over a simulated link in virtual time
   (`video/sim.rs`).
+
+### Windows viewer (Phase 3c)
+
+`wsf_platform::display_viewer` opens a `Player` made of `MfDecoder` and
+`WindowPresenter` on one Direct3D 11 device, that of the adapter which drives
+the monitor.
+
+- `mf`: the functions of `mfplat.dll`, looked up at run time. Windows N and
+  Windows Server without the media feature lack that library, and an import
+  would keep `wsf` from starting there.
+- `decode`: a synchronous decoder transform in low latency mode. One access
+  unit goes in and its picture comes out of the same call; a frame without a
+  picture is an error, after which the decoder is flushed. On the GPU the
+  picture is a slice of the decoder's own texture array, held until the next
+  picture. Without a GPU decoder the CPU decodes and the picture is uploaded.
+- `present`: the shader (NV12 to RGB by the matrix and range of the stream)
+  and the window. The window belongs to its own thread, which runs the message
+  loop: Windows delivers messages only to the thread that made the window, and
+  the playing thread is busy decoding or asleep until the next presentation
+  time. That thread only draws and presents. Closing hides the window at once
+  and sets a flag that the next `present` reports; dropping the sink destroys
+  it.
+- `viewer`: what this device decodes, probed once, and the factory.
+
+The decoder returns before the GPU is done. Nothing waits for it: Direct3D
+orders decoding, drawing and presenting on the GPU.
 
 ## Planned layers
 

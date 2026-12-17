@@ -1,5 +1,6 @@
-//! What has no adapter yet: display streaming, input capture and cursor
-//! warping on Linux (the controller side), and everything on other OSes.
+//! What has no adapter yet: streaming a display, showing one except on
+//! Windows, input capture and cursor warping on Linux (the controller side),
+//! and everything on other OSes.
 
 // Each OS uses only what it lacks.
 #![allow(dead_code)]

@@ -236,6 +236,34 @@ it as `ending` until the call returns.
 - `wsf run --test-display` streams generated pictures instead of the screen. It
   still needs the permissions.
 
+## Decoding video from peers (Phase 3c)
+
+A viewer decodes whatever the source sends. The source is paired and the user
+started the stream, but its frames count as untrusted: decoders are large
+parsers of complicated formats.
+
+- Parsing is left to the decoders of Windows (Media Foundation and the
+  graphics driver), which browsers also use for web video and which Windows
+  Update and driver updates fix. They run inside the `wsf` process. A fault in
+  one of them is a fault in `wsf`, with the rights of the user. Moving the
+  viewer into a process of its own with fewer rights is an option for later.
+- A frame that gives no picture, or an error, is dropped, the decoder is
+  flushed and the viewer waits for a keyframe. Tests feed the H.264 decoder of
+  the CPU random bytes, cut and altered frames, altered headers and frames in
+  the wrong order. Damaged input to the GPU decoders and to HEVC was not
+  tested: a bad frame could reset the graphics driver of the machine that runs
+  the test.
+- Frames are at most 16 MiB. Pictures wider or higher than 8192 pixels are
+  refused. Up to that size the decoder allocates what the stream's header asks
+  for, also when it is more than the size agreed for the stream: 415 MiB at
+  most for H.264 at 8192x4320 on the CPU (measured), more for HEVC at
+  8192x8192.
+- Widths, offsets and lengths that come back from the decoder are checked
+  before they reach a GPU copy or a pointer.
+- The window shows only the picture. It takes no focus and no input, so a
+  picture that imitates a local dialog gets no keystrokes from this PC, except
+  through the control session that the user started.
+
 ## Key storage
 
 - `identity.key` holds the Ed25519 private key as a PKCS#8 file in the node

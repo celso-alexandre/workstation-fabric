@@ -1,8 +1,9 @@
 //! Windows adapters. Units are physical virtual-screen pixels: the process
 //! is made per-monitor DPI aware (v2) before any of them run.
 //!
-//! Verification: compiled only. None of this has run on real hardware; see
-//! docs/PROGRESS.md for the manual test steps.
+//! Verification: input capture and injection are compiled only and never ran.
+//! The display viewer (`viewer` and the modules it uses) is tested on the CPU
+//! and, gated, on a GPU. See docs/PROGRESS.md for the manual test steps.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -46,6 +47,16 @@ use wsf_core::{Error, Result};
 
 use crate::CAPTURE_QUEUE;
 
+mod decode;
+mod gpu;
+mod mf;
+mod present;
+#[cfg(test)]
+mod video_tests;
+mod viewer;
+
+pub use viewer::display_viewer;
+
 /// Makes the process per-monitor DPI aware (v2) once, so screens, hooks,
 /// `SendInput` and `SetCursorPos` all use physical pixels.
 fn dpi_aware() {
@@ -61,6 +72,16 @@ fn dpi_aware() {
 
 fn os_error(what: &str, e: impl std::fmt::Display) -> Error {
     Error::Io(std::io::Error::other(format!("{what}: {e}")))
+}
+
+/// A monitor as Windows describes it.
+fn rect(monitor: &ScreenInfo) -> RECT {
+    RECT {
+        left: monitor.x,
+        top: monitor.y,
+        right: monitor.x.saturating_add_unsigned(monitor.width),
+        bottom: monitor.y.saturating_add_unsigned(monitor.height),
+    }
 }
 
 /// This device's monitors: physical pixels, DPI scale.
