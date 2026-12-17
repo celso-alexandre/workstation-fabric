@@ -14,6 +14,44 @@ pub const SHIFT: u64 = 0x02_0000;
 pub const CONTROL: u64 = 0x04_0000;
 pub const ALTERNATE: u64 = 0x08_0000;
 pub const COMMAND: u64 = 0x10_0000;
+/// `kCGEventFlagMaskNumericPad`.
+pub const NUMERIC_PAD: u64 = 0x20_0000;
+/// `kCGEventFlagMaskSecondaryFn`.
+pub const SECONDARY_FN: u64 = 0x80_0000;
+
+/// Flags a real keyboard event of the macOS key `kvk` carries besides the
+/// modifiers: Fn on F keys, the navigation block and the arrows, Numeric Pad
+/// on keypad keys and the arrows. macOS registers shortcuts such as Ctrl+Up
+/// (Mission Control) with these bits, so a key posted without them does not
+/// match.
+pub fn key_flags(kvk: u16) -> u64 {
+    match kvk {
+        // Arrows: Left, Right, Down, Up.
+        0x7b..=0x7e => SECONDARY_FN | NUMERIC_PAD,
+        // F1 to F20, from the key table.
+        0x7a | 0x78 | 0x63 | 0x76 | 0x60 | 0x61 | 0x62 | 0x64 | 0x65 | 0x6d | 0x67 | 0x6f
+        | 0x69 | 0x6b | 0x71 | 0x6a | 0x40 | 0x4f | 0x50 | 0x5a => SECONDARY_FN,
+        // Help (Insert), Home, Page Up, Forward Delete, End, Page Down.
+        0x72..=0x75 | 0x77 | 0x79 => SECONDARY_FN,
+        // Keypad keys.
+        0x41 | 0x43 | 0x45 | 0x47 | 0x4b | 0x4c | 0x4e | 0x51..=0x59 | 0x5b | 0x5c | 0x5f => {
+            NUMERIC_PAD
+        }
+        _ => 0,
+    }
+}
+
+/// A macOS key code for keys the table has none for. A PC keyboard on a Mac
+/// sends Print Screen, Scroll Lock and Pause, and macOS turns them into F13,
+/// F14 and F15. This does the same; still to be confirmed on the Mac.
+pub fn mac_fallback(usage: u16) -> Option<u16> {
+    match usage {
+        0x46 => Some(0x69),
+        0x47 => Some(0x6b),
+        0x48 => Some(0x71),
+        _ => None,
+    }
+}
 
 const CAPS_LOCK: u16 = 0x39;
 const LEFT_GUI: u16 = 0xe3;
@@ -327,6 +365,26 @@ mod tests {
         assert_eq!(m.flags(), 0);
         m.key(CAPS_LOCK, true);
         assert_eq!(m.flags(), ALPHA_SHIFT);
+    }
+
+    #[test]
+    fn keys_carry_the_flags_of_real_ones() {
+        // F3, then the arrows Left, Right, Down, Up.
+        assert_eq!(key_flags(0x63), SECONDARY_FN);
+        for arrow in [0x7b, 0x7c, 0x7d, 0x7e] {
+            assert_eq!(key_flags(arrow), SECONDARY_FN | NUMERIC_PAD, "{arrow:#x}");
+        }
+        assert_eq!(key_flags(0x53), NUMERIC_PAD, "keypad 1");
+        assert_eq!(key_flags(0x00), 0, "A");
+        assert_eq!(key_flags(0x24), 0, "Return");
+    }
+
+    #[test]
+    fn pc_keys_without_a_mac_code_become_f13_to_f15() {
+        assert_eq!(mac_fallback(0x46), Some(0x69), "Print Screen");
+        assert_eq!(mac_fallback(0x47), Some(0x6b), "Scroll Lock");
+        assert_eq!(mac_fallback(0x48), Some(0x71), "Pause");
+        assert_eq!(mac_fallback(0x04), None);
     }
 
     #[test]

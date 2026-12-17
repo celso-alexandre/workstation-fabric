@@ -63,6 +63,9 @@ pub enum Captured {
     Motion { x: i32, y: i32, suppressed: bool },
     /// The emergency hotkey (Ctrl+Alt+Shift+F12). Suppression is already off.
     Hotkey,
+    /// Local input moved to another desktop, such as the security screen of
+    /// Ctrl+Alt+Del or the lock screen. Suppression is already off.
+    Interrupted,
 }
 
 static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -151,7 +154,9 @@ const PASS: Verdict = Verdict {
 ///   repeats and releases pass to the OS and are not forwarded;
 /// - tracks Ctrl, Alt and Shift from the events it sees (swallowed ones
 ///   included) and on Ctrl+Alt+Shift+F12 trips the lease itself (cleared and
-///   latched), swallows the F12 press and reports [`Captured::Hotkey`].
+///   latched), swallows the F12 press and reports [`Captured::Hotkey`];
+/// - [`interrupt`](CaptureFilter::interrupt) does the same when the platform
+///   sees local input move to another desktop.
 #[derive(Debug, Default)]
 pub struct CaptureFilter {
     keys_down: BTreeSet<u16>,
@@ -210,6 +215,20 @@ impl CaptureFilter {
         Verdict {
             suppress: true,
             report: Some(Captured::Key { usage, down }),
+        }
+    }
+
+    /// Local input moved to another desktop (Ctrl+Alt+Del, lock screen,
+    /// secure prompt): trips the lease like the hotkey and forgets every held
+    /// key and button, whose releases went to the other desktop.
+    pub fn interrupt(&mut self, lease: &Lease) -> Verdict {
+        lease.trip();
+        self.keys_down.clear();
+        self.buttons_down.clear();
+        self.active(lease);
+        Verdict {
+            suppress: false,
+            report: Some(Captured::Interrupted),
         }
     }
 
@@ -730,6 +749,43 @@ mod tests {
             f.key(keymap::F12, true, &lease),
             swallowed_key(keymap::F12, true)
         );
+    }
+
+    /// Ctrl and Alt were down when Ctrl+Alt+Del took input away; their
+    /// releases never came back.
+    #[test]
+    fn interrupt_latches_the_lease_and_forgets_held_input() {
+        let mut f = CaptureFilter::default();
+        let lease = on();
+        f.key(keymap::LEFT_CTRL, true, &lease);
+        f.key(keymap::LEFT_ALT, true, &lease);
+        f.button(Button::Left, true, &lease);
+        assert_eq!(
+            f.interrupt(&lease),
+            Verdict {
+                suppress: false,
+                report: Some(Captured::Interrupted)
+            }
+        );
+        assert!(!lease.active());
+        assert!(!lease.renew(Duration::from_secs(600)), "latched");
+        lease.unlatch();
+        assert!(lease.renew(Duration::from_secs(600)));
+        // Ctrl and Alt are no longer held, so this is no hotkey.
+        assert_eq!(
+            f.key(keymap::LEFT_SHIFT, true, &lease),
+            swallowed_key(keymap::LEFT_SHIFT, true)
+        );
+        assert_eq!(
+            f.key(keymap::F12, true, &lease),
+            swallowed_key(keymap::F12, true)
+        );
+        // Nor do they stay local as if held since before.
+        assert_eq!(
+            f.key(keymap::LEFT_CTRL, true, &lease),
+            swallowed_key(keymap::LEFT_CTRL, true)
+        );
+        assert!(f.button(Button::Left, true, &lease).suppress);
     }
 
     #[test]

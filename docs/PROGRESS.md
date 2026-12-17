@@ -38,20 +38,39 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
    (`SecondaryFn`, `NumericPad`). Keep those bits. The same may break Ctrl+arrow
    shortcuts. Whether a plain F3 then opens Mission Control, or needs the key
    code of that function, has to be tried.
+   Changed since, type-checked only: posted key events now carry `SecondaryFn`
+   on F keys, the navigation block and the arrows, and `NumericPad` on keypad
+   keys and the arrows, as real ones do.
 2. **No key map.** Ctrl+C and Ctrl+V do not copy and paste on the Mac. The map
    must be configurable per device; [DECISIONS.md](DECISIONS.md) D21 has the
-   owner's. Print Screen, which that map uses, has no Mac key code in the table
-   yet and is dropped.
+   owner's. Print Screen, which that map uses, has no Mac key code in the table.
+   Changed since, type-checked only: the Mac injector sends Print Screen,
+   Scroll Lock and Pause as F13, F14 and F15, as macOS does with a PC keyboard.
+   The key map itself is still open.
 3. **No shared clipboard.** Planned in Phase 2, not started. The owner expected
    it.
 4. **Encoding on the Mac takes about 9 ms**, the largest part of the delay. Look
-   at the encoder's settings and measure again.
+   at the encoder's settings and measure again. The 9 ms are from the picture's
+   presentation time to the encoded frame, so they include ScreenCaptureKit's
+   delivery and the wait for the encoder. Changed since, type-checked only: the
+   encoder logs these three parts every 10 s at info level (`-v`), says which
+   rate control it opened, and prefers speed over quality when
+   `WSF_MACOS_ENCODER_SPEED=1` is set, to compare both in a stream.
 5. **Ctrl+Alt+Del and the lock screen do not end control.** Read in the code, not
    tried: the capture has no notice of a session change, so after the security
    screen the PC's input may be swallowed again. The ways out are the hotkey,
    `release` or `quit` on the controlled device, and cutting the network.
+   Changed since, compiled and unit-tested only: the Windows capture checks
+   every 250 ms which desktop gets input. When input moves to another desktop
+   (Ctrl+Alt+Del, lock screen, UAC prompt, user switch) it ends control like
+   the hotkey and forgets the keys that were held. A Mac that controls a peer
+   does not notice its lock screen yet.
 6. **Nothing keeps the screen saver and the display timeout away** while a
-   display is shown or a peer is controlled.
+   display is shown or a peer is controlled. Changed since: `wsf run` holds a
+   power request on Windows and a power assertion on macOS while a stream runs
+   here or a device is controlled. Compiled on Windows, where a unit test
+   creates one; type-checked on macOS; nothing on Linux. Not tried in a
+   session.
 
 ### Not tried yet
 
@@ -185,9 +204,10 @@ later).
    window.
 9. Remove the "HEVC Video Extensions" app on a PC that can spare it: the
    decoders list has no HEVC, and a stream uses H.264.
-10. Leave the PC alone while it shows a stream until the screen saver or the
-    display timeout starts, and do the same while controlling the peer with
-    this PC's mouse. Nothing keeps the display on yet: record what happens.
+10. Leave the PC alone while it shows a stream for longer than its screen saver
+    and display timeout, and do the same while controlling the peer with this
+    PC's mouse. Neither should start (open problem 6); `powercfg /requests`
+    should list the reason of `wsf` meanwhile, and nothing once both end.
 11. A PC with an AMD and one with an Intel GPU: step 1, and the decoder
     sizes.
 
@@ -529,7 +549,7 @@ Record results here and the levels in
 | Item | Status | Evidence |
 |---|---|---|
 | macOS screens (`CGGetActiveDisplayList`, points, `scale_milli` 1000) | Run on one Mac | `cargo check` and `cargo clippy -D warnings` for `aarch64-apple-darwin` and `x86_64-apple-darwin` on Windows |
-| macOS injection (`CGEventPost` at the HID tap, tagged events, explicit modifier flags, click counts, line scrolling) | Run on one Mac, F keys fail | As above; modifier flags, double-click counting and scroll accumulation unit-tested on Windows (`macos_state`) |
+| macOS injection (`CGEventPost` at the HID tap, tagged events, explicit modifier flags, click counts, line scrolling) | Run on one Mac, F keys fail | As above; modifier flags, double-click counting and scroll accumulation unit-tested on Windows (`macos_state`). The Fn and keypad flags of key events and F13 to F15 for Print Screen, Scroll Lock and Pause came after the session: type-checked only |
 | macOS capture (active HID-level event tap on its own run loop, shared `CaptureFilter` and lease, tap re-enabled after a timeout) | Built, never run | As above; flags-changed decoding and button and scroll conversions unit-tested on Windows |
 | Cursor warp (`CGWarpMouseCursorPosition`, then re-association) | Built, never run | As above |
 | Permission report and requests (Accessibility, Input Monitoring, Post Event) | Run on one Mac | `wsf run` prints missing ones; `permissions()` is empty on other OSes |
@@ -566,8 +586,8 @@ counts as validated" below).
 These steps move the real cursor and swallow local input. Run them yourself,
 at both machines, with nothing open that matters; never let a script or a
 tool run them. Escape hatches: the hotkey, and `release` or `quit` on the
-controlled device. Ctrl+Alt+Del opens the security screen on Windows but does
-not end control (open problem 5 above). On the Mac, turn on Remote Login (System Settings > General > Sharing) first, so
+controlled device. Ctrl+Alt+Del on the controlling Windows PC should end
+control as well; that is compiled, not tried (open problem 5 above). On the Mac, turn on Remote Login (System Settings > General > Sharing) first, so
 `ssh <mac> pkill -x wsf` from the PC ends everything if the Mac's keyboard
 and trackpad are swallowed.
 

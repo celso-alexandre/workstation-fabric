@@ -137,10 +137,30 @@ impl VideoSource for Source {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
-    use wsf_core::video::Refresh;
+    use wsf_core::video::{Capture, Encoder, Refresh, Window};
+
+    /// Nothing moves on an empty display: only a refresh makes the pipeline go
+    /// on encoding.
+    fn request(frame: u32) -> EncodeRequest {
+        let refresh = match frame {
+            0 => Refresh::Keyframe,
+            n => Refresh::From(n - 1),
+        };
+        EncodeRequest {
+            frame,
+            bitrate_kbps: 20_000,
+            refresh,
+            acked: frame.checked_sub(1),
+        }
+    }
 
     /// Creates a virtual display, streams 60 frames of it and removes it. The
     /// desktop of the Mac rearranges itself for a moment. Writes nothing.
+    ///
+    /// It also times the encode call per codec, with and without speed over
+    /// quality, on one picture of that display. The picture does not change, so
+    /// this compares the call on an unchanged picture only; a real stream with
+    /// `WSF_MACOS_ENCODER_SPEED=1` and without compares the rest.
     #[test]
     #[ignore = "adds a display to this Mac and records it; set WSF_LIVE_DISPLAY_TESTS=1"]
     fn live_virtual_display() {
@@ -173,20 +193,7 @@ mod tests {
             let (mut sizes, mut keyframes) = (Vec::new(), 0);
             while sizes.len() < 60 {
                 assert!(start.elapsed() < Duration::from_secs(20), "{sizes:?}");
-                let frame = sizes.len() as u32;
-                // Nothing moves on an empty display: only a refresh makes the
-                // pipeline go on encoding.
-                let refresh = match frame {
-                    0 => Refresh::Keyframe,
-                    n => Refresh::From(n - 1),
-                };
-                let request = EncodeRequest {
-                    frame,
-                    bitrate_kbps: 20_000,
-                    refresh,
-                    acked: frame.checked_sub(1),
-                };
-                let Some(frame) = source.next(&request).unwrap() else {
+                let Some(frame) = source.next(&request(sizes.len() as u32)).unwrap() else {
                     continue;
                 };
                 assert_eq!(frame.encoded.data[..4], [0, 0, 0, 1]);
@@ -195,6 +202,29 @@ mod tests {
             }
             println!("60 frames in {:?}, bytes {sizes:?}", start.elapsed());
             println!("{keyframes} keyframes; 1 if long-term references work");
+
+            let mut capture = ScreenCapture::start(find(&screen).unwrap(), &mode).unwrap();
+            let asked = Instant::now();
+            let picture = loop {
+                assert!(asked.elapsed() < Duration::from_secs(5), "no picture");
+                if let Some(captured) = capture.next_frame(Duration::from_secs(1)).unwrap() {
+                    break captured.frame;
+                }
+            };
+            for speed in [false, true] {
+                let mut encoder = VideoToolbox::with_speed(&config, speed).unwrap();
+                let mut calls = Window::default();
+                for frame in 0..60 {
+                    let begun = Instant::now();
+                    encoder.encode(&picture, &request(frame)).unwrap();
+                    calls.push(begun.elapsed());
+                }
+                let codec = caps.codec;
+                println!(
+                    "{codec:?} encode call, speed over quality {speed}: {}",
+                    calls.summary()
+                );
+            }
         }
         drop(host);
         let start = Instant::now();

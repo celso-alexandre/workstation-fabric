@@ -235,6 +235,16 @@ The estimate leaves out the GPU's decoding, the capture's own delay and the
 monitor. The largest stage of the real stream is VideoToolbox. `wsf` on the PC
 used 6 % of one core and 86 MB while it showed the real desktop.
 
+On the Mac, "capture to encoded" starts at the picture's presentation time. So
+the 9.3 ms hold ScreenCaptureKit's delivery, the wait until the encoder takes
+the picture and the encode call itself. The split was not measured in that
+session. The encoder now logs the three parts on the Mac's clock every 10 s at
+info level (`wsf run -v`). For a comparison in a real stream,
+`WSF_MACOS_ENCODER_SPEED=1` makes VideoToolbox prefer speed over quality. That
+variable is a measurement switch and goes once both settings are measured.
+The gated test `live_virtual_display` also times the encode call per codec
+with and without it, on a picture that does not change.
+
 These were short runs with a very strong signal and little movement. They say
 nothing about another room, a busy network, a video in full screen or hours of
 use.

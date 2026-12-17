@@ -113,6 +113,16 @@ that is being controlled and runs capture, the hotkey ends being controlled
 (`Revoked { Hotkey }`). The combination is reserved: it is swallowed even
 when no control is active.
 
+On a Windows PC that controls a peer, Ctrl+Alt+Del, the lock screen, a UAC
+prompt on the secure desktop and fast user switching end control too. The
+hooks see nothing on those desktops and miss the key-ups there. So the hook
+thread checks every 250 ms which desktop gets input. When it is no longer the
+desktop of `wsf`, the thread trips the lease like the hotkey, forgets every
+key and button it saw held, and the core ends control with the reason
+"secure screen". This is compiled and unit-tested, not tried on hardware. It
+does not end being controlled. A Mac that controls a peer does not notice its
+lock screen yet.
+
 Platform safety nets beyond it: Windows removes the hooks when the process
 dies, and silently removes a hook that times out; Ctrl+Alt+Del is always
 handled by Windows. macOS removes an event tap when its process dies and
@@ -254,6 +264,20 @@ first, which ends control through it and gives local input back, before it
 waits for anything else. An adapter that hangs in the OS cannot be
 interrupted: the stream sends and shows nothing any more, but `displays` lists
 it as `ending` until the call returns.
+
+### Keeping the display awake
+
+While a stream runs on a device, as viewer or source, or while it controls or
+is controlled, `wsf run` asks the OS to keep the display on and the system
+awake. Otherwise a screen saver or the display timeout would cover the
+picture. The request ends with the last stream and episode, and when `wsf`
+quits or dies. It is visible: on Windows `powercfg /requests` lists a display
+and a system request of `wsf.exe` with the reason "Workstation Fabric is
+showing or streaming a display, or a device is controlled", and on macOS
+`pmset -g assertions` lists a `PreventUserIdleDisplaySleep` assertion with
+that name. It does not stop the user from locking the screen or putting the
+device to sleep. Linux has no such request yet. Compiled on Windows and
+type-checked on macOS, not tried in a session.
 
 ### Windows display streaming (Phase 3e)
 

@@ -17,8 +17,8 @@ use wsf_core::video::{
     SyntheticViewer,
 };
 use wsf_core::{
-    Capability, DEFAULT_PORT, DeviceId, DiscoveredPeer, DisplayRole, Identity, Node, NodeConfig,
-    NodeEvent, PairedPeer, PendingPairing, TrustStore, discovery, lock_home,
+    Capability, DEFAULT_PORT, DeviceId, DiscoveredPeer, DisplayRole, DisplayState, Identity, Node,
+    NodeConfig, NodeEvent, PairedPeer, PendingPairing, TrustStore, discovery, lock_home,
 };
 
 /// How often the screen layout is re-read.
@@ -207,7 +207,9 @@ async fn run(cli: Cli) -> Result<()> {
             let poll =
                 needs_screens.then(|| tokio::spawn(poll_screens(node.clone(), test_display)));
             let capture = if kvm { start_capture(&node) } else { None };
+            let awake = tokio::spawn(keep_awake(node.clone()));
             console(node).await;
+            awake.abort();
             if let Some(poll) = poll {
                 poll.abort();
             }
@@ -270,6 +272,39 @@ async fn poll_screens(node: Arc<Node>, test: bool) {
         return;
     }
 }
+
+/// Keeps the screen saver and the display timeout away while a display stream
+/// runs here, as viewer or source, or while a device is controlled.
+// ponytail: polled once a second; node events if the delay matters.
+async fn keep_awake(node: Arc<Node>) {
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    let mut held = None;
+    let mut warned = false;
+    loop {
+        tick.tick().await;
+        let streaming = node
+            .displays()
+            .iter()
+            .any(|d| d.state == DisplayState::Running);
+        let busy = streaming || node.ownership() != Ownership::Local;
+        if !busy {
+            held = None;
+        } else if held.is_none() {
+            match wsf_platform::keep_awake(KEEP_AWAKE_REASON) {
+                Ok(guard) => held = Some(guard),
+                Err(e) if !warned => {
+                    println!("cannot keep the display awake: {e}");
+                    warned = true;
+                }
+                Err(_) => {}
+            }
+        }
+    }
+}
+
+/// What the OS shows as the reason, for example in `powercfg /requests`.
+const KEEP_AWAKE_REASON: &str =
+    "Workstation Fabric is showing or streaming a display, or a device is controlled";
 
 /// Prints OS permissions the adapters lack (macOS and Linux).
 fn report_permissions() {

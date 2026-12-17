@@ -259,6 +259,11 @@ impl Inner {
                 self.end_episode(&mut st, None, "", RevokeReason::Hotkey);
             }
         }
+        if event == Captured::Interrupted {
+            // Ends controlling a peer, in the controller below. Being
+            // controlled ends only with the hotkey.
+            info!("local input moved to a secure screen");
+        }
         let actions = st.kvm.on_captured(event);
         self.apply(st, actions);
     }

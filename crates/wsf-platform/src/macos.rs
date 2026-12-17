@@ -7,6 +7,10 @@
 //! only be type-checked. See docs/PROGRESS.md for results and open problems.
 //! State logic lives in `macos_state` and is tested on every OS.
 //!
+//! Not handled yet: the lock screen while this Mac controls a peer. Nothing
+//! here notices it, unlike the Windows capture, which ends control when input
+//! moves to the security screen.
+//!
 //! This file has screens, permissions and input. Streaming a display is in
 //! [`host`] and the modules it joins.
 
@@ -29,8 +33,8 @@ use objc2_application_services::{
     AXIsProcessTrusted, AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt,
 };
 use objc2_core_foundation::{
-    CFBoolean, CFDictionary, CFMachPort, CFRetained, CFRunLoop, CGPoint, kCFRunLoopCommonModes,
-    kCFRunLoopDefaultMode,
+    CFBoolean, CFDictionary, CFMachPort, CFRetained, CFRunLoop, CFString, CGPoint,
+    kCFRunLoopCommonModes, kCFRunLoopDefaultMode,
 };
 use objc2_core_graphics::{
     CGAssociateMouseAndMouseCursorPosition, CGDirectDisplayID, CGDisplayBounds, CGError, CGEvent,
@@ -48,7 +52,7 @@ use wsf_core::{Error, Result};
 
 use crate::macos_state::{
     Clicks, FlagsChange, Modifiers, Scroll, button_from_number, button_number, flags_changed,
-    notch_units,
+    key_flags, mac_fallback, notch_units,
 };
 use crate::{CAPTURE_QUEUE, Permission};
 
@@ -115,6 +119,48 @@ pub fn warp_cursor(x: i32, y: i32) -> Result<()> {
     // re-associated.
     let _ = CGAssociateMouseAndMouseCursorPosition(true);
     Ok(())
+}
+
+// Two IOKit functions; not worth a crate.
+#[link(name = "IOKit", kind = "framework")]
+unsafe extern "C" {
+    fn IOPMAssertionCreateWithName(
+        assertion_type: &CFString,
+        level: u32,
+        name: &CFString,
+        id: &mut u32,
+    ) -> i32;
+    fn IOPMAssertionRelease(id: u32) -> i32;
+}
+
+/// `kIOPMAssertionLevelOn`.
+const ASSERTION_ON: u32 = 255;
+
+/// A power assertion that keeps the display on, and so the Mac awake, until
+/// it is dropped. `pmset -g assertions` lists it with its reason.
+pub struct KeepAwake(u32);
+
+/// Keeps the display on and the Mac awake while the result lives.
+pub fn keep_awake(reason: &str) -> Result<KeepAwake> {
+    let kind = CFString::from_static_str("PreventUserIdleDisplaySleep");
+    let name = CFString::from_str(reason);
+    let mut id = 0;
+    // SAFETY: both strings are valid for the call and `id` is a writable u32.
+    let status = unsafe { IOPMAssertionCreateWithName(&kind, ASSERTION_ON, &name, &mut id) };
+    if status != 0 {
+        return Err(os_error(
+            "IOPMAssertionCreateWithName",
+            format!("{status:#x}"),
+        ));
+    }
+    Ok(KeepAwake(id))
+}
+
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        // SAFETY: an assertion created by `keep_awake`, released only here.
+        let _ = unsafe { IOPMAssertionRelease(self.0) };
+    }
 }
 
 /// Accessibility, Input Monitoring, Post Event and screen recording, as this
@@ -254,16 +300,16 @@ impl MacInjector {
         CGEvent::new(None).map_or(CGPoint::new(0.0, 0.0), |e| CGEvent::location(Some(&e)))
     }
 
-    /// Tags the event, sets the modifier flags and posts it.
-    fn post(&self, event: &CGEvent) {
+    /// Tags the event, sets the modifier flags plus `extra` and posts it.
+    fn post(&self, event: &CGEvent, extra: u64) {
         let event = Some(event);
         CGEvent::set_integer_value_field(event, CGEventField::EventSourceUserData, INJECTED_TAG);
-        CGEvent::set_flags(event, CGEventFlags(self.modifiers.flags()));
+        CGEvent::set_flags(event, CGEventFlags(self.modifiers.flags() | extra));
         CGEvent::post(CGEventTapLocation::HIDEventTap, event);
     }
 
     fn key(&mut self, usage: u16, down: bool) -> Result<()> {
-        let Some(code) = keymap::hid_to_mac(usage) else {
+        let Some(code) = keymap::hid_to_mac(usage).or_else(|| mac_fallback(usage)) else {
             tracing::debug!("no macOS key code for HID usage {usage:#x}");
             return Ok(());
         };
@@ -272,11 +318,14 @@ impl MacInjector {
             CGEvent::new_keyboard_event(self.source(), code, down),
             "CGEventCreateKeyboardEvent",
         )?;
-        if modifier {
+        let extra = if modifier {
             // Hardware modifier keys arrive as flags-changed events.
             CGEvent::set_type(Some(&event), CGEventType::FlagsChanged);
-        }
-        self.post(&event);
+            0
+        } else {
+            key_flags(code)
+        };
+        self.post(&event, extra);
         Ok(())
     }
 
@@ -304,7 +353,7 @@ impl MacInjector {
             i64::from(button_number(button)),
         );
         CGEvent::set_integer_value_field(e, CGEventField::MouseEventClickState, clicks);
-        self.post(&event);
+        self.post(&event, 0);
         Ok(())
     }
 
@@ -326,7 +375,7 @@ impl MacInjector {
             ),
             "CGEventCreateScrollWheelEvent2",
         )?;
-        self.post(&event);
+        self.post(&event, 0);
         Ok(())
     }
 
@@ -354,7 +403,7 @@ impl MacInjector {
                 i64::from(button_number(button)),
             );
         }
-        self.post(&event);
+        self.post(&event, 0);
         Ok(())
     }
 }
@@ -715,7 +764,9 @@ fn tap_thread(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::macos_state::{ALPHA_SHIFT, ALTERNATE, COMMAND, CONTROL, SHIFT};
+    use crate::macos_state::{
+        ALPHA_SHIFT, ALTERNATE, COMMAND, CONTROL, NUMERIC_PAD, SECONDARY_FN, SHIFT,
+    };
 
     #[test]
     fn flag_values_match_quartz() {
@@ -724,6 +775,8 @@ mod tests {
         assert_eq!(CGEventFlags::MaskControl.0, CONTROL);
         assert_eq!(CGEventFlags::MaskAlternate.0, ALTERNATE);
         assert_eq!(CGEventFlags::MaskCommand.0, COMMAND);
+        assert_eq!(CGEventFlags::MaskNumericPad.0, NUMERIC_PAD);
+        assert_eq!(CGEventFlags::MaskSecondaryFn.0, SECONDARY_FN);
     }
 
     /// Live check of the real adapters. It enumerates displays, installs

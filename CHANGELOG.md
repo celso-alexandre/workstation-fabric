@@ -103,3 +103,17 @@ publish a version without a section in this file.
   adapter traits with synthetic implementations, and a pool that keeps
   virtual displays across short interruptions. New dependency:
   `reed-solomon-simd` (MIT AND BSD-3-Clause).
+- Keys posted on a controlled Mac carry the Fn and keypad flags of real ones,
+  so F keys and shortcuts such as Ctrl+Up can match. Print Screen, Scroll Lock
+  and Pause go out as F13, F14 and F15, as macOS does with a PC keyboard.
+  Type-checked only.
+- On a Windows PC that controls a peer, Ctrl+Alt+Del, the lock screen, a UAC
+  prompt or switching users ends control and forgets the keys held before.
+  Compiled and unit-tested, not tried on hardware.
+- `wsf run` keeps the display on and the system awake while a display stream
+  runs or a device is controlled: a power request on Windows, a power assertion
+  on macOS. Not on Linux yet.
+- The macOS encoder logs where the time of a picture goes (delivery, wait,
+  encode call) every 10 s at info level and which rate control it opened.
+  `WSF_MACOS_ENCODER_SPEED=1` makes it prefer speed over quality, for
+  measuring; it will be removed.

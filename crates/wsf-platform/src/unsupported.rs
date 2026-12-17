@@ -1,6 +1,6 @@
 //! What has no adapter yet: showing a display except on Windows, input capture
-//! and cursor warping on Linux (the controller side), and everything on other
-//! OSes.
+//! and cursor warping on Linux (the controller side), keeping the display awake
+//! on Linux, and everything on other OSes.
 
 // Each OS uses only what it lacks.
 #![allow(dead_code)]
@@ -52,4 +52,14 @@ impl Capture {
     pub fn stop(self) -> u64 {
         0
     }
+}
+
+pub struct KeepAwake {
+    _private: (),
+}
+
+/// Keeping the display on is not done here; the screen saver may start
+/// during a stream or control.
+pub fn keep_awake(_reason: &str) -> Result<KeepAwake> {
+    Err(unsupported("keeping the display awake"))
 }

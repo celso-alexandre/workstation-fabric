@@ -14,12 +14,22 @@ use std::sync::{Arc, Once};
 use std::thread::JoinHandle;
 
 use tokio::sync::mpsc;
-use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Power::{
+    POWER_REQUEST_TYPE, PowerClearRequest, PowerCreateRequest, PowerRequestDisplayRequired,
+    PowerRequestSystemRequired, PowerSetRequest,
+};
+use windows::Win32::System::StationsAndDesktops::{
+    CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, GetThreadDesktop,
+    GetUserObjectInformationW, HDESK, OpenInputDesktop, UOI_NAME,
+};
+use windows::Win32::System::Threading::{
+    GetCurrentThreadId, POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
+};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
     SetProcessDpiAwarenessContext,
@@ -33,15 +43,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, GetSystemMetrics, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_EXTENDED,
-    LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED, MONITORINFOF_PRIMARY, MSG, MSLLHOOKSTRUCT,
-    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetCursorPos, SetWindowsHookExW, UnhookWindowsHookEx,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER,
-    WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
+    CallNextHookEx, GetMessageW, GetSystemMetrics, HC_ACTION, KBDLLHOOKSTRUCT, KillTimer,
+    LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED, MONITORINFOF_PRIMARY, MSG,
+    MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetCursorPos, SetTimer,
+    SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WM_USER, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    XBUTTON1, XBUTTON2,
 };
-use windows::core::{BOOL, PCWSTR};
+use windows::core::{BOOL, PCWSTR, PWSTR};
 use wsf_core::keymap;
 use wsf_core::kvm::{CaptureFilter, Captured, InjectEvent, InputInjector, Lease, Verdict};
 use wsf_core::protocol::{Button, ScreenInfo};
@@ -155,6 +166,61 @@ pub fn warp_cursor(x: i32, y: i32) -> Result<()> {
     dpi_aware();
     // SAFETY: plain call with two integers.
     unsafe { SetCursorPos(x, y) }.map_err(|e| os_error("SetCursorPos", e))
+}
+
+/// What a [`KeepAwake`] asks for.
+const KEEP_AWAKE: [POWER_REQUEST_TYPE; 2] =
+    [PowerRequestDisplayRequired, PowerRequestSystemRequired];
+
+/// A power request that keeps the display on and the system awake until it
+/// is dropped. `powercfg /requests` lists it with its reason.
+pub struct KeepAwake {
+    request: HANDLE,
+    /// The reason the request points to.
+    _reason: Vec<u16>,
+}
+
+// SAFETY: a power request is a kernel handle, usable from any thread; it is
+// only set, cleared and closed through this owner.
+unsafe impl Send for KeepAwake {}
+
+/// Keeps the display on and the system awake while the result lives.
+pub fn keep_awake(reason: &str) -> Result<KeepAwake> {
+    let mut wide: Vec<u16> = reason.encode_utf16().chain([0]).collect();
+    let context = REASON_CONTEXT {
+        // POWER_REQUEST_CONTEXT_VERSION
+        Version: 0,
+        Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
+        Reason: REASON_CONTEXT_0 {
+            SimpleReasonString: PWSTR(wide.as_mut_ptr()),
+        },
+    };
+    // SAFETY: `context` and the NUL-terminated string it points to outlive
+    // the call.
+    let request =
+        unsafe { PowerCreateRequest(&context) }.map_err(|e| os_error("PowerCreateRequest", e))?;
+    let awake = KeepAwake {
+        request,
+        _reason: wide,
+    };
+    for kind in KEEP_AWAKE {
+        // SAFETY: a request created above and still open.
+        unsafe { PowerSetRequest(awake.request, kind) }
+            .map_err(|e| os_error("PowerSetRequest", e))?;
+    }
+    Ok(awake)
+}
+
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        for kind in KEEP_AWAKE {
+            // SAFETY: the request is open. Clearing one that was never set
+            // fails harmlessly.
+            let _ = unsafe { PowerClearRequest(self.request, kind) };
+        }
+        // SAFETY: the handle is owned here and not used after.
+        let _ = unsafe { CloseHandle(self.request) };
+    }
 }
 
 /// Injects with `SendInput`. `home` is unused (Linux keeps state there).
@@ -345,6 +411,9 @@ struct HookState {
     dropped: Arc<AtomicU64>,
     /// AltGr's fake left Ctrl is held: `Some(swallowed)` for its press.
     fake_ctrl: Option<bool>,
+    /// Input goes to another desktop than this thread's, where the hooks see
+    /// nothing.
+    elsewhere: bool,
 }
 
 impl HookState {
@@ -475,6 +544,7 @@ impl Capture {
             tx,
             dropped: dropped.clone(),
             fake_ctrl: None,
+            elsewhere: false,
         };
         let thread = std::thread::Builder::new()
             .name("wsf-capture".into())
@@ -519,7 +589,71 @@ impl Drop for Capture {
     }
 }
 
-fn hook_thread(state: HookState, ready: std::sync::mpsc::Sender<Result<u32>>) {
+/// How often the hook thread checks which desktop gets input.
+const DESKTOP_CHECK_MS: u32 = 250;
+
+/// The name of a desktop, such as `Default` or `Winlogon`.
+fn desktop_name(desktop: HDESK) -> Option<String> {
+    let mut name = [0u16; 256];
+    // SAFETY: `name` is writable and its size in bytes is passed; the
+    // desktop handle is valid for the call.
+    unsafe {
+        GetUserObjectInformationW(
+            HANDLE(desktop.0),
+            UOI_NAME,
+            Some(name.as_mut_ptr().cast()),
+            size_of_val(&name) as u32,
+            None,
+        )
+    }
+    .ok()?;
+    let len = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+    Some(String::from_utf16_lossy(&name[..len]))
+}
+
+/// The name of the desktop that gets input now. `None` when this process may
+/// not open it, as with the Winlogon desktop (Ctrl+Alt+Del, the lock screen)
+/// and the secure desktop of elevation prompts.
+fn input_desktop() -> Option<String> {
+    // SAFETY: plain call; the handle is closed below.
+    let desktop =
+        unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_READOBJECTS) }.ok()?;
+    let name = desktop_name(desktop);
+    // SAFETY: opened above and not used after.
+    let _ = unsafe { CloseDesktop(desktop) };
+    name
+}
+
+/// Whether input still goes to the desktop named `own`.
+fn same_desktop(input: Option<&str>, own: &str) -> bool {
+    input.is_some_and(|name| name.eq_ignore_ascii_case(own))
+}
+
+/// Ends suppression once when input leaves this thread's desktop: the hooks
+/// would miss every key-up there, and the controller would keep renewing the
+/// lease.
+fn check_desktop(own: &str) {
+    let here = same_desktop(input_desktop().as_deref(), own);
+    with_hook(|state| {
+        if !here && !state.elsewhere {
+            state.fake_ctrl = None;
+            let verdict = state.filter.interrupt(&state.lease);
+            state.apply(verdict);
+        }
+        state.elsewhere = !here;
+        false
+    });
+}
+
+fn hook_thread(mut state: HookState, ready: std::sync::mpsc::Sender<Result<u32>>) {
+    // SAFETY: plain call. The handle belongs to the thread and is not closed.
+    let own = unsafe { GetThreadDesktop(GetCurrentThreadId()) }
+        .ok()
+        .and_then(desktop_name);
+    // Only a move away from this desktop seen here ends control.
+    state.elsewhere = own
+        .as_deref()
+        .is_some_and(|own| !same_desktop(input_desktop().as_deref(), own));
     HOOK.with(|cell| *cell.borrow_mut() = Some(state));
     // SAFETY: a null name returns this executable's module handle.
     let module = unsafe { GetModuleHandleW(PCWSTR::null()) }
@@ -551,9 +685,31 @@ fn hook_thread(state: HookState, ready: std::sync::mpsc::Sender<Result<u32>>) {
     let _ = unsafe { PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE) };
     // SAFETY: plain call.
     let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
+    // A thread timer without a window: its WM_TIMER arrives in this queue.
+    let timer = if own.is_some() {
+        // SAFETY: plain call without a window or callback.
+        unsafe { SetTimer(None, 0, DESKTOP_CHECK_MS, None) }
+    } else {
+        0
+    };
+    if timer == 0 {
+        tracing::warn!(
+            "cannot watch which desktop gets input; Ctrl+Alt+Del and the lock screen will not end control"
+        );
+    }
     // The hook procedures run inside GetMessageW. 0 is WM_QUIT, -1 an error.
     // SAFETY: `msg` is a writable MSG.
-    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {}
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+        if msg.message == WM_TIMER
+            && let Some(own) = &own
+        {
+            check_desktop(own);
+        }
+    }
+    if timer != 0 {
+        // SAFETY: the timer set above on this thread.
+        let _ = unsafe { KillTimer(None, timer) };
+    }
     // SAFETY: hooks installed above on this thread.
     unsafe {
         let _ = UnhookWindowsHookEx(keyboard);
@@ -582,6 +738,22 @@ mod tests {
                 "{usage:#x}"
             );
         }
+    }
+
+    #[test]
+    fn input_desktop_is_compared_by_name() {
+        assert!(same_desktop(Some("Default"), "Default"));
+        assert!(same_desktop(Some("default"), "Default"));
+        assert!(!same_desktop(Some("Winlogon"), "Default"));
+        // The desktop could not be opened: Winlogon or the secure desktop.
+        assert!(!same_desktop(None, "Default"));
+    }
+
+    /// Holds a power request for a moment; changes no setting.
+    #[test]
+    fn keep_awake_request_is_created_and_dropped() {
+        let awake = keep_awake("wsf-platform unit test").unwrap();
+        drop(awake);
     }
 
     #[test]

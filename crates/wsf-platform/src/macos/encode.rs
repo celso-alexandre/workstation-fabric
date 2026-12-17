@@ -1,5 +1,13 @@
 //! Encodes pictures with VideoToolbox: H.264 and HEVC in hardware, one frame
 //! in and one out.
+//!
+//! Every 10 s while it runs, the encoder logs at info level where the time of
+//! a picture goes on this Mac's clock: from its presentation time to its
+//! arrival here, from there to the encode call, and the call itself.
+//!
+//! `WSF_MACOS_ENCODER_SPEED=1` asks VideoToolbox to prefer speed over quality.
+//! It is a switch for measuring both settings in a real stream, to be removed
+//! once that is done.
 
 use std::ffi::c_int;
 use std::ptr::{self, NonNull};
@@ -28,18 +36,19 @@ use objc2_video_toolbox::{
     kVTCompressionPropertyKey_AverageBitRate, kVTCompressionPropertyKey_ColorPrimaries,
     kVTCompressionPropertyKey_DataRateLimits, kVTCompressionPropertyKey_EnableLTR,
     kVTCompressionPropertyKey_ExpectedFrameRate, kVTCompressionPropertyKey_MaxFrameDelayCount,
-    kVTCompressionPropertyKey_MaxKeyFrameInterval, kVTCompressionPropertyKey_ProfileLevel,
-    kVTCompressionPropertyKey_RealTime, kVTCompressionPropertyKey_TransferFunction,
-    kVTCompressionPropertyKey_YCbCrMatrix, kVTEncodeFrameOptionKey_AcknowledgedLTRTokens,
-    kVTEncodeFrameOptionKey_ForceKeyFrame, kVTEncodeFrameOptionKey_ForceLTRRefresh,
-    kVTProfileLevel_H264_High_AutoLevel, kVTProfileLevel_HEVC_Main_AutoLevel,
-    kVTSampleAttachmentKey_RequireLTRAcknowledgementToken,
+    kVTCompressionPropertyKey_MaxKeyFrameInterval,
+    kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
+    kVTCompressionPropertyKey_ProfileLevel, kVTCompressionPropertyKey_RealTime,
+    kVTCompressionPropertyKey_TransferFunction, kVTCompressionPropertyKey_YCbCrMatrix,
+    kVTEncodeFrameOptionKey_AcknowledgedLTRTokens, kVTEncodeFrameOptionKey_ForceKeyFrame,
+    kVTEncodeFrameOptionKey_ForceLTRRefresh, kVTProfileLevel_H264_High_AutoLevel,
+    kVTProfileLevel_HEVC_Main_AutoLevel, kVTSampleAttachmentKey_RequireLTRAcknowledgementToken,
     kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
 };
 use wsf_core::video::{
     Chroma, Codec, CodecCaps, DisplayMode, EncodeRequest, Encoded, Encoder, LongTerm, Refresh,
-    StreamConfig,
+    StreamConfig, Window,
 };
 use wsf_core::{Error, Result};
 
@@ -55,6 +64,14 @@ const LARGEST_FRAME: f64 = 2.0;
 
 /// For a frame that should be there already.
 const ANSWER: Duration = Duration::from_secs(1);
+
+/// How often the encoder logs where the time goes.
+const REPORT: Duration = Duration::from_secs(10);
+
+/// Whether `WSF_MACOS_ENCODER_SPEED=1` asks for speed over quality.
+pub fn speed_from_env() -> bool {
+    std::env::var("WSF_MACOS_ENCODER_SPEED").as_deref() == Ok("1")
+}
 
 type Status = i32;
 
@@ -87,12 +104,23 @@ impl Drop for Session {
 
 impl Session {
     /// With rate control for low latency where the encoder has it, else set up
-    /// to behave the same.
-    fn open(codec: Codec, width: u32, height: u32, fps: f64) -> Result<Session> {
-        Session::create(codec, width, height, fps, true).or_else(|e| {
-            tracing::debug!("{codec:?} without low latency rate control: {e}");
-            Session::create(codec, width, height, fps, false)
-        })
+    /// to behave the same. Says which of the two it is. `speed`: prefer speed
+    /// over quality.
+    fn open(
+        codec: Codec,
+        width: u32,
+        height: u32,
+        fps: f64,
+        speed: bool,
+    ) -> Result<(Session, bool)> {
+        match Session::create(codec, width, height, fps, true, speed) {
+            Ok(session) => Ok((session, true)),
+            Err(e) => {
+                tracing::debug!("{codec:?} without low latency rate control: {e}");
+                let session = Session::create(codec, width, height, fps, false, speed)?;
+                Ok((session, false))
+            }
+        }
     }
 
     fn create(
@@ -101,6 +129,7 @@ impl Session {
         height: u32,
         fps: f64,
         low_latency: bool,
+        speed: bool,
     ) -> Result<Session> {
         let yes = CFBoolean::new(true);
         // SAFETY: immutable statics of the frameworks.
@@ -138,7 +167,7 @@ impl Session {
         let session = NonNull::new(session).ok_or_else(|| failed("creating an encoder", 0))?;
         // SAFETY: a new object that we own.
         let session = Session(unsafe { CFRetained::from_raw(session) });
-        session.configure(codec, fps, low_latency)?;
+        session.configure(codec, fps, low_latency, speed)?;
         // SAFETY: plain call.
         check("starting the encoder", unsafe {
             session.0.prepare_to_encode_frames()
@@ -146,7 +175,7 @@ impl Session {
         Ok(session)
     }
 
-    fn configure(&self, codec: Codec, fps: f64, low_latency: bool) -> Result<()> {
+    fn configure(&self, codec: Codec, fps: f64, low_latency: bool, speed: bool) -> Result<()> {
         let (yes, no) = (CFBoolean::new(true), CFBoolean::new(false));
         let (fps, none, never) = (
             CFNumber::new_f64(fps),
@@ -200,6 +229,11 @@ impl Session {
         for (key, value) in wishes {
             self.prefer(key, value);
         }
+        if speed {
+            // SAFETY: an immutable static of the framework.
+            let key = unsafe { kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality };
+            self.prefer(key, yes);
+        }
         Ok(())
     }
 
@@ -238,7 +272,7 @@ pub fn encoders() -> Vec<CodecCaps> {
     ];
     let probe = || {
         let opens = |codec, &(width, height): &(u32, u32)| {
-            autoreleasepool(|_| Session::open(codec, width, height, 60.0).is_ok())
+            autoreleasepool(|_| Session::open(codec, width, height, 60.0, false).is_ok())
         };
         let caps = codecs.into_iter().filter_map(|(codec, sizes)| {
             let (max_width, max_height) = sizes.into_iter().find(|size| opens(codec, size))?;
@@ -263,20 +297,84 @@ pub struct VideoToolbox {
     bitrate: u32,
     references: LongTerm<CFRetained<CFNumber>>,
     start: Instant,
+    timing: Timing,
 }
 
 // SAFETY: a session has no thread of its own to which calls are bound, and
 // `&mut self` keeps ours in sequence. Its handler shares only a channel.
 unsafe impl Send for VideoToolbox {}
 
+/// Where the time of a picture goes, on this Mac's clock.
+struct Timing {
+    /// From the presentation time to the arrival here.
+    delivered: Window,
+    /// From the arrival to the start of the encode call.
+    waited: Window,
+    /// The encode call, to the finished sample.
+    encoded: Window,
+    /// Arrival of the last picture encoded, which tells a refinement.
+    last: Option<Instant>,
+    reported: Instant,
+}
+
+impl Timing {
+    fn new() -> Self {
+        Timing {
+            delivered: Window::default(),
+            waited: Window::default(),
+            encoded: Window::default(),
+            last: None,
+            reported: Instant::now(),
+        }
+    }
+
+    /// One encode call from `begun` to `finished`. A picture encoded again
+    /// counts only in the call.
+    fn record(&mut self, picture: &Picture, begun: Instant, finished: Instant) {
+        if self.last != Some(picture.arrived) {
+            self.last = Some(picture.arrived);
+            let delivered = picture.arrived.saturating_duration_since(picture.presented);
+            self.delivered.push(delivered);
+            self.waited
+                .push(begun.saturating_duration_since(picture.arrived));
+        }
+        self.encoded.push(finished.saturating_duration_since(begun));
+        if self.reported.elapsed() >= REPORT {
+            self.reported = Instant::now();
+            tracing::info!(
+                target: "wsf_platform",
+                "on the Mac's clock: presentation to arrival {}, arrival to encode {}, encode call {}",
+                self.delivered.summary(),
+                self.waited.summary(),
+                self.encoded.summary(),
+            );
+        }
+    }
+}
+
 impl VideoToolbox {
     pub fn new(config: &StreamConfig) -> Result<VideoToolbox> {
+        VideoToolbox::with_speed(config, speed_from_env())
+    }
+
+    /// `speed`: prefer speed over quality.
+    pub fn with_speed(config: &StreamConfig, speed: bool) -> Result<VideoToolbox> {
         let StreamConfig { codec, mode, .. } = *config;
         if config.chroma != Chroma::Yuv420 {
             return Err(Error::Unsupported("encoding 4:4:4 on macOS".into()));
         }
         let fps = f64::from(mode.refresh_mhz) / 1000.0;
-        let session = autoreleasepool(|_| Session::open(codec, mode.width, mode.height, fps))?;
+        let (session, low_latency) =
+            autoreleasepool(|_| Session::open(codec, mode.width, mode.height, fps, speed))?;
+        let rate_control = if low_latency {
+            "with low latency rate control"
+        } else {
+            "without low latency rate control"
+        };
+        tracing::info!(
+            target: "wsf_platform",
+            "VideoToolbox {codec:?} encoder {rate_control}, speed over quality {speed}"
+        );
         Ok(VideoToolbox {
             session,
             codec,
@@ -284,6 +382,7 @@ impl VideoToolbox {
             bitrate: 0,
             references: LongTerm::default(),
             start: Instant::now(),
+            timing: Timing::new(),
         })
     }
 
@@ -310,6 +409,7 @@ impl VideoToolbox {
     }
 
     fn run(&mut self, picture: &Picture, request: &EncodeRequest) -> Result<Option<Encoded>> {
+        let called = Instant::now();
         self.set_bitrate(request.bitrate_kbps)?;
         let (tokens, refresh) = self.references.prepare(request);
         let options = options(&tokens, refresh);
@@ -331,7 +431,7 @@ impl VideoToolbox {
         let (begun, completed) = unsafe {
             (
                 self.session.0.encode_frame_with_output_handler(
-                    &picture.0,
+                    &picture.buffer,
                     CMTime::new(time, 1_000_000_000),
                     kCMTimeInvalid,
                     options.as_deref().map(|options| options.as_ref()),
@@ -347,6 +447,7 @@ impl VideoToolbox {
         let (status, flags, sample) = answers
             .recv_timeout(ANSWER)
             .map_err(|_| Error::Video("VideoToolbox returned no frame".into()))?;
+        self.timing.record(picture, called, Instant::now());
         check("encoding a frame", status)?;
         let Some(Sample(sample)) = sample else {
             return Ok(None);

@@ -190,6 +190,11 @@ without a running node; it takes the same lock and refuses while a node runs.
   cleared and latched, so renewals are refused until a new controller
   episode begins. The next refused renewal ends the episode, even if the
   hook's report to the core was dropped.
+- On Windows the hook thread also checks every 250 ms, with a thread timer,
+  which desktop gets input. When input leaves its desktop (Ctrl+Alt+Del, lock
+  screen, secure prompt) the filter trips the lease the same way, forgets what
+  was held and reports `Captured::Interrupted`; the controller stops with the
+  reason "secure screen".
 - On macOS the "hook" is an active event tap at the HID level on its own
   thread and `CFRunLoop`, feeding the same `CaptureFilter` and lease.
   Modifier keys arrive as flags-changed events; the adapter turns them into
@@ -304,7 +309,9 @@ orders decoding, drawing and presenting on the GPU.
 - `encode`: one picture in, `CompleteFrames`, one frame out, on the thread of
   the pipeline. Low latency rate control where the encoder has it. Every refresh
   is a P frame from a long-term reference if the encoder has one that the
-  viewer is known to have (`LongTerm` in `wsf-core`), else a keyframe.
+  viewer is known to have (`LongTerm` in `wsf-core`), else a keyframe. Each
+  picture carries its arrival time from `capture`, so the encoder can log
+  delivery, wait and encode call apart (see [PERFORMANCE.md](PERFORMANCE.md)).
 - `host`: the factory. A stream holds its virtual display; after the stream the
   display stays for a minute. One thread removes it, asleep the rest of the
   time.

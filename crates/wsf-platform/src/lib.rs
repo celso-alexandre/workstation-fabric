@@ -24,16 +24,22 @@
 //!   streaming. The host exists on all three OSes, the viewer on Windows.
 //! - [`permissions`]: OS permissions the adapters need and whether they are
 //!   granted (macOS and Linux; empty on Windows).
+//! - [`keep_awake`]: keeps the display on and the system awake while a
+//!   display is streamed or a device is controlled (Windows and macOS).
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{Capture, display_host, display_viewer, injector, screens, warp_cursor};
+pub use windows::{
+    Capture, KeepAwake, display_host, display_viewer, injector, keep_awake, screens, warp_cursor,
+};
 
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{Capture, display_host, injector, permissions, screens, warp_cursor};
+pub use macos::{
+    Capture, KeepAwake, display_host, injector, keep_awake, permissions, screens, warp_cursor,
+};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -46,7 +52,7 @@ pub use unsupported::display_host;
 #[cfg(not(windows))]
 pub use unsupported::display_viewer;
 #[cfg(not(any(windows, target_os = "macos")))]
-pub use unsupported::{Capture, warp_cursor};
+pub use unsupported::{Capture, KeepAwake, keep_awake, warp_cursor};
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::{injector, screens};
 

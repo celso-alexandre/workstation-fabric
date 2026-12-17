@@ -296,8 +296,13 @@ impl KvmController {
                 suppressed: false,
             } if self.mode == Mode::Local => self.local_motion(x, y),
             Captured::Motion { .. } => Vec::new(),
-            Captured::Hotkey => {
-                let actions = self.stop("emergency hotkey");
+            Captured::Hotkey | Captured::Interrupted => {
+                let reason = if event == Captured::Hotkey {
+                    "emergency hotkey"
+                } else {
+                    "secure screen"
+                };
+                let actions = self.stop(reason);
                 // Also between two episodes, when the next motion would start
                 // one.
                 self.armed = false;
@@ -1035,6 +1040,19 @@ mod tests {
         );
         assert!(k.on_captured(Captured::Hotkey).is_empty());
         assert!(k.stop("stopped").is_empty());
+        // Input that moved to the security screen ends control the same way.
+        let mut k = controller(Side::Right);
+        cross(&mut k, 4479, 540);
+        assert_eq!(
+            k.on_captured(Captured::Interrupted),
+            vec![
+                Action::SetSuppress(false),
+                Action::StopControl {
+                    warp_local_to: None,
+                    reason: "secure screen"
+                }
+            ]
+        );
         // Pending requests can be stopped too.
         motion(&mut k, 4400, 540, false);
         motion(&mut k, 4479, 540, false);

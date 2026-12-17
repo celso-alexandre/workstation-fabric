@@ -43,7 +43,13 @@ const ANSWER: Duration = Duration::from_secs(10);
 const STOPPED: Duration = Duration::from_secs(2);
 
 /// A picture on the GPU, `420f`.
-pub struct Picture(pub CFRetained<CVPixelBuffer>);
+pub struct Picture {
+    pub buffer: CFRetained<CVPixelBuffer>,
+    /// Its presentation time, on this Mac's clock.
+    pub presented: Instant,
+    /// When it reached this process.
+    pub arrived: Instant,
+}
 
 // SAFETY: nothing writes to the buffer any more, and its reference count is
 // atomic. The bindings do not mark Core Video's types.
@@ -119,10 +125,15 @@ fn picture(sample: &CMSampleBuffer) -> Option<Captured<Picture>> {
     };
     let now = Instant::now();
     let age = Duration::try_from_secs_f64(age).unwrap_or_default();
+    let presented = now.checked_sub(age).unwrap_or(now);
     tag(&buffer);
     Some(Captured {
-        frame: Picture(buffer),
-        at: now.checked_sub(age).unwrap_or(now),
+        frame: Picture {
+            buffer,
+            presented,
+            arrived: now,
+        },
+        at: presented,
     })
 }
 
