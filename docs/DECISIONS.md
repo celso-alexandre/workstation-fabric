@@ -66,7 +66,7 @@ adapter (input capture and injection) would be guesses. They land with that
 adapter in a `wsf-platform` crate.
 
 Done in Phase 2a: the only trait is `InputInjector` (Windows, test
-recorder, Phase 2b macOS and Linux). Capture and screens are plain
+recorder, macOS since Phase 2b, Linux in Phase 2c). Capture and screens are plain
 functions per OS; their decision logic lives in `wsf-core`.
 
 ## D9. Release-only CI (2026-12-16)
@@ -179,3 +179,38 @@ too, so a controller detects a dead network within the 500 ms silence
 timeout and restores local input, instead of keeping the keyboard
 suppressed until QUIC's 8 s idle timeout. Cost: one 5-byte frame per 100 ms
 per active episode.
+
+## D20. macOS bindings from the `objc2` family (2026-12-17)
+
+The macOS adapter uses `objc2-core-graphics`, `objc2-core-foundation` and
+`objc2-application-services` 0.3.2 (Zlib OR Apache-2.0 OR MIT), with default
+features off and only the framework headers it needs enabled. They are
+generated from Apple's headers, so event taps, `CGEventPost`, display
+enumeration, cursor warping, the event-access preflight and request
+functions and `AXIsProcessTrusted` are all there with Apple's names and
+types, and safe wrappers cover most calls. Servo's `core-graphics` 0.25 lacks the
+preflight and request functions and `AXIsProcessTrusted`, which would have
+meant hand-written FFI. The three crates add nothing else to the tree
+(`bitflags` and `libc` were already in it). No Objective-C or Swift sources.
+
+`objc2-carbon` is empty, so `IsSecureEventInputEnabled` is not available
+through a maintained binding; Secure Event Input stays a documented
+limitation instead of hand-written FFI (see [SECURITY.md](SECURITY.md)).
+
+The injector's event source uses the HID system state and posts at the HID
+tap, so posted events enter where hardware events do. Every posted event
+carries a fixed `kCGEventSourceUserData` tag and explicit modifier flags,
+because posted events do not reliably inherit modifiers from earlier posted
+ones. The capture tap sits at the HID level, head of the chain, as an active
+(default) tap, so it can delete events before the cursor moves or keys are
+routed.
+
+## D21. No Ctrl/Cmd remapping yet (2026-12-17)
+
+Keys travel as physical HID usages and every receiver applies them as they
+are: Windows Ctrl arrives as Control on a Mac, the Windows key as Command,
+Alt as Option, and the reverse. Mac users controlling a Mac from a Windows
+keyboard therefore copy with Windows+C. A per-peer modifier table
+(Ctrl to Command and back, AltGr never remapped) is planned as an option
+after real-hardware testing shows which mapping users want
+([research](research/input.md#62-recommendation-i)).

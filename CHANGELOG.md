@@ -36,6 +36,14 @@ publish a version without a section in this file.
 - Emergency hotkey Ctrl+Alt+Shift+F12, detected inside the capture hook.
 - `wsf-platform` crate with Windows screen enumeration, low-level keyboard
   and mouse hooks and `SendInput` injection (compiled, not yet run on real
-  hardware). macOS and Linux report the adapters as unsupported for now.
+  hardware). Linux reports the adapters as unsupported for now.
 - Key code tables for Windows, macOS and Linux generated from Chromium (see
   `THIRD_PARTY_NOTICES.md`).
+- macOS adapter in `wsf-platform`: display enumeration in points, an active
+  HID-level event tap for capture (emergency hotkey Control+Option+Shift+F12),
+  `CGEventPost` injection with explicit modifier flags, double-click counts
+  and line scrolling, and cursor warping. Type-checked from Windows only;
+  never built into a binary or run.
+- `wsf run` prints the macOS permissions it lacks (Accessibility, Input
+  Monitoring, Post Event) and where to grant them; injection and `--kvm`
+  ask macOS for them.

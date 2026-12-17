@@ -1,4 +1,4 @@
-//! Platforms without adapters yet (macOS and Linux arrive in Phase 2b).
+//! Platforms without adapters yet (Linux arrives in Phase 2c).
 
 use std::sync::Arc;
 

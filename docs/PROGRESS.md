@@ -1,14 +1,33 @@
 # Progress
 
 Current phase: 2 (software KVM). Phase 2a (core logic and Windows adapter)
-is implemented; Phase 2b adds the macOS and Linux adapters. Criteria are from
-[ROADMAP.md](ROADMAP.md); levels from [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md).
+and Phase 2b (macOS adapter) are implemented; Phase 2c adds the Linux
+adapters. Criteria are from [ROADMAP.md](ROADMAP.md); levels from
+[PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md).
+
+## Phase 2b status (2026-12-17)
+
+| Item | Status | Evidence |
+|---|---|---|
+| macOS screens (`CGGetActiveDisplayList`, points, `scale_milli` 1000) | Type-checked, never run | `cargo check` and `cargo clippy -D warnings` for `aarch64-apple-darwin` and `x86_64-apple-darwin` on Windows |
+| macOS injection (`CGEventPost` at the HID tap, tagged events, explicit modifier flags, click counts, line scrolling) | Type-checked, never run | As above; modifier flags, double-click counting and scroll accumulation unit-tested on Windows (`macos_state`) |
+| macOS capture (active HID-level event tap on its own run loop, shared `CaptureFilter` and lease, tap re-enabled after a timeout) | Type-checked, never run | As above; flags-changed decoding and button and scroll conversions unit-tested on Windows |
+| Cursor warp (`CGWarpMouseCursorPosition`, then re-association) | Type-checked, never run | As above |
+| Permission report and requests (Accessibility, Input Monitoring, Post Event) | Type-checked, never run | `wsf run` prints missing ones; `permissions()` is empty on other OSes |
+| Secure Event Input detection | Not done | No maintained binding exposes `IsSecureEventInputEnabled`; documented limitation in [SECURITY.md](SECURITY.md) |
+| Live adapter test | Written, never run | `live_adapters` in `macos.rs`, ignored and gated by `WSF_LIVE_INPUT_TESTS=1` |
+
+"Type-checked" means rustc and Clippy accepted the code against the binding
+crates' declarations. No macOS binary was produced, nothing was linked
+against Apple's frameworks, and no macOS code has run. `ring`'s build
+script needed a stand-in C compiler for the check (see
+[PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md)).
 
 ## Phase 2a status (2026-12-16)
 
 | Roadmap item | Status | Evidence |
 |---|---|---|
-| `wsf-platform` crate with capture and injection adapters | Windows compiled, never run; macOS and Linux return `Unsupported` | Adapter helper unit tests; live test ignored and gated by `WSF_LIVE_INPUT_TESTS=1` |
+| `wsf-platform` crate with capture and injection adapters | Windows compiled, never run; macOS type-checked in 2b, never run; Linux returns `Unsupported` | Adapter helper unit tests; live tests ignored and gated by `WSF_LIVE_INPUT_TESTS=1` |
 | Ownership state machine, loss of peer releases everything | Done in simulation | Unit tests; integration tests for Stop, silence (blackhole), session loss mid-drag, unpair, deny, release, shutdown, hotkey |
 | Edge transitions across a basic topology, mixed resolutions and scales | Done in simulation | `KvmController` unit tests; loopback crossing round trip |
 | Emergency local hotkey without the network | Done in simulation | Capture filter unit tests; integration tests on both roles. Windows hook path never run |
@@ -16,73 +35,163 @@ is implemented; Phase 2b adds the macOS and Linux adapters. Criteria are from
 | Input latency measurement | Not started | Out of scope for 2a (only counts of dropped capture events are logged) |
 | Clipboard sync | Not started | Out of scope for 2a |
 
-Not in 2a by design: cross-machine drag, relative (raw) mouse mode for
-games, taking control back by local activity on the receiver, a GUI, a
-visible "being controlled" indicator beyond the console line.
+Not in 2a or 2b by design: cross-machine drag, relative (raw) mouse mode for
+games, taking control back by local activity on the receiver, Ctrl/Cmd
+remapping ([D21](DECISIONS.md)), a GUI, a visible "being controlled"
+indicator beyond the console line.
 
-## Manual hardware tests for Phase 2a (weekend batch)
+## Manual hardware tests for Phase 2a and 2b (weekend batch)
 
-Never run these on a machine someone is working on: they move the real
-cursor and swallow local input. Use two Windows machines (A controls B) on
-the same LAN, both paired. Keep a second way into each machine (Ctrl+Alt+Del
-works even if everything else fails).
+The setup: the Windows PC (keyboard, mouse, two 1440p monitors) controls the
+MacBook Pro (M5, macOS 26 or 27) in part A; the MacBook controls the PC in
+part B. Both are on the same LAN and paired (see "Remaining before Phase 1
+counts as validated" below).
 
-1. Adapter self-test on each machine: `WSF_LIVE_INPUT_TESTS=1 cargo test -p
-   wsf-platform -- --ignored live_adapters`. Expect a pass, the cursor jumping
-   to the primary screen centre and a Shift tap.
-2. `wsf run` on B. Expect no "peers cannot control this device" line. In B's
-   console: `allow <A>`. `screens` on A lists B's screens with the right sizes
-   and scale (compare with Windows display settings, including a 150 % screen
-   if available).
-3. `wsf run --kvm` on A. Expect `input capture on`. In A's console:
-   `place <B> right` (match the physical desk). `peers` shows `control
-   allowed` on B's console line for A, `placed right` on A's.
-4. Edge crossing: move A's cursor to the right edge of its rightmost screen.
-   Expect `control started` on both, A's cursor parked at the centre of A's
-   primary screen and invisible use of B's pointer entering at the
-   proportional height on B's left edge.
-5. Edge clamping and parking: on B, push the pointer into every edge and
-   corner of B's screens; it stays inside. Fast flicks and slow moves both
-   track; A's cursor does not drift (if it does, it jumps back to the
-   centre). Pointer speed on B feels like B's own mouse settings were not
-   applied twice.
-6. Return: move left past B's left edge. Expect `control ended <B>
-   returned` and A's cursor at the matching height on A's right edge, not
-   crossing again until it leaves the edge.
-7. Typing on B: letters, digits, punctuation with A and B on the same
-   layout (US), then a mismatch (for example A US, B German or ABNT2): the
-   characters follow B's layout. AltGr combinations, dead keys (US
-   International, ABNT2), Caps Lock, Num Lock, keypad, F1 to F12, Pause,
-   PrintScreen, Insert, Delete, arrows, the Windows key and the Menu key.
-8. Keys held across transitions: type `control <B>` in A's console and keep
-   Enter held for a second: control starts, Enter does not repeat on B and
-   nothing stays pressed when you let go. Hold Shift while crossing back: no
-   stuck Shift on B.
-9. Mouse on B: left, right, middle, back and forward buttons, double-click,
-   wheel up and down, horizontal wheel (tilt or Shift+wheel), drag inside B.
-   Crossing back is blocked while a button is held.
-10. Emergency hotkey on A while controlling: Ctrl+Alt+Shift+F12 restores A's
-    keyboard and mouse at once and they stay local (no re-suppression after
-    100 ms); B shows `control ended`, no stuck modifiers. Hold AltGr while
-    crossing to B and while crossing back: no stuck Ctrl on A.
-    Repeat with B's network cable unplugged (A must still recover at once).
-11. Network loss: while holding a key and a mouse button on B, unplug A's
-    cable or turn Wi-Fi off. Within about half a second B releases them and
-    A gets its keyboard back. Repeat on Wi-Fi to see whether the 500 ms
+These steps move the real cursor and swallow local input. Run them yourself,
+at both machines, with nothing open that matters; never let a script or a
+tool run them. Escape hatches: on Windows, Ctrl+Alt+Del always works. On the
+Mac, turn on Remote Login (System Settings > General > Sharing) first, so
+`ssh <mac> pkill -x wsf` from the PC ends everything if the Mac's keyboard
+and trackpad are swallowed.
+
+### Preparation on the Mac
+
+1. Install the Xcode Command Line Tools (`xcode-select --install`) and
+   rustup; the toolchain in `rust-toolchain.toml` installs itself. Run
+   `scripts/check.sh`: the first macOS compile, link and test run. Record
+   any failure here; the macOS adapter has never been built before.
+2. Permissions. Run `wsf run` (from `target/release`) and note the
+   `permission missing:` lines. Grant them in System Settings > Privacy &
+   Security to the app macOS names, which is the terminal app (Terminal,
+   iTerm) when `wsf` runs in one:
+   - macOS 26: Accessibility and Input Monitoring. A prompt should appear.
+   - macOS 27.0 to 27.2: Device Control and Data Access, and Input
+     Monitoring.
+   - macOS 27.3 or later: System & App Protection Override and Input
+     Monitoring. Expect no prompt: add the terminal with +, click OK on each
+     warning and choose the full "Override System Protections" grant, then
+     look for the "Accessing keyboard and mouse" menu bar indicator. Also
+     try the narrower "Choose Apps" grant first and record whether
+     injection and capture work with it (reports say capture does not).
+
+   Restart `wsf run`: no `permission missing:` line. Record the macOS
+   version, which prompts appeared and which grant was needed. Grants given
+   to an unsigned binary itself (not the terminal) may be lost on rebuild:
+   record whether that happens.
+3. Adapter self-test on each machine, while nobody else uses it:
+   `WSF_LIVE_INPUT_TESTS=1 cargo test -p wsf-platform -- --ignored
+   live_adapters`. Expect a pass, the cursor jumping to the primary screen
+   centre and a Shift tap.
+
+### Part A: the Windows PC controls the MacBook
+
+4. `wsf run` on the Mac: no `peers cannot control this device` line. In its
+   console: `allow <PC>`. On the PC, `screens` lists the Mac's display in
+   points at 100 % (the "looks like" size in System Settings > Displays,
+   for example 1512x982 on a 14-inch panel at the default setting), and the
+   PC's two 2560x1440 monitors with their Windows scale.
+5. `wsf run --kvm` on the PC: `input capture on`. In its console
+   `place <Mac> right` (or left, matching the desk; the edge is the outer
+   edge of the monitor on that side). `peers` shows `placed right` on the
+   PC and `control allowed` for the PC on the Mac.
+6. Crossing: move to that edge. Expect `control started` on both, the PC's
+   cursor parked at the centre of its primary monitor and the Mac pointer
+   entering at the proportional height. Pointer speed on the Mac: record
+   whether it feels right going from 1440p pixels to Retina points.
+7. Edges on the Mac: push into every edge and corner, the menu bar and the
+   Dock (does the Dock reveal and do hot corners fire?). The pointer stays
+   on the Mac's screen; the PC's cursor does not drift.
+8. Return: cross back. `control ended <Mac> returned`, the PC's cursor at
+   the matching height of its edge, no re-crossing until it leaves the
+   edge.
+9. Typing on the Mac. Keys are physical positions and the Mac's input
+   source decides the characters, so compare the Windows layout (US or
+   ABNT2) with the Mac's input source (U.S., ABC, Brazilian) both matched
+   and mismatched: letters, digits, punctuation, dead keys (´ ` ~ ^), ç, the
+   ISO key next to left Shift on ABNT2. There is no modifier remapping in
+   this phase: Windows Ctrl arrives as Control (Ctrl+C does not copy), the
+   Windows key is Command (Win+C, Win+V, Win+Tab, Win+Space), Alt is
+   Option and AltGr (right Alt) is right Option. Also Caps Lock (on the Mac
+   it should toggle once per press), F1 to F12, Delete, Home, End, Page
+   Up/Down, arrows, keypad, Num Lock (the Mac's Clear), Insert,
+   PrintScreen and Pause (no Mac key: PrintScreen is ignored), and the Menu
+   key.
+10. Keys held across transitions: `control <Mac>` in the PC console with
+    Enter held for a second: control starts, Enter does not repeat on the
+    Mac, nothing stays pressed. Hold Shift while crossing back: no stuck
+    Shift on the Mac.
+11. Mouse on the Mac: left, right, middle, back and forward buttons;
+    double-click (open a Finder folder) and triple-click (select a
+    paragraph in TextEdit); drag a window and drag-select text; wheel up
+    and down; tilt or Shift+wheel. With the Mac's natural scrolling on,
+    compare the direction with a mouse plugged into the Mac. Crossing back
+    is blocked while a button is held.
+12. Emergency hotkey on the PC while controlling: Ctrl+Alt+Shift+F12 gives
+    the PC its keyboard and mouse back at once and they stay local; the Mac
+    shows `control ended`, nothing stuck. Repeat with the Mac's network
+    off. Hold AltGr while crossing both ways: no stuck Ctrl on the PC.
+13. Network loss: hold a key and a mouse button on the Mac, then cut the
+    PC's network. Within about half a second the Mac releases them and the
+    PC gets its input back. Repeat on Wi-Fi to see whether the 500 ms
     silence timeout ends control spuriously (tune `Timeouts` if so).
-12. `release` on B while controlled; `deny <A>` on B while controlled;
-    `unpair` on either side while controlled; `quit` on each side while
-    controlled. Each ends control on both, nothing stays pressed.
-13. Kill A's process (Task Manager) while controlling: A's input returns
-    (Windows drops the hooks), B releases within half a second.
-14. UIPI and secure desktop: on B, focus an elevated window (for example an
-    administrator terminal) and type: injection is blocked and A logs
-    `input injection failed` once. Lock B (Win+L) and try to type: nothing
-    reaches the lock screen. On A, focus an elevated window and cross: record
-    whether capture still sees input (undocumented).
-15. Load: an 8 kHz or 1 kHz gaming mouse at full speed on A while
-    controlling: watch for `input capture dropped N events` at quit and for
-    the hook being removed by Windows (input suddenly local again).
+14. `release` and `deny <PC>` on the Mac while controlled; `unpair` on
+    either side; `quit` on each side. Each ends control on both, nothing
+    stays pressed.
+15. Kill the PC's `wsf` (Task Manager) while controlling: the PC's input
+    returns (Windows drops the hooks), the Mac releases within half a
+    second.
+16. Protected input on the Mac: type into a password field (Safari, a
+    System Settings authentication dialog) and record whether posted keys
+    arrive. Lock the Mac (Win+Ctrl+Q, which is Command+Control+Q) and try
+    to type: nothing should reach the lock screen. On the PC, focus an
+    elevated window and cross: record whether capture still sees input.
+17. Revoke the Post Event grant on the Mac while it is controlled: record
+    what happens (expected: injection stops; check the Mac's own input
+    stays usable).
+18. Load: a 1 kHz or 8 kHz mouse at full speed on the PC while controlling:
+    watch for `input capture dropped N events` at quit and for Windows
+    removing the hook (input suddenly local again).
+
+### Part B: the MacBook controls the Windows PC
+
+19. `wsf run` on the PC and `allow <Mac>`; `wsf run --kvm` on the Mac:
+    `input capture on; emergency release: Control+Option+Shift+F12 (with Fn
+    on laptop keyboards)`. If it prints `input capture unavailable`, check
+    Input Monitoring and Post Event. `place <PC> left` (or where it is).
+20. Crossing from the trackpad into the PC, across both monitors and back.
+    The Mac's cursor parks at the centre of its display: record whether it
+    visibly jitters, and whether motion stops when the parked cursor would
+    reach a screen edge (the adapter reports the proposed location; if
+    macOS clamps it, it must switch to the event's delta fields).
+21. Typing on the PC from the Mac keyboard: Command arrives as the Windows
+    key (Cmd+C does not copy; use Control+C), Option is Alt, right Option is
+    AltGr (try ABNT2 or US-International on Windows). Caps Lock: one press
+    toggles it once on the PC; record the Mac's own Caps Lock light. Fn
+    stays local; F-keys need Fn unless "Use F1, F2, etc. keys as standard
+    function keys" is on. Record what the Touch ID key and media keys do.
+    On an ISO (for example Brazilian) MacBook keyboard, macOS may swap the
+    codes of the key left of 1 and the key next to left Shift; the adapter
+    does not correct this yet, so record whether those two keys arrive
+    swapped on the PC.
+22. Trackpad and mouse on the PC: click, tap-to-click, two-finger click
+    (right button), drag; two-finger scrolling (fractional, arrives as
+    wheel units: record smoothness and direction with natural scrolling on
+    and off); a wheel mouse plugged into the Mac. Gestures (Mission
+    Control swipes, pinch) are not captured: record whether they act on the
+    Mac during control.
+23. Hotkey on the Mac while controlling: Control+Option+Shift+F12 (with Fn)
+    gives the Mac its input back at once; the PC shows `control ended`.
+    Repeat with the network cut.
+24. Repeat steps 10, 13 and 14 in this direction. Kill the Mac's `wsf`
+    (`ssh <mac> pkill -9 -x wsf` from the PC): the Mac's input returns at
+    once, the PC releases within half a second.
+25. Secure Event Input: turn on Terminal > Secure Keyboard Entry (or open a
+    password field) on the Mac, cross to the PC and type. Expected: keys
+    are not forwarded and reach the Mac instead, the mouse still works and
+    can cross back; the hotkey does not work in this state. Record what
+    happens.
+26. At `quit` on the Mac, look for `macOS disabled the event tap N times`
+    and `input capture dropped N events`.
 
 Record results in this file and the levels in
 [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md) (level 6 only for what was
@@ -133,6 +242,18 @@ Run on real hardware, on the same LAN:
    `disconnected` within 8 s and `connected` again after reconnecting.
 6. Sleep one machine, wake it: expect reconnection without input.
 7. `unpair` on one side: both report it, and the session does not come back.
+
+## Phase 2b log
+
+- Added the macOS adapter (`objc2-core-graphics`, `objc2-core-foundation`,
+  `objc2-application-services`, see [D20](DECISIONS.md)) and the
+  permission report in `wsf run`.
+- Put the adapter's state logic (modifier flags, flags-changed decoding,
+  click counting, scroll accumulation, button numbers) in the cfg-free
+  `macos_state` module so its unit tests run on Windows.
+- Added the `aarch64-apple-darwin` and `x86_64-apple-darwin` targets and
+  type-checked the workspace for both with `cargo check` and `cargo clippy
+  -D warnings`. Without a Mac nothing was built into a binary or run.
 
 ## Phase 2a log
 

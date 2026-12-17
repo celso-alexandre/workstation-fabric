@@ -45,7 +45,7 @@ party.
 | Revoked device reconnecting | Revocation removes the trust entry immediately. The next handshake fails authorization |
 | Downgrade to an older protocol | The major version is part of the ALPN. There is no fallback negotiation |
 | A paired peer taking over the keyboard and mouse | Control needs the per-peer `allow_control` permission, off by default and never granted by pairing. Requests without it are rejected `NotAllowed` |
-| Injection loops between nodes | No chains: a controlled node cannot control another, a controlling node rejects controllers. Capture hooks pass injected events (`LLKHF_INJECTED`, `LLMHF_INJECTED`) through untouched, never forwarding or swallowing them |
+| Injection loops between nodes | No chains: a controlled node cannot control another, a controlling node rejects controllers. Capture hooks pass injected events (`LLKHF_INJECTED`, `LLMHF_INJECTED`) through untouched, never forwarding or swallowing them. On macOS the tap passes the events this process posted (tagged with a fixed `kCGEventSourceUserData` value) |
 | Malformed or hostile input from a controlling peer | Key usages outside the table are ignored; key releases only apply to keys the receiver pressed; clicks and pointer positions are clamped to local screens; scroll is capped; datagrams from another episode, stale sequence numbers and undecodable datagrams are dropped; malformed stream frames close the connection |
 
 ## Pairing caveats
@@ -107,7 +107,13 @@ when no control is active.
 
 Platform safety nets beyond it: Windows removes the hooks when the process
 dies, and silently removes a hook that times out; Ctrl+Alt+Del is always
-handled by Windows.
+handled by Windows. macOS removes an event tap when its process dies and
+disables a tap whose callback is too slow; the adapter re-enables it (the
+lease still bounds suppression) and logs how often that happened.
+
+On a Mac the hotkey is Control+Option+Shift+F12 (the same physical keys).
+Laptop keyboards send F12 only with Fn unless "Use F1, F2, etc. keys as
+standard function keys" is on; Fn is not forwarded and stays local.
 
 ### Windows limits (by design, not worked around)
 
@@ -124,6 +130,29 @@ handled by Windows.
   input while an elevated window has focus is undocumented and on the
   manual test list.
 - Anti-cheat systems may ignore or flag injected input.
+
+### macOS permissions and limits (by design, not worked around)
+
+- Being controlled needs the Post Event right; capturing needs Input
+  Monitoring and Post Event (an active tap that swallows events counts as
+  posting). Post Event appears under Accessibility on macOS 26 and earlier,
+  Device Control and Data Access on 27.0 to 27.2, and System & App
+  Protection Override on 27.3, where macOS shows a persistent menu bar
+  indicator while it is in use.
+- `wsf run` reports which of Accessibility, Input Monitoring and Post Event
+  are missing. Injection and `--kvm` call Apple's request functions once
+  (`CGRequestPostEventAccess`, `CGRequestListenEventAccess`,
+  `AXIsProcessTrustedWithOptions` with the prompt option); the user grants or
+  refuses each. Nothing tries to skip, script or pre-approve a prompt.
+- Unsigned or ad-hoc signed builds lose their grants when rebuilt, and when
+  `wsf` runs in a terminal macOS attributes the grants to the terminal app.
+- Secure Event Input (password fields, some password managers) hides
+  keystrokes from the tap, so keyboard forwarding from that Mac stops while
+  mouse forwarding continues. It is not detected yet: the maintained
+  bindings do not expose `IsSecureEventInputEnabled`, so the adapter cannot
+  say which app holds it. Whether posted keys reach secure fields on a
+  controlled Mac is untested.
+- Nothing reaches the login window or lock screen (assumed; untested).
 
 ## Key storage
 

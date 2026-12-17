@@ -13,8 +13,9 @@ reconnection, and an interactive test console.
 Phase 2a (software KVM core): control a paired device's keyboard and mouse
 with edge crossing, per-peer permission and release guarantees. The core is
 tested in simulation; the Windows capture and injection adapter is compiled
-but not yet run on real hardware, and macOS and Linux adapters come in
-Phase 2b. See [docs/ROADMAP.md](docs/ROADMAP.md) and
+but not yet run on real hardware. Phase 2b adds the macOS adapter, which so
+far was only type-checked from Windows: never built into a binary, never
+run. Linux adapters come in Phase 2c. See [docs/ROADMAP.md](docs/ROADMAP.md) and
 [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Build and check
@@ -41,12 +42,14 @@ In the console of one node type `accept`, in the other `pair <id-prefix>`
 on both. Then `peers`, `ping <id-prefix>` and `unpair <id-prefix>`. Type
 `help` for all commands.
 
-Software KVM (Windows controller for now): on the device to be controlled,
+Software KVM (Windows and macOS for now): on the device to be controlled,
 `allow <id-prefix>` of the controlling device. On the controlling device run
 `wsf run --kvm`, then `place <id-prefix> right` (or left, above, below) and
 move the pointer across that screen edge, or type `control <id-prefix>`.
-Ctrl+Alt+Shift+F12 always gives the local keyboard and mouse back. The
-adapter has not been run on real hardware yet: follow the manual steps in
+Ctrl+Alt+Shift+F12 (Control+Option+Shift+F12 on a Mac) always gives the
+local keyboard and mouse back. On macOS, `wsf run` lists the permissions it
+still needs (Input Monitoring, Post Event). The adapters have not been run
+on real hardware yet: follow the manual steps in
 [docs/PROGRESS.md](docs/PROGRESS.md) on spare machines. `wsf --help` lists the other commands (`id`,
 `discover`, `peers`, `unpair`).
 

@@ -17,15 +17,18 @@ describes what exists today and the boundaries later phases build on.
   Phase 2a with the first real adapter (Windows input capture and
   injection). Decision logic stays in `wsf-core`, where it is tested on every
   OS; adapters only translate between the OS and core types. The one
-  adapter trait, `InputInjector`, is defined in `wsf-core` and has a Windows
-  implementation, a test recorder and (Phase 2b) macOS and Linux ones.
+  adapter trait, `InputInjector`, is defined in `wsf-core` and has Windows
+  and macOS (Phase 2b) implementations, a test recorder and (Phase 2c) a
+  Linux one. State logic of an adapter that needs no OS call (macOS modifier
+  flags, click counting, scroll accumulation) lives in a cfg-free module of
+  `wsf-platform` (`macos_state`) so its tests run on every OS.
 
 ## Workspace
 
 | Crate | Kind | Responsibility |
 |---|---|---|
 | `crates/wsf-core` | library | Identity, trust store, protocol, TLS, pairing, discovery, node and connection lifecycle, platform detection, KVM logic (no I/O) |
-| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection. The only crate with `unsafe` and OS-specific dependencies (`windows`) |
+| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection. The only crate with `unsafe` and OS-specific dependencies (`windows`; `objc2-core-graphics`, `objc2-core-foundation`, `objc2-application-services` on macOS) |
 | `crates/wsf-cli` | binary `wsf` | Command-line front end and interactive console for testing |
 
 `windows`, and later `objc2` and Linux portal crates, never leak into the
@@ -138,6 +141,12 @@ without a running node; it takes the same lock and refuses while a node runs.
   cleared and latched, so renewals are refused until a new controller
   episode begins. The next refused renewal ends the episode, even if the
   hook's report to the core was dropped.
+- On macOS the "hook" is an active event tap at the HID level on its own
+  thread and `CFRunLoop`, feeding the same `CaptureFilter` and lease.
+  Modifier keys arrive as flags-changed events; the adapter turns them into
+  presses and releases before the filter sees them. Events the process
+  posts itself carry a fixed `kCGEventSourceUserData` tag and pass the tap
+  untouched.
 - The ownership state machine, edge crossing, held-key tracking and the
   capture filter have no I/O and are unit-tested exhaustively; integration
   tests drive two or three nodes on loopback with a recording injector and a
@@ -147,7 +156,7 @@ without a running node; it takes the same lock and refuses while a node runs.
 
 Later phases add, each behind its own module and permission:
 
-- input on macOS and Linux (Phase 2b), clipboard;
+- input on Linux (Phase 2c), clipboard;
 - display: virtual display adapters, capture, encode, decode, render;
 - audio: capture, Opus streaming, mixing, virtual microphone;
 - topology: physical and virtual displays and which machine each shows;

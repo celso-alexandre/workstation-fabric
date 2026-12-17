@@ -186,7 +186,9 @@ struct ScreenInfo {
 
 Pointer units are what the sender's OS uses to position the pointer:
 physical virtual-screen pixels on Windows and X11 (`scale_milli` is the DPI
-scale, 1500 = 150 %), points on macOS (`scale_milli` = 1000). A receiver keeps
+scale, 1500 = 150 %), points on macOS (`scale_milli` = 1000: Quartz's global
+display space, origin at the top-left of the main display, y down, so a
+Retina screen reports its "looks like" size, not its pixels). A receiver keeps
 at most 16 screens and drops invalid ones: zero width or height, coordinates
 or sizes beyond ±1 000 000, or a scale outside 100..=10 000.
 

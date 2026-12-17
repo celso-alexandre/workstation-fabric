@@ -32,6 +32,11 @@ release build and `cargo deny check`. Add `--with-ignored` to include tests
 that need multicast or real network interfaces; on Windows the mDNS test
 then triggers a firewall prompt the first time.
 
+On Windows, `scripts/macos-typecheck/run.sh` type-checks and lints the
+workspace for both macOS targets without a Mac (stand-in C compilers, no
+linking). It proves the macOS code compiles as Rust, not that it builds or
+works on a Mac.
+
 Tests that touch real keyboard, mouse or cursor are ignored and also skip
 unless `WSF_LIVE_INPUT_TESTS=1` is set. Never set it on a machine someone is
 working on, and never run `wsf run --kvm` or the console `control` command

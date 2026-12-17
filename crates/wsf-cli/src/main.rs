@@ -66,7 +66,7 @@ enum Command {
         #[arg(long = "peer-addr")]
         peer_addrs: Vec<SocketAddr>,
         /// Capture the local keyboard and mouse to control peers (Windows
-        /// only for now). Without it nothing hooks local input.
+        /// and macOS for now). Without it nothing hooks local input.
         #[arg(long)]
         kvm: bool,
         /// Never let peers control this device, even with permission.
@@ -164,6 +164,7 @@ async fn run(cli: Cli) -> Result<()> {
             kvm,
             no_inject,
         } => {
+            report_permissions();
             let injector = if no_inject {
                 None
             } else {
@@ -214,6 +215,33 @@ async fn poll_screens(node: Arc<Node>) {
     }
 }
 
+/// Prints OS permissions the input adapters lack (only macOS has any).
+fn report_permissions() {
+    let missing: Vec<_> = wsf_platform::permissions()
+        .into_iter()
+        .filter(|p| !p.granted)
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    for p in &missing {
+        println!(
+            "permission missing: {}, needed for {}",
+            p.name, p.needed_for
+        );
+    }
+    println!("{PERMISSION_HELP}");
+}
+
+const PERMISSION_HELP: &str = "\
+grant them in System Settings > Privacy & Security, to the app macOS names
+(the terminal app when wsf runs in a terminal), then restart wsf:
+- Input Monitoring: its own list on every version.
+- Post Event: under Accessibility on macOS 26 and earlier, Device Control and
+  Data Access on 27.0 to 27.2, System & App Protection Override on 27.3 and
+  later. On 27.3 there may be no prompt: add the app with +, accept each
+  warning, and expect a menu bar indicator while wsf runs.";
+
 /// Starts local input capture, or explains why it is unavailable.
 fn start_capture(node: &Node) -> Option<wsf_platform::Capture> {
     match wsf_platform::Capture::start(node.suppression()) {
@@ -223,7 +251,12 @@ fn start_capture(node: &Node) -> Option<wsf_platform::Capture> {
                     tracing::debug!("cannot move the cursor: {e}");
                 }
             });
-            println!("input capture on; emergency release: Ctrl+Alt+Shift+F12");
+            let hotkey = if cfg!(target_os = "macos") {
+                "Control+Option+Shift+F12 (with Fn on laptop keyboards)"
+            } else {
+                "Ctrl+Alt+Shift+F12"
+            };
+            println!("input capture on; emergency release: {hotkey}");
             Some(capture)
         }
         Err(e) => {
