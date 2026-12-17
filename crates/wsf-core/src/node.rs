@@ -669,6 +669,13 @@ impl Inner {
                 if peer.id == self.identity.id() {
                     return;
                 }
+                if st.discovered.len() >= discovery::MAX_DISCOVERED
+                    && !st.discovered.contains_key(&peer.id)
+                    && !st.trust.contains(peer.id)
+                {
+                    debug!(peer = %peer.id.short(), "ignoring discovery: too many devices");
+                    return;
+                }
                 let changed = st.discovered.get(&peer.id) != Some(&peer);
                 let new_addrs = st.discovered.get(&peer.id).map(|d| &d.addrs) != Some(&peer.addrs);
                 if new_addrs {

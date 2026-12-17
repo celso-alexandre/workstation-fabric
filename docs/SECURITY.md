@@ -34,7 +34,8 @@ party.
 | Impersonating a paired device | Mutual TLS with pinned certificate hashes. The verifier checks the handshake signature, so a copied certificate without its private key fails |
 | Man in the middle during pairing | Commit-reveal numeric comparison bound to the TLS exporter and both device IDs. See [PROTOCOL.md](PROTOCOL.md#pairing-wsf-pair1) |
 | Brute-forcing the pairing code | The responder admits one attempt per explicitly opened window. Success chance is 10^-6 per user action |
-| Rogue mDNS advertisements | Discovery data is display-only and untrusted. It never grants access and never overrides the TLS identity check |
+| Rogue mDNS advertisements | Discovery data is display-only and untrusted. It never grants access and never overrides the TLS identity check. `pair <id-prefix>` rejects a device whose certificate does not match the requested ID |
+| mDNS flooding | At most 64 discovered devices are kept (paired devices always are) and 8 addresses per device, so a flood cannot grow memory or the dial list without bound. The `mdns-sd` crate keeps its own record cache, which is outside this limit |
 | Unpaired device connecting | Authorization runs before any application data. Unknown devices are closed with `UNAUTHORIZED` |
 | Malicious packets from an authenticated peer | Length-prefixed frames capped at 64 KiB, checked before allocation. Decode failures close the connection, never panic |
 | Pre-authentication resource exhaustion | Timeouts on handshake, `Hello` and each pairing step. Cap on concurrent unauthenticated connections. No unidirectional streams |

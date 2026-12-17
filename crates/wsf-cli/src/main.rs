@@ -371,11 +371,16 @@ async fn command(node: &Arc<Node>, line: &str, tx: &mpsc::Sender<Msg>) -> bool {
             Ok(())
         }
         ("pair", [target]) => match pair_addr(node, target).await {
-            Ok(addr) => {
+            Ok((addr, expected)) => {
                 println!("pairing with {addr}");
                 let (node, tx) = (node.clone(), tx.clone());
                 tokio::spawn(async move {
                     match node.pair_with(addr).await {
+                        // Dropping the pending pairing rejects it.
+                        Ok(p) if expected.is_some_and(|id| id != p.peer_id()) => println!(
+                            "pairing failed: {addr} is {}, not the requested device",
+                            p.peer_id().short()
+                        ),
                         Ok(p) => {
                             let _ = tx.send(Msg::Prompt(p)).await;
                         }
@@ -453,16 +458,18 @@ async fn ping(node: &Node, id: DeviceId, count: u32) {
     }
 }
 
-/// `host:port` or the prefix of a discovered device's ID.
-async fn pair_addr(node: &Node, target: &str) -> Result<SocketAddr> {
+/// `host:port`, or the prefix of a discovered device's ID together with the
+/// full ID the device reached must have.
+async fn pair_addr(node: &Node, target: &str) -> Result<(SocketAddr, Option<DeviceId>)> {
     if let Ok(addr) = target.parse() {
-        return Ok(addr);
+        return Ok((addr, None));
     }
     if target.contains(':') {
-        return tokio::net::lookup_host(target)
+        let addr = tokio::net::lookup_host(target)
             .await?
             .next()
-            .with_context(|| format!("cannot resolve {target}"));
+            .with_context(|| format!("cannot resolve {target}"))?;
+        return Ok((addr, None));
     }
     let id = node.resolve(target)?;
     let Some(addr) = node
@@ -473,7 +480,7 @@ async fn pair_addr(node: &Node, target: &str) -> Result<SocketAddr> {
     else {
         bail!("no address known for {}; use host:port", id.short());
     };
-    Ok(addr)
+    Ok((addr, Some(id)))
 }
 
 #[cfg(test)]

@@ -15,6 +15,10 @@ pub const SERVICE_TYPE: &str = "_wsf._udp.local.";
 const MAJOR: &str = "1";
 /// Bytes of the device name put in TXT (a TXT string holds at most 255).
 const MAX_TXT_NAME: usize = 200;
+/// Addresses kept per discovered device. Anyone on the LAN can advertise.
+const MAX_ADDRS: usize = 8;
+/// Discovered devices kept. Paired devices are always kept.
+pub(crate) const MAX_DISCOVERED: usize = 64;
 
 /// A device seen over mDNS. Untrusted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,7 +121,9 @@ pub fn browse(duration: Duration) -> Result<Vec<DiscoveredPeer>> {
     while let Ok(event) = events.recv_deadline(deadline) {
         match event {
             ServiceEvent::ServiceResolved(svc) => {
-                if let Some(peer) = parse(&svc) {
+                if let Some(peer) = parse(&svc)
+                    && (found.len() < MAX_DISCOVERED || found.contains_key(&peer.id))
+                {
                     found.insert(peer.id, peer);
                 }
             }
@@ -172,6 +178,8 @@ fn parse(svc: &ResolvedService) -> Option<DiscoveredPeer> {
         .map(|ip| SocketAddr::new(ip, svc.get_port()))
         .collect();
     addrs.sort_by_key(|a| (a.is_ipv6(), *a));
+    addrs.dedup();
+    addrs.truncate(MAX_ADDRS);
     Some(DiscoveredPeer {
         id,
         name: sanitize(props.get_property_val_str("name").unwrap_or("")),

@@ -8,7 +8,7 @@ values and estimates are always labelled. Platform levels are in
 
 | Metric | Value | How | Kind |
 |---|---|---|---|
-| Control-stream round trip, same host | 0.08–0.19 ms (5 pings, avg 0.11 ms) | `ping` in the console, two `wsf run` processes on Ubuntu 26.04 under WSL2 | Measured, loopback only |
+| Control-stream round trip, same host | 0.08–0.22 ms (5 pings, avg 0.12 ms) | `ping` in the console, two `wsf run` processes on Ubuntu 26.04 under WSL2 | Measured, loopback only |
 | QUIC RTT estimate, same host | 0.4–0.6 ms | `peers` in the console, from quinn's RTT estimator | Measured, loopback only |
 | Integration suite | about 4 s parallel, about 23 s serial | `cargo test -p wsf-core` on Windows 11 | Measured |
 | Disconnect detection | at most the idle timeout (8 s default) | QUIC keep-alive 2 s, idle 8 s; blackout test with shrunk timeouts | By configuration, tested |

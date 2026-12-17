@@ -50,5 +50,7 @@ Run on real hardware, on the same LAN:
   frameworks, licenses and GitHub Actions costs.
 - Implemented identity, trust store, QUIC transport, pairing, discovery,
   session lifecycle and the `wsf` console.
-- Found and fixed during validation: `wsf run --port` was ignored when
-  `--bind` was not given.
+- Found and fixed during validation and review: `wsf run --port` was
+  ignored without `--bind`; the release workflow would have overwritten
+  README.md with cargo-deny's; discovery had no cap on devices or addresses;
+  `pair <id-prefix>` did not check the device reached.

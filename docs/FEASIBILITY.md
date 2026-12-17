@@ -18,9 +18,10 @@ The product is feasible on all three platforms, with two hard
 dependencies outside our control:
 
 1. macOS virtual displays rely on a private API.
-2. Windows kernel drivers (virtual display, virtual microphone) need
-   Microsoft signing, and whether attestation signing is still accepted for
-   retail distribution in 2026 is unconfirmed.
+2. Windows drivers need Microsoft signing: the virtual display driver
+   (IddCx, user mode) and the virtual microphone driver (kernel mode).
+   Whether attestation signing is still accepted for retail distribution in
+   2026 is unconfirmed.
 
 Everything else (KVM, capture, hardware encode and decode, audio routing,
 Linux virtual microphone) uses documented APIs, with per-platform permission

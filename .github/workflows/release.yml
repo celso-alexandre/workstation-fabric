@@ -17,6 +17,9 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_DENY_VERSION: 0.22.3
+  # SHA-256 of cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz, from the
+  # release's published .sha256 file.
+  CARGO_DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
 
 jobs:
   prepare:
@@ -29,9 +32,14 @@ jobs:
       - id: version
         name: Read version, refuse existing tags and missing changelog entries
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 \
-            | jq -r '.packages[] | select(.name == "wsf-cli") | .version')
-          if [ -z "$version" ]; then echo "::error::Could not read the wsf-cli version"; exit 1; fi
+          # The version lives in [workspace.package] of the root Cargo.toml.
+          version=$(awk '/^\[workspace\.package\]/ { on = 1; next }
+                         /^\[/ { on = 0 }
+                         on && /^version *=/ { gsub(/[" ]/, "", $0); sub(/^version=/, "", $0); print; exit }' Cargo.toml)
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Could not read a version from [workspace.package] in Cargo.toml"
+            exit 1
+          fi
           if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
             echo "::error::Tag v$version already exists. Bump the version on development."
             exit 1
@@ -84,10 +92,13 @@ jobs:
       - name: Dependency licenses and advisories
         if: matrix.checks
         run: |
+          cd "$RUNNER_TEMP"
           curl -sSfL -o deny.tgz \
             "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY_VERSION/cargo-deny-$CARGO_DENY_VERSION-x86_64-unknown-linux-musl.tar.gz"
+          echo "$CARGO_DENY_SHA256  deny.tgz" | sha256sum -c -
           tar -xzf deny.tgz --strip-components=1
-          ./cargo-deny check
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/cargo-deny" check
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
