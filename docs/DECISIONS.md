@@ -534,8 +534,20 @@ real hardware ask for it.
     of a keyframe. The worst keyframe had 24 dB over the whole picture and
     19 dB in its bottom rows, against 40 dB for H.264 at the same bitrate, and
     took about 15 frames to recover. With a buffer of one frame the H.264
-    keyframes were coarser too: 36 dB against 40. HEVC is offered once a
-    setting fixes that and the decode check passes.
+    keyframes were coarser too: 36 dB against 40.
+  - Looked at again on 2026-12-17, with the same test pictures
+    ([PERFORMANCE.md](PERFORMANCE.md)). The coarse keyframe is the refresh
+    after the bitrate cut, the first one that does not fit the two-frame
+    buffer. Presets P2 to P4, two-pass at full resolution, no two-pass, the
+    keyframe scale (`lowDelayKeyFrameScale`, documented for a one-frame
+    buffer only) and adaptive quantization left it at 23 to 25 dB, or broke
+    the bitrate. A buffer of four frames gave 27 to 31 dB. A cap on the
+    quantizer of intra frames fixes it: 37 dB with 36 as the cap, but the
+    keyframe at 1080p and 12 Mbit/s then has 113 KB, against 32 KB for an
+    H.264 keyframe at 40 dB. HEVC's P frames were within 0.3 dB of H.264's at
+    the same bitrate, and worse after the refresh. The owner decided to keep
+    H.264 as the only codec of NVENC on Linux. HEVC returns if real desktop
+    content shows a gain; the cap is the setting to start from.
 - X11 sessions are `Unsupported`: there are no virtual displays to extend onto.
 - The portal restores a permission with a single-use token. Every screen and
   every virtual display has its own. After a refused or unanswered dialog none

@@ -220,7 +220,39 @@ GPU through Windows' driver, so a Linux desktop may differ.
 
 Two other runs gave 3.3 and 3.7 ms median for H.264 at 1920x1080, and up to
 12.5 ms slowest.
-HEVC is not offered for streams yet ([DECISIONS.md](DECISIONS.md) D34).
+HEVC is not offered for streams ([DECISIONS.md](DECISIONS.md) D34).
+
+### NVENC's HEVC keyframes
+
+The same test and GPU on 2026-12-17, with settings changed in a copy of the
+encoder that is not in the repository, and the streams decoded on Windows with
+Microsoft's CPU decoder (`nvenc_streams_decode`). The worst picture of the 60
+is always the refresh keyframe at picture 40, which comes after the bitrate cut
+to 6 Mbit/s (720p) and 12 Mbit/s (1080p), or the frame after it.
+
+| Setting | 720p: refresh keyframe, worst luma | 1080p: refresh keyframe, worst luma |
+|---|---|---|
+| H.264 as shipped (reference) | 14442 bytes, 39.9 dB | 31584 bytes, 40.1 dB |
+| HEVC as tested before (P1, ultra low latency, two-pass at quarter resolution, buffer of two frames) | 28283 bytes, 24.7 dB | 59297 bytes, 23.8 dB |
+| Presets P2, P3 or P4 | 24.5 to 25.3 dB | 23.9 to 24.2 dB |
+| Two-pass at full resolution | 24.9 dB | 23.6 dB |
+| Adaptive quantization | 23.6 dB | 23.0 dB |
+| Keyframe scale 4 | No change | No change |
+| No two-pass, or low latency tuning | The bitrate test fails: 7 KB per frame at 16 Mbit/s | |
+| Buffer of four frames | 39483 bytes, 30.9 dB | 80441 bytes, 27.3 dB |
+| Quantizer of intra frames at most 40 | 36332 bytes, 32.7 dB | 82845 bytes, 33.3 dB |
+| At most 38 | 43052 bytes, 34.3 dB | 98198 bytes, 32.7 dB |
+| At most 36 | 49342 bytes, 36.8 dB | 112859 bytes, 37.2 dB |
+| At most 34 | 59173 bytes, 37.7 dB | 135172 bytes, 37.8 dB |
+| At most 32 | 61724 bytes, 38.3 dB | 141812 bytes, 38.0 dB |
+
+Average luma of the P frames, as shipped, H.264 against HEVC: pictures 1 to 19
+(full bitrate) 44.5 and 44.2 dB at 720p, 43.4 and 43.2 at 1080p; pictures 21 to
+39 (after the cut) 41.6 and 41.9, 41.5 and 41.8; pictures 41 to 59 (after the
+refresh) 41.4 and 39.9, 41.3 and 39.4. With the cap at 36 HEVC's last group
+rises to 41.0 and 40.9. Encode times stayed within 1.6 to 2.4 ms (720p) and
+2.8 to 4.4 ms (1080p) median, the slower presets at the top of each range.
+These pictures are generated (noise, a gradient, moving stripes), not a desktop.
 
 ```bash
 WSF_LIVE_GPU_TESTS=1 cargo test --release -p wsf-platform gpu_nvenc_encodes -- --ignored --nocapture

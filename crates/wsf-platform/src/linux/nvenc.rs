@@ -122,8 +122,10 @@ const P1: Guid = Guid(
 /// The codecs that NVENC encodes here.
 const CODECS: [(Codec, Guid); 2] = [(Codec::H264, H264), (Codec::Hevc, HEVC)];
 /// Those offered for streams. HEVC decodes to the right pictures, but its
-/// keyframes run out of bits before their bottom: 24 dB where H.264 has 40.
-/// See `docs/DECISIONS.md` D34.
+/// refresh keyframes run out of bits before their bottom: 24 dB where H.264
+/// has 40. Capping the intra quantizer at 36 fixes that only with keyframes
+/// 3.5 times the size of H.264's, and HEVC's P frames were no better. See
+/// `docs/DECISIONS.md` D34.
 const STREAMED: [Codec; 1] = [Codec::H264];
 
 /// C structs for which all zeros is a valid value.
