@@ -198,10 +198,32 @@ row, release build, Core i7-12700K, 2026-12-17:
 | Ubuntu 26.04 under WSL2 | 3.1 ms | 6.0 ms |
 
 It stays on one thread while that is below 4 ms. A slower processor needs more.
-Not measured: capture, upload, encoding and CPU use on a desktop.
+Not measured: capture, upload, VA-API encoding and CPU use on a desktop.
 
 ```bash
 cargo test --release -p wsf-platform conversion_time -- --ignored --nocapture
+```
+
+Encoding with NVENC under WSL2 (Ubuntu 26.04), GeForce RTX 3080, driver 610.57 on
+the Linux side, release build, 2026-12-17. 60 generated pictures per stream at
+60 Hz, from `gpu_nvenc_encodes`. A time runs from handing over an NV12 picture to
+having its frame: the copy into NVENC's input buffer, the encode and the copy of
+the frame. The conversion from RGB to NV12 (above) is not in it. WSL2 reaches the
+GPU through Windows' driver, so a Linux desktop may differ.
+
+| Codec, size | Median | Slowest | Bytes per frame before and after the bitrate cut |
+|---|---|---|---|
+| H.264, 1278x720 | 2.1 ms | 4.6 ms | 30734 at 16 Mbit/s, 9705 at 6 |
+| H.264, 1920x1080 | 3.4 ms | 6.4 ms | 55039 at 30 Mbit/s, 18923 at 12 |
+| HEVC, 1278x720 | 1.9 ms | 3.0 ms | 28309 at 16 Mbit/s, 10025 at 6 |
+| HEVC, 1920x1080 | 3.5 ms | 5.4 ms | 49201 at 30 Mbit/s, 20976 at 12 |
+
+Two other runs gave 3.3 and 3.7 ms median for H.264 at 1920x1080, and up to
+12.5 ms slowest.
+HEVC is not offered for streams yet ([DECISIONS.md](DECISIONS.md) D34).
+
+```bash
+WSF_LIVE_GPU_TESTS=1 cargo test --release -p wsf-platform gpu_nvenc_encodes -- --ignored --nocapture
 ```
 
 ## First hardware session (2026-12-17)

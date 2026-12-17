@@ -371,17 +371,21 @@ them.
 ### Linux source (Phase 3f)
 
 `wsf_platform::display_host` opens a `Pipeline` made of `SlotCapture` and
-`VaEncoder`, for an existing screen or a virtual one, in a Wayland session.
+an encoder, for an existing screen or a virtual one, in a Wayland session. The
+encoder is `NvEncoder` where NVENC can encode the stream, else `VaEncoder`
+(`linux_state::pick_encoder`).
 
 ```text
  compositor -> PipeWire -> loop thread "wsf-pipewire": check, to NV12 -> Slot: newest only
    BGRx and the like, shared memory                                     | next_frame
  Vec<u8>, Annex B <- coded buffer <- VA-API <- surface <- image <- Pipeline thread
+                  <- bitstream buffer <- NVENC <- input buffer <-
 ```
 
-- `library`: opens libpipewire-0.3, libva and libva-drm at run time
-  ([DECISIONS.md](DECISIONS.md) D34). Nothing but these libraries is needed on
-  the machine, and nothing at all to build.
+- `library`: opens libpipewire-0.3, libva, libva-drm, libcuda and
+  libnvidia-encode at run time ([DECISIONS.md](DECISIONS.md) D34). Nothing but
+  the libraries of the GPU in use is needed on the machine, and nothing at all
+  to build.
 - `host`: one thread with its own tokio runtime per portal session, on a D-Bus
   connection of its own. `ashpd` shares one connection per process, and that
   one stops answering when the runtime that opened it ends. The thread ends the
@@ -398,6 +402,13 @@ them.
   predicted from in turn. The first use encodes one gray picture: a driver
   that writes no parameter sets and takes none is not used. Every refresh is a
   keyframe.
+- `nvenc`: one CUDA context per encoder, popped so that it is current on no
+  thread. One picture is copied into the input buffer, encoded, and its frame
+  read at once. The first look for encoders opens a session to read the
+  codecs and the largest sizes; it runs only where a stream may follow (the
+  host, or `wsf run` once the ScreenCast portal is there), so tests without
+  the GPU gate never start CUDA. Every refresh is a forced IDR picture with
+  parameter sets.
 - The pointer region of a stream is the region of the remote desktop session
   with the same `mapping_id`, else the one at the same place, else, for a virtual
   display, the one that appeared. Without any, the screen reported to the

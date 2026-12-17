@@ -104,6 +104,45 @@ fn cb_cr(sum: [i32; 3]) -> [u8; 2] {
     [part(CB), part(CR)]
 }
 
+/// An NV12 picture for tests of encoders, the same on every OS: a gradient,
+/// stripes that move by a column of 4 pixels, a box that moves by 8 and faint
+/// noise in the top quarter that is new in every picture, so that frames get
+/// as large as the bitrate allows.
+#[cfg(test)]
+pub fn test_picture(width: u32, height: u32, n: u32) -> Vec<u8> {
+    let (left, top) = (n * 8 % (width - 64), n * 2 % (height - 64));
+    let rgb = |x: u32, y: u32| {
+        if (left..left + 64).contains(&x) && (top..top + 64).contains(&y) {
+            return [250, 120, 30];
+        }
+        if y < height / 4 {
+            // The finalizer of MurmurHash3.
+            let mut z = (n * height + y) * width + x;
+            z = (z ^ z >> 16).wrapping_mul(0x85eb_ca6b);
+            z = (z ^ z >> 13).wrapping_mul(0xc2b2_ae35);
+            return [104 + (z ^ z >> 16) as u8 % 16; 3];
+        }
+        match y < height / 2 {
+            true => [(x * 255 / width) as u8, (y * 255 / height) as u8, 90],
+            false if (x / 4 + n + y / 8).is_multiple_of(3) => [20; 3],
+            false => [240; 3],
+        }
+    };
+    let pixels: Vec<u8> = (0..height)
+        .flat_map(|y| (0..width).map(move |x| rgb(x, y)))
+        .flat_map(|[r, g, b]| [r, g, b, 0])
+        .collect();
+    let mut nv12 = vec![0; nv12_len(width, height)];
+    to_nv12(
+        &pixels,
+        width as usize * 4,
+        (width, height),
+        false,
+        &mut nv12,
+    );
+    nv12
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

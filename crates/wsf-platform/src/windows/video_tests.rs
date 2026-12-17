@@ -40,6 +40,7 @@ use super::decode::{Area, Color, MAX_SIDE, Matrix, MfDecoder, Picture, pair};
 use super::gpu::{Gpu, create};
 use super::mf::MediaFoundation;
 use super::present::Renderer;
+use crate::convert::test_picture;
 use crate::h264::{Profile, Sequence, tests::uncompressed};
 
 /// Only a machine without Media Foundation may skip these tests.
@@ -978,6 +979,82 @@ fn gpu_and_cpu_decode_h264_and_hevc() {
             print("    picture finished after", &finished);
         }
     }
+}
+
+/// Decodes on the CPU the streams that `gpu_nvenc_encodes` wrote on Linux with
+/// NVENC, and compares every picture with the generated one it came from.
+#[test]
+#[ignore = "reads streams of the gated NVENC test on Linux; set WSF_NVENC_STREAMS to their folder"]
+fn nvenc_streams_decode() {
+    let Some(folder) = std::env::var_os("WSF_NVENC_STREAMS") else {
+        eprintln!("skipped: set WSF_NVENC_STREAMS to the folder of WSF_NVENC_OUT");
+        return;
+    };
+    let gpu = Gpu::warp();
+    let (mut streams, mut failed) = (0, Vec::new());
+    for entry in std::fs::read_dir(&folder).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let Some((codec, size)) = name.strip_suffix(".frames").and_then(|n| n.split_once('-'))
+        else {
+            continue;
+        };
+        let codec = match codec {
+            "h264" => Codec::H264,
+            "hevc" => Codec::Hevc,
+            _ => continue,
+        };
+        let (width, height) = size.split_once('x').unwrap();
+        let (width, height) = (width.parse().unwrap(), height.parse().unwrap());
+        let decoder = MfDecoder::open(gpu.clone(), codec, &mode(width, height, 60), false);
+        let mut decoder = decoder.unwrap();
+        let data = std::fs::read(&path).unwrap();
+        let (mut rest, mut n, mut last) = (data.as_slice(), 0, None);
+        // The worst picture and its number, and the best match with the one
+        // before.
+        let (mut luma, mut chroma, mut other) = ((f64::MAX, 0), (f64::MAX, 0), 0.0_f64);
+        let luma_len = (width * height) as usize;
+        while let Some((len, after)) = rest.split_first_chunk::<4>() {
+            let (data, after) = after.split_at(u32::from_le_bytes(*len) as usize);
+            rest = after;
+            let frame = EncodedFrame {
+                frame: n,
+                capture: Duration::from_millis(16) * n,
+                reference: n.checked_sub(1),
+                data: data.to_vec(),
+            };
+            let picture = decoder.decode(&frame).unwrap();
+            let picture = picture.expect("a picture per frame");
+            assert_eq!(picture.color, FULL_709, "{name}, picture {n}");
+            assert_eq!((picture.crop.width, picture.crop.height), (width, height));
+            let decoded = read_picture(&gpu, &picture);
+            let original = test_picture(width, height, n);
+            let (decoded_luma, decoded_chroma) = decoded.split_at(luma_len);
+            let (original_luma, original_chroma) = original.split_at(luma_len);
+            for (worst, found) in [
+                (&mut luma, psnr(decoded_luma, original_luma)),
+                (&mut chroma, psnr(decoded_chroma, original_chroma)),
+            ] {
+                if found < worst.0 {
+                    *worst = (found, n);
+                }
+            }
+            if let Some(before) = last.replace(original) {
+                other = other.max(psnr(&decoded, &before));
+            }
+            n += 1;
+        }
+        eprintln!(
+            "{name}: {n} pictures, {FULL_709:?}, worst luma {:.1} dB (picture {}), chroma {:.1} dB (picture {}), the picture before {other:.1} dB",
+            luma.0, luma.1, chroma.0, chroma.1,
+        );
+        if n != 60 || luma.0 <= 32.0 || chroma.0 <= 32.0 || other >= 20.0 {
+            failed.push(name);
+        }
+        streams += 1;
+    }
+    assert!(streams > 0, "no streams in {folder:?}");
+    assert!(failed.is_empty(), "{failed:?}");
 }
 
 fn find_window(title: &str) -> Option<HWND> {

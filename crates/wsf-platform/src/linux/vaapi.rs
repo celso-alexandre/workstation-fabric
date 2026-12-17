@@ -1075,7 +1075,7 @@ unsafe fn collect(mut segment: *const Segment) -> Result<Vec<u8>> {
 
 /// Bits per second, bits in the buffer of the rate control and its length in
 /// milliseconds.
-fn rate(mode: &DisplayMode, kbps: u32) -> (u32, u32, u32) {
+pub(super) fn rate(mode: &DisplayMode, kbps: u32) -> (u32, u32, u32) {
     let bits = kbps.saturating_mul(1000);
     let frames = mode.frame_interval() * BUFFERED_FRAMES;
     let buffered = (f64::from(bits) * frames.as_secs_f64()) as u32;

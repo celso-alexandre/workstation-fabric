@@ -13,17 +13,20 @@ use futures_util::StreamExt;
 use tokio::sync::oneshot;
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{
-    CodecCaps, DisplayHost, DisplayMode, DisplayTarget, EncodeRequest, Pipeline, SourceFrame,
-    StreamConfig, VideoSource, VirtualDisplay, VirtualDisplayDriver,
+    CodecCaps, DisplayHost, DisplayMode, DisplayTarget, EncodeRequest, Encoded, Encoder, Pipeline,
+    SourceFrame, StreamConfig, VideoSource, VirtualDisplay, VirtualDisplayDriver,
 };
 use wsf_core::{Error, Result};
 
-use super::pipewire::{self, Slot, SlotCapture, Stream, Target};
-use super::vaapi::{VaEncoder, encoders};
+use super::nvenc::{self, NvEncoder};
+use super::pipewire::{self, Picture, Slot, SlotCapture, Stream, Target};
+use super::vaapi::{self, VaEncoder};
 use super::{PORTAL_CHECK, ask_portal, bus, no_session, runtime, session, session_regions};
 use crate::Permission;
 use crate::displays::{Displays, Held};
-use crate::linux_state::{Place, SessionKind, cast_mode, read_token, write_token};
+use crate::linux_state::{
+    EncoderKind, Place, SessionKind, cast_mode, pick_encoder, read_token, write_token,
+};
 use crate::spa::Format;
 
 /// For the user to answer the dialog.
@@ -84,16 +87,59 @@ pub fn permissions() -> Vec<Permission> {
         granted,
         needed_for,
     };
-    vec![
-        permission(
-            "the xdg-desktop-portal ScreenCast portal and the PipeWire library",
-            pipewire::available().is_ok() && sources().is_some(),
-        ),
-        permission(
-            "an H.264 encoder through VA-API (a driver for an AMD or Intel GPU, and the `render` group)",
+    let portal = pipewire::available().is_ok() && sources().is_some();
+    let mut permissions = vec![permission(
+        "the xdg-desktop-portal ScreenCast portal and the PipeWire library",
+        portal,
+    )];
+    // Without the portal nothing is streamed, and looking for encoders would
+    // only start the GPU.
+    if portal {
+        permissions.push(permission(
+            "a video encoder: NVENC (NVIDIA's proprietary driver, libnvidia-encode) or VA-API (a driver for an AMD or Intel GPU, and the `render` group)",
             !encoders().is_empty(),
-        ),
-    ]
+        ));
+    }
+    permissions
+}
+
+/// NVENC's codecs first: the host prefers it.
+fn encoders() -> Vec<CodecCaps> {
+    [nvenc::encoders(), vaapi::encoders()].concat()
+}
+
+/// Encodes with NVENC or with VA-API.
+enum LinuxEncoder {
+    Nvenc(NvEncoder),
+    VaApi(VaEncoder),
+}
+
+impl LinuxEncoder {
+    fn new(config: &StreamConfig) -> Result<LinuxEncoder> {
+        match pick_encoder(config, &nvenc::encoders(), &vaapi::encoders()) {
+            Some(EncoderKind::Nvenc) => NvEncoder::new(config).map(LinuxEncoder::Nvenc),
+            Some(EncoderKind::VaApi) => VaEncoder::new(config).map(LinuxEncoder::VaApi),
+            None => Err(Error::Unsupported(format!(
+                "encoding {:?} {:?} at {}x{}",
+                config.codec, config.chroma, config.mode.width, config.mode.height
+            ))),
+        }
+    }
+}
+
+impl Encoder for LinuxEncoder {
+    type Frame = Arc<Picture>;
+
+    fn encode(
+        &mut self,
+        picture: &Arc<Picture>,
+        request: &EncodeRequest,
+    ) -> Result<Option<Encoded>> {
+        match self {
+            LinuxEncoder::Nvenc(encoder) => encoder.encode(picture, request),
+            LinuxEncoder::VaApi(encoder) => encoder.encode(picture, request),
+        }
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -412,7 +458,7 @@ impl DisplayHost for LinuxHost {
     /// Only the capture knows it, so this starts it, for `open` to use.
     fn mode(&self, screen: &ScreenInfo) -> Result<DisplayMode> {
         if encoders().is_empty() {
-            return Err(Error::Unsupported("no H.264 encoder".into()));
+            return Err(Error::Unsupported("no video encoder".into()));
         }
         *lock(&self.waiting) = None;
         let cast = self.cast_screen(screen)?;
@@ -466,7 +512,7 @@ impl DisplayHost for LinuxHost {
                 (slot, place, screen, None, Some(held))
             }
         };
-        let encoder = VaEncoder::new(config)?;
+        let encoder = LinuxEncoder::new(config)?;
         let source = Source {
             pipeline: Pipeline::new(SlotCapture { slot, seen: 0 }, encoder, mode),
             place,
@@ -479,7 +525,7 @@ impl DisplayHost for LinuxHost {
 }
 
 struct Source {
-    pipeline: Pipeline<SlotCapture, VaEncoder>,
+    pipeline: Pipeline<SlotCapture, LinuxEncoder>,
     place: Place,
     screen: ScreenInfo,
     /// The capture of an existing screen, which ends with its stream.
