@@ -1,0 +1,84 @@
+# Working in this repository
+
+Instructions for anyone, human or tool, who changes this repository.
+
+## Branches
+
+- `development` is the default and only working branch. Commit finished,
+  locally validated milestones here.
+- `main` holds released versions only. Never commit to it directly, never
+  force-push it, and never merge `development` into it without the owner's
+  explicit approval of that specific release. See
+  [docs/RELEASING.md](docs/RELEASING.md).
+- Short-lived feature branches may branch from `development` and must merge
+  back into it. No other long-lived branches.
+
+## CI
+
+GitHub Actions runs only when `main` receives a release. Do not add workflow
+triggers for `development`, feature branches, pull requests, tags or
+schedules. Validation during development is local.
+
+## Local validation
+
+Run before every significant commit:
+
+```bash
+scripts/check.sh
+```
+
+It runs `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, a
+release build and `cargo deny check`. Add `--with-ignored` to include tests
+that need multicast or real network interfaces.
+
+## Dependencies
+
+- Licenses must be permissive and allowed by [deny.toml](deny.toml). No GPL,
+  LGPL or AGPL code in the product without the owner's written approval.
+- Prefer the standard library and crates already in the tree. Justify every
+  new dependency in the commit message.
+- No Electron, embedded browsers, JavaScript front ends, mandatory cloud
+  services or LLM dependencies.
+
+## Security rules
+
+- Never commit keys, certificates, tokens, node home directories, captured
+  input, video, audio or clipboard data, or diagnostic logs that may contain
+  them.
+- Never log key material, pairing nonces or pairing codes.
+- Treat everything received from the network, including discovery data and
+  device names, as untrusted.
+- Never add code that bypasses OS security prompts, secure input, protected
+  content or anti-cheat systems.
+
+## Documentation
+
+Keep these in step with the code, in the same commit:
+[README.md](README.md), [CHANGELOG.md](CHANGELOG.md) and everything under
+[docs/](docs/). [docs/PROGRESS.md](docs/PROGRESS.md) and
+[docs/PLATFORM_SUPPORT.md](docs/PLATFORM_SUPPORT.md) use these validation
+levels and never claim more than was observed:
+
+1. Not started
+2. Researched
+3. Implemented
+4. Compiled
+5. Tested in simulation
+6. Tested on real hardware
+7. Fully validated
+
+Compiling for a platform proves nothing about screen capture, encoding,
+virtual displays or input injection on that platform.
+
+## Testing
+
+- Integration tests bind `127.0.0.1` so they never trigger firewall prompts.
+- Tests must be deterministic. Fix flakiness at its cause, never with sleeps
+  or retries.
+- Do not run destructive driver or OS integration tests on a primary
+  workstation. Use a spare machine or a VM.
+
+## Commits
+
+Plain imperative subject lines, for example `Add QUIC session reconnection`.
+No tool or assistant attribution in commits, branches or pull requests.
