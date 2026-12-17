@@ -1918,6 +1918,7 @@ dependencies = [
  "block2",
  "dispatch2",
  "futures-util",
+ "libc",
  "objc2",
  "objc2-application-services",
  "objc2-core-foundation",

@@ -125,6 +125,23 @@ Not measured yet: presenting to a visible monitor, other GPUs, other sizes.
 WSF_LIVE_GPU_TESTS=1 cargo test -p wsf-platform -- --ignored --nocapture --test-threads 1 gpu_
 ```
 
+## Linux source (Phase 3f)
+
+Converting one 2560x1440 picture from BGRx to NV12 on one thread, 100 times in a
+row, release build, Core i7-12700K, 2026-12-17:
+
+| System | Median | Slowest |
+|---|---|---|
+| Windows 11 | 2.9 ms | 3.3 ms |
+| Ubuntu 26.04 under WSL2 | 3.1 ms | 6.0 ms |
+
+It stays on one thread while that is below 4 ms. A slower processor needs more.
+Not measured: capture, upload, encoding and CPU use on a desktop.
+
+```bash
+cargo test --release -p wsf-platform conversion_time -- --ignored --nocapture
+```
+
 ## Later-phase targets
 
 These are goals, not claims. A mode counts as supported only after it has

@@ -424,3 +424,32 @@ run the real code without a GPU. The research ranks Media Foundation last for
 encoding because vendors' transforms may ignore latency settings; direct
 NVENC, with 4:4:4 and reference invalidation, follows when measurements on
 real hardware ask for it.
+
+## D34. Linux source: system libraries opened at run time, shared memory first (2026-12-17)
+
+- libpipewire-0.3, libva and libva-drm are opened with `dlopen`. The functions
+  and structs in use are declared by hand, and their sizes and offsets are
+  pinned in tests against what a C compiler printed for the headers. The build
+  needs no C library, header or libclang, as with `mfplat.dll` on Windows (D33),
+  and a machine without the libraries gets a clear message. `libc`, already in
+  the tree, is a direct dependency for `dlopen` only. Rejected: the `pipewire`
+  and `libva` crates, which need headers and libclang on every build machine,
+  and `pipewire-native` 0.2.0, whose documentation says that processing video is
+  not implemented yet.
+- Pictures come in shared memory, are converted to NV12 on the CPU and uploaded
+  to the GPU. DMA-BUF avoids both copies, but needs the negotiation of
+  modifiers and explicit sync, is the least reliable part on NVIDIA, and could
+  not be tested here. It comes when a measurement on real hardware asks for it.
+- H.264 only, without B frames, one reference frame, a keyframe for every
+  refresh. `wsf` writes the parameter sets and slice headers for every driver
+  that takes them, so that the color description and the decoder's buffer are
+  the same everywhere. HEVC and a choice of references come later.
+- NVIDIA's driver has no VA-API encoder. A PC with only such a GPU cannot be a
+  source until NVENC is used directly (D33).
+- X11 sessions are `Unsupported`: there are no virtual displays to extend onto.
+- The portal restores a permission with a single-use token. Every screen and
+  every virtual display has its own. After a refused or unanswered dialog none
+  appears for that display for 60 s, because the viewer keeps asking.
+- Both `node.dont-reconnect` and `node.dont-fallback` are set on the stream. The
+  rules of WirePlumber would otherwise connect it to another video source, such
+  as a camera, when the screen is gone.

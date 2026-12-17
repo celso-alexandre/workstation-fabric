@@ -3,8 +3,9 @@
 Current phase: 3 (display streaming). Phase 3a, the media core without I/O, and
 Phase 3b, streams between nodes, are implemented and tested in simulation, and
 Phase 3c, the Windows viewer, on one PC with generated video. Phase 3d, the
-macOS source, is type-checked and waits for a Mac. The adapters that capture
-and encode on Windows and Linux follow (3e, 3f). Of phase 2 (software KVM),
+macOS source, is type-checked and waits for a Mac. Phase 3f, the Linux source, is
+compiled and waits for a Linux desktop; its PipeWire client ran with generated
+pictures. The adapters that capture and encode on Windows follow (3e). Of phase 2 (software KVM),
 Phase 2a (core logic and Windows adapter), Phase 2b (macOS adapter) and Phase
 2c (Linux adapter, receiver side) are implemented and wait for the hardware
 tests below; Linux as the controller (capture) is open. Criteria are from
@@ -230,6 +231,75 @@ display are only logged.
     display stays behind.
 17. Leave a stream on for an hour with something moving: memory of `wsf` and of
     WindowServer must not grow.
+
+## Phase 3f status (2026-12-17)
+
+| Item | Status | Evidence |
+|---|---|---|
+| Format negotiation with PipeWire | Done in simulation | `spa` unit tests on every OS, against the words that the builder of the C headers writes |
+| PipeWire client | Done in simulation | `scripts/linux-pipewire-test.sh` under WSL2: a private daemon with WirePlumber and a test source in the same process. 200 pictures compared byte by byte, damaged ones skipped, the newest one after a pause, a source that resizes, disappears or offers another size, a killed daemon, 50 starts and stops with as many files and threads as before |
+| RGB to NV12 | Done in simulation | `convert` unit tests; time in [PERFORMANCE.md](PERFORMANCE.md) |
+| Parameter sets and slice headers | Done in simulation | `h264` unit tests; on Windows `MfDecoder` decodes pictures behind them in three profiles, also of 318x242 |
+| Encoding (VA-API, H.264) | Compiled, never run on a GPU | Struct sizes, offsets and bit fields pinned to those of the C headers. The calls ran once through the real libva into a stand-in driver that checked and printed what it got (not in the repository). The test `gpu_encodes_h264` is ignored and gated by `WSF_LIVE_GPU_TESTS=1` |
+| ScreenCast portal, tokens, refusals | Compiled, never run on a desktop | Ran once against a stand-in portal on a private bus (not in the repository): session, restored token, refusal, the end by the portal, the fd to the PipeWire client |
+| Virtual displays and existing screens | Compiled, never run | `live_virtual_display` in `linux/host.rs`, ignored and gated by `WSF_LIVE_DISPLAY_TESTS=1`. Matching a stream with a pointer region is unit-tested |
+| DMA-BUF, HEVC, choice of references, NVENC, X11 | Not started | [DECISIONS.md](DECISIONS.md) D34 |
+
+The permission check at the start of `wsf run` used to open the D-Bus connection
+that all portal calls share, on a runtime that ended right after. Every later
+call, the one for remote desktop included, would have hung. Each use now has its
+own connection.
+
+## Manual tests for Phase 3f: a Linux PC as the source
+
+On a spare PC with an AMD or Intel GPU, once with GNOME and once with KDE Plasma
+(6.8 or later), in a Wayland session, with the Windows PC as the viewer. Pair
+them and `allow <pc> extend`, `allow <pc> view` and `allow <pc>` on the Linux PC.
+Set `RUST_LOG=wsf_platform=debug` there. Do steps 2, 3, 5 and 6 on both GPU
+vendors.
+
+1. `wsf run` reports no missing permission. Take the user out of the `render`
+   group on a desktop that does not grant access to the GPU in another way: the
+   warning names the group.
+2. `WSF_LIVE_GPU_TESTS=1 cargo test -p wsf-platform -- --ignored --nocapture
+   gpu_encodes_h264`. Record the line with the driver and its packed headers. The
+   frames must get smaller after the 60th.
+3. `WSF_LIVE_DISPLAY_TESTS=1 cargo test -p wsf-platform -- --ignored --nocapture
+   live_virtual_display`. The dialog appears once, not on the second run.
+4. `view <linux> on 1 2560x1440@60` on the PC. A monitor of exactly that size
+   appears in the display settings. Repeat with `@165` and with 3840x2160. On
+   Plasma before 6.8 a size other than 1920x1080 must fail with a message that
+   says so.
+5. Text must be sharp, and one pixel lines one pixel wide. A white page with
+   black text must look as on the Linux PC. The cursor is in the picture.
+6. Control through the picture: the pointer must be where the cursor is, on every
+   corner of the virtual display. Move that display to the other side in the
+   settings while the stream runs, and check again.
+7. `unview 1`, then `view` again within a minute, and again after two minutes:
+   no dialog, the windows on the display stay the first time.
+8. Several monitors: `view <linux> on 1 screen 2`. Pick the wrong monitor in the
+   dialog: the stream fails and names the right one, and the next try asks
+   again. Pick the right one: it shows, and later tries do not ask.
+9. Set a fractional scale (125 % and 150 %) on that monitor and repeat step 8 and
+   step 6. The picture has the full pixel size.
+10. Change the resolution of a monitor while it is viewed. The stream ends and
+    comes back with the new size, or the viewer says that the screen is gone.
+11. Refuse the dialog: the viewer reports a failure, and no dialog appears for a
+    minute. Leave it unanswered: it goes away after two minutes.
+12. Revoke the permission in the settings of the desktop, both while a stream runs
+    and between two streams. The stream ends, and the next try asks.
+13. Lock the screen, let it blank, and sleep and wake the PC while a stream runs.
+    Record what the viewer shows. The stream comes back without help.
+14. Stop the sharing from the panel of the desktop: the stream ends.
+15. Loss: stream over Wi-Fi from another room. Every refresh is a keyframe here.
+    Record loss, dropped frames and bitrate in [PERFORMANCE.md](PERFORMANCE.md).
+16. CPU use of `wsf` at 2560x1440 with a 60 fps video full screen, with an
+    unchanged desktop, and during the minute after a stream. Also record capture
+    to encoded from `displays`.
+17. With `wsf run --no-inject`: `view <linux> on 1 2560x1440@60` shows the
+    picture, and moving the pointer over it does nothing on the Linux PC.
+18. A PC with only an NVIDIA GPU, and one in an X11 session: `wsf run` says what is
+    missing, and a request is refused, not left hanging.
 
 ## Phase 3g status (2026-12-17)
 

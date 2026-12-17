@@ -40,6 +40,7 @@ use super::decode::{Area, Color, MAX_SIDE, Matrix, MfDecoder, Picture, pair};
 use super::gpu::{Gpu, create};
 use super::mf::MediaFoundation;
 use super::present::Renderer;
+use crate::h264::{Profile, Sequence, tests::uncompressed};
 
 /// Only a machine without Media Foundation may skip these tests.
 fn media_foundation() -> Option<&'static MediaFoundation> {
@@ -417,6 +418,48 @@ fn a_keyframe_of_another_size_changes_the_picture() {
             assert_eq!((picture.crop.width, picture.crop.height), (width, height));
             let (luma, _) = source.compare(&read_picture(&gpu, &picture), n);
             assert!(luma > SAME_PICTURE, "{width}x{height} {n}: {luma} dB");
+        }
+    }
+}
+
+/// The headers that the Linux source writes for encoders that have none.
+#[test]
+fn pictures_behind_our_own_headers_decode_at_once() {
+    if media_foundation().is_none() {
+        return;
+    }
+    let gpu = Gpu::warp();
+    for (width, height) in [(320, 240), (318, 242)] {
+        for profile in [Profile::High, Profile::Main, Profile::ConstrainedBaseline] {
+            let mode = mode(width, height, 60);
+            let source = Source::new(&mode);
+            let mut sequence = Sequence::new(profile, &mode, 20_000).unwrap();
+            // Macroblocks with CABAC would take an encoder.
+            sequence.cabac = false;
+            let mut decoder = MfDecoder::new(gpu.clone(), Codec::H264, &mode).unwrap();
+            let mut frame = 0;
+            for idr in [0, 1] {
+                let mut original = source.picture(idr.into());
+                // Black and white in full range.
+                original[..64].fill(0);
+                original[64..128].fill(255);
+                for data in uncompressed(&sequence, &original, idr) {
+                    let picture = decoder.decode(&EncodedFrame {
+                        frame,
+                        capture: Duration::from_millis(16) * frame,
+                        reference: (frame % 4 != 0).then(|| frame - 1),
+                        data,
+                    });
+                    let picture = picture.unwrap().unwrap();
+                    let what = format!("{width}x{height}, {profile:?}, picture {frame}");
+                    let crop = picture.crop;
+                    assert_eq!((crop.width, crop.height), (width, height), "{what}");
+                    let color = picture.color;
+                    assert_eq!((color.matrix, color.full_range), (Matrix::Bt709, true));
+                    assert!(read_picture(&gpu, &picture) == original, "{what}");
+                    frame += 1;
+                }
+            }
         }
     }
 }

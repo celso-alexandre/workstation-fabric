@@ -6,8 +6,7 @@ surveillance or remote control. Security is a product requirement, not a
 feature.
 
 This document covers what is implemented in Phase 1, Phase 2 (software KVM: 2a
-core and Windows, 2b macOS, 2c Linux receiver) and Phase 3b (display streams
-between nodes) and the model later phases must follow. The pairing protocol
+core and Windows, 2b macOS, 2c Linux receiver) and Phase 3 (display streams) and the model later phases must follow. The pairing protocol
 has not been audited by a third party.
 
 ## Assets
@@ -19,7 +18,8 @@ has not been audited by a third party.
 - The ability to inject input (Phase 2a) or run actions on a peer (later
   phases).
 - The Linux RemoteDesktop portal restore token (Phase 2c), which lets this
-  app start a remote desktop session without a dialog.
+  app start a remote desktop session without a dialog, and the ScreenCast
+  tokens (Phase 3f), which let it capture a screen without one.
 
 ## Trust boundaries
 
@@ -254,6 +254,30 @@ first, which ends control through it and gives local input back, before it
 waits for anything else. An adapter that hangs in the OS cannot be
 interrupted: the stream sends and shows nothing any more, but `displays` lists
 it as `ending` until the call returns.
+
+### Linux source (Phase 3f)
+
+- The ScreenCast portal grants the capture of one monitor, or one new virtual
+  monitor, per dialog. The user sees the dialog of the desktop and picks the
+  monitor. `wsf` gets a connection to PipeWire that the portal has limited to
+  that stream. The permission of the peer (`view` or `extend`) is checked before
+  a dialog can appear, so only such a peer can cause one.
+- The portal's tokens are in `<home>/screencast-token-*`, mode 0600, replaced
+  after every start. Whoever can read one as this user can capture that screen
+  without a dialog, until the user revokes the permission in the settings of the
+  desktop.
+- If the portal says that the user picked another monitor than the one the peer
+  asked for, nothing is sent, and the token is deleted. A desktop that does not
+  say where the monitor is shows what the user picked.
+- The desktop can end a capture at any time. The stream then ends.
+- A capture that was started to read the size of a screen ends after 10 s if no
+  stream takes it over.
+- Formats, offsets, sizes and strides from PipeWire are checked against the
+  mapped memory before a byte is read. The memory is shared with the
+  compositor. If it writes while `wsf` reads, the picture is torn. If it shrinks
+  the file behind the memory, `wsf` crashes.
+- VA-API drivers run inside the `wsf` process. They get pictures of the own
+  screen only.
 
 ### Windows virtual display driver (Phase 3g)
 

@@ -26,7 +26,9 @@ its picture. Tested in simulation with generated pictures. Phase 3c adds the
 Windows viewer: hardware decoding and a fullscreen window, tested on one PC with
 generated video. Phase 3d adds the Mac as the source (virtual displays,
 ScreenCaptureKit, VideoToolbox; macOS 12.3 or later), so far only type-checked
-from Windows. See [docs/ROADMAP.md](docs/ROADMAP.md) and
+from Windows. Phase 3f adds Linux as the source (GNOME and KDE on Wayland, AMD
+or Intel GPU), compiled and tested in parts, not yet run on a desktop. See
+[docs/ROADMAP.md](docs/ROADMAP.md) and
 [docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Build and check

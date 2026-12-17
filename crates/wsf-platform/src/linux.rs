@@ -1,5 +1,5 @@
-//! Linux adapters, receiver side: screens and input injection. The session
-//! type picks the path at runtime:
+//! Linux adapters: screens, input injection and streaming displays (`host`,
+//! Wayland only). The session type picks the path at runtime:
 //!
 //! - Wayland (GNOME 45+, KDE Plasma 6.1+): the xdg-desktop-portal
 //!   RemoteDesktop session (`ashpd`) hands over an EI socket, and input is
@@ -10,9 +10,17 @@
 //! Capture (controlling peers from Linux) and cursor warping are not
 //! implemented; see `unsupported`.
 //!
-//! Verification: compiled, linted and unit-tested on Linux (WSL2) only.
-//! Never run against a desktop. See docs/PROGRESS.md for the manual test
-//! steps. Pure logic lives in `linux_state` and is tested on every OS.
+//! Verification: compiled, linted and unit-tested on Linux (WSL2) only; the
+//! PipeWire client ran against a private daemon. Never run on a desktop. See
+//! docs/PROGRESS.md for the manual test steps. Pure logic lives in
+//! `linux_state`, `spa`, `convert` and `h264` and is tested on every OS.
+
+mod host;
+mod library;
+mod pipewire;
+mod vaapi;
+
+pub use host::display_host;
 
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -39,8 +47,8 @@ use x11rb::rust_connection::RustConnection;
 
 use crate::Permission;
 use crate::linux_state::{
-    SessionKind, evdev_button, mark_primary, read_token, region_screens, session_kind, to_i16,
-    wheel_clicks, write_token, x_button, x_keycode,
+    Regions, SessionKind, TOKEN_FILE, evdev_button, mark_primary, read_token, region_screens,
+    session_kind, to_i16, wheel_clicks, write_token, x_button, x_keycode,
 };
 use crate::macos_state::Scroll;
 
@@ -51,7 +59,7 @@ const INJECT_QUEUE: usize = 1024;
 /// permission is granted.
 const EI_READY: Duration = Duration::from_secs(10);
 
-/// How long the portal check of `permissions` may take.
+/// How long a portal may take to answer where no user is asked.
 const PORTAL_CHECK: Duration = Duration::from_secs(5);
 
 const NO_PORTAL: &str = "this Wayland compositor has no RemoteDesktop portal (GNOME and KDE have one; Hyprland and Sway do not, and their wlroots virtual input protocols are not implemented yet)";
@@ -95,7 +103,7 @@ pub fn injector(home: &Path) -> Result<Box<dyn InputInjector>> {
     }
 }
 
-/// What injection needs in this session and whether it is there.
+/// What injection and streaming need in this session and whether it is there.
 pub fn permissions() -> Vec<Permission> {
     let needed_for = "being controlled by a peer";
     let (name, granted) = match session() {
@@ -109,11 +117,13 @@ pub fn permissions() -> Vec<Permission> {
         ),
         None => ("a graphical session (WAYLAND_DISPLAY or DISPLAY)", false),
     };
-    vec![Permission {
+    let mut permissions = vec![Permission {
         name,
         granted,
         needed_for,
-    }]
+    }];
+    permissions.extend(host::permissions());
+    permissions
 }
 
 #[derive(Debug)]
@@ -249,9 +259,9 @@ fn x11_screens() -> Result<Vec<ScreenInfo>> {
 }
 
 /// Screens of the remote desktop session: `None` while there is none.
-static SESSION_SCREENS: Mutex<Option<Vec<ScreenInfo>>> = Mutex::new(None);
+static SESSION_SCREENS: Mutex<Option<Regions>> = Mutex::new(None);
 
-fn set_session_screens(screens: Option<Vec<ScreenInfo>>) {
+fn set_session_screens(screens: Option<Regions>) {
     *SESSION_SCREENS
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = screens;
@@ -267,11 +277,21 @@ impl Drop for ClearScreensOnExit {
     }
 }
 
+/// The same with the names for screen casts; none without a session.
+fn session_regions() -> Regions {
+    SESSION_SCREENS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+        .unwrap_or_default()
+}
+
 fn session_screens() -> Result<Vec<ScreenInfo>> {
     match SESSION_SCREENS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .as_deref()
+        .as_ref()
+        .map(|regions| regions.screens.as_slice())
     {
         Some([]) => Err(Error::Injection(
             "the remote desktop session has no absolute pointer region".into(),
@@ -289,24 +309,30 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
         .build()?)
 }
 
-/// Whether the RemoteDesktop portal can give keyboard and pointer over EI.
-fn portal_available() -> bool {
-    let check = || -> Option<bool> {
-        runtime().ok()?.block_on(async {
-            tokio::time::timeout(PORTAL_CHECK, async {
-                let proxy = RemoteDesktop::new().await.ok()?;
-                let types = proxy.available_device_types().await.ok()?;
-                Some(
-                    proxy.version() >= 2
-                        && types.contains(DeviceType::KEYBOARD | DeviceType::POINTER),
-                )
-            })
-            .await
-            .ok()?
-        })
+/// A connection of its own for the runtime of the caller. The one that
+/// `ashpd` shares stops working when the runtime that opened it ends.
+async fn bus() -> ashpd::Result<ashpd::zbus::Connection> {
+    Ok(ashpd::zbus::Connection::session().await?)
+}
+
+/// Asks a portal something without a dialog. `None`: no answer in time.
+fn ask_portal<T: Send>(question: impl AsyncFnOnce() -> ashpd::Result<T> + Send) -> Option<T> {
+    let ask = || {
+        let answer = async { tokio::time::timeout(PORTAL_CHECK, question()).await };
+        runtime().ok()?.block_on(answer).ok()?.ok()
     };
     // Its own thread: the caller may already be inside a tokio runtime.
-    std::thread::scope(|s| s.spawn(check).join().ok().flatten()).unwrap_or(false)
+    std::thread::scope(|s| s.spawn(ask).join().ok().flatten())
+}
+
+/// Whether the RemoteDesktop portal can give keyboard and pointer over EI.
+fn portal_available() -> bool {
+    ask_portal(async || {
+        let proxy = RemoteDesktop::with_connection(bus().await?).await?;
+        let types = proxy.available_device_types().await?;
+        Ok(proxy.version() >= 2 && types.contains(DeviceType::KEYBOARD | DeviceType::POINTER))
+    })
+    .unwrap_or(false)
 }
 
 fn portal_error(e: ashpd::Error) -> Error {
@@ -429,7 +455,10 @@ type Started = (RemoteDesktop, Session<RemoteDesktop>, Ei);
 /// Creates the session, shows the permission dialog unless the stored
 /// restore token is accepted, stores the new token and connects to EIS.
 async fn start_session(home: &Path) -> Result<Started> {
-    let proxy = RemoteDesktop::new().await.map_err(portal_error)?;
+    let connection = bus().await.map_err(portal_error)?;
+    let proxy = RemoteDesktop::with_connection(connection)
+        .await
+        .map_err(portal_error)?;
     if proxy.version() < 2 {
         return Err(Error::Unsupported(format!(
             "the RemoteDesktop portal is version {}; EI needs version 2 (GNOME 45+, KDE Plasma 6.1+)",
@@ -442,7 +471,7 @@ async fn start_session(home: &Path) -> Result<Started> {
         .map_err(portal_error)?;
     // An invalid or used token is ignored by the portal, which then shows
     // the dialog: that is the fallback.
-    let token = read_token(home);
+    let token = read_token(home, TOKEN_FILE);
     let options = SelectDevicesOptions::default()
         .set_devices(DeviceType::KEYBOARD | DeviceType::POINTER)
         .set_persist_mode(PersistMode::ExplicitlyRevoked)
@@ -464,7 +493,7 @@ async fn start_session(home: &Path) -> Result<Started> {
         .map_err(portal_error)?;
     // Tokens are single use: keep the one for the next start.
     if let Some(token) = selected.restore_token()
-        && let Err(e) = write_token(home, token)
+        && let Err(e) = write_token(home, TOKEN_FILE, token)
     {
         tracing::warn!("cannot store the remote desktop restore token: {e}");
     }
@@ -530,19 +559,28 @@ impl Ei {
             .map(|d| &d.device)
     }
 
-    fn screens(&self) -> Vec<ScreenInfo> {
-        let regions = self
-            .devices
-            .iter()
-            .filter(|d| d.emulating && d.device.has_capability(DeviceCapability::PointerAbsolute))
-            .flat_map(|d| d.device.regions())
-            .map(|r| (r.x, r.y, r.width, r.height));
-        region_screens(regions)
+    fn screens(&self) -> Regions {
+        let regions = || {
+            self.devices
+                .iter()
+                .filter(|d| {
+                    d.emulating && d.device.has_capability(DeviceCapability::PointerAbsolute)
+                })
+                .flat_map(|d| d.device.regions())
+        };
+        let mappings = regions().filter_map(|r| {
+            let screen = region_screens([(r.x, r.y, r.width, r.height)]);
+            Some((r.mapping_id.clone()?, *screen.first()?))
+        });
+        Regions {
+            screens: region_screens(regions().map(|r| (r.x, r.y, r.width, r.height))),
+            mappings: mappings.collect(),
+        }
     }
 
     /// Screens are known, so the controller can cross to us.
     fn ready(&self) -> bool {
-        !self.screens().is_empty()
+        !self.screens().screens.is_empty()
     }
 
     fn emulated(&mut self, device: &Device) -> Option<&mut Emulated> {

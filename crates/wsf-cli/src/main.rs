@@ -312,7 +312,13 @@ peers can control this device in a GNOME 45+ or KDE Plasma 6.1+ Wayland
 session (xdg-desktop-portal with its GNOME or KDE backend; a dialog asks once
 per login, or never again where the desktop keeps the grant) or in an X11
 session (XTEST). Hyprland, Sway and other wlroots compositors lack the
-RemoteDesktop portal and are not supported yet.";
+RemoteDesktop portal and are not supported yet.
+Peers can view its screens and extend its desktop in a Wayland session with the
+ScreenCast portal and PipeWire (libpipewire-0.3). The desktop asks once per
+screen or virtual display. The pictures are encoded through VA-API (libva,
+libva-drm) and a driver for an AMD or Intel GPU; an NVIDIA GPU alone cannot
+encode yet. If /dev/dri/renderD* cannot be opened, add your user to the
+`render` group and log in again.";
 
 /// Starts local input capture, or explains why it is unavailable.
 fn start_capture(node: &Node) -> Option<wsf_platform::Capture> {

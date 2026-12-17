@@ -49,6 +49,12 @@ a real display or add a virtual one need `WSF_LIVE_DISPLAY_TESTS=1`: they
 record what is on the screen and rearrange the desktop, so run them only on a
 machine nobody is using.
 
+On Linux, `scripts/linux-pipewire-test.sh` runs the PipeWire test against a
+private daemon with generated pictures. It sets `WSF_PIPEWIRE_TESTS=1` itself and
+touches neither the desktop nor its PipeWire. `WSF_PIPEWIRE_PREFIX` names a folder
+with unpacked packages (`pipewire`, `wireplumber` and their libraries) if they are
+not installed.
+
 ## Dependencies
 
 - Licenses must be permissive and allowed by [deny.toml](deny.toml). No GPL,

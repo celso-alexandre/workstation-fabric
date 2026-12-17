@@ -5,6 +5,7 @@ use std::path::Path;
 
 use wsf_core::keymap;
 use wsf_core::protocol::{Button, ScreenInfo};
+use wsf_core::video::DisplayMode;
 use wsf_core::{Result, write_atomic};
 
 /// File in the node home holding the RemoteDesktop portal restore token.
@@ -119,9 +120,88 @@ pub fn mark_primary(screens: &mut [ScreenInfo]) {
     }
 }
 
+/// The screens of a remote desktop session.
+#[derive(Debug, Clone, Default)]
+pub struct Regions {
+    pub screens: Vec<ScreenInfo>,
+    /// What a screen cast calls some of them, and where they are.
+    pub mappings: Vec<(String, ScreenInfo)>,
+}
+
+/// What a screen cast says about the screen it shows, in logical pixels. None
+/// of it is certain to be there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Place {
+    pub mapping_id: Option<String>,
+    pub position: Option<(i32, i32)>,
+    pub size: Option<(i32, i32)>,
+}
+
+impl Regions {
+    /// The screen at this place.
+    pub fn find(&self, place: &Place) -> Option<ScreenInfo> {
+        let named = self.mappings.iter().find_map(|(id, screen)| {
+            let same = place.mapping_id.as_ref() == Some(id);
+            same.then_some(*screen)
+        });
+        let wanted = |s: &&ScreenInfo| match (named, place.position, place.size) {
+            (Some(named), ..) => s.same_place(&named),
+            // A fractional scale may be rounded in two ways.
+            (None, Some(position), Some(size)) => {
+                let near = |a: i64, b: i32| (a - i64::from(b)).abs() <= 1;
+                near(s.x.into(), position.0)
+                    && near(s.y.into(), position.1)
+                    && near(s.width.into(), size.0)
+                    && near(s.height.into(), size.1)
+            }
+            _ => false,
+        };
+        self.screens.iter().find(wanted).copied()
+    }
+
+    /// A screen that is not in `before`.
+    pub fn new_since(&self, before: &Regions) -> Option<ScreenInfo> {
+        let known = |s: &ScreenInfo| before.screens.iter().any(|b| b.same_place(s));
+        self.screens.iter().find(|s| !known(s)).copied()
+    }
+
+    /// Stands for a screen that is none of these, `size` in pixels: where the
+    /// portal says it is, else to the right of all others, so that a pointer on
+    /// it does not move about on them.
+    pub fn made_up(&self, place: &Place, size: (u32, u32)) -> ScreenInfo {
+        let right = self.screens.iter().map(ScreenInfo::right).max();
+        let (x, y) = place.position.unwrap_or((right.unwrap_or(0), 0));
+        let side = |side: i32, pixels| match u32::try_from(side) {
+            Ok(side) if side > 0 => side,
+            _ => pixels,
+        };
+        let (width, height) = place.size.unwrap_or_default();
+        ScreenInfo {
+            x,
+            y,
+            width: side(width, size.0),
+            height: side(height, size.1),
+            scale_milli: 1000,
+            primary: false,
+        }
+    }
+}
+
+/// The mode of a screen of this size in logical pixels, from the size and the
+/// highest rate of its pictures.
+pub fn cast_mode(screen: &ScreenInfo, size: (u32, u32), refresh_mhz: Option<u32>) -> DisplayMode {
+    let scale = u64::from(size.0) * 1000 / u64::from(screen.width.max(1));
+    DisplayMode {
+        width: size.0,
+        height: size.1,
+        refresh_mhz: refresh_mhz.unwrap_or(60_000).clamp(1_000, 500_000),
+        scale_milli: scale.clamp(1_000, 4_000) as u32,
+    }
+}
+
 /// The stored restore token, `None` if missing, empty or implausible.
-pub fn read_token(home: &Path) -> Option<String> {
-    let token = std::fs::read_to_string(home.join(TOKEN_FILE)).ok()?;
+pub fn read_token(home: &Path, file: &str) -> Option<String> {
+    let token = std::fs::read_to_string(home.join(file)).ok()?;
     let token = token.trim();
     let plausible = !token.is_empty()
         && token.len() <= MAX_TOKEN
@@ -131,13 +211,9 @@ pub fn read_token(home: &Path) -> Option<String> {
 
 /// Replaces the stored restore token atomically, readable by the owner only
 /// (mode 0600 on Unix).
-pub fn write_token(home: &Path, token: &str) -> Result<()> {
+pub fn write_token(home: &Path, file: &str, token: &str) -> Result<()> {
     std::fs::create_dir_all(home)?;
-    write_atomic(
-        &home.join(TOKEN_FILE),
-        format!("{token}\n").as_bytes(),
-        true,
-    )
+    write_atomic(&home.join(file), format!("{token}\n").as_bytes(), true)
 }
 
 #[cfg(test)]
@@ -234,6 +310,71 @@ mod tests {
         assert!(region_screens([]).is_empty());
     }
 
+    fn screen(x: i32, width: u32) -> ScreenInfo {
+        ScreenInfo {
+            x,
+            y: 0,
+            width,
+            height: 1080,
+            scale_milli: 1000,
+            primary: false,
+        }
+    }
+
+    #[test]
+    fn a_screen_cast_is_matched_with_a_screen() {
+        let (left, right) = (screen(0, 1920), screen(1920, 1707));
+        let regions = Regions {
+            screens: vec![left, right],
+            mappings: vec![("right".into(), right)],
+        };
+        let place = |id: Option<&str>, position, size| Place {
+            mapping_id: id.map(Into::into),
+            position,
+            size,
+        };
+        let at_left = (Some((0, 0)), Some((1920, 1080)));
+        // The name counts more than the position.
+        let find = |id, (position, size)| regions.find(&place(id, position, size));
+        assert_eq!(find(Some("right"), at_left), Some(right));
+        assert_eq!(find(Some("other"), at_left), Some(left));
+        assert_eq!(
+            find(None, (Some((1920, 0)), Some((1706, 1080)))),
+            Some(right)
+        );
+        assert_eq!(find(None, (Some((1920, 0)), Some((1920, 1080)))), None);
+        assert_eq!(find(None, (None, Some((1920, 1080)))), None);
+
+        let before = Regions {
+            screens: vec![left],
+            mappings: Vec::new(),
+        };
+        assert_eq!(regions.new_since(&before), Some(right));
+        assert_eq!(regions.new_since(&regions), None);
+
+        // Without a match nothing of it may be on another screen.
+        let unknown = regions.made_up(&Place::default(), (2560, 1440));
+        assert_eq!(
+            (unknown.x, unknown.width, unknown.height),
+            (3627, 2560, 1440)
+        );
+        assert!(unknown.is_valid());
+        let placed = regions.made_up(&place(None, Some((0, 1080)), Some((1280, 0))), (2560, 1440));
+        assert_eq!(
+            (placed.x, placed.y, placed.width, placed.height),
+            (0, 1080, 1280, 1440)
+        );
+    }
+
+    #[test]
+    fn modes_of_screen_casts_are_in_pixels() {
+        let mode = cast_mode(&screen(0, 1707), (2560, 1440), Some(143_998));
+        assert_eq!((mode.width, mode.height), (2560, 1440));
+        assert_eq!((mode.refresh_mhz, mode.scale_milli), (143_998, 1499));
+        let mode = cast_mode(&screen(0, 1920), (1920, 1080), None);
+        assert_eq!((mode.refresh_mhz, mode.scale_milli), (60_000, 1000));
+    }
+
     #[test]
     fn a_primary_screen_is_chosen_when_none_is() {
         let screen = |x, primary| ScreenInfo {
@@ -260,10 +401,10 @@ mod tests {
     fn restore_token_round_trips_privately() {
         let home = std::env::temp_dir().join(format!("wsf-token-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
-        assert_eq!(read_token(&home), None, "missing");
-        write_token(&home, "4b1c-old").unwrap();
-        write_token(&home, "9f3e-new").unwrap();
-        assert_eq!(read_token(&home).as_deref(), Some("9f3e-new"));
+        assert_eq!(read_token(&home, TOKEN_FILE), None, "missing");
+        write_token(&home, TOKEN_FILE, "4b1c-old").unwrap();
+        write_token(&home, TOKEN_FILE, "9f3e-new").unwrap();
+        assert_eq!(read_token(&home, TOKEN_FILE).as_deref(), Some("9f3e-new"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -275,7 +416,7 @@ mod tests {
         }
         for junk in ["", " \n", "a b", "a\u{7}b", &"x".repeat(MAX_TOKEN + 1)] {
             std::fs::write(home.join(TOKEN_FILE), junk).unwrap();
-            assert_eq!(read_token(&home), None, "{junk:?}");
+            assert_eq!(read_token(&home, TOKEN_FILE), None, "{junk:?}");
         }
         std::fs::remove_dir_all(home).unwrap();
     }

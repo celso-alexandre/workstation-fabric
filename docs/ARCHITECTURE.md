@@ -20,21 +20,24 @@ describes what exists today and the boundaries later phases build on.
   traits are defined in `wsf-core`. `InputInjector` has Windows, macOS and
   Linux implementations and a test recorder. Of the display traits, `Decoder`,
   `Presenter` and `DisplayViewer` have a Windows implementation, and
-  `Capture`, `Encoder`, `VirtualDisplayDriver` and `DisplayHost` a macOS one.
+  `Capture`, `Encoder`, `VirtualDisplayDriver` and `DisplayHost` a macOS and a
+  Linux one.
   All but `VirtualDisplayDriver` have synthetic ones for tests and
   `--test-display`. State
   logic of an adapter that needs no OS call (macOS modifier flags, click
   counting, scroll accumulation, screen modes) lives in a cfg-free module of
   `wsf-platform` (`macos_state`) so its tests run on every OS. So do
   `bitstream` (encoded frames to Annex B) and `displays` (a `DisplayPool`
-  shared by the streams of a host), which other sources will use too.
+  shared by the streams of a host), and for Linux `spa` (PipeWire's format
+  negotiation), `convert` (RGB to NV12) and `h264` (parameter sets and slice
+  headers).
 
 ## Workspace
 
 | Crate | Kind | Responsibility |
 |---|---|---|
 | `crates/wsf-core` | library | Identity, trust store, protocol, TLS, pairing, discovery, node and connection lifecycle, platform detection, KVM and display streaming logic (no I/O) |
-| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays (macOS). The only crate with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb` on Linux) |
+| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays (macOS, Linux). The only crate with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb`, `libc` on Linux) |
 | `crates/wsf-cli` | binary `wsf` | Command-line front end and interactive console for testing |
 
 Outside the Rust workspace, `drivers/windows-display` holds the Windows virtual
@@ -140,6 +143,7 @@ data directory (`%LOCALAPPDATA%\workstation-fabric`,
 | `layout.json` | Where peers sit relative to this device (left, right, above, below), and what local monitors show: slot, peer, monitor, and a virtual display mode or a screen of the peer |
 | `wsf.lock` | Exclusive lock held by the running node (`std::fs::File::try_lock`) |
 | `portal-restore-token` | Linux on Wayland only: the RemoteDesktop portal restore token, replaced after every session start. Mode 0600 |
+| `screencast-token-*` | Linux on Wayland only: one ScreenCast portal restore token per shared screen and per virtual display, replaced after every start. Mode 0600 |
 
 Writes go to a temporary file in the same directory followed by a rename.
 SQLite is not used: the data is a handful of small records. See
@@ -306,6 +310,45 @@ orders decoding, drawing and presenting on the GPU.
 
 ScreenCaptureKit is linked as a normal framework, so `wsf` needs macOS 12.3 or
 later to start at all.
+
+### Linux source (Phase 3f)
+
+`wsf_platform::display_host` opens a `Pipeline` made of `SlotCapture` and
+`VaEncoder`, for an existing screen or a virtual one, in a Wayland session.
+
+```text
+ compositor -> PipeWire -> loop thread "wsf-pipewire": check, to NV12 -> Slot: newest only
+   BGRx and the like, shared memory                                     | next_frame
+ Vec<u8>, Annex B <- coded buffer <- VA-API <- surface <- image <- Pipeline thread
+```
+
+- `library`: opens libpipewire-0.3, libva and libva-drm at run time
+  ([DECISIONS.md](DECISIONS.md) D34). Nothing but these libraries is needed on
+  the machine, and nothing at all to build.
+- `host`: one thread with its own tokio runtime per portal session, on a D-Bus
+  connection of its own. `ashpd` shares one connection per process, and that
+  one stops answering when the runtime that opened it ends. The thread ends the
+  stream when the desktop closes the session, and closes the session when its
+  stream is dropped. A virtual display owns its session and its PipeWire stream:
+  the compositor removes the monitor with them. Streams borrow its slot.
+- The size of an existing screen is known only once its capture runs. `mode`
+  starts it, `open` takes it over, and after 10 s without one it ends.
+- `pipewire`: the process callback takes every waiting buffer, converts the
+  newest usable one and gives all of them back. It runs on the thread of the
+  loop, never on PipeWire's real-time thread. The last picture stays in the
+  slot, so that the next stream of a virtual display starts with it.
+- `vaapi`: one picture in, `vaSyncSurface`, one frame out. Two surfaces are
+  predicted from in turn. The first use encodes one gray picture: a driver
+  that writes no parameter sets and takes none is not used. Every refresh is a
+  keyframe.
+- The pointer region of a stream is the region of the remote desktop session
+  with the same `mapping_id`, else the one at the same place, else, for a virtual
+  display, the one that appeared. Without any, the screen reported to the
+  viewer is the place that the portal names, else one to the right of all known
+  screens. The viewer needs some screen for its projection. The picture works
+  with it. A pointer on it would stop at the right edge of the known screens,
+  since the node keeps it on those; without a remote desktop session control is
+  refused anyway.
 
 ## Planned layers
 

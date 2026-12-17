@@ -78,6 +78,13 @@ publish a version without a section in this file.
   later. New dependencies, macOS only: `objc2`, `block2`, `dispatch2`,
   `objc2-foundation`, `objc2-screen-capture-kit`, `objc2-video-toolbox`,
   `objc2-core-media` and `objc2-core-video` (all usable under MIT).
+- Display source for Linux in Wayland sessions: streams an existing screen or a
+  virtual display through the ScreenCast portal and PipeWire, encoded as H.264
+  through VA-API on AMD and Intel GPUs. libpipewire and libva are opened at run
+  time. The desktop asks once per screen. `wsf run` reports a missing portal,
+  library or encoder. The PipeWire part was tested with generated pictures; the
+  rest is compiled, never run on a desktop. New direct dependency, Linux only:
+  `libc` (MIT OR Apache-2.0), already in the tree.
 - Display viewer for Windows: H.264 and HEVC decoding through Media Foundation,
   on the GPU where possible, shown in a fullscreen Direct3D 11 window that never takes the
   focus. Tested on the CPU and on one PC with an NVIDIA GPU, with generated
