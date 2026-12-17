@@ -569,7 +569,7 @@ fn print_keymap(node: &Node, id: DeviceId) {
     }
     let fkeys = match map.fkeys {
         FKeys::Plain => "plain",
-        FKeys::Mac => "mac (F1 to F12 send the Mac's functions, F5 and F6 stay plain)",
+        FKeys::Mac => "mac (F1 to F12 send the Mac's top-row functions)",
     };
     println!("  fkeys {fkeys}");
     println!("  all other keys unchanged");

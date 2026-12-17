@@ -238,13 +238,19 @@ configures. Decided:
   the next episode, so a key always releases what it pressed.
 - `fkeys` is `plain` (the default) or `mac`. With `mac` F1 to F12 send the
   Mac's top-row functions: brightness down and up, Mission Control, Spotlight,
-  F5 and F6 unchanged until their codes are known, previous track, play or
-  pause, next track, mute, volume down and up. An entry for an F key wins over
-  `fkeys`.
+  Dictation, Do Not Disturb, previous track, play or pause, next track, mute,
+  volume down and up. An entry for an F key wins over `fkeys`.
 - The functions travel in `InputFrame::Key` as `0xC000 |` their HID consumer
   page usage (option A). No new message, but both machines need a build that
   knows them: an older receiver ignores them as unknown usages. Only the macOS
-  receiver performs them. Windows and Linux skip them.
+  receiver performs them. Windows and Linux skip them. Do Not Disturb is the
+  exception: the consumer page has none, so it travels as the generic desktop
+  page usage 0x9B with the page in the high byte, `0x019B`. It collides with
+  neither keyboard nor consumer usages.
+- 2026-12-17: the macOS codes were corrected after the second hardware session
+  and a probe of the MacBook's top row. Key events now carry Fn, F5 and F6 send
+  Dictation and Do Not Disturb, and next and previous track are the NX keys
+  fast and rewind.
 - Four presets, none on by default: `swap-ctrl-command`, `ctrl-is-command`,
   `mac-positions` and `mac-functions`. `use` replaces the map with presets
   merged in order.

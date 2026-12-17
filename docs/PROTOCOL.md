@@ -284,12 +284,16 @@ punctuation, the ISO key, JIS keys, modifiers, navigation, keypad, F1 to F24,
 Pause, PrintScreen and the lock keys. Scroll steps are capped at 100 notches
 per frame.
 
-`Key` may also carry one of ten Mac functions as `0xC000 |` a HID consumer page
-(0x0C) usage. Only a controller's key map sends them (`fkeys mac`, or an
-entry), never a captured key: media and consumer keys of the controlling
-keyboard are not forwarded.
+`Key` may also carry one of twelve Mac functions. Eleven travel as `0xC000 |` a
+HID consumer page (0x0C) usage. The consumer page has no Do Not Disturb, so it
+travels as the generic desktop page (0x01) usage System Do Not Disturb (0x9B),
+with the page in the high byte: `0x019B`. That value collides with neither the
+keyboard page usages, which are all below 0x100, nor the consumer ones. Only a
+controller's key map sends the functions (`fkeys mac`, or an entry), never a
+captured key: media and consumer keys of the controlling keyboard are not
+forwarded.
 
-| Function | Consumer usage | `usage` |
+| Function | HID usage | `usage` |
 |---|---|---|
 | Brightness up | 0x6F | 0xC06F |
 | Brightness down | 0x70 | 0xC070 |
@@ -301,11 +305,17 @@ keyboard are not forwarded.
 | Volume down | 0xEA | 0xC0EA |
 | Spotlight (AC Search) | 0x221 | 0xC221 |
 | Mission Control (AC Desktop Show All Windows) | 0x29F | 0xC29F |
+| Dictation (Start or Stop Voice Dictation Session) | 0xD8 | 0xC0D8 |
+| Do Not Disturb (generic desktop System Do Not Disturb) | 0x9B | 0x019B |
 
 Receivers treat them like keys: a release applies only after a press, and all
-are released when the episode ends. The macOS receiver performs them, Mission
-Control and Spotlight as key events, the others as system-defined events; this
-is unverified, none has run on a Mac. Windows and Linux receivers skip them. A
+are released when the episode ends. The macOS receiver performs Mission
+Control, Spotlight, Dictation and Do Not Disturb as key events with the Fn
+flag, as a MacBook's real F3, F5 and F6 send them; the real Spotlight key was
+not seen. It performs the others as
+system-defined events. Next and previous track go out as the NX keys fast and
+rewind, like the real keys. Only brightness was seen working on a Mac; the rest
+is unconfirmed. Windows and Linux receivers skip them. A
 receiver built before the key map ignores them as unknown usages, so both
 machines need a build that knows them.
 

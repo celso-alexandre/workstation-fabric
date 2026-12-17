@@ -89,7 +89,7 @@ which `block2` does not.
 | `discovery` | mDNS / DNS-SD advertisement and browsing |
 | `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events; `node/input.rs`: control episodes; `node/display.rs`: display streams and assignments; `node/clipboard.rs`: the shared clipboard and its `Clipboard` adapter trait |
 | `platform` | `PlatformInfo` detection |
-| `keymap` | USB HID usage to Windows scan code, macOS `kVK` and Linux evdev tables, generated once from Chromium, with W3C key names; the ten Mac functions as consumer usages; `keymap/map.rs`: the key map a controller applies per peer (`KeyMap`, presets, name parsing, the per-episode `Mapping`) |
+| `keymap` | USB HID usage to Windows scan code, macOS `kVK` and Linux evdev tables, generated once from Chromium, with W3C key names; the twelve Mac functions as HID usages; `keymap/map.rs`: the key map a controller applies per peer (`KeyMap`, presets, name parsing, the per-episode `Mapping`) |
 | `kvm` | Input types, the `InputInjector` trait, the suppression lease, the capture filter run inside hooks, held-input tracking, the ownership state machine, the persisted layout |
 | `topology` | `KvmController`: edge crossing, entry mapping, pointer conversion between screens and scales, and the pointer on monitors that show a peer (`Projection`) |
 | `video` | Display streaming without I/O: `packet` (datagrams, Reed-Solomon parity), `send` and `receive` (the two state machines), `long_term` (which long-term references of an encoder the viewer has), `rate` (bitrate and parity), `playout` (presentation time), `negotiate` (codec and chroma), `pipeline` (adapter traits, `Pipeline`, `Player`), `pool` (virtual displays), `stats` (counters), `synthetic` (adapters without hardware) |

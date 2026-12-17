@@ -325,7 +325,8 @@ impl MacInjector {
                     CGEvent::new_keyboard_event(self.source(), code, down),
                     "CGEventCreateKeyboardEvent",
                 )?;
-                self.post(&event, 0);
+                // With Fn, like the real key.
+                self.post(&event, key_flags(code));
             }
             MacFunction::System(key_type) => {
                 let data1 = system_data1(key_type, down);

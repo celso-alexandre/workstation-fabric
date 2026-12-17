@@ -1,9 +1,10 @@
 //! Key code tables: USB HID keyboard page (0x07) usages, which travel on the
 //! wire, and the native codes of each OS. Pure data, compiled and tested on
 //! every platform. The table is generated from Chromium, see `keymap/table.rs`.
-//! Besides the keys, ten Mac functions travel as HID consumer usages (see
-//! [`MISSION_CONTROL`] and the others). The key map a controller applies, its
-//! presets and the key names are in `keymap/map.rs`.
+//! Besides the keys, twelve Mac functions travel as HID usages, all but Do Not
+//! Disturb from the consumer page (see [`MISSION_CONTROL`] and the others).
+//! The key map a controller applies, its presets and the key names are in
+//! `keymap/map.rs`.
 //!
 //! Windows codes are set-1 scan codes with `0xe0` in the high byte for
 //! E0-prefixed (extended) keys. macOS codes are `kVK_*` virtual key codes.
@@ -27,8 +28,9 @@ pub const RIGHT_SHIFT: u16 = 0xe5;
 pub const RIGHT_ALT: u16 = 0xe6;
 pub const RIGHT_META: u16 = 0xe7;
 
-// Mac functions: `0xc000 |` a HID consumer page (0x0c) usage. Only a key map
-// produces them; only the macOS receiver performs them.
+// Mac functions: `0xc000 |` a HID consumer page (0x0c) usage, except
+// `DO_NOT_DISTURB`. Only a key map produces them; only the macOS receiver
+// performs them.
 pub const BRIGHTNESS_UP: u16 = 0xc06f;
 pub const BRIGHTNESS_DOWN: u16 = 0xc070;
 pub const NEXT_TRACK: u16 = 0xc0b5;
@@ -41,13 +43,22 @@ pub const VOLUME_DOWN: u16 = 0xc0ea;
 pub const SPOTLIGHT: u16 = 0xc221;
 /// AC Desktop Show All Windows.
 pub const MISSION_CONTROL: u16 = 0xc29f;
+/// Start or Stop Voice Dictation Session (Linux maps it to `KEY_DICTATE`).
+pub const DICTATION: u16 = 0xc0d8;
+/// The one exception to `0xc000 |`: the consumer page has no Do Not Disturb,
+/// so it is the generic desktop page (0x01) usage System Do Not Disturb (0x9b),
+/// the page in the high byte. Keyboard page usages are all below 0x100 and the
+/// consumer ones start at 0xc000, so it collides with neither.
+pub const DO_NOT_DISTURB: u16 = 0x019b;
 
 /// Function usage, names (the first is the one stored), label.
-const FUNCTIONS: [(u16, &[&str], &str); 10] = [
+const FUNCTIONS: [(u16, &[&str], &str); 12] = [
     (BRIGHTNESS_DOWN, &["brightness-down"], "Brightness Down"),
     (BRIGHTNESS_UP, &["brightness-up"], "Brightness Up"),
     (MISSION_CONTROL, &["mission-control"], "Mission Control"),
     (SPOTLIGHT, &["spotlight"], "Spotlight"),
+    (DICTATION, &["dictation"], "Dictation"),
+    (DO_NOT_DISTURB, &["do-not-disturb", "dnd"], "Do Not Disturb"),
     (
         PREVIOUS_TRACK,
         &["previous", "media-previous", "previous-track"],

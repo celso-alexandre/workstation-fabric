@@ -44,13 +44,14 @@ impl std::fmt::Display for FKeys {
     }
 }
 
-/// F1 to F12 with `fkeys mac`, as on a Mac keyboard's top row. F5 and F6
-/// stay plain until their codes are known.
-const MAC_FKEYS: [(u16, u16); 10] = [
+/// F1 to F12 with `fkeys mac`, as on a MacBook keyboard's top row.
+const MAC_FKEYS: [(u16, u16); 12] = [
     (0x3a, BRIGHTNESS_DOWN),
     (0x3b, BRIGHTNESS_UP),
     (0x3c, MISSION_CONTROL),
     (0x3d, SPOTLIGHT),
+    (0x3e, DICTATION),
+    (0x3f, DO_NOT_DISTURB),
     (0x40, PREVIOUS_TRACK),
     (0x41, PLAY_PAUSE),
     (0x42, NEXT_TRACK),
@@ -398,6 +399,9 @@ mod tests {
             ("volume_up", VOLUME_UP),
             ("brightness-down", BRIGHTNESS_DOWN),
             ("spotlight", SPOTLIGHT),
+            ("dictation", DICTATION),
+            ("Do Not Disturb", DO_NOT_DISTURB),
+            ("dnd", DO_NOT_DISTURB),
         ] {
             assert_eq!(parse_key(name).ok(), Some(usage), "{name}");
         }
@@ -434,6 +438,8 @@ mod tests {
         assert_eq!(name(LEFT_META, None), "MetaLeft");
         assert_eq!(name(KEY_A, Some("macos")), "KeyA");
         assert_eq!(name(MISSION_CONTROL, None), "Mission Control");
+        assert_eq!(name(DICTATION, None), "Dictation");
+        assert_eq!(name(DO_NOT_DISTURB, None), "Do Not Disturb");
         // Every key and function has a name that parses back to it.
         let usages = KEYS
             .iter()
@@ -480,11 +486,14 @@ mod tests {
         assert_eq!(map.apply(0x3a), BRIGHTNESS_DOWN);
         assert_eq!(map.apply(F3), MISSION_CONTROL);
         assert_eq!(map.apply(0x45), VOLUME_UP);
-        assert_eq!(map.apply(F5), F5);
-        assert_eq!(map.apply(F6), F6);
+        assert_eq!(map.apply(F5), DICTATION);
+        assert_eq!(map.apply(F6), DO_NOT_DISTURB);
         assert_eq!(map.apply(KEY_A), KEY_A);
         map.set(F3, 0x46).unwrap();
         assert_eq!(map.apply(F3), 0x46, "an explicit entry wins");
+        map.set(F5, KEY_A).unwrap();
+        assert_eq!(map.apply(F5), KEY_A, "an explicit entry wins");
+        map.unset(F5);
         map.fkeys = FKeys::Plain;
         assert_eq!(map.apply(0x3a), 0x3a);
         map.set(F3, F3).unwrap();
@@ -510,11 +519,15 @@ mod tests {
     fn layout_json_stores_names_and_skips_unknown_ones() {
         let mut map = KeyMap::presets(&["ctrl-is-command"]).unwrap();
         map.set(F3, MISSION_CONTROL).unwrap();
+        map.set(F5, DO_NOT_DISTURB).unwrap();
+        map.set(F6, DICTATION).unwrap();
         map.fkeys = FKeys::Mac;
         let json = serde_json::to_value(&map).unwrap();
         assert_eq!(json["fkeys"], "mac");
         assert_eq!(json["map"]["ControlLeft"], "MetaLeft");
         assert_eq!(json["map"]["F3"], "mission-control");
+        assert_eq!(json["map"]["F5"], "do-not-disturb");
+        assert_eq!(json["map"]["F6"], "dictation");
         let back: KeyMap = serde_json::from_value(json).unwrap();
         assert_eq!(back, map);
 

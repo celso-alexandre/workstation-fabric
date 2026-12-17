@@ -33,6 +33,10 @@ pub fn key_flags(kvk: u16) -> u64 {
         | 0x69 | 0x6b | 0x71 | 0x6a | 0x40 | 0x4f | 0x50 | 0x5a => SECONDARY_FN,
         // Help (Insert), Home, Page Up, Forward Delete, End, Page Down.
         0x72..=0x75 | 0x77 | 0x79 => SECONDARY_FN,
+        // Apple top-row keys: Mission Control, Spotlight, Dictation, Do Not
+        // Disturb. A real F3, F5 and F6 carry Fn (seen by the Mac probe);
+        // Spotlight's real code was not seen.
+        0xa0 | 0x81 | 0xb0 | 0xb2 => SECONDARY_FN,
         // Keypad keys.
         0x41 | 0x43 | 0x45 | 0x47 | 0x4b | 0x4c | 0x4e | 0x51..=0x59 | 0x5b | 0x5c | 0x5f => {
             NUMERIC_PAD
@@ -64,22 +68,28 @@ pub enum MacFunction {
     System(u8),
 }
 
-/// Unverified, none tried on a Mac yet: the two key codes come from community
-/// key code lists, the system-defined events from IOKit's `ev_keymap.h` and
-/// the way media key tools post them.
+/// The events a MacBook's own top row sends, as a listen-only event tap on the
+/// Mac saw them: key codes 0xA0 (Mission Control), 0xB0 (Dictation) and 0xB2
+/// (Do Not Disturb), all with Fn, and every NX key type (`ev_keymap.h`). Next
+/// and previous track are fast and rewind, like the real F9 and F7.
+/// Karabiner-Elements hid F4, so Spotlight's 0x81 comes from community key code
+/// lists. Posting the system-defined events worked for brightness; posting the
+/// key events is unconfirmed.
 pub fn mac_function(usage: u16) -> Option<MacFunction> {
     use MacFunction::{Key, System};
     Some(match usage {
         keymap::MISSION_CONTROL => Key(0xa0),
         keymap::SPOTLIGHT => Key(0x81),
+        keymap::DICTATION => Key(0xb0),
+        keymap::DO_NOT_DISTURB => Key(0xb2),
         keymap::VOLUME_UP => System(0),
         keymap::VOLUME_DOWN => System(1),
         keymap::BRIGHTNESS_UP => System(2),
         keymap::BRIGHTNESS_DOWN => System(3),
         keymap::MUTE => System(7),
         keymap::PLAY_PAUSE => System(16),
-        keymap::NEXT_TRACK => System(17),
-        keymap::PREVIOUS_TRACK => System(18),
+        keymap::NEXT_TRACK => System(19),
+        keymap::PREVIOUS_TRACK => System(20),
         _ => return None,
     })
 }
@@ -412,6 +422,11 @@ mod tests {
         for arrow in [0x7b, 0x7c, 0x7d, 0x7e] {
             assert_eq!(key_flags(arrow), SECONDARY_FN | NUMERIC_PAD, "{arrow:#x}");
         }
+        // A real F3, F5 and F6 of a MacBook: 0xA0, 0xB0 and 0xB2 with Fn.
+        // Spotlight, 0x81, like them.
+        for top_row in [0xa0, 0x81, 0xb0, 0xb2] {
+            assert_eq!(key_flags(top_row), SECONDARY_FN, "{top_row:#x}");
+        }
         assert_eq!(key_flags(0x53), NUMERIC_PAD, "keypad 1");
         assert_eq!(key_flags(0x00), 0, "A");
         assert_eq!(key_flags(0x24), 0, "Return");
@@ -431,14 +446,17 @@ mod tests {
         let expected = [
             (keymap::MISSION_CONTROL, Key(0xa0)),
             (keymap::SPOTLIGHT, Key(0x81)),
+            (keymap::DICTATION, Key(0xb0)),
+            (keymap::DO_NOT_DISTURB, Key(0xb2)),
             (keymap::VOLUME_UP, System(0)),
             (keymap::VOLUME_DOWN, System(1)),
             (keymap::BRIGHTNESS_UP, System(2)),
             (keymap::BRIGHTNESS_DOWN, System(3)),
             (keymap::MUTE, System(7)),
             (keymap::PLAY_PAUSE, System(16)),
-            (keymap::NEXT_TRACK, System(17)),
-            (keymap::PREVIOUS_TRACK, System(18)),
+            // NX_KEYTYPE_FAST and NX_KEYTYPE_REWIND, as the real F9 and F7.
+            (keymap::NEXT_TRACK, System(19)),
+            (keymap::PREVIOUS_TRACK, System(20)),
         ];
         for (usage, function) in expected {
             assert!(keymap::is_function(usage), "{usage:#x}");

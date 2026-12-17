@@ -103,7 +103,11 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
    Second session: Control+Up now opens Mission Control. With `fkeys mac`, F1
    and F2 changed the brightness, but F3 did nothing visible. A real F3 is key
    0xA0 with the Fn flag (Mac probe); `wsf` posts 0xA0 without it. Likely the
-   cause, not confirmed.
+   cause, not confirmed. Changed since, type-checked only: functions sent as
+   key events (Mission Control, Spotlight, Dictation, Do Not Disturb) now carry
+   Fn. F5 and F6 send Dictation (0xB0) and Do Not Disturb (0xB2), as the probe
+   saw. Next and previous track go out as the NX keys fast and rewind (19 and
+   20), which the real F9 and F7 send.
 2. **No key map.** Ctrl+C and Ctrl+V do not copy and paste on the Mac. The map
    must be configurable per device; [DECISIONS.md](DECISIONS.md) D21 has the
    owner's. Changed since: the Mac injector sends Print Screen, Scroll Lock and
@@ -190,9 +194,9 @@ Mac: `RUST_LOG=info target/release/wsf run`, `allow <PC>` and
 `allow <PC> extend`.
 
 1. F keys, with Music playing: F3 opens Mission Control, F4 the Spotlight
-   search field, F7 to F9 go to the
-   previous track, pause and the next track, F10 mutes, F11 and F12 change the
-   volume with its overlay. Record which do nothing.
+   search field, F5 starts dictation, F6 turns Do Not Disturb on, F7 to F9 go
+   to the previous track, pause and the next track, F10 mutes, F11 and F12
+   change the volume with its overlay. Record which do nothing.
 2. Lock the Mac with Alt+Ctrl+Q (Control+Command+Q), move the pointer back to
    the PC's monitor, then type the password on the Mac's own keyboard. Record
    whether it unlocks.

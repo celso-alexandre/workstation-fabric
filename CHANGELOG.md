@@ -124,7 +124,7 @@ publish a version without a section in this file.
   pressed, one key to one key, stored by name in `layout.json`. Console command
   `keymap` with four presets (`swap-ctrl-command`, `ctrl-is-command`,
   `mac-positions`, `mac-functions`), none on by default. `fkeys mac` sends F1
-  to F12 as the Mac's top-row functions, which travel as HID consumer usages;
+  to F12 as the Mac's top-row functions, which travel as HID usages;
   only the macOS receiver performs them (type-checked, unverified). The
   emergency hotkey stays on the physical keys. New dependency, macOS only:
   `objc2-app-kit` (Zlib OR Apache-2.0 OR MIT), for the system-defined events
@@ -141,3 +141,9 @@ publish a version without a section in this file.
   and later `wsf run` reports when "Paste from Other Apps" would ask. No new
   dependency: new features of `windows` (`Win32_System_DataExchange`,
   `Win32_System_Memory`) and `objc2-app-kit` (`NSPasteboard`).
+- `fkeys mac` sends F5 as Dictation and F6 as Do Not Disturb, the functions
+  `dictation` and `do-not-disturb` (or `dnd`). Do Not Disturb travels as the
+  generic desktop usage 0x019B, the only function outside the consumer page.
+  On a controlled Mac, functions posted as key events carry the Fn flag, and
+  next and previous track go out as the NX keys fast and rewind, as the
+  MacBook's own top row sends them. Type-checked only.

@@ -57,7 +57,7 @@ has not been audited by a third party.
 | A paired peer reading what is copied here | The clipboard goes to a peer only while this device allows it (`allow_clipboard`, off by default, never granted by pairing) and the peer announced that it allows this device too. Content that an app marks as private is never sent |
 | A paired peer pushing text into the clipboard | The receiver writes only text from a peer it allows at that moment. Text over 1 MiB and text that is not UTF-8 are dropped |
 | Clipboard text relayed between devices | Text written here from a peer is never sent on, neither back nor to a third device: a hash of the last text received or sent is compared |
-| Malformed or hostile input from a controlling peer | Key usages outside the table and the ten Mac functions are ignored; a Mac function does nothing on Windows and Linux; key releases only apply to keys the receiver pressed; clicks and pointer positions are clamped to local screens; scroll is capped; datagrams from another episode, stale sequence numbers and undecodable datagrams are dropped; malformed stream frames close the connection |
+| Malformed or hostile input from a controlling peer | Key usages outside the table and the twelve Mac functions are ignored; a Mac function does nothing on Windows and Linux; key releases only apply to keys the receiver pressed; clicks and pointer positions are clamped to local screens; scroll is capped; datagrams from another episode, stale sequence numbers and undecodable datagrams are dropped; malformed stream frames close the connection |
 
 ## Pairing caveats
 
