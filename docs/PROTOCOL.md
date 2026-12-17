@@ -571,8 +571,14 @@ stands on the path, not jitter.
   intervals, 50 ms) after it was first known to be missing, and on every
   frame that depends on it. `refresh` names the newest of them until a later
   frame is delivered. The source answers with a frame that predicts from
-  `newest`, or a keyframe, and forgets the older ones. It answers again only
-  when `refresh` reaches the frame of its answer.
+  `newest` or from an older frame that the viewer has, or with a keyframe, and
+  forgets the older ones. It answers again only when `refresh` reaches the
+  frame of its answer, and then with a keyframe if the first answer was none.
+- The viewer has every frame it reported as `newest` and, because it delivers
+  a frame only after its reference, every frame that one was predicted from.
+  Both sides remember the last 1024 frames; a reference older than that counts
+  as missing. Encoders with long-term references (VideoToolbox) answer from the
+  newest of those that the viewer has, which is usually older than `newest`.
 - After a decoder error the viewer reports no `newest`, so only a keyframe
   helps.
 

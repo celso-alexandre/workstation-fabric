@@ -69,7 +69,15 @@ publish a version without a section in this file.
 - Control through the picture: the pointer on a monitor that shows a peer
   controls that peer, following the arrangement of the local monitors.
 - `wsf run --test-display`: generated pictures instead of real displays, to test
-  the connection between two devices. No real display can be streamed yet.
+  the connection between two devices.
+- Display source for macOS: streams an existing display or a virtual one
+  that it creates (`CGVirtualDisplay`, private API, checked at run time),
+  captured with ScreenCaptureKit and encoded with VideoToolbox as HEVC or
+  H.264. `wsf run` reports and asks for the screen recording permission.
+  Type-checked from Windows only, never built or run. Needs macOS 12.3 or
+  later. New dependencies, macOS only: `objc2`, `block2`, `dispatch2`,
+  `objc2-foundation`, `objc2-screen-capture-kit`, `objc2-video-toolbox`,
+  `objc2-core-media` and `objc2-core-video` (all usable under MIT).
 - Display viewer for Windows: H.264 and HEVC decoding through Media Foundation,
   on the GPU where possible, shown in a fullscreen Direct3D 11 window that never takes the
   focus. Tested on the CPU and on one PC with an NVIDIA GPU, with generated

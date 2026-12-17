@@ -7,6 +7,7 @@
 
 use wsf_core::keymap;
 use wsf_core::protocol::Button;
+use wsf_core::video::DisplayMode;
 
 pub const ALPHA_SHIFT: u64 = 0x01_0000;
 pub const SHIFT: u64 = 0x02_0000;
@@ -207,6 +208,52 @@ pub fn notch_units(lines: f64) -> i32 {
     (lines * 120.0).round() as i32
 }
 
+/// Whether the encoder must hear about a new target bitrate: at once when it
+/// falls, else when it grew by more than 5 %.
+pub fn bitrate_changed(set: u32, wanted: u32) -> bool {
+    wanted < set || wanted - set > set / 20
+}
+
+/// What identifies a virtual display to macOS, never 0. It remembers the place
+/// and the resolution of a monitor under this number, so it must not change
+/// between versions of this program. `attempt` gives the same display another
+/// identity.
+pub fn serial_number(key: u64, mode: &DisplayMode, attempt: u32) -> u32 {
+    let numbers = [
+        key as u32,
+        (key >> 32) as u32,
+        mode.width,
+        mode.height,
+        mode.refresh_mhz,
+        mode.scale_milli,
+        attempt,
+    ];
+    // FNV-1a
+    let bytes = numbers.into_iter().flat_map(u32::to_le_bytes);
+    let hash = bytes.fold(0x811c_9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    });
+    hash.max(1)
+}
+
+/// The mode of a screen of this size in points, from the pixel size of its
+/// display mode (for a rotated screen that of the panel) and its refresh rate
+/// in Hz, 0 if macOS does not know it.
+pub fn screen_mode(points: (u32, u32), pixels: (usize, usize), refresh: f64) -> DisplayMode {
+    let side = points.0.max(points.1).max(1);
+    let scale = (pixels.0.max(pixels.1) as f64 / f64::from(side)).max(1.0);
+    let in_pixels = |points: u32| (f64::from(points) * scale).round() as u32;
+    DisplayMode {
+        width: in_pixels(points.0),
+        height: in_pixels(points.1),
+        refresh_mhz: match (refresh * 1000.0).round() as u32 {
+            0 => 60_000,
+            refresh => refresh,
+        },
+        scale_milli: (scale * 1000.0).round() as u32,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,6 +364,50 @@ mod tests {
             s.lines(i32::MAX, i32::MIN),
             (i32::MAX / 120, i32::MIN / 120)
         );
+    }
+
+    #[test]
+    fn small_rises_of_the_bitrate_wait() {
+        assert!(bitrate_changed(0, 2_000));
+        assert!(!bitrate_changed(20_000, 20_000));
+        assert!(!bitrate_changed(20_000, 21_000));
+        assert!(bitrate_changed(20_000, 21_001));
+        assert!(bitrate_changed(20_000, 19_999));
+    }
+
+    #[test]
+    fn a_virtual_display_keeps_its_serial_number() {
+        let mode = screen_mode((2560, 1440), (2560, 1440), 60.0);
+        let serial = serial_number(7, &mode, 0);
+        // Another number would make macOS forget where the display was.
+        assert_eq!(serial, 2_110_103_208);
+        let hidpi = screen_mode((1280, 720), (2560, 1440), 60.0);
+        let others = [
+            serial_number(8, &mode, 0),
+            serial_number(7 << 32, &mode, 0),
+            serial_number(7, &hidpi, 0),
+            serial_number(7, &mode, 1),
+        ];
+        assert!(!others.contains(&serial));
+    }
+
+    #[test]
+    fn screen_modes_are_in_pixels() {
+        // A 14" MacBook Pro, whose pixels do not divide evenly.
+        let built_in = screen_mode((1512, 982), (3024, 1964), 120.0);
+        assert_eq!(
+            built_in,
+            DisplayMode {
+                width: 3024,
+                height: 1964,
+                refresh_mhz: 120_000,
+                scale_milli: 2000,
+            }
+        );
+        // Rotated by 90 degrees, without a known refresh rate.
+        let rotated = screen_mode((1440, 2560), (2560, 1440), 0.0);
+        assert_eq!((rotated.width, rotated.height), (1440, 2560));
+        assert_eq!((rotated.refresh_mhz, rotated.scale_milli), (60_000, 1000));
     }
 
     #[test]

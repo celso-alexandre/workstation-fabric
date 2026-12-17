@@ -24,8 +24,10 @@ and codec negotiation; streams between paired devices with their own
 permissions, automatic reconnection, and control of the other device through
 its picture. Tested in simulation with generated pictures. Phase 3c adds the
 Windows viewer: hardware decoding and a fullscreen window, tested on one PC with
-generated video. Capturing and encoding real displays comes next. See [docs/ROADMAP.md](docs/ROADMAP.md)
-and [docs/PROGRESS.md](docs/PROGRESS.md).
+generated video. Phase 3d adds the Mac as the source (virtual displays,
+ScreenCaptureKit, VideoToolbox; macOS 12.3 or later), so far only type-checked
+from Windows. See [docs/ROADMAP.md](docs/ROADMAP.md) and
+[docs/PROGRESS.md](docs/PROGRESS.md).
 
 ## Build and check
 

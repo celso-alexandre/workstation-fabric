@@ -132,6 +132,8 @@ struct Sim {
     ticks: u32,
     still_after: u32,
     sent: HashMap<u32, Vec<u8>>,
+    /// Frames that do not predict from the one before.
+    refreshed: Vec<u32>,
     sender_at: Duration,
     receiver_at: Duration,
 
@@ -162,6 +164,7 @@ impl Sim {
             ticks: 0,
             still_after: u32::MAX,
             sent: HashMap::new(),
+            refreshed: Vec::new(),
             sender_at: Duration::MAX,
             receiver_at: Duration::ZERO,
             delivered: Vec::new(),
@@ -251,6 +254,9 @@ impl Sim {
         let request = self.sender.request(frame);
         let encoded = self.encoder.encode(&self.ticks, &request).unwrap().unwrap();
         self.sent.insert(frame, encoded.data.clone());
+        if encoded.reference.is_none() || encoded.reference != frame.checked_sub(1) {
+            self.refreshed.push(frame);
+        }
         let frame = EncodedFrame {
             frame,
             capture: self.now,
@@ -499,12 +505,24 @@ fn a_lost_tail_on_a_still_screen_is_recovered() {
     }
 }
 
+/// One that predicts a refresh from any frame, one that only sends
+/// keyframes, and one with a long-term reference in every `interval` frames.
+fn encoder(kind: u64, interval: u32) -> SyntheticEncoder {
+    match kind {
+        0 => SyntheticEncoder::new(&MODE, false),
+        1 => SyntheticEncoder::new(&MODE, true),
+        _ => SyntheticEncoder::with_long_term(&MODE, interval),
+    }
+}
+
 #[test]
 fn a_refresh_is_answered_once() {
-    for keyframes_only in [false, true] {
+    for kind in 0..3 {
+        let keyframes_only = kind == 1;
         for rtt in [ms(1), ms(30)] {
             let mut sim = Sim::new(50_000, rtt, 1);
-            sim.encoder = SyntheticEncoder::new(&MODE, keyframes_only);
+            // The blocked frame is itself a long-term reference.
+            sim.encoder = encoder(kind, 20);
             sim.down.blocked = Some(60);
             sim.still_after = 180;
             sim.run(s(4));
@@ -521,20 +539,40 @@ fn a_refresh_is_answered_once() {
                 false => vec![0],
             };
             assert_eq!(sim.keyframes(), expected);
+            assert_eq!(sim.refreshed, [0, refresh]);
             assert_eq!(sim.delivered.last().unwrap().frame, 179);
         }
     }
 }
 
+/// The only long-term reference is so old that the viewer has forgotten it.
+#[test]
+fn a_reference_that_the_viewer_lost_ends_in_one_keyframe() {
+    let mut sim = Sim::new(5_000, ms(1), 1);
+    sim.encoder = encoder(2, 10_000);
+    sim.down.blocked = Some(1_100);
+    sim.still_after = 1_200;
+    sim.run(s(21));
+    sim.print("old reference");
+    // One answer from the old frame, then the keyframe.
+    let [0, failed, refresh] = sim.refreshed[..] else {
+        panic!("{:?}", sim.refreshed);
+    };
+    assert_eq!(refresh, failed + 1);
+    assert_eq!(sim.keyframes(), [0, refresh]);
+    let shown = sim.delivered.iter().map(|d| d.frame);
+    assert!(shown.eq((0..1_100).chain(refresh..1_200)));
+}
+
 /// Whatever happened before, a good link brings the picture back.
 #[test]
 fn the_stream_survives_bad_links() {
-    for seed in 0..12 {
+    for seed in 0..18 {
         let mut random = Link::new(Duration::ZERO, seed);
         let mut up_to = |limit: f64| random.random() * limit;
         let rtt = Duration::from_secs_f64(up_to(0.1));
         let mut sim = Sim::new(50_000, rtt, seed);
-        sim.encoder = SyntheticEncoder::new(&MODE, seed % 2 == 0);
+        sim.encoder = encoder(seed % 3, 1 + (seed as u32 * 7) % 60);
         for step in 1..=8 {
             for link in [&mut sim.down, &mut sim.up] {
                 link.loss = up_to(0.3);

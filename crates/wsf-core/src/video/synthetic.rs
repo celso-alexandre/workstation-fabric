@@ -10,8 +10,11 @@ use super::pipeline::{
     Capture, Captured, Decoder, DisplayHost, DisplayTarget, DisplayViewer, Encoded, Encoder,
     Pipeline, Player, Presented, Presenter, VideoSink, VideoSource,
 };
+use super::receive::REFERENCES;
 use super::send::{EncodeRequest, Refresh};
-use super::{Chroma, Codec, CodecCaps, DisplayMode, EncodedFrame, MAX_FRAME_BYTES, StreamConfig};
+use super::{
+    Chroma, Codec, CodecCaps, DisplayMode, EncodedFrame, LongTerm, MAX_FRAME_BYTES, StreamConfig,
+};
 use crate::protocol::ScreenInfo;
 use crate::{Error, Result};
 
@@ -62,8 +65,6 @@ impl Capture for SyntheticCapture {
 const HEADER: usize = 12;
 const CHECKSUM: usize = 8;
 const KEYFRAME_FACTOR: f64 = 6.0;
-/// Decoded frames that later ones may still predict from.
-const REFERENCES: usize = 128;
 
 /// SplitMix64: a well mixed number for every `n`.
 pub(super) fn mix(n: u64) -> u64 {
@@ -87,18 +88,30 @@ fn checksum(bytes: &[u8]) -> [u8; CHECKSUM] {
 #[derive(Debug)]
 pub struct SyntheticEncoder {
     frames_per_s: f64,
-    /// Answers every refresh with a keyframe, like an encoder without
-    /// long-term references.
-    keyframes_only: bool,
-    last: Option<u32>,
+    /// Every how many frames one is a long-term reference; `None`: it can
+    /// predict from any frame.
+    long_term: Option<u32>,
+    references: LongTerm<()>,
 }
 
 impl SyntheticEncoder {
+    /// `keyframes_only`: it answers every refresh with a keyframe, like an
+    /// encoder without long-term references. Else it predicts from the very
+    /// frame that the viewer reported last.
     pub fn new(mode: &DisplayMode, keyframes_only: bool) -> SyntheticEncoder {
         SyntheticEncoder {
             frames_per_s: f64::from(mode.refresh_mhz) / 1000.0,
-            keyframes_only,
-            last: None,
+            long_term: keyframes_only.then_some(0),
+            references: LongTerm::default(),
+        }
+    }
+
+    /// Like VideoToolbox: every `interval`th frame is a long-term reference,
+    /// and a refresh predicts from the newest one that the viewer has.
+    pub fn with_long_term(mode: &DisplayMode, interval: u32) -> SyntheticEncoder {
+        SyntheticEncoder {
+            long_term: Some(interval),
+            ..SyntheticEncoder::new(mode, false)
         }
     }
 }
@@ -107,12 +120,17 @@ impl Encoder for SyntheticEncoder {
     type Frame = u32;
 
     fn encode(&mut self, picture: &u32, request: &EncodeRequest) -> Result<Option<Encoded>> {
-        let reference = match request.refresh {
-            Refresh::None => self.last,
-            Refresh::From(frame) if !self.keyframes_only => Some(frame),
-            Refresh::From(_) | Refresh::Keyframe => None,
+        let (_, long_term) = self.references.prepare(request);
+        let refresh = match self.long_term {
+            Some(_) => long_term,
+            None => request.refresh,
         };
-        self.last = Some(request.frame);
+        let keyframe = refresh == Refresh::Keyframe;
+        let due = |interval| interval > 0 && request.frame.is_multiple_of(interval);
+        let token = self.long_term.is_some_and(due).then_some(());
+        let reference = self
+            .references
+            .encoded(request.frame, refresh, keyframe, token);
 
         let seed = u64::from(request.frame) << 32;
         let average = f64::from(request.bitrate_kbps) * 1000.0 / 8.0 / self.frames_per_s;

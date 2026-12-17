@@ -10,7 +10,7 @@ use crate::{Error, Result};
 
 const MAX_DISPLAYS: usize = 4;
 /// How long a released display stays.
-const LINGER: Duration = Duration::from_secs(60);
+pub const LINGER: Duration = Duration::from_secs(60);
 const CREATE_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Keeps a display of the pool in use until it is dropped.

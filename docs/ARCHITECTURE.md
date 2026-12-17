@@ -19,19 +19,22 @@ describes what exists today and the boundaries later phases build on.
   OS; adapters only translate between the OS and core types. Adapter
   traits are defined in `wsf-core`. `InputInjector` has Windows, macOS and
   Linux implementations and a test recorder. Of the display traits, `Decoder`,
-  `Presenter` and `DisplayViewer` have a Windows implementation. All but
-  `VirtualDisplayDriver`, which has none yet, have synthetic ones for tests and
+  `Presenter` and `DisplayViewer` have a Windows implementation, and
+  `Capture`, `Encoder`, `VirtualDisplayDriver` and `DisplayHost` a macOS one.
+  All but `VirtualDisplayDriver` have synthetic ones for tests and
   `--test-display`. State
   logic of an adapter that needs no OS call (macOS modifier flags, click
-  counting, scroll accumulation) lives in a cfg-free module of
-  `wsf-platform` (`macos_state`) so its tests run on every OS.
+  counting, scroll accumulation, screen modes) lives in a cfg-free module of
+  `wsf-platform` (`macos_state`) so its tests run on every OS. So do
+  `bitstream` (encoded frames to Annex B) and `displays` (a `DisplayPool`
+  shared by the streams of a host), which other sources will use too.
 
 ## Workspace
 
 | Crate | Kind | Responsibility |
 |---|---|---|
 | `crates/wsf-core` | library | Identity, trust store, protocol, TLS, pairing, discovery, node and connection lifecycle, platform detection, KVM and display streaming logic (no I/O) |
-| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows). The only crate with `unsafe` and OS-specific dependencies (`windows`; `objc2-core-graphics`, `objc2-core-foundation`, `objc2-application-services` on macOS; `ashpd`, `reis`, `x11rb` on Linux) |
+| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays (macOS). The only crate with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb` on Linux) |
 | `crates/wsf-cli` | binary `wsf` | Command-line front end and interactive console for testing |
 
 Outside the Rust workspace, `drivers/windows-display` holds the Windows virtual
@@ -63,6 +66,13 @@ that apartment alive for the whole process, and every thread that does not
 choose another one is in it. The Direct3D device is multithread protected,
 because the decoder uses it from its own threads.
 
+On macOS the types that cross threads by hand are in `src/macos/`: pictures,
+encoded samples and the description of a display (handed over once, never
+written again), the capture stream and the encoder session (used by one owner
+at a time), and the virtual display (only released). Completion handlers run on
+threads of the system; `sendable` makes the compiler check what they capture,
+which `block2` does not.
+
 ## `wsf-core` modules
 
 | Module | Contents |
@@ -78,7 +88,7 @@ because the decoder uses it from its own threads.
 | `keymap` | USB HID usage to Windows scan code, macOS `kVK` and Linux evdev tables, generated once from Chromium |
 | `kvm` | Input types, the `InputInjector` trait, the suppression lease, the capture filter run inside hooks, held-input tracking, the ownership state machine, the persisted layout |
 | `topology` | `KvmController`: edge crossing, entry mapping, pointer conversion between screens and scales, and the pointer on monitors that show a peer (`Projection`) |
-| `video` | Display streaming without I/O: `packet` (datagrams, Reed-Solomon parity), `send` and `receive` (the two state machines), `rate` (bitrate and parity), `playout` (presentation time), `negotiate` (codec and chroma), `pipeline` (adapter traits, `Pipeline`, `Player`), `pool` (virtual displays), `stats` (counters), `synthetic` (adapters without hardware) |
+| `video` | Display streaming without I/O: `packet` (datagrams, Reed-Solomon parity), `send` and `receive` (the two state machines), `long_term` (which long-term references of an encoder the viewer has), `rate` (bitrate and parity), `playout` (presentation time), `negotiate` (codec and chroma), `pipeline` (adapter traits, `Pipeline`, `Player`), `pool` (virtual displays), `stats` (counters), `synthetic` (adapters without hardware) |
 
 ## Node runtime
 
@@ -265,6 +275,37 @@ the monitor.
 
 The decoder returns before the GPU is done. Nothing waits for it: Direct3D
 orders decoding, drawing and presenting on the GPU.
+
+### macOS source (Phase 3d)
+
+`wsf_platform::display_host` opens a `Pipeline` made of `ScreenCapture` and
+`VideoToolbox`, for an existing display or a virtual one. Type-checked only.
+
+```text
+ window server -> ScreenCaptureKit -> Output (queue "wsf-frames") -> Slot: newest only
+   420f surface, sRGB, BT.709                                          | next_frame
+ Vec<u8>, Annex B <- annex_b <- CMSampleBuffer <- VTCompressionSession <- Pipeline thread
+```
+
+- `virtual_display`: the only code that uses private API. Every class and
+  selector is looked up with its argument types before the first message;
+  without them `can_extend` is false. A new display counts once
+  `CGGetActiveDisplayList` has it at the size asked for. Asking for that list
+  is also what refreshes CoreGraphics' knowledge in a process without an event
+  loop, so nothing here needs `NSApplication` or a run loop.
+- `capture`: ScreenCaptureKit delivers on a dispatch queue. A picture that
+  nobody took is released when the next one comes. Three surfaces are in use at
+  most.
+- `encode`: one picture in, `CompleteFrames`, one frame out, on the thread of
+  the pipeline. Low latency rate control where the encoder has it. Every refresh
+  is a P frame from a long-term reference if the encoder has one that the
+  viewer is known to have (`LongTerm` in `wsf-core`), else a keyframe.
+- `host`: the factory. A stream holds its virtual display; after the stream the
+  display stays for a minute. One thread removes it, asleep the rest of the
+  time.
+
+ScreenCaptureKit is linked as a normal framework, so `wsf` needs macOS 12.3 or
+later to start at all.
 
 ## Planned layers
 

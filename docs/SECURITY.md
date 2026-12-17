@@ -162,6 +162,32 @@ standard function keys" is on; Fn is not forwarded and stays local.
   controlled Mac is untested.
 - Nothing reaches the login window or lock screen (assumed; untested).
 
+### macOS display streaming (Phase 3d)
+
+- Recording a display, also a virtual one, needs the Screen & System Audio
+  Recording permission. `wsf run` reports whether it is missing and calls
+  `CGRequestScreenCaptureAccess` once; the user grants or refuses. macOS asks
+  again about once a month since macOS 15. macOS 27 can list the app under
+  Remote Desktop instead, which Apple gives programs no way to check, so the
+  report can be wrong there. Nothing tries to skip or script a prompt.
+- macOS shows its own indicator in the menu bar while a display is recorded. A
+  user who stops the recording there ends the stream, but the viewer asks for
+  it again. Only `deny` or `unpair` keeps it off.
+- The picture is the whole display: every window, notification and the pointer.
+  Protected video is not captured, and nothing works around that.
+- Virtual displays use private classes of CoreGraphics (`CGVirtualDisplay`),
+  isolated in one file. They run inside the `wsf` process with the rights of
+  the user, need no entitlement and no driver, and rule out the Mac App Store.
+- A virtual display is a real one for macOS: windows move onto it, and their
+  content leaves this Mac while a stream shows it. It goes away a minute after
+  its stream, and at once when `wsf` ends or crashes.
+- What stays behind: one color profile per virtual display and mode in
+  `/Library/ColorSync/Profiles/Displays`, owned by root, and macOS' memory of
+  where the display was. Neither holds any content. `wsf` derives the identity
+  from the peer's assignment and the mode, so the same view always reuses its
+  profile.
+- Frames are never written to disk.
+
 ### Linux consent and limits (Phase 2c, receiver side)
 
 - On Wayland, being controlled goes through the xdg-desktop-portal

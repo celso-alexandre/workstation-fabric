@@ -44,7 +44,10 @@ unless `WSF_LIVE_INPUT_TESTS=1` is set. Never set it on a machine someone is
 working on, and never run `wsf run --kvm` or the console `control` command
 there. Tests that use the GPU or open a window over a monitor (names starting
 with `gpu_`) are ignored too and need `WSF_LIVE_GPU_TESTS=1`; they take no
-input and no focus, but ask whoever uses the machine first.
+input and no focus, but ask whoever uses the machine first. Tests that capture
+a real display or add a virtual one need `WSF_LIVE_DISPLAY_TESTS=1`: they
+record what is on the screen and rearrange the desktop, so run them only on a
+machine nobody is using.
 
 ## Dependencies
 

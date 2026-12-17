@@ -2,8 +2,9 @@
 
 Current phase: 3 (display streaming). Phase 3a, the media core without I/O, and
 Phase 3b, streams between nodes, are implemented and tested in simulation, and
-Phase 3c, the Windows viewer, on one PC with generated video; the adapters that
-capture and encode real displays follow (3d on). Of phase 2 (software KVM),
+Phase 3c, the Windows viewer, on one PC with generated video. Phase 3d, the
+macOS source, is type-checked and waits for a Mac. The adapters that capture
+and encode on Windows and Linux follow (3e, 3f). Of phase 2 (software KVM),
 Phase 2a (core logic and Windows adapter), Phase 2b (macOS adapter) and Phase
 2c (Linux adapter, receiver side) are implemented and wait for the hardware
 tests below; Linux as the controller (capture) is open. Criteria are from
@@ -84,7 +85,7 @@ Nothing appears on either screen. Run the release build on both.
 | Adapter traits, `Pipeline` (still refinement), `Player` and its loop, virtual display pool | Done in simulation | Unit tests with synthetic adapters and a fake display driver |
 | Counters, measured and estimated apart | Done in simulation | `video::stats` unit tests; no real stream measured yet |
 | Streams between nodes, permissions, console commands | See above | Phase 3b |
-| Real capture, codecs, windows and virtual displays | Not part of 3a | Phases 3c to 3g |
+| Real capture, codecs, windows and virtual displays | See above and below | Phases 3c to 3g |
 
 ## Phase 3c status (2026-12-17)
 
@@ -136,6 +137,99 @@ later).
     this PC's mouse. Nothing keeps the display on yet: record what happens.
 11. A PC with an AMD and one with an Intel GPU: step 1, and the decoder
     sizes.
+
+## Phase 3d status (2026-12-17)
+
+| Item | Status | Evidence |
+|---|---|---|
+| Refresh from a long-term reference (media core) | Done in simulation | Unit tests of `Sender` and `LongTerm`; the simulated link runs an encoder like VideoToolbox's, also with a reference that the viewer has forgotten. Run once over 6000 seeds of bad links and 9000 of single lost frames without a failure |
+| Encoded frames to Annex B, serial numbers of virtual displays, screen modes, bitrate rule, removal of unused displays | Done in simulation | `bitstream`, `macos_state` and `displays` unit tests, run on Windows |
+| Virtual displays (`CGVirtualDisplay`) | Type-checked, never run | The private selectors below are not covered by the type-check |
+| Capture (ScreenCaptureKit) | Type-checked, never run | `scripts/macos-typecheck/run.sh` for both macOS targets |
+| Encoding (VideoToolbox, H.264 and HEVC) | Type-checked, never run | Same |
+| Screen recording permission in `wsf run` | Type-checked, never run | Same |
+| Live test | Written, never run | `live_virtual_display` in `macos/host.rs`, ignored and gated by `WSF_LIVE_DISPLAY_TESTS=1` |
+
+Private API used, all in `macos/virtual_display.rs`. It is looked up at run
+time with these argument types; anything missing or different makes virtual
+displays `Unsupported`. `can_extend` false on a Mac means that this list no
+longer fits; the debug log says what is missing.
+
+| Class | Selectors |
+|---|---|
+| `CGVirtualDisplayDescriptor` | `init`; `setQueue:`, `setName:` (object); `setWhitePoint:`, `setRedPrimary:`, `setGreenPrimary:`, `setBluePrimary:` (`CGPoint`); `setSizeInMillimeters:` (`CGSize`); `setMaxPixelsWide:`, `setMaxPixelsHigh:`, `setSerialNum:`, `setProductID:`, `setVendorID:` (`unsigned int`); `setSerialNumber:` (`unsigned int`, only if it exists) |
+| `CGVirtualDisplay` | `initWithDescriptor:` (object); `applySettings:` (object, returns `BOOL`); `displayID` (returns `unsigned int`) |
+| `CGVirtualDisplaySettings` | `init`; `setHiDPI:` (`unsigned int`); `setModes:` (object); `setRotation:` (`unsigned int`, only if it exists) |
+| `CGVirtualDisplayMode` | `initWithWidth:height:refreshRate:` (two `unsigned int` or two `NSUInteger`, then `double`) |
+
+## Manual tests for Phase 3d: a Mac as the source
+
+On the MacBook, after the preparation under "Manual hardware tests for Phase
+2a and 2b". Steps 1 to 4 need only the Mac. The others need the Windows PC as
+the viewer, paired, with `allow <pc> extend` (and `view` for step 12) on the
+Mac. Set `RUST_LOG=wsf_platform=debug` there: a property that VideoToolbox
+refuses, a codec without low latency rate control and the scale of a captured
+display are only logged.
+
+1. Build: `scripts/check.sh` links ScreenCaptureKit, VideoToolbox, Core Media
+   and Core Video for the first time. `wsf --help` must start.
+2. Permission: `wsf run` prints `permission missing: Screen & System Audio
+   Recording` and macOS asks. Grant it to the app it names, restart, and the
+   line is gone. Do this on every macOS version at hand (15, 26, 27) and record
+   the text of the prompt, the list in which the app appears, and whether
+   macOS 27 uses Remote Desktop and the line stays although the picture works.
+   Refuse once: a stream must fail with a message that names the permission.
+3. `WSF_LIVE_DISPLAY_TESTS=1 cargo test -p wsf-platform -- --ignored
+   --nocapture live_virtual_display`. It prints what the Mac encodes, streams
+   60 frames of a virtual display with each codec and removes it. Expect one
+   keyframe per codec; 60 mean that long-term references do not work, which
+   costs bitrate after a loss but nothing else. Run it ten times in a row and
+   watch for a crash of WindowServer (it logs the user out).
+4. While step 3 runs, and later during a stream: System Settings > Displays
+   shows "Workstation Fabric" with the right resolution. Afterwards it is gone.
+5. `view <mac> on 1` on the PC: the Mac's desktop extends onto the PC's
+   monitor within a few seconds. Move a window there. Text must be sharp, and
+   one pixel lines one pixel wide.
+6. Color: a white page with black text must look like on the Mac, not washed
+   out or crushed. To read it from the stream: `decode` in the viewer takes
+   range and matrix from the parameter sets, so log its `Color`; it must say
+   full range, BT.709. If not, VideoToolbox did not write the color
+   description.
+7. Arrangement: put the virtual display to the left of the built-in one, stop
+   the view, wait two minutes, start it again: it is on the left again. Change
+   its resolution in System Settings, stop, wait, start: it must come back at
+   the size asked for (the second identity), and then look in
+   `/Library/ColorSync/Profiles/Displays` for the profiles.
+8. HiDPI: `view <mac> on 1 3840x2160x2`. The desktop must look like 1920x1080
+   and be sharp. The log line `capturing ... points with ... pixels each` must
+   say 2. If it says 1, macOS did not enter the HiDPI mode and the picture is
+   scaled up; that needs another mode list.
+9. Frame rate: play a 60 fps video full screen and read `displays` on both
+   sides. 60 frames per second must arrive, not 30 or 45; if fewer do, the
+   minimum interval of the capture is too strict. Repeat with `@120`; higher
+   rates on virtual displays are known to be unreliable.
+10. Codecs: the PC takes HEVC. Remove its HEVC extension, or use a PC without
+    it, and repeat steps 5, 6 and 9 with H.264.
+11. Loss: stream over Wi-Fi from another room, or with a tool that drops 2 to
+    5 % of the packets. `displays`: the picture freezes for less than 0.3 s,
+    and the stream keeps its rate. Compare cable and Wi-Fi: round trip, loss,
+    packets sent again, parity, and capture to encoded. Record all of it in
+    [PERFORMANCE.md](PERFORMANCE.md).
+12. `view <mac> on 1 screen 1`: the built-in display, at its full pixel size.
+    Plug in a Retina monitor while `wsf` runs and view that one: CoreGraphics
+    may not know its pixel size then, and the picture would be soft.
+13. Lid: close it with power connected and the stream running, and without
+    power. Sleep and wake the Mac. Lock the screen. The stream ends or goes on;
+    it must come back without help, and `wsf` must not crash.
+14. Stop the recording from the menu bar of the Mac: record what it offers and
+    whether the stream comes back by itself.
+15. Quit `wsf`, and kill it with `kill -9`, while a virtual display is on: it
+    disappears at once and its windows return to the built-in display.
+16. Ten times in a row: `view`, wait for the picture, `unview`, wait 70 s.
+    Then switch the size ten times quickly. No crash of WindowServer, and no
+    display stays behind.
+17. Leave a stream on for an hour with something moving: memory of `wsf` and of
+    WindowServer must not grow.
 
 ## Phase 3g status (2026-12-17)
 

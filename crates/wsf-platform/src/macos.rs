@@ -6,6 +6,14 @@
 //! aarch64-apple-darwin and x86_64-apple-darwin from Windows only. Never
 //! built into a binary, never run. See docs/PROGRESS.md for the manual test
 //! steps. State logic lives in `macos_state` and is tested on every OS.
+//!
+//! This file has screens, permissions and input. Streaming a display is in
+//! [`host`] and the modules it joins.
+
+mod capture;
+mod encode;
+mod host;
+mod virtual_display;
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -29,8 +37,8 @@ use objc2_core_graphics::{
     CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapCallBack,
     CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType,
     CGGetActiveDisplayList, CGMainDisplayID, CGMouseButton, CGPreflightListenEventAccess,
-    CGPreflightPostEventAccess, CGRequestListenEventAccess, CGRequestPostEventAccess,
-    CGScrollEventUnit, CGWarpMouseCursorPosition,
+    CGPreflightPostEventAccess, CGPreflightScreenCaptureAccess, CGRequestListenEventAccess,
+    CGRequestPostEventAccess, CGScrollEventUnit, CGWarpMouseCursorPosition,
 };
 use tokio::sync::mpsc;
 use wsf_core::keymap;
@@ -43,6 +51,8 @@ use crate::macos_state::{
     notch_units,
 };
 use crate::{CAPTURE_QUEUE, Permission};
+
+pub use host::display_host;
 
 /// `kCGEventSourceUserData` of every event this process posts, so its own
 /// capture tap passes them through untouched ("WSF-INJ").
@@ -57,31 +67,42 @@ fn os_error(what: &str, e: impl std::fmt::Display) -> Error {
 
 /// This Mac's active displays, in points.
 pub fn screens() -> Result<Vec<ScreenInfo>> {
-    let mut ids: [CGDirectDisplayID; MAX_DISPLAYS] = [0; MAX_DISPLAYS];
+    let ids = display_ids(CGGetActiveDisplayList)?;
+    Ok(ids.into_iter().map(screen_info).collect())
+}
+
+/// `CGGetActiveDisplayList` or `CGGetOnlineDisplayList`.
+type DisplayList = unsafe extern "C-unwind" fn(u32, *mut CGDirectDisplayID, *mut u32) -> CGError;
+
+fn display_ids(list: DisplayList) -> Result<Vec<CGDirectDisplayID>> {
+    let mut ids = vec![0; MAX_DISPLAYS];
     let mut count = 0u32;
     // SAFETY: `ids` has room for MAX_DISPLAYS entries and `count` is a
     // writable u32; both outlive the call.
-    let err = unsafe { CGGetActiveDisplayList(MAX_DISPLAYS as u32, ids.as_mut_ptr(), &mut count) };
+    let err = unsafe { list(MAX_DISPLAYS as u32, ids.as_mut_ptr(), &mut count) };
     if err != CGError::Success {
-        return Err(os_error("CGGetActiveDisplayList", err.0));
+        return Err(os_error("listing the displays", err.0));
     }
-    let main = CGMainDisplayID();
-    let count = (count as usize).min(MAX_DISPLAYS);
-    Ok(ids[..count]
-        .iter()
-        .map(|&id| {
-            let r = CGDisplayBounds(id);
-            ScreenInfo {
-                x: r.origin.x.round() as i32,
-                y: r.origin.y.round() as i32,
-                width: r.size.width.round().max(0.0) as u32,
-                height: r.size.height.round().max(0.0) as u32,
-                // Pointer units are points, which are logical pixels.
-                scale_milli: 1000,
-                primary: id == main,
-            }
-        })
-        .collect())
+    ids.truncate(count as usize);
+    Ok(ids)
+}
+
+/// For blocks that run on another thread; `block2` does not ask for `Send`.
+fn sendable<F: Send + 'static>(f: F) -> F {
+    f
+}
+
+fn screen_info(id: CGDirectDisplayID) -> ScreenInfo {
+    let r = CGDisplayBounds(id);
+    ScreenInfo {
+        x: r.origin.x.round() as i32,
+        y: r.origin.y.round() as i32,
+        width: r.size.width.round().max(0.0) as u32,
+        height: r.size.height.round().max(0.0) as u32,
+        // Pointer units are points, which are logical pixels.
+        scale_milli: 1000,
+        primary: id == CGMainDisplayID(),
+    }
 }
 
 /// Moves the local cursor (points).
@@ -96,7 +117,8 @@ pub fn warp_cursor(x: i32, y: i32) -> Result<()> {
     Ok(())
 }
 
-/// Accessibility, Input Monitoring and Post Event, as this process has them.
+/// Accessibility, Input Monitoring, Post Event and screen recording, as this
+/// process has them.
 pub fn permissions() -> Vec<Permission> {
     vec![
         Permission {
@@ -113,6 +135,11 @@ pub fn permissions() -> Vec<Permission> {
             name: "Post Event",
             granted: CGPreflightPostEventAccess(),
             needed_for: "being controlled by a peer, and swallowing local input while controlling one",
+        },
+        Permission {
+            name: "Screen & System Audio Recording",
+            granted: CGPreflightScreenCaptureAccess(),
+            needed_for: "showing this Mac's displays, virtual ones included, on a peer",
         },
     ]
 }
