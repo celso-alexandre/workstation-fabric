@@ -19,8 +19,9 @@ macOS 27.2.1, 14-inch panel, Wi-Fi) on one LAN. "Hardware session" below means
 the first one, "second session" the second; their results are in
 [PROGRESS.md](PROGRESS.md). Linux has only run under WSL2 on the same PC.
 Before the second session `scripts/check.sh` passed on the Mac at `092b1b9`, so
-every test that is not ignored has run on macOS too, those of rows that only
-say "Windows" included.
+every test that is neither ignored nor specific to another OS has run on
+macOS too: the platform-independent tests, also where a row names only
+Windows. Tests of Windows or Linux adapters cannot run on a Mac.
 
 ## Phase 1: network foundation
 

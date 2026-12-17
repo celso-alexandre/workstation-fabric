@@ -375,8 +375,8 @@ step through the video. In each camera frame where both counters can be read,
 the delay is the counter on the source's panel minus the counter on the
 viewer's monitor. Take at least 30 such frames, spread over the 10 s, and report
 the median and the spread. One reading is off by up to one camera frame plus
-one refresh of each screen. The median over many readings is good to about a
-millisecond.
+one refresh of each screen. The median over many readings should be good to
+about a millisecond: an estimate, not a measurement.
 
 The result is relative to the source's own panel, which has a delay of its own
 (a few milliseconds for a laptop panel). Without a stream, filming two windows

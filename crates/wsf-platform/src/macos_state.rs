@@ -47,7 +47,8 @@ pub fn key_flags(kvk: u16) -> u64 {
 
 /// A macOS key code for keys the table has none for. A PC keyboard on a Mac
 /// sends Print Screen, Scroll Lock and Pause, and macOS turns them into F13,
-/// F14 and F15. This does the same; still to be confirmed on the Mac.
+/// F14 and F15: a probe on a Mac saw Print Screen arrive as F13 (0x69). This
+/// does the same; `wsf` posting them has not been tried.
 pub fn mac_fallback(usage: u16) -> Option<u16> {
     match usage {
         0x46 => Some(0x69),

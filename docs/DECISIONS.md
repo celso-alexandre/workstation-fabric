@@ -231,7 +231,8 @@ configures. Decided:
 - The map works on captured keys, after the capture filter. The emergency
   hotkey and the filter's held-key tracking stay on the physical keys. On a Mac
   these are the keys as a remapper such as Karabiner-Elements delivers them,
-  because the event tap sees its output; still to be confirmed.
+  because the event tap sees its output. A listen-only tap on the owner's Mac
+  saw Karabiner-Elements' output (2026-12-17); `wsf`'s own tap has not run.
 - One key to one key, modifiers included. No combinations, no disabling a key.
   Two keys may send the same key; it is released when both are up.
 - An episode takes a snapshot of the map when it starts. An edit applies from
@@ -277,7 +278,8 @@ a program in a terminal.
 
 The other direction is open. The Mac's event tap sees the keys after
 Karabiner-Elements has changed them, so a Mac with the owner's setup that
-controls the PC could use `swap-ctrl-command`; to be confirmed on the Mac.
+controls the PC could use `swap-ctrl-command`. A probe confirmed that the tap
+sees the changed keys; the map on a Mac as the controller has not run.
 
 ## D22. Linux receiver first, through the portal and EI or XTest (2026-12-17)
 
