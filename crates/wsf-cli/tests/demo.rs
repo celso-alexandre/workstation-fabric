@@ -220,6 +220,75 @@ fn a_test_display_is_streamed_between_two_nodes() {
     let _ = std::fs::remove_dir_all(home_b);
 }
 
+/// `wsf console` in the given home; returns success, stdout and stderr.
+fn console(home: &Path, words: &[&str]) -> (bool, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_wsf"))
+        .arg("--home")
+        .arg(home)
+        .arg("console")
+        .args(words)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run wsf console");
+    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+    (out.status.success(), text(out.stdout), text(out.stderr))
+}
+
+#[test]
+fn console_commands_reach_a_service() {
+    let home = temp_home("service");
+    let (ok, _, err) = console(&home, &["status"]);
+    assert!(!ok && err.contains("start `wsf service`"), "{err}");
+
+    let mut service = Command::new(env!("CARGO_BIN_EXE_wsf"))
+        .arg("--home")
+        .arg(&home)
+        .args([
+            "service",
+            "--bind",
+            "127.0.0.1:0",
+            "--no-discovery",
+            "--no-inject",
+            "--test-display",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("start wsf service");
+    // The control channel is open once the ID is printed.
+    let mut lines = BufReader::new(service.stdout.take().unwrap()).lines();
+    let id = loop {
+        let line = lines.next().expect("service output").unwrap();
+        if let Some(rest) = line.strip_prefix("id ") {
+            break rest.split(' ').next().unwrap().to_string();
+        }
+    };
+    std::thread::spawn(move || lines.for_each(drop));
+
+    let (ok, out, err) = console(&home, &["status"]);
+    assert!(ok, "{err}");
+    assert!(out.starts_with(&format!("id {id} ")), "{out}");
+    let (ok, _, err) = console(&home, &["no-such-command"]);
+    assert!(!ok && err.contains("unknown command"), "{err}");
+
+    let (ok, _, err) = console(&home, &["shutdown"]);
+    assert!(ok, "{err}");
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(status) = service.try_wait().unwrap() {
+            assert!(status.success(), "the service exited with {status}");
+            break;
+        }
+        if Instant::now() > deadline {
+            let _ = service.kill();
+            panic!("the service did not exit");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = std::fs::remove_dir_all(home);
+}
+
 #[test]
 fn two_nodes_pair_ping_restart_unpair() {
     let (home_a, home_b) = (temp_home("a"), temp_home("b"));

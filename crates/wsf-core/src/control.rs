@@ -1,0 +1,734 @@
+//! Local control channel between the background service (`wsf service`, or
+//! `wsf run`) and its clients (`wsf console`, the app): newline-delimited JSON
+//! over a stream that only the same OS user can open. The transport is in
+//! `wsf-platform::ipc`; this module holds the messages, the framing, the
+//! per-connection server loop and the client. See `docs/PROTOCOL.md`, "Local
+//! control protocol".
+
+use std::collections::VecDeque;
+use std::future::Future;
+use std::io;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use tokio::io::{
+    AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf, WriteHalf,
+};
+use tokio::sync::{Semaphore, broadcast, mpsc};
+use tracing::{debug, warn};
+
+use crate::kvm::Side;
+use crate::protocol::ScreenInfo;
+use crate::video::DisplayTarget;
+use crate::{DeviceId, DiscoveredPeer, DisplayRole, Error, PairedPeer, Result};
+
+/// Version of this protocol, exchanged in `Hello`.
+pub const VERSION: u32 = 1;
+/// Longest line accepted, without its newline.
+pub const MAX_LINE: usize = 1 << 20;
+/// Clients connected at the same time; more are closed at once.
+pub const MAX_CLIENTS: usize = 16;
+/// Event lines the service keeps for snapshots.
+pub const MAX_LINES: usize = 200;
+/// The service's settings file in the node home.
+pub const SETTINGS_FILE: &str = "service.json";
+
+/// Client to service: `{"id":N,"req":...}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClientMessage {
+    pub id: u64,
+    pub req: Request,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Request {
+    /// Must come first.
+    Hello {
+        version: u32,
+    },
+    Snapshot,
+    /// One console command line; the reply is the text the console prints.
+    Run {
+        line: String,
+    },
+    /// Answers the pending pairing prompt with this id.
+    PairAnswer {
+        prompt: u64,
+        accept: bool,
+    },
+    /// Events follow on this connection from now on.
+    Subscribe,
+    /// Relayed to every subscriber as [`Event::Raise`].
+    Raise,
+    Shutdown,
+}
+
+/// Service to client: `{"id":N,"ok":...}`, `{"id":N,"err":"text"}` or
+/// `{"event":...}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ServerMessage {
+    Ok { id: u64, ok: Reply },
+    Err { id: u64, err: String },
+    Event { event: Event },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reply {
+    Done,
+    Text(String),
+    Snapshot(Box<Snapshot>),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Event {
+    /// Something changed: fetch a new snapshot.
+    Changed,
+    Line(EventLine),
+    /// A pairing prompt appeared (`Some`) or is gone (`None`).
+    Pairing {
+        prompt: Option<PairingPrompt>,
+    },
+    Raise,
+}
+
+/// A line the console prints. Never carries a pairing code or clipboard text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventLine {
+    /// Milliseconds since the Unix epoch.
+    pub time_ms: u64,
+    pub kind: LineKind,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineKind {
+    Network,
+    Pairing,
+    Control,
+    Displays,
+    Clipboard,
+    Other,
+}
+
+/// A pairing waiting for the user's answer. Each prompt gets a new id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingPrompt {
+    pub id: u64,
+    /// The code to compare, for example `042 917`.
+    pub code: String,
+    pub peer: DeviceId,
+    pub name: String,
+    pub platform: String,
+    /// This device asked to pair (`pair`), rather than the peer (`accept`).
+    pub initiated: bool,
+}
+
+/// What `service.json` holds: what `wsf service` starts with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServiceSettings {
+    /// Capture local input to control peers.
+    pub kvm: bool,
+    /// Let peers with permission control this device.
+    pub inject: bool,
+    /// Advertise and browse over mDNS.
+    pub discovery: bool,
+}
+
+impl Default for ServiceSettings {
+    fn default() -> ServiceSettings {
+        ServiceSettings {
+            kvm: false,
+            inject: true,
+            discovery: true,
+        }
+    }
+}
+
+impl ServiceSettings {
+    /// The defaults if the file does not exist.
+    pub fn load(home: &Path) -> Result<ServiceSettings> {
+        Ok(crate::read_json(&home.join(SETTINGS_FILE))?.unwrap_or_default())
+    }
+
+    pub fn save(&self, home: &Path) -> Result<()> {
+        crate::write_json(&home.join(SETTINGS_FILE), self)
+    }
+}
+
+/// The state of the service for a client to show.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub device: DeviceInfo,
+    /// The settings in effect (the file, then the command line).
+    pub settings: ServiceSettings,
+    pub running: Running,
+    /// The OS permission report, read when the service started.
+    pub permissions: Vec<OsPermission>,
+    pub peers: Vec<PeerInfo>,
+    pub discovered: Vec<DiscoveredPeer>,
+    pub ownership: OwnershipInfo,
+    pub displays: Vec<DisplayInfo>,
+    pub local_screens: Vec<ScreenInfo>,
+    pub peer_screens: Vec<PeerScreens>,
+    pub keymaps: Vec<KeyMapInfo>,
+    pub pairing: PairingInfo,
+    /// The last [`MAX_LINES`] event lines, oldest first.
+    pub lines: Vec<EventLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    pub id: DeviceId,
+    pub short: String,
+    pub name: String,
+    pub platform: String,
+    pub listen: SocketAddr,
+    pub app_version: String,
+    pub protocol: String,
+}
+
+/// What runs in the service.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Running {
+    pub capture: bool,
+    pub inject: bool,
+    pub display_host: bool,
+    pub display_viewer: bool,
+    pub clipboard: bool,
+    pub discovery: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OsPermission {
+    pub name: String,
+    pub granted: bool,
+    pub needed_for: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PeerInfo {
+    pub peer: PairedPeer,
+    pub clipboard_shared: bool,
+    pub placement: Option<Side>,
+    pub session: Option<SessionView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionView {
+    pub addr: SocketAddr,
+    pub rtt_ms: f64,
+    /// Seconds since the Unix epoch.
+    pub since: u64,
+    pub dialed_by_self: bool,
+    pub platform: String,
+    pub os: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnershipInfo {
+    Local,
+    Controlling { peer: DeviceId },
+    ControlledBy { peer: DeviceId },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayInfo {
+    pub role: DisplayRole,
+    pub peer: DeviceId,
+    pub target: DisplayTarget,
+    /// Viewer: the local monitor that shows it. Source: the streamed screen.
+    pub screen: Option<ScreenInfo>,
+    pub state: String,
+    pub config: Option<String>,
+    /// The counters as the console prints them, one line each.
+    pub stats: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerScreens {
+    pub peer: DeviceId,
+    pub screens: Vec<ScreenInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyMapInfo {
+    pub peer: DeviceId,
+    /// Key pressed and key sent, as names for people.
+    pub entries: Vec<(String, String)>,
+    pub fkeys: String,
+    /// Presets the map fully contains.
+    pub presets: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingInfo {
+    pub window_open: bool,
+    pub window_secs_left: u64,
+    pub prompt: Option<PairingPrompt>,
+}
+
+/// The name of the Windows named pipe for a node home:
+/// `\\.\pipe\workstation-fabric-` and the first 16 hex digits of the SHA-256
+/// of the absolute home path. On Windows the path is lowercased first, as
+/// Windows paths are case-insensitive: `D:\X` and `d:\x` share one pipe.
+pub fn pipe_name(home: &Path) -> io::Result<String> {
+    let home = std::path::absolute(home)?;
+    let text = if cfg!(windows) {
+        home.to_string_lossy().to_lowercase()
+    } else {
+        home.to_string_lossy().into_owned()
+    };
+    let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+    let hex: String = digest.as_ref()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok(format!(r"\\.\pipe\workstation-fabric-{hex}"))
+}
+
+/// Reads lines of at most [`MAX_LINE`] bytes, enforced while reading.
+/// Cancel safe: a partly read line stays here until the rest arrives.
+pub struct LineReader<R> {
+    inner: BufReader<R>,
+    line: Vec<u8>,
+}
+
+impl<R: AsyncRead + Unpin> LineReader<R> {
+    pub fn new(inner: R) -> LineReader<R> {
+        LineReader {
+            inner: BufReader::new(inner),
+            line: Vec::new(),
+        }
+    }
+
+    /// The next line without its newline; `None` at the end of the stream.
+    pub async fn next(&mut self) -> io::Result<Option<Vec<u8>>> {
+        loop {
+            let buf = self.inner.fill_buf().await?;
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            let newline = buf.iter().position(|b| *b == b'\n');
+            let take = newline.map_or(buf.len(), |i| i + 1);
+            if self.line.len() + take - usize::from(newline.is_some()) > MAX_LINE {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "control line longer than 1 MiB",
+                ));
+            }
+            self.line.extend_from_slice(&buf[..take]);
+            self.inner.consume(take);
+            if newline.is_some() {
+                self.line.pop();
+                return Ok(Some(std::mem::take(&mut self.line)));
+            }
+        }
+    }
+}
+
+async fn write_message<W, T>(w: &mut W, msg: &T) -> io::Result<()>
+where
+    W: AsyncWrite + Unpin,
+    T: Serialize,
+{
+    let mut data = serde_json::to_vec(msg).map_err(io::Error::other)?;
+    data.push(b'\n');
+    w.write_all(&data).await?;
+    w.flush().await
+}
+
+/// What the service does for its clients. The server loop calls it.
+pub trait Handler: Send + Sync + 'static {
+    fn snapshot(&self) -> Snapshot;
+    /// Runs one console command line: the printed text, or the error.
+    fn run(&self, line: String) -> impl Future<Output = Result<String, String>> + Send;
+    /// Fails, changing nothing, unless `prompt` is the pending prompt.
+    fn pair_answer(&self, prompt: u64, accept: bool) -> Result<(), String>;
+    /// Where events are published. `Raise` requests are published here too.
+    fn events(&self) -> &broadcast::Sender<Event>;
+    fn shutdown(&self);
+}
+
+/// Serves accepted connections, at most [`MAX_CLIENTS`] at a time.
+pub struct Server<H> {
+    handler: Arc<H>,
+    slots: Arc<Semaphore>,
+}
+
+impl<H: Handler> Server<H> {
+    pub fn new(handler: Arc<H>) -> Server<H> {
+        Server {
+            handler,
+            slots: Arc::new(Semaphore::new(MAX_CLIENTS)),
+        }
+    }
+
+    /// Serves one connection on a task of its own, or closes it at once
+    /// while [`MAX_CLIENTS`] are connected.
+    pub fn accept<S>(&self, stream: S)
+    where
+        S: AsyncRead + AsyncWrite + Send + 'static,
+    {
+        let Ok(slot) = self.slots.clone().try_acquire_owned() else {
+            warn!("refused a control client: {MAX_CLIENTS} are connected");
+            return;
+        };
+        let handler = self.handler.clone();
+        tokio::spawn(async move {
+            serve(stream, handler).await;
+            drop(slot);
+        });
+    }
+}
+
+/// One connection. A line over [`MAX_LINE`] or one that is not a request
+/// closes it.
+async fn serve<S, H>(stream: S, handler: Arc<H>)
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+    H: Handler,
+{
+    let (read, mut write) = tokio::io::split(stream);
+    let (tx, mut rx) = mpsc::channel::<ServerMessage>(64);
+    let writer = tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if write_message(&mut write, &msg).await.is_err() {
+                break;
+            }
+        }
+        let _ = write.shutdown().await;
+    });
+    let mut lines = LineReader::new(read);
+    let mut greeted = false;
+    let mut forward = None;
+    loop {
+        let line = match lines.next().await {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(e) => {
+                debug!("closing a control client: {e}");
+                break;
+            }
+        };
+        let msg: ClientMessage = match serde_json::from_slice(&line) {
+            Ok(msg) => msg,
+            Err(e) => {
+                debug!("closing a control client: invalid request: {e}");
+                break;
+            }
+        };
+        let (mut close, mut stop) = (false, false);
+        let result = match msg.req {
+            Request::Hello { version } if version == VERSION => {
+                greeted = true;
+                Ok(Reply::Done)
+            }
+            Request::Hello { version } => {
+                close = true;
+                Err(format!(
+                    "this service speaks control protocol version {VERSION}, the client {version}"
+                ))
+            }
+            _ if !greeted => Err("send hello first".to_string()),
+            Request::Snapshot => Ok(Reply::Snapshot(Box::new(handler.snapshot()))),
+            Request::Run { line } => handler.run(line).await.map(Reply::Text),
+            Request::PairAnswer { prompt, accept } => {
+                handler.pair_answer(prompt, accept).map(|()| Reply::Done)
+            }
+            Request::Subscribe => {
+                if forward.is_none() {
+                    let events = handler.events().subscribe();
+                    forward = Some(tokio::spawn(forward_events(events, tx.clone())));
+                }
+                Ok(Reply::Done)
+            }
+            Request::Raise => {
+                let _ = handler.events().send(Event::Raise);
+                Ok(Reply::Done)
+            }
+            Request::Shutdown => {
+                stop = true;
+                Ok(Reply::Done)
+            }
+        };
+        let id = msg.id;
+        let reply = match result {
+            Ok(ok) => ServerMessage::Ok { id, ok },
+            Err(err) => ServerMessage::Err { id, err },
+        };
+        if tx.send(reply).await.is_err() {
+            break;
+        }
+        if stop {
+            handler.shutdown();
+        }
+        if close {
+            break;
+        }
+    }
+    if let Some(forward) = forward {
+        forward.abort();
+    }
+    drop(tx);
+    let _ = writer.await;
+}
+
+async fn forward_events(mut events: broadcast::Receiver<Event>, tx: mpsc::Sender<ServerMessage>) {
+    loop {
+        let event = match events.recv().await {
+            Ok(event) => event,
+            // Lines were lost; the snapshot has them.
+            Err(broadcast::error::RecvError::Lagged(_)) => Event::Changed,
+            Err(broadcast::error::RecvError::Closed) => return,
+        };
+        if tx.send(ServerMessage::Event { event }).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// A connection to the service. Events that arrive while waiting for a reply
+/// are kept for [`next_event`](Client::next_event).
+pub struct Client<S> {
+    lines: LineReader<ReadHalf<S>>,
+    write: WriteHalf<S>,
+    next_id: u64,
+    events: VecDeque<Event>,
+}
+
+impl<S: AsyncRead + AsyncWrite> Client<S> {
+    /// Says hello. Fails if the service speaks another version.
+    pub async fn connect(stream: S) -> Result<Client<S>> {
+        let (read, write) = tokio::io::split(stream);
+        let mut client = Client {
+            lines: LineReader::new(read),
+            write,
+            next_id: 0,
+            events: VecDeque::new(),
+        };
+        client.request(Request::Hello { version: VERSION }).await?;
+        Ok(client)
+    }
+
+    /// Sends a request and waits for its reply. An `err` reply is
+    /// [`Error::Service`]; a closed connection an `UnexpectedEof` I/O error.
+    pub async fn request(&mut self, req: Request) -> Result<Reply> {
+        self.next_id += 1;
+        let id = self.next_id;
+        write_message(&mut self.write, &ClientMessage { id, req }).await?;
+        loop {
+            match self.read().await? {
+                ServerMessage::Ok { id: got, ok } if got == id => return Ok(ok),
+                ServerMessage::Err { id: got, err } if got == id => {
+                    return Err(Error::Service(err));
+                }
+                ServerMessage::Event { event } => self.events.push_back(event),
+                // The reply to a request whose wait was cancelled.
+                _ => {}
+            }
+        }
+    }
+
+    /// The next event; after [`Request::Subscribe`]. Cancel safe.
+    pub async fn next_event(&mut self) -> Result<Event> {
+        if let Some(event) = self.events.pop_front() {
+            return Ok(event);
+        }
+        loop {
+            if let ServerMessage::Event { event } = self.read().await? {
+                return Ok(event);
+            }
+        }
+    }
+
+    pub async fn snapshot(&mut self) -> Result<Snapshot> {
+        match self.request(Request::Snapshot).await? {
+            Reply::Snapshot(snapshot) => Ok(*snapshot),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// Runs a console command line and returns what it printed.
+    pub async fn run(&mut self, line: &str) -> Result<String> {
+        let line = line.to_string();
+        match self.request(Request::Run { line }).await? {
+            Reply::Text(text) => Ok(text),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// Asks the service to stop. It may close the connection before its
+    /// reply arrives, which counts as done.
+    pub async fn shutdown(&mut self) -> Result<()> {
+        match self.request(Request::Shutdown).await {
+            Ok(_) => Ok(()),
+            Err(Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::UnexpectedEof
+                        | io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                ) =>
+            {
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn read(&mut self) -> Result<ServerMessage> {
+        let Some(line) = self.lines.next().await? else {
+            return Err(Error::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the service closed the connection",
+            )));
+        };
+        serde_json::from_slice(&line)
+            .map_err(|e| Error::Protocol(format!("invalid message from the service: {e}")))
+    }
+}
+
+fn unexpected(reply: &Reply) -> Error {
+    Error::Protocol(format!("unexpected reply from the service: {reply:?}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, DuplexStream, duplex};
+
+    /// Answers `Run` with the line itself; nothing else is used.
+    struct Echo {
+        events: broadcast::Sender<Event>,
+    }
+
+    impl Handler for Echo {
+        fn snapshot(&self) -> Snapshot {
+            unreachable!("not used by these tests")
+        }
+        async fn run(&self, line: String) -> Result<String, String> {
+            Ok(line)
+        }
+        fn pair_answer(&self, _: u64, _: bool) -> Result<(), String> {
+            Err("no prompt".into())
+        }
+        fn events(&self) -> &broadcast::Sender<Event> {
+            &self.events
+        }
+        fn shutdown(&self) {}
+    }
+
+    fn server() -> Server<Echo> {
+        Server::new(Arc::new(Echo {
+            events: broadcast::channel(16).0,
+        }))
+    }
+
+    fn connection(server: &Server<Echo>) -> DuplexStream {
+        let (client, service) = duplex(64 * 1024);
+        server.accept(service);
+        client
+    }
+
+    /// A hang is the failure these tests look for.
+    async fn within<T>(f: impl Future<Output = T>) -> T {
+        tokio::time::timeout(std::time::Duration::from_secs(10), f)
+            .await
+            .expect("timed out")
+    }
+
+    #[tokio::test]
+    async fn hello_comes_first_and_must_match() {
+        let server = server();
+        let mut stream = connection(&server);
+        for req in [
+            r#"{"id":1,"req":"snapshot"}"#,
+            r#"{"id":2,"req":{"hello":{"version":99}}}"#,
+        ] {
+            stream
+                .write_all(format!("{req}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        // The second reply is the last: a mismatch closes the connection.
+        let mut raw = String::new();
+        within(stream.read_to_string(&mut raw)).await.unwrap();
+        let replies: Vec<ServerMessage> = raw
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let [
+            ServerMessage::Err { id: 1, err: first },
+            ServerMessage::Err {
+                id: 2,
+                err: version,
+            },
+        ] = &replies[..]
+        else {
+            panic!("{replies:?}");
+        };
+        assert!(first.contains("hello"), "{first}");
+        assert!(
+            version.contains("version 1") && version.contains("99"),
+            "{version}"
+        );
+
+        assert!(Client::connect(connection(&server)).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_oversize_line_or_bad_json_closes_only_that_client() {
+        let server = server();
+        let mut other = Client::connect(connection(&server)).await.unwrap();
+
+        // A line of exactly MAX_LINE bytes is read.
+        let mut exact = connection(&server);
+        let mut line = br#"{"id":1,"req":{"hello":{"version":1}}}"#.to_vec();
+        line.resize(MAX_LINE, b' ');
+        line.push(b'\n');
+        exact.write_all(&line).await.unwrap();
+        let mut replies = LineReader::new(&mut exact);
+        let reply = within(replies.next()).await.unwrap().unwrap();
+        assert_eq!(reply, br#"{"id":1,"ok":"done"}"#);
+
+        // One byte more and no newline: the service stops reading before
+        // the newline that never comes.
+        let (mut read, mut write) = tokio::io::split(connection(&server));
+        let sender = tokio::spawn(async move {
+            let _ = write.write_all(&vec![b' '; MAX_LINE + 1]).await;
+        });
+        let mut rest = Vec::new();
+        within(read.read_to_end(&mut rest)).await.unwrap();
+        assert!(rest.is_empty());
+        sender.await.unwrap();
+
+        let mut bad = connection(&server);
+        bad.write_all(b"{\"id\":1,\"req\":\"nonsense\"}\n")
+            .await
+            .unwrap();
+        within(bad.read_to_end(&mut rest)).await.unwrap();
+        assert!(rest.is_empty());
+
+        assert_eq!(other.run("status").await.unwrap(), "status");
+    }
+
+    #[tokio::test]
+    async fn raise_reaches_subscribers() {
+        let server = server();
+        let mut watcher = Client::connect(connection(&server)).await.unwrap();
+        let mut second = Client::connect(connection(&server)).await.unwrap();
+        watcher.request(Request::Subscribe).await.unwrap();
+        second.request(Request::Raise).await.unwrap();
+        assert_eq!(within(watcher.next_event()).await.unwrap(), Event::Raise);
+    }
+}

@@ -17,6 +17,15 @@ publish a version without a section in this file.
 - Automatic reconnection with backoff, duplicate-session resolution and
   immediate revocation.
 - Interactive console (`wsf run`) with pair, accept, peers, ping and unpair.
+- Background service (`wsf service`) and its client (`wsf console`, one
+  command or an interactive console that answers pairing prompts), over a
+  local control channel open only to the same OS user: a Unix socket with
+  mode 0600 and peer uid checks on macOS and Linux, a named pipe with a
+  current-user DACL and token SID checks on Windows. Newline-delimited JSON
+  with snapshots of the whole state and pushed events. `wsf run` serves the
+  same channel. New console commands `settings` (service.json: kvm, inject,
+  discovery) and `shutdown`. A pairing prompt nobody answers expires after
+  120 s.
 - Release workflow that runs only on promotion to `main`.
 - Local validation script (`scripts/check.sh`) and dependency license and
   advisory policy (`deny.toml`).

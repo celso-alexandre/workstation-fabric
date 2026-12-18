@@ -30,6 +30,11 @@ compiled and tested in parts, not yet run on a desktop. See
 [docs/ROADMAP.md](docs/ROADMAP.md) and
 [docs/PROGRESS.md](docs/PROGRESS.md).
 
+Phase 5a (background service): `wsf service` runs the node without a console,
+and `wsf console` talks to it over a local control channel that only the same
+OS user can open. Tested by automated tests on one Windows PC and on Linux in
+WSL; the app comes next.
+
 ## Build and check
 
 Requires the Rust toolchain pinned in `rust-toolchain.toml` and
@@ -53,6 +58,21 @@ In the console of one node type `accept`, in the other `pair <id-prefix>`
 (from `discovered`) or `pair <host:port>`. Compare the codes and answer `y`
 on both. Then `peers`, `ping <id-prefix>` and `unpair <id-prefix>`. Type
 `help` for all commands.
+
+The node can also run in the background:
+
+```bash
+wsf service                 # the node, without a console
+wsf console status          # one command, printed by the running service
+wsf console                 # an interactive console; `quit` leaves it
+wsf console shutdown        # stops the service
+```
+
+`wsf service` takes the same options as `wsf run` and also reads
+`service.json` in the home (`settings kvm on`, `settings inject off` and
+`settings discovery off` change it; they apply at its next start). `wsf run`
+ignores that file and serves the same channel, so `wsf console` works with it
+too.
 
 Software KVM (Windows and macOS for now): on the device to be controlled,
 `allow <id-prefix>` of the controlling device. On the controlling device run

@@ -29,6 +29,10 @@
 //! - [`clipboard`]: the local clipboard as plain text, for sharing it with
 //!   peers (Windows and macOS). Content an app marked as private reads as
 //!   no text.
+//! - [`ipc`]: the transport of the local control channel, open only to the
+//!   same OS user.
+
+pub mod ipc;
 
 #[cfg(windows)]
 mod windows;

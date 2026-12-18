@@ -105,6 +105,14 @@ can be chosen only while the remote desktop session runs, because the list of
 screens comes from it: not with `--no-inject`. Virtual displays work without
 it, as a picture only.
 
+## Phase 5: background service and interface
+
+| Capability | Windows | macOS | Linux | Evidence and notes |
+|---|---|---|---|---|
+| Background service (`wsf service`) and `wsf console` | 5 | 3 | 5 | Windows: the console demo test starts `wsf service` on 127.0.0.1, runs `wsf console status` (prints the ID) and `wsf console shutdown` (the service exits); an error without a service. The protocol, its limits and the shared state are unit-tested over in-memory pipes and with nodes on 127.0.0.1. Linux (WSL, Ubuntu 26.04): `scripts/check.sh` passed up to the release build, with the two service tests and the console demo test; `cargo deny` not run there. macOS: type-checked only (see the note under Phase 2), which is not compiled. Never used between two machines |
+| Local control channel, same user only | 5 | 3 | 5 | Windows: named pipe with a current-user DACL; tests: a second first instance of the same name fails, a client of the same user passes the token SID check. Linux (WSL, Ubuntu 26.04): Unix socket test passed (mode 0600, a client of the same user connects). macOS: the same socket code and test, type-checked only. No client of another user, and no squatted pipe or socket, has been tried on any OS |
+| App, tray, menu bar | 2 | 2 | 2 | Toolkit trial only (D11) |
+
 ## Later phases
 
 All at level 2 (researched). Details and sources in

@@ -17,6 +17,46 @@ says "simulation" or "type-checked", a hardware session may have gone further.
 | Item | Status |
 |---|---|
 | Toolkit trial (D11) | Done: GPUI chosen. Trial apps tested on the Windows PC (tray menu, two windows on monitor 2 without focus, accessibility tree, idle CPU), compiled on Linux, type-checked for macOS with a stand-in shader file. Screen readers, the macOS menu bar and the Linux tray not tried |
+| Background service and local control channel (5a, D37) | Implemented. Windows: tested in simulation: unit tests over in-memory pipes (hello first and version check, a line of exactly 1 MiB read and one byte more refused, bad JSON closing only that client, `raise` relayed), two clients of one service with a node on 127.0.0.1 (a `run "allow ... clipboard"` from one gives the other `changed` and the new permission), a stale pairing answer refused with two nodes on 127.0.0.1, the named pipe (a second first instance fails, a client of the same user passes the SID check), and the console demo test (`wsf service`, then `wsf console status` and `shutdown`). A scripted run on the PC paired two hidden services on 127.0.0.1 through two interactive `wsf console` clients (both showed the same code, both answered `y` over the channel, `pairing succeeded`); after both consoles quit, `wsf console peers` still showed the session connected. Linux (WSL, Ubuntu 26.04): tested in simulation: `scripts/check.sh` passed up to the release build, including the socket test (mode 0600, a client of the same user connects), the two service tests and the console demo test; `cargo deny` was not run there. macOS: type-checked only. Unanswered pairing prompts expire after 120 s (not covered by a test). No client of another user has been tried on any OS |
+| App window, tray and menu bar (5b) | Not started |
+
+## Manual tests for Phase 5a: the background service
+
+On the PC and on the Mac, each in a terminal, with the build of the commit
+under test. Nothing here hooks input, captures a screen or needs a second
+machine; `--test-display` keeps the displays synthetic. Use a scratch home so
+the real one stays untouched.
+
+1. Start it: `wsf --home <scratch> service --test-display --no-inject`.
+   Among its first lines it prints `listening ...` and `id ...`; it reads no
+   input.
+2. In a second terminal: `wsf --home <scratch> console status`. It prints the
+   same ID, the address and the platform, and exits with 0.
+   `wsf --home <scratch> console no-such-command` prints an error and exits
+   with 1 (`echo $?` on the Mac, `echo $LASTEXITCODE` in PowerShell).
+3. `wsf --home <scratch> console` opens the interactive console. Type
+   `peers`, `settings`, then `quit`: the console ends, the service keeps
+   running (step 2 still works).
+4. macOS: `ls -l <scratch>/control.sock` shows `srw-------` and your user.
+   Windows: nothing to look at; the pipe has no file.
+5. Another account on the same computer, if there is one: as that user, step 2
+   with the same home path fails (permission denied, or no service). Note what
+   it printed.
+6. `wsf --home <scratch> console settings kvm on`, then `console settings`:
+   `service.json: kvm on`, `in effect now: kvm off`. Set it back with
+   `settings kvm off`.
+7. Two machines, both with `wsf service --test-display --no-inject` (no
+   scratch home needed if the real one holds the pairing): in a `wsf console`
+   on one, `accept`; in a `wsf console` on the other, `pair <host:port>`. Both
+   consoles print the `code ... [y/N]` line; answer `y` in both and wait for
+   `pairing succeeded with`. Then close both consoles: `wsf console peers` on
+   either still shows the other `connected`.
+8. `wsf --home <scratch> console shutdown`. The service prints `shutting
+   down` and `stopped` and exits within a few seconds; on the Mac
+   `control.sock` is gone.
+9. Start `wsf run` on the same home while the service runs: it refuses
+   (a node is already running). Stop the service, start `wsf run`, and run
+   step 2 against it: `wsf console` works with `wsf run` too.
 
 ## Second hardware session (2026-12-17)
 
@@ -191,6 +231,16 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
    not see; or Control and Command stayed down in the Mac's event state because
    `wsf` posts with the HID system state and its releases did not reach the
    locked screen. The probe saw posted events take flags from that state.
+8. **The Windows decoder test `after_damaged_frames_the_next_keyframe_decodes`
+   failed once** (2026-12-17, `scripts/check.sh` while the Linux gate compiled in
+   WSL on the same CPU): after a round of damaged frames, a valid keyframe gave
+   no picture (`MF_E_TRANSFORM_NEED_MORE_INPUT` with no sample). It passed in 6
+   runs alone, 4 runs of the whole `wsf-platform` suite and the next full
+   `scripts/check.sh`. Suspected, not checked: Microsoft's H.264 decoder works
+   on threads of its own even as a synchronous transform, so under CPU load its
+   output can lag the input. In the product this would drop one keyframe and
+   ask for another. Fix at the cause when Phase 3 resumes (for example, one
+   decoder thread, or draining until the output arrives).
 
 ### Not tried yet
 

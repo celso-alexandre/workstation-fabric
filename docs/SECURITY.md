@@ -30,7 +30,9 @@ has not been audited by a third party.
    control of this device's input (Phase 2a), viewing its screens and extending
    it with virtual displays (Phase 3b), sharing the clipboard.
 3. Other local users and processes on the same computer. Protected by OS
-   file permissions on the node home directory.
+   file permissions on the node home directory, and for the running node by
+   the local control channel, which only the same OS user can open (see
+   "Local control channel").
 
 ## Threats and mitigations
 
@@ -58,6 +60,7 @@ has not been audited by a third party.
 | A paired peer pushing text into the clipboard | The receiver writes only text from a peer it allows at that moment. Text over 1 MiB and text that is not UTF-8 are dropped |
 | Clipboard text relayed between devices | Text written here from a peer is never sent on, neither back nor to a third device: a hash of the last text received or sent is compared |
 | Malformed or hostile input from a controlling peer | Key usages outside the table and the twelve Mac functions are ignored; a Mac function does nothing on Windows and Linux; key releases only apply to keys the receiver pressed; clicks and pointer positions are clamped to local screens; scroll is capped; datagrams from another episode, stale sequence numbers and undecodable datagrams are dropped; malformed stream frames close the connection |
+| Another local user driving the node | The local control channel admits only the OS user running the service: a 0600 socket with peer uid checks, or a pipe whose DACL grants that user's SID only, with token checks on both ends. See "Local control channel" |
 
 ## Pairing caveats
 
@@ -452,6 +455,60 @@ parsers of complicated formats.
 - The window shows only the picture. It takes no focus and no input, so a
   picture that imitates a local dialog gets no keystrokes from this PC, except
   through the control session that the user started.
+
+## Local control channel
+
+The node runs in one process per home (`wsf service`, or `wsf run`); the
+command line (`wsf console`) and later the app control it over a local
+channel. Whoever can talk to it can do everything the console can: pair,
+grant permissions, control peers, show their displays, read the pairing code.
+So only the OS user who runs the service may reach it (trust boundary 3).
+
+- macOS and Linux: a Unix socket, `<home>/control.sock`. The service creates
+  it only after it holds the home lock, so a socket already there is stale and
+  removed. It sets mode 0600 right after binding, and refuses every connection
+  whose peer uid (`SO_PEERCRED`, `getpeereid`) differs from the socket file's
+  owner, which also covers a client that connected before the mode was set.
+  The client refuses a socket served by another uid before sending anything,
+  so a socket planted by someone else in a shared home is never talked to. A
+  home path too long for a Unix socket address fails with an error that names
+  it.
+- Windows: a named pipe, `\\.\pipe\workstation-fabric-` and 16 hex digits of
+  the SHA-256 of the absolute home path, lowercased first because Windows
+  paths are case-insensitive (`D:\X` and `d:\x` share one pipe). Its DACL
+  (`D:P(A;;GA;;;<SID>)`) grants access to the SID of the user that runs the
+  service and nobody else, remote clients are rejected, and the first instance
+  is created with `FILE_FLAG_FIRST_PIPE_INSTANCE`: if anyone already holds the
+  name, the service fails with an error instead of sharing it. The service
+  compares each client's process token user with its own
+  (`GetNamedPipeClientProcessId`, `EqualSid`) and closes the others; the
+  client does the same for the server (`GetNamedPipeServerProcessId`) before
+  sending anything, so a pipe squatted by another user is never talked to.
+- A client that fails or leaves while it connects is skipped, on every OS: the
+  service keeps accepting. Only failing to create the socket or a new pipe
+  instance stops the channel, which the service reports as an event line.
+- Same user means the same user. Any process of that user can open the
+  channel, as it could read the identity key in the home already. There is no
+  further authentication between processes of one user.
+- Untrusted input still: every line is capped at 1 MiB while it is read, a
+  line over the cap or one that is not a request closes that client only, the
+  first request must be `Hello` with the same version, and at most 16 clients
+  are connected at once.
+- The pairing code travels only in the pairing prompt (snapshot and
+  `Pairing` event), never in an event line, the line ring or a log. A prompt
+  is answered by its id; an answer for any other id is refused and decides
+  nothing, so a stale dialog cannot accept a newer pairing. A prompt nobody
+  answers expires after 120 s, the bound of a whole pairing attempt: it is
+  rejected and removed, and an event line says `pairing timed out with` the
+  device, without the code.
+- Peer sessions, control and streams belong to the service. Closing a
+  client, or every client, changes none of them; the emergency hotkey and the
+  release guarantees work as before.
+
+Limits: the check is by user, not by program. A Windows service running
+elevated and a client that is not, or the reverse, may fail the token check
+or the pipe's integrity rules; neither has been tried. Nothing is logged to a
+file yet.
 
 ## Key storage
 

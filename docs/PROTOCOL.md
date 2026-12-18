@@ -769,6 +769,81 @@ The whole exchange times out after 120 s.
 - Instances whose name does not match their `id`, or with another `v`, are
   ignored. Link-local IPv6 addresses are ignored (no scope ID).
 
+## Local control protocol
+
+Between the service on one computer (`wsf service` or `wsf run`) and its
+clients (`wsf console`, the app). Not on the network: the transport is a Unix
+socket or a named pipe that only the same OS user can open (see
+[SECURITY.md](SECURITY.md#local-control-channel)). Types and code are in
+`wsf_core::control`.
+
+The Windows pipe is `\\.\pipe\workstation-fabric-` and the first 16 hex digits
+of the SHA-256 of the absolute home path, lowercased (Windows paths are
+case-insensitive); the Unix socket is `<home>/control.sock`.
+
+Framing: one JSON object per line, ended by `\n`, UTF-8. A line is at most
+1 MiB without its newline; the service stops reading a longer one and closes
+that client, as it does for a line that is not a request. Clients apply the
+same cap to what they read.
+
+Client to service, `id` chosen by the client:
+
+```json
+{"id":1,"req":{"hello":{"version":1}}}
+{"id":2,"req":"snapshot"}
+{"id":3,"req":{"run":{"line":"allow ABCDEF clipboard"}}}
+{"id":4,"req":{"pair_answer":{"prompt":7,"accept":true}}}
+{"id":5,"req":"subscribe"}
+{"id":6,"req":"raise"}
+{"id":7,"req":"shutdown"}
+```
+
+Service to client:
+
+```json
+{"id":1,"ok":"done"}
+{"id":2,"ok":{"snapshot":{...}}}
+{"id":3,"ok":{"text":"..."}}
+{"id":3,"err":"no known device matches \"ABCDEF\""}
+{"event":"changed"}
+{"event":{"line":{"time_ms":1797000000000,"kind":"network","text":"connected ..."}}}
+{"event":{"pairing":{"prompt":{"id":7,"code":"042 917","peer":"...","name":"mac","platform":"macos/aarch64","initiated":true}}}}
+{"event":{"pairing":{"prompt":null}}}
+{"event":"raise"}
+```
+
+| Request | Reply |
+|---|---|
+| `hello {version}` | Must come first; anything before it gets an `err`. A different version gets an `err` naming both versions, and the service closes the connection. The version is 1 |
+| `snapshot` | The whole state, below |
+| `run {line}` | One console command line, the same grammar as the console (`help` lists it). `ok` carries the text the console prints, `err` the error. Results that come later (pairing, unpairing, ping) arrive as `line` events |
+| `pair_answer {prompt, accept}` | Answers the pending pairing prompt with that id. Any other id gets an `err` and changes nothing |
+| `subscribe` | Events follow on this connection, possibly before the reply. A client that falls behind gets `changed` in place of what it missed |
+| `raise` | Sent to every subscriber as the `raise` event, so a second app can bring up the window of the first |
+| `shutdown` | The service stops after replying; the connection may close before the reply arrives |
+
+Events: `changed` (state changed: fetch a snapshot), `line {time_ms, kind,
+text}` with `kind` one of `network`, `pairing`, `control`, `displays`,
+`clipboard`, `other` (the lines the console prints), `pairing {prompt}` (a
+prompt appeared, or `null`: it is gone) and `raise`. At most one prompt is
+pending; a newer one rejects the older, and each gets a new id. A prompt
+nobody answers within 120 s is rejected and removed (`pairing {prompt: null}`,
+`changed` and the line `pairing timed out with <short id> <name>`). The pairing
+code appears only in prompts.
+
+A snapshot holds: `device` (id, short id, name, platform, listen address, app
+version, protocol), `settings` in effect (`kvm`, `inject`, `discovery`),
+`running` (capture, inject, display host, display viewer, clipboard,
+discovery), `permissions` (the OS report read when the service started),
+`peers` (the paired peer as in `peers.json`, `clipboard_shared`,
+`placement`, `session`: address, `rtt_ms`, `since`, `dialed_by_self`,
+platform text, OS), `discovered`, `ownership` (`local`, `controlling` or
+`controlled_by` a peer), `displays` (role, peer, target, screen, state text,
+configuration text, the counters as text lines), `local_screens`,
+`peer_screens`, `keymaps` (per peer: entries as names, `fkeys`, the presets
+the map fully contains), `pairing` (window open, seconds left, the prompt) and
+`lines` (the last 200 event lines). Fields are only added within a version.
+
 ## Untrusted strings
 
 Device names and platform strings received from the network (mDNS TXT,

@@ -1,8 +1,10 @@
 //! Network core of Workstation Fabric: identity, trust store, wire protocol,
 //! TLS, pairing, discovery, the node runtime and the platform-independent
-//! software KVM logic. See `docs/ARCHITECTURE.md`
+//! software KVM logic, and the local control channel between the service and
+//! its clients. See `docs/ARCHITECTURE.md`
 //! and `docs/PROTOCOL.md`.
 
+pub mod control;
 pub mod discovery;
 pub mod identity;
 pub mod keymap;
@@ -99,6 +101,9 @@ pub enum Error {
     /// Never carries clipboard content.
     #[error("clipboard error: {0}")]
     Clipboard(String),
+    /// The local service refused a request, or a reply carried its error.
+    #[error("{0}")]
+    Service(String),
 }
 
 impl From<quinn::ConnectionError> for Error {
@@ -155,6 +160,28 @@ impl From<tokio::time::error::Elapsed> for Error {
     fn from(_: tokio::time::error::Elapsed) -> Self {
         Error::Timeout
     }
+}
+
+/// The node home: `explicit` (`--home`), else `WSF_HOME`, else
+/// `workstation-fabric` in the platform data directory. `None` if none of them
+/// is set.
+pub fn home_dir(explicit: Option<PathBuf>) -> Option<PathBuf> {
+    let non_empty = |key| {
+        std::env::var_os(key)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    if let Some(home) = explicit.or_else(|| non_empty("WSF_HOME")) {
+        return Some(home);
+    }
+    let base = if cfg!(windows) {
+        non_empty("LOCALAPPDATA")
+    } else if cfg!(target_os = "macos") {
+        non_empty("HOME").map(|h| h.join("Library/Application Support"))
+    } else {
+        non_empty("XDG_DATA_HOME").or_else(|| non_empty("HOME").map(|h| h.join(".local/share")))
+    };
+    base.map(|b| b.join("workstation-fabric"))
 }
 
 /// Takes the exclusive instance lock of a node home. The lock is held until

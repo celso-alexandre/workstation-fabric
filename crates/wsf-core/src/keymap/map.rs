@@ -176,6 +176,25 @@ impl KeyMap {
         self.keys.iter().map(|(k, v)| (*k, *v))
     }
 
+    /// The presets whose every entry this map has, and `fkeys mac` if the
+    /// preset sets it.
+    pub fn contained_presets(&self) -> Vec<&'static str> {
+        let contains = |name| {
+            let Some((keys, fkeys)) = preset(name) else {
+                return false;
+            };
+            let mac = fkeys == FKeys::Plain || self.fkeys == FKeys::Mac;
+            mac && keys
+                .iter()
+                .all(|(from, to)| self.keys.get(from) == Some(to))
+        };
+        PRESETS
+            .iter()
+            .map(|p| p.0)
+            .filter(|n| contains(n))
+            .collect()
+    }
+
     /// Whether the map changes nothing.
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty() && self.fkeys == FKeys::Plain
@@ -471,6 +490,13 @@ mod tests {
         assert_eq!(merged.apply(LEFT_META), LEFT_ALT);
         assert_eq!(merged.apply(RIGHT_ALT), RIGHT_META);
         assert_eq!(merged.fkeys, FKeys::Mac);
+        // ctrl-is-command lost its Left Alt entry to mac-positions.
+        assert_eq!(owner.contained_presets(), ["ctrl-is-command"]);
+        assert_eq!(
+            merged.contained_presets(),
+            ["mac-positions", "mac-functions"]
+        );
+        assert!(KeyMap::default().contained_presets().is_empty());
         assert!(KeyMap::presets(&["no-such-preset"]).is_err());
         for (name, _) in PRESETS {
             assert!(!KeyMap::presets(&[name]).unwrap().is_empty(), "{name}");

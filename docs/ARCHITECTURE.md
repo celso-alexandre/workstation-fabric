@@ -36,8 +36,8 @@ describes what exists today and the boundaries later phases build on.
 | Crate | Kind | Responsibility |
 |---|---|---|
 | `crates/wsf-core` | library | Identity, trust store, protocol, TLS, pairing, discovery, node and connection lifecycle, platform detection, KVM and display streaming logic (no I/O) |
-| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays, the clipboard. The only crate with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb`, `libc` on Linux) |
-| `crates/wsf-cli` | binary `wsf` | Command-line front end and interactive console for testing |
+| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays, the clipboard, the transport of the local control channel (`ipc`). The only crate with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb` on Linux; `libc` on macOS and Linux) |
+| `crates/wsf-cli` | binary `wsf` | Command-line front end: the background service (`wsf service`), its client (`wsf console`), the console grammar both share, and the interactive test console (`wsf run`) |
 
 Outside the Rust workspace, `drivers/windows-display` holds the Windows virtual
 display driver, a small C++ program that Windows runs in a host process of its
@@ -70,6 +70,10 @@ that apartment alive for the whole process, and every thread that does not
 choose another one is in it. The Direct3D device is multithread protected,
 because decoders and encoders use it from their own threads.
 
+`ipc` holds the rest on Windows: the process token, SID and security
+descriptor calls of the control pipe. On macOS and Linux its only unsafe call
+is `getuid`.
+
 On macOS the types that cross threads by hand are in `src/macos/`: pictures,
 encoded samples and the description of a display (handed over once, never
 written again), the capture stream and the encoder session (used by one owner
@@ -87,6 +91,7 @@ which `block2` does not.
 | `tls` | rustls client and server configs, signature-only certificate verifiers |
 | `pairing` | Commit-reveal numeric comparison (both roles), SAS derivation |
 | `discovery` | mDNS / DNS-SD advertisement and browsing |
+| `control` | The local control protocol: requests, replies, events and snapshot types (serde), newline-delimited JSON framing with a 1 MiB line cap, the per-connection server loop over any `AsyncRead + AsyncWrite` that calls a `Handler`, the client, `service.json` (`ServiceSettings`) and the Windows pipe name |
 | `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events; `node/input.rs`: control episodes; `node/display.rs`: display streams and assignments; `node/clipboard.rs`: the shared clipboard and its `Clipboard` adapter trait |
 | `platform` | `PlatformInfo` detection |
 | `keymap` | USB HID usage to Windows scan code, macOS `kVK` and Linux evdev tables, generated once from Chromium, with W3C key names; the twelve Mac functions as HID usages; `keymap/map.rs`: the key map a controller applies per peer (`KeyMap`, presets, name parsing, the per-episode `Mapping`) |
@@ -96,6 +101,9 @@ which `block2` does not.
 
 ## Node runtime
 
+- One node per home runs in one process, `wsf service` or `wsf run`; the
+  command line and the app are clients of it over the local control channel
+  (see "CLI").
 - Tokio multi-threaded runtime. One `quinn::Endpoint` per node, used for both
   directions. Node tasks run on the runtime that started the node.
 - Shared state sits behind a `std::sync::Mutex` held only for short,
@@ -124,7 +132,8 @@ which `block2` does not.
   thread that lives while the clipboard is shared, and from the blocking pool
   for text received (see "Shared clipboard").
 - Observers subscribe to a broadcast channel of `NodeEvent`s (discovered,
-  connected, disconnected, unpaired). The CLI prints them; the GUI will
+  connected, disconnected, unpaired). The service turns them into event lines
+  for its clients and the `wsf run` console; the GUI will
   render them. `Connected` fires whenever a session becomes the active one
   for a peer, including when it replaces a duplicate during a dialing race
   or a stale session after a crash, so it can repeat without a
@@ -148,6 +157,8 @@ data directory (`%LOCALAPPDATA%\workstation-fabric`,
 | `peers.json` | Paired peers: id, name, paired time, last addresses, the permissions to control, view, extend and share the clipboard |
 | `layout.json` | Where peers sit relative to this device (left, right, above, below), and what local monitors show: slot, peer, monitor, and a virtual display mode or a screen of the peer; the key map for keys sent to each peer, by key name (`keys`) |
 | `wsf.lock` | Exclusive lock held by the running node (`std::fs::File::try_lock`) |
+| `service.json` | What `wsf service` starts with: `kvm`, `inject`, `discovery` (`settings` changes it). Missing: `kvm` off, the others on. `wsf run` ignores it |
+| `control.sock` | macOS and Linux only: the local control socket of the running node, mode 0600, removed when it stops and replaced when a node starts. On Windows the channel is a named pipe instead (see [SECURITY.md](SECURITY.md#local-control-channel)) |
 | `portal-restore-token` | Linux on Wayland only: the RemoteDesktop portal restore token, replaced after every session start. Mode 0600 |
 | `screencast-token-*` | Linux on Wayland only: one ScreenCast portal restore token per shared screen and per virtual display, replaced after every start. Mode 0600 |
 
@@ -157,8 +168,31 @@ SQLite is not used: the data is a handful of small records. See
 
 ## CLI
 
-`wsf run` starts a node in the foreground and reads console commands from
-standard input. `--kvm` installs local input capture (Windows and macOS for
+`wsf service` runs the node in the background, without a console, until a
+client asks it to stop (`shutdown`) or it gets Ctrl+C. `wsf run` is the same
+service in the foreground plus a console on standard input, which calls the
+command dispatcher directly and prints event lines and pairing prompts as
+they come. Both serve the local control channel, so `wsf console` works with
+either. One process per home owns the node: the home lock decides, and every
+state change (pair, accept, unpair, permissions, placement, key maps) happens
+inside it, so a single writer owns the trust store. `id`, `discover`, `peers`
+and `unpair` stay offline commands; `wsf unpair` takes the same lock and
+refuses while a node runs, pointing to `wsf console unpair <id>`.
+
+`wsf console` connects to the service of its home. With words it runs one
+command line and prints the reply, exiting with 1 on an error; without, it is
+an interactive client that prints events and answers pairing prompts with
+y/N. `quit` leaves it; `shutdown` stops the service. With no service running
+it says to start `wsf service` or the app.
+
+Settings: `wsf run` takes them from its flags only. `wsf service` reads
+`service.json` (`{"kvm":false,"inject":true,"discovery":true}`, these values
+when the file is missing); its `--kvm` can only turn capture on, `--no-inject`
+and `--no-discovery` only turn those off. The `settings` command prints the
+file and what is in effect, and `settings kvm|inject|discovery on|off`
+rewrites the file atomically for the next start of `wsf service`.
+
+`--kvm` (or `"kvm": true`) installs local input capture (Windows and macOS for
 now); without it nothing hooks local input. Injection is on wherever an
 injector exists; `--no-inject` turns it off. The screen layout is re-read
 every 2 s and announced to peers when it changes, if anything needs it: input
@@ -167,10 +201,23 @@ and print the streams with their counters; `--test-display` replaces the
 display adapters by the synthetic ones, so that the connection between two
 machines can be tested without codecs or windows. On Wayland the injector
 starts the RemoteDesktop portal session before the node, waiting for the
-permission dialog, because the screens come from that session. State
-changes (pair, accept, unpair) happen inside that process, so a single
-writer owns the trust store. `wsf unpair` also works
-without a running node; it takes the same lock and refuses while a node runs.
+permission dialog, because the screens come from that session.
+
+Inside the process (`crates/wsf-cli`):
+
+- `commands`: the console grammar, one line in and the text it prints out.
+  Results that arrive later (pairing, unpairing, ping) are published as event
+  lines instead of printed.
+- `service`: the `Service` that both `run` and `service` build around the
+  node. It turns node events into event lines (and `Changed`), keeps the last
+  200 lines, holds the one pending pairing prompt with its id, builds
+  snapshots, and implements `wsf_core::control::Handler`. An accept loop takes
+  clients from `wsf_platform::ipc` and hands them to `control::Server`, which
+  serves at most 16 at a time.
+- `main`: flags, adapters, startup and shutdown, and the two consoles.
+
+Established peer sessions, control and streams belong to the node, not to a
+client: they keep running while no client is connected.
 
 ## Software KVM (Phase 2a)
 

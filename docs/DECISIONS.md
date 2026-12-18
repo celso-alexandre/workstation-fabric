@@ -51,12 +51,13 @@ Phase 1 stores one identity, a device name and a short peer list. Atomic
 file replacement is enough. SQLite becomes justified when contexts,
 automation rules or history need queries.
 
-## D7. Interactive console instead of a daemon with IPC (2026-12-16)
+## D7. Interactive console instead of a daemon with IPC (2026-12-16, superseded by D37)
 
 `wsf run` owns the node and reads commands from standard input, so one
 process writes the trust store and no local IPC needs securing yet. The GUI
 phase introduces a background service with an authenticated local control
-channel, and the CLI becomes one of its clients.
+channel, and the CLI becomes one of its clients. Superseded 2026-12-17 by D37:
+`wsf run` stays, as the service plus a console.
 
 ## D8. Platform adapter traits deferred to Phase 2 (2026-12-16, done)
 
@@ -675,3 +676,39 @@ everyone tests.
   Phase 7 unless an app cannot run without them.
 - The first promotion of `development` to `main` still needs the owner's
   approval of that specific release ([RELEASING.md](RELEASING.md)).
+
+## D37. One background service per computer, local control channel (2026-12-17)
+
+`wsf service` runs the node without a console. The command line
+(`wsf console`) and the app (Phase 5) are clients over a local control channel
+that only the same OS user can open. `wsf run` stays: the same service in the
+foreground plus today's console, which calls the dispatcher directly, so the
+hardware-test workflow and the console demo tests keep working. Supersedes D7.
+
+- One process owns the node, the trust store and the peer sessions. Closing
+  the app or a console changes nothing about connections, control or streams.
+- Transport in `wsf-platform::ipc` (the only crate with `unsafe`): a Unix
+  socket in the home with mode 0600 and peer uid checks on both ends on macOS
+  and Linux; on Windows a named pipe named after a hash of the home, with a
+  DACL for the current user's SID only, `FILE_FLAG_FIRST_PIPE_INSTANCE`,
+  remote clients rejected and token SID checks on both ends. Protocol, framing,
+  the server loop and the client in `wsf-core::control`, generic over any
+  async stream and tested over in-memory pipes.
+- Newline-delimited JSON, not `postcard`: the channel is local and small, the
+  messages are readable in a debugger or by hand, and serde is already there.
+  Lines are capped at 1 MiB while reading.
+- The console grammar is the action API: `Run {line}` carries one command
+  line, the same parser for the CLI and the app. Only what the grammar cannot
+  express has a request of its own (snapshot, pairing answers, events, raise,
+  shutdown).
+- The state goes out as a full snapshot on request, with a `Changed` event to
+  fetch a new one, instead of deltas: a few kilobytes at human rates, and no
+  client can miss an update.
+- Settings the app needs to change before a start (`kvm`, `inject`,
+  `discovery`) live in `service.json`. Capture stays off unless asked for.
+  `wsf run` ignores the file so its behaviour does not change.
+- Pairing prompts have ids. An answer names the prompt it answers, so a dialog
+  left open on a stale prompt cannot accept a newer pairing.
+
+Would change: a need for clients of other users or over the network (none is
+planned), or a snapshot that grows past what a full refetch costs.

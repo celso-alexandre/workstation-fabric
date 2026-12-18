@@ -21,7 +21,7 @@ const MAX_ADDRS: usize = 8;
 pub(crate) const MAX_DISCOVERED: usize = 64;
 
 /// A device seen over mDNS. Untrusted.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DiscoveredPeer {
     pub id: DeviceId,
     pub name: String,

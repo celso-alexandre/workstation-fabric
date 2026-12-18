@@ -35,7 +35,8 @@ const PLAY_QUEUE: usize = 32;
 /// Shorter waits sleep: more precise than a condition variable on Windows.
 const SHORT_WAIT: Duration = Duration::from_millis(2);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DisplayRole {
     /// This device streams a display to the peer.
     Source,
