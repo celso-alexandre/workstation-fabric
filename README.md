@@ -41,8 +41,10 @@ once on the Windows PC against services on 127.0.0.1.
 
 ## Install
 
-No version has been released yet. Each release on the Releases page will
-carry, for the app (`wsf-app`) with the command-line tool (`wsf`) beside it:
+Version 0.1.0 (2026-12-18) is on the
+[Releases page](https://github.com/gabaeba/workstation-fabric/releases). Each
+release carries, for the app (`wsf-app`) with the command-line tool (`wsf`)
+beside it:
 
 | System | Download |
 |---|---|

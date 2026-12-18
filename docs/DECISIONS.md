@@ -781,6 +781,10 @@ commit, whose README still says proprietary and has no license file.
   license findings still hold: what a closed-source product could not link, a
   product that stays MIT OR Apache-2.0 should not link either.
 
+Made public on 2026-12-18, just before 0.1.0 reached `main`, after the history
+was checked again: 58 commits by one author, none of the usual secret patterns
+in any diff, no key, certificate, token or log file.
+
 Would change: a dependency under a copyleft license that is wanted, or a
 reason to relicense.
 

@@ -287,9 +287,9 @@ run: run the pin step again.
 
 ## Getting a release
 
-The repository stays private until the first release, which makes it public
-(D39). From then on the assets download from the Releases page without a
-sign-in, or with `gh`:
+The repository became public on 2026-12-18, just before the first release,
+0.1.0 (D39). The assets download from the Releases page without a sign-in, or
+with `gh`:
 
 ```sh
 gh release download vX.Y.Z --repo gabaeba/workstation-fabric --pattern '*_x64-setup.exe'
@@ -306,19 +306,18 @@ the first start of a browser download. `Unblock-File` on Windows and
 `xattr -dr com.apple.quarantine "Workstation Fabric.app"` on macOS clear the
 mark. OS code signing and notarization are planned for Phase 7. SignPath
 Foundation signs Windows programs of open-source projects for free, but only
-for a public repository; decide once it is public ([ROADMAP.md](ROADMAP.md)).
+for a public repository, which this one is since 2026-12-18; not decided yet
+([ROADMAP.md](ROADMAP.md)).
 
 ## Cost and coverage
 
 The workflow runs only on release promotion, so GitHub Actions usage stays at
 a few runs a month. GitHub's standard hosted runners are free for public
-repositories, macOS included. While the repository is private, a Free personal
-account has a monthly compute allowance billed per minute (researched in
-December 2026: $12 included, Linux x64 $0.006/min, Linux arm64 $0.005/min,
-Windows $0.010/min, macOS $0.062/min); each job rounds up to whole minutes.
-steward's first two runs took 13 to 23 Linux, 21 to 32 Windows and 4 to 15
-macOS minutes; this workspace is larger, so expect more. Check current terms
-before relying on either.
+repositories, macOS included, and this one is public since 2026-12-18. The run
+that published 0.1.0 (its second attempt, with caches from the first) took 36 s
+to plan, 8 min 32 s on Linux, 2 min 58 s on ARM Linux, 10 min 19 s on Windows,
+7 min 30 s on macOS and 31 s to publish: about 11 minutes in all. The first
+attempt, with empty caches, had spent 20 minutes on Windows before it failed.
 
 The cost of this policy: a failure that only shows on macOS, Linux or ARM is
 found at release time, not when it was introduced. Reduce that risk by running
@@ -327,12 +326,11 @@ triggers to `development` to compensate.
 
 ## Branch protection
 
-GitHub rulesets and branch protection are not available for private
-repositories on the Free plan (the API returns 403 and asks for GitHub Pro).
-Protection of `main` is procedural until the repository is public or the
-account is upgraded: no direct commits, no force-pushes, fast-forward
-promotion only. Enable a ruleset that blocks force-pushes and deletion of
-`main` when it becomes available.
+GitHub rulesets became available when the repository became public on
+2026-12-18; none is set yet. Until one is, protection of `main` is
+procedural: no direct commits, no force-pushes, fast-forward promotion only.
+A ruleset that blocks force-pushes and deletion of `main` is a repository
+setting, added only with an explicit approval.
 
 ## Release checklist
 
