@@ -1,0 +1,13 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# No [dependencies]: the release job runs this tool next to a token that can write, so it
+# compiles nothing but its own code (docs/RELEASING.md). Keep it that way.

@@ -3,5 +3,6 @@
 //! together; `examples/render_pages.rs` draws the pages offscreen.
 
 pub mod bridge;
+pub mod icon;
 pub mod model;
 pub mod ui;

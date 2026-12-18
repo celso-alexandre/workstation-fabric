@@ -53,7 +53,16 @@ publish a version without a section in this file.
   follows the system's light or dark appearance and gives every control an
   accessible name and role. Snapshots carry `saved`, what `service.json`
   holds now.
-- Release workflow that runs only on promotion to `main`.
+- Release workflow that runs only on promotion to `main`. Each release carries
+  a Windows setup, a `.deb` and an AppImage for Linux, a `.dmg` and an app
+  archive for macOS on Apple silicon, and a plain archive per system, the
+  command-line tool alone on Linux ARM64. Every package holds the app and
+  `wsf` side by side with the licenses, and is unpacked and checked before it
+  is published.
+- The Windows setup stops a running `wsf service` before it replaces or
+  removes files, and adds the install folder to the user's `PATH`.
+- `wsf-app --version`.
+- The app icon for the installers, drawn like the tray icon.
 - Local validation script (`scripts/check.sh`) and dependency license and
   advisory policy (`deny.toml`).
 - Architecture, protocol, security, platform support and feasibility

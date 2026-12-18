@@ -809,6 +809,13 @@ Decided on 2026-12-18:
 - The first release ships R1 alone; the updater ships with the second. The
   signing key belongs in a GitHub environment that only `main` may use, and
   GitHub Free offers environments only to public repositories (D39).
+- No MSI on Windows, only the NSIS setup. An MSI installs for all users as
+  administrator into Program Files, and could not stop the service the user
+  runs from it before replacing `wsf.exe`; the per-user setup can, through
+  the service's own control channel (D37). steward ships both.
+- The release workflow keeps a single trigger, a push to `main`, without
+  steward's manual trigger; a failed run is retried with GitHub's re-run
+  ([AGENTS.md](../AGENTS.md), "CI").
 
 Would change: an Intel Mac or ARM Linux machine to test on, or a reason to
 keep the repository private past the first release.

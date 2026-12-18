@@ -42,7 +42,7 @@ a missing signing key fails closed.
 
 | # | Milestone | Status |
 |---|---|---|
-| R1 | Release pipeline: a release tool without third-party dependencies (`crates/xtask`: version, notes, plan, package, installers, check-assets), each rule unit-tested and broken once on purpose; the workflow as plan, build and test per OS, release; installers per OS with an install-kind marker per format, each unpacked and checked on the runner; pinned packaging tools that refuse downloads; Linux built on `ubuntu-24.04` | not started |
+| R1 | Release pipeline: a release tool without third-party dependencies (`crates/xtask`: version, notes, plan, package, installers, check-assets), each rule unit-tested and broken once on purpose; the workflow as plan, build and test per OS, release; installers per OS with an install-kind marker per format, each unpacked and checked on the runner; pinned packaging tools that refuse downloads; Linux built on `ubuntu-24.04` | pass A built on 2026-12-18 (the release tool, the workflow, the installers with markers, the service stop in the Windows setup, pinned tools), rehearsed on Windows and in WSL, never run on GitHub; Start when I sign in comes in the next pass |
 | R2 | Updater: minisign signatures made by a `sign` job, `latest.json` on each release, a `verify` job that checks every file with the updater's own code, the install step of each kind, `wsf update` and an Updates card in the app | not started; ships with the second release (see below) |
 
 What differs from steward and is part of this work:

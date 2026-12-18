@@ -39,6 +39,7 @@ describes what exists today and the boundaries later phases build on.
 | `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays, the clipboard, the transport of the local control channel (`ipc`). The only crate with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb` on Linux; `libc` on macOS and Linux) |
 | `crates/wsf-cli` | binary `wsf` | Command-line front end: the background service (`wsf service`), its client (`wsf console`), the console grammar both share, and the interactive test console (`wsf run`) |
 | `crates/wsf-app` | binary `wsf-app` and a library | The app: a client of the service with a tray icon or menu bar item and a main window (GPUI, `tray-icon` on Windows and macOS, `ksni` on Linux). Uses `wsf-platform` only for the control channel |
+| `crates/xtask` | binary `xtask` | The release tool: versions, release notes, the release plan, the archives and installers and their checks ([RELEASING.md](RELEASING.md)). No third-party dependencies, never shipped |
 
 Outside the Rust workspace, `drivers/windows-display` holds the Windows virtual
 display driver, a small C++ program that Windows runs in a host process of its

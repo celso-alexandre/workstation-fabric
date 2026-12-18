@@ -34,49 +34,10 @@ impl Tray {
 
 const SIZE: usize = 32;
 
-/// The icon, 32x32 RGBA: a rounded blue square with two white monitors, or
-/// for a template image (macOS) the monitors in black on transparent.
+/// The icon, 32x32 RGBA with hard edges ([`wsf_app::icon`]), or for a
+/// template image (macOS) the monitors in black on transparent.
 fn icon_rgba(template: bool) -> Vec<u8> {
-    let mut pixels = vec![0u8; SIZE * SIZE * 4];
-    let (back, fore) = if template {
-        ([0, 0, 0, 0], [0, 0, 0, 255])
-    } else {
-        ([0x25, 0x63, 0xeb, 0xff], [0xff; 4])
-    };
-    let mut set = |x: usize, y: usize, color: [u8; 4]| {
-        let i = (y * SIZE + x) * 4;
-        pixels[i..i + 4].copy_from_slice(&color);
-    };
-    let radius = 7.0;
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            // Distance from the nearest corner's centre, outside the middle.
-            let cx = (x as f32 + 0.5).clamp(radius, SIZE as f32 - radius);
-            let cy = (y as f32 + 0.5).clamp(radius, SIZE as f32 - radius);
-            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-            if dx * dx + dy * dy <= radius * radius {
-                set(x, y, back);
-            }
-        }
-    }
-    for (left, right) in [(4, 15), (17, 28)] {
-        for y in 9..=19 {
-            for x in left..=right {
-                if y <= 10 || y >= 18 || x <= left + 1 || x >= right - 1 {
-                    set(x, y, fore);
-                }
-            }
-        }
-        let mid = (left + right) / 2;
-        for y in 20..=22 {
-            set(mid, y, fore);
-            set(mid + 1, y, fore);
-        }
-        for x in mid - 2..=mid + 3 {
-            set(x, 23, fore);
-        }
-    }
-    pixels
+    wsf_app::icon::rgba(SIZE, 0, 1, template)
 }
 
 #[cfg(any(windows, target_os = "macos"))]

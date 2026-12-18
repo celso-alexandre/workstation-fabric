@@ -1,7 +1,7 @@
 //! `wsf-app`: the tray or menu bar app of Workstation Fabric, a client of
 //! `wsf service`, which it starts if none runs.
 //!
-//! Usage: wsf-app [--home <dir>] [--display <n>] [--show] [--no-focus]
+//! Usage: wsf-app [--home <dir>] [--display <n>] [--show] [--no-focus] | --version
 
 #![windows_subsystem = "windows"]
 
@@ -22,7 +22,8 @@ use wsf_app::ui::{self, Store, open_main_window};
 
 use crate::tray::Tray;
 
-const USAGE: &str = "usage: wsf-app [--home <dir>] [--display <n>] [--show] [--no-focus]";
+const USAGE: &str =
+    "usage: wsf-app [--home <dir>] [--display <n>] [--show] [--no-focus] | --version";
 
 struct Args {
     home: Option<PathBuf>,
@@ -72,6 +73,14 @@ fn take_app_lock(home: &Path) -> io::Result<Option<File>> {
 }
 
 fn main() -> ExitCode {
+    // Before any lock or window: the release checks run it on every package.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--version")
+    {
+        println!("wsf-app {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     let args = match parse_args(std::env::args_os().skip(1)) {
         Ok(args) => args,
         Err(e) => {

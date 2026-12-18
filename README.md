@@ -39,6 +39,24 @@ viewed by peers, key maps, diagnostics and settings, a client of the service.
 Compiled for Windows and Linux and type-checked for macOS; the first part ran
 once on the Windows PC against services on 127.0.0.1.
 
+## Install
+
+No version has been released yet. Each release on the Releases page will
+carry, for the app (`wsf-app`) with the command-line tool (`wsf`) beside it:
+
+| System | Download |
+|---|---|
+| Windows x64 | `workstation-fabric_X.Y.Z_x64-setup.exe`: installs for the current user without administrator rights and puts `wsf` on the user's `PATH` |
+| Debian, Ubuntu x86_64 | `workstation-fabric_X.Y.Z_amd64.deb` (`sudo apt install ./workstation-fabric_X.Y.Z_amd64.deb`), or the `.AppImage`, which runs without installing and needs the system's Vulkan loader (`libvulkan1`) |
+| macOS, Apple silicon | `workstation-fabric_X.Y.Z_aarch64.dmg`, or the same app as `.app.tar.gz` |
+| Linux ARM64 | `workstation-fabric-X.Y.Z-aarch64-unknown-linux-gnu.tar.gz`, the command-line tool only |
+
+Every system also gets a plain archive,
+`workstation-fabric-X.Y.Z-<target>.zip` or `.tar.gz`. Nothing is signed by a
+publisher yet, so Windows and macOS ask before the first start. Linux packages
+need glibc 2.39 or newer (Ubuntu 24.04 or later). See
+[docs/RELEASING.md](docs/RELEASING.md).
+
 ## Build and check
 
 Requires the Rust toolchain pinned in `rust-toolchain.toml` and
@@ -48,6 +66,12 @@ Requires the Rust toolchain pinned in `rust-toolchain.toml` and
 cargo build --release
 scripts/check.sh            # fmt, clippy, tests, release build, cargo deny
 ```
+
+Releases are built by the release workflow from a push to `main`, with the
+release tool in `crates/xtask` (`cargo run -p xtask -- version`, `notes`,
+`plan`, `package`, `installers`, `check-assets`). The same packages can be
+made locally without installing anything; see "Local rehearsal" in
+[docs/RELEASING.md](docs/RELEASING.md).
 
 ## Try it
 

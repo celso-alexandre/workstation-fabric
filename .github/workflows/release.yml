@@ -1,7 +1,9 @@
-# Runs only when an approved release is pushed to main. See docs/RELEASING.md.
-# Do not add triggers for other branches, pull requests, tags or schedules.
 name: Release
 
+# A push to main publishes its version as the latest release when it is newer than every
+# release. Tests run inside the build jobs, only when something is published. Nothing runs on
+# development, feature branches, pull requests, tags or schedules: do not add triggers for them
+# (AGENTS.md). A failed run is retried with GitHub's re-run. See docs/RELEASING.md.
 on:
   push:
     branches: [main]
@@ -10,8 +12,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
 
 env:
   CARGO_TERM_COLOR: always
@@ -22,75 +28,92 @@ env:
   CARGO_DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
 
 jobs:
-  prepare:
-    name: Check version
-    runs-on: ubuntu-latest
+  plan:
+    name: Plan
+    # Only main publishes; the release tool says so too.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      action: ${{ steps.plan.outputs.action }}
+      version: ${{ steps.plan.outputs.version }}
+      tagged: ${{ steps.plan.outputs.tagged }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - id: version
-        name: Read version, refuse existing tags and missing changelog entries
-        run: |
-          # The version lives in [workspace.package] of the root Cargo.toml.
-          version=$(awk '/^\[workspace\.package\]/ { on = 1; next }
-                         /^\[/ { on = 0 }
-                         on && /^version *=/ { gsub(/[" ]/, "", $0); sub(/^version=/, "", $0); print; exit }' Cargo.toml)
-          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::Could not read a version from [workspace.package] in Cargo.toml"
-            exit 1
-          fi
-          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
-            echo "::error::Tag v$version already exists. Bump the version on development."
-            exit 1
-          fi
-          if ! grep -q "^## \[$version\]" CHANGELOG.md; then
-            echo "::error::CHANGELOG.md has no section for $version."
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update
+      - name: Plan the release
+        id: plan
+        # This token cannot see draft releases; the release job's second plan stops on one.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: cargo run -p xtask --locked -- plan --repo "$GITHUB_REPOSITORY" --branch "$GITHUB_REF_NAME"
 
   build:
-    name: Validate and build (${{ matrix.os }})
-    needs: prepare
+    name: Build ${{ matrix.name }}
+    needs: [plan]
+    if: needs.plan.outputs.action == 'publish'
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            targets: x86_64-unknown-linux-gnu
-            checks: true
-          - os: ubuntu-24.04-arm
-            targets: aarch64-unknown-linux-gnu
-            checks: false
-          - os: windows-latest
-            targets: x86_64-pc-windows-msvc
-            checks: false
-          - os: macos-latest
-            targets: aarch64-apple-darwin x86_64-apple-darwin
-            checks: false
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
+          - name: Linux
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            scope: --workspace
+            installers: true
+            timeout: 60
+          # The command-line tool only: the app has never been opened on ARM Linux (D40).
+          - name: Linux ARM
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            scope: --workspace --exclude wsf-app
+            installers: false
+            timeout: 45
+          - name: Windows
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            scope: --workspace
+            installers: true
+            timeout: 60
+          - name: macOS
+            runner: macos-latest
+            target: aarch64-apple-darwin
+            scope: --workspace
+            installers: true
+            timeout: 45
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
     env:
-      VERSION: ${{ needs.prepare.outputs.version }}
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install toolchain from rust-toolchain.toml
-        run: |
-          rustup show active-toolchain || rustup toolchain install
-          rustup target add ${{ matrix.targets }}
-
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
+        with:
+          key: ${{ matrix.target }}
+          cache-on-failure: true
+      - name: Install GPUI's libraries (wsf-app)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev
+      - name: Install cargo-packager
+        # Builds the installers. Kept in ~/.cargo/bin by rust-cache, so later runs skip the build.
+        if: matrix.installers
+        run: cargo install cargo-packager --version 0.11.8 --locked
+      - name: Install Apple's Metal toolchain (wsf-app)
+        # GPUI compiles its shaders with `metal`, which Xcode 26 ships apart. GitHub's image usually has it.
+        if: runner.os == 'macOS'
+        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
       - name: Format
-        if: matrix.checks
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: cargo fmt --all --check
-
-      - name: Dependency licenses and advisories
-        if: matrix.checks
+      - name: Dependency licenses and advisories (cargo deny)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
           cd "$RUNNER_TEMP"
           curl -sSfL -o deny.tgz \
@@ -99,64 +122,159 @@ jobs:
           tar -xzf deny.tgz --strip-components=1
           cd "$GITHUB_WORKSPACE"
           "$RUNNER_TEMP/cargo-deny" check
-
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
+        run: cargo clippy ${{ matrix.scope }} --all-targets --locked -- -D warnings
       - name: Test
-        run: cargo test --workspace --locked
-
-      - name: Build and package
+        run: cargo test ${{ matrix.scope }} --locked --release --target "$TARGET"
+      - name: Build
+        run: cargo build ${{ matrix.scope }} --locked --release --target "$TARGET"
+      # cargo-packager downloads its tools into its cache folder when they are missing, some of
+      # them unchecked, and uses what it finds there as it is. The next three steps put fixed
+      # releases there first, each checked against a SHA-256 sum (sources in RELEASING.md,
+      # "Tools downloaded during the build"); a wrong sum stops the job. xtask installers then
+      # fails if cargo-packager or appimagetool still downloads anything.
+      - name: Pin the AppImage tools
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        # The plugin would come from a moving "continuous" release, AppRun without read and
+        # execute for others, which the plugin's appimagetool refuses, and appimagetool takes the
+        # runtime it puts in front of the AppImage from "continuous" unless LDAI_RUNTIME_FILE
+        # names one. Mode 755.
         run: |
-          mkdir -p dist
-          for target in ${{ matrix.targets }}; do
-            cargo build --release --locked -p wsf-cli --target "$target"
-            name="wsf-$VERSION-$target"
-            mkdir -p "pkg/$name"
-            cp README.md CHANGELOG.md THIRD_PARTY_NOTICES.md "pkg/$name/"
-            if [ "$RUNNER_OS" = "Windows" ]; then
-              cp "target/$target/release/wsf.exe" "pkg/$name/"
-              (cd pkg && 7z a -tzip "../dist/$name.zip" "$name" >/dev/null)
-            else
-              cp "target/$target/release/wsf" "pkg/$name/"
-              tar -C pkg -czf "dist/$name.tar.gz" "$name"
-            fi
-          done
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          dir="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
+          mkdir -p "$dir"
+          cd "$dir"
+          base=https://github.com
+          curl -fsSLo AppRun-x86_64 "$base/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64"
+          curl -fsSLo linuxdeploy-x86_64.AppImage "$base/tauri-apps/binary-releases/releases/download/linuxdeploy/linuxdeploy-x86_64.AppImage"
+          curl -fsSLo linuxdeploy-plugin-appimage.AppImage "$base/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage"
+          curl -fsSLo runtime-x86_64 "$base/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64"
+          sha256sum -c - <<'SUMS'
+          f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f  AppRun-x86_64
+          e762bea85c8eb0d4b3508d46e5c1f037f717d0f9303ae3b4aafc8b04991fa1ef  linuxdeploy-x86_64.AppImage
+          992d502a248e14ab185448ddf6f6e7d25558cb84d4623c354c3af350c25fccb3  linuxdeploy-plugin-appimage.AppImage
+          2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime-x86_64
+          SUMS
+          chmod 755 AppRun-x86_64 linuxdeploy-x86_64.AppImage linuxdeploy-plugin-appimage.AppImage
+          echo "LDAI_RUNTIME_FILE=$dir/runtime-x86_64" >> "$GITHUB_ENV"
+      - name: Pin NSIS
+        if: runner.os == 'Windows'
+        # cargo-packager checks NSIS and nsis_tauri_utils against SHA-1 sums, but takes NSIS's
+        # ApplicationID plugin unchecked. The folder is laid out as cargo-packager lays it out.
+        run: |
+          cache="$(cygpath -u "$LOCALAPPDATA")/.cargo-packager"
+          mkdir -p "$RUNNER_TEMP/packager-tools"
+          cd "$RUNNER_TEMP/packager-tools"
+          base=https://github.com
+          curl -fsSLo nsis-3.09.zip "$base/tauri-apps/binary-releases/releases/download/nsis-3.9/nsis-3.09.zip"
+          curl -fsSLo NSIS-ApplicationID.zip "$base/tauri-apps/binary-releases/releases/download/nsis-plugins-v0/NSIS-ApplicationID.zip"
+          curl -fsSLo nsis_tauri_utils.dll "$base/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v0.2.1/nsis_tauri_utils.dll"
+          sha256sum -c - <<'SUMS'
+          f5dc52eef1f3884230520199bac6f36b82d643d86b003ce51bd24b05c6ba7c91  nsis-3.09.zip
+          1c2772b0edfb0f96a7524734d6c8fac1fc011f26221faf88f3ed2c950f0c06c0  NSIS-ApplicationID.zip
+          0eed48313a7f904d7cc1977b70000ab3f11f18cadc8e6a69b807d288ca71f9db  nsis_tauri_utils.dll
+          SUMS
+          7z x -y nsis-3.09.zip > /dev/null
+          7z x -y -oApplicationID NSIS-ApplicationID.zip > /dev/null
+          cp ApplicationID/ReleaseUnicode/ApplicationID.dll nsis_tauri_utils.dll nsis-3.09/Plugins/x86-unicode/
+          rm -rf "$cache/NSIS"
+          mkdir -p "$cache"
+          mv nsis-3.09 "$cache/NSIS"
+      - name: Pin create-dmg
+        if: runner.os == 'macOS'
+        # A script cargo-packager runs to make the .dmg, taken unchecked from a fixed commit.
+        run: |
+          mkdir -p ~/Library/Caches/.cargo-packager/DMG/script
+          cd ~/Library/Caches/.cargo-packager/DMG/script
+          curl -fsSLo create-dmg https://raw.githubusercontent.com/create-dmg/create-dmg/28867ba3563ddef62f55dcf130677103b4296c42/create-dmg
+          shasum -a 256 -c - <<'SUMS'
+          d4be62531a0d4d4524d34fe0599b4ebdddd6f664931b4e0832536d1f0fd92b26  create-dmg
+          SUMS
+          chmod 755 create-dmg
+      - name: Package
+        env:
+          # AppImages run by extracting themselves; hosted runners cannot mount them.
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          INSTALLERS: ${{ matrix.installers }}
+        # Each archive and installer is unpacked again and checked before upload: its files, the
+        # install-kind markers, both programs' --version, and on macOS the app's signature.
+        run: |
+          cargo run -p xtask --locked -- package --target "$TARGET" --out dist
+          if [ "$INSTALLERS" = true ]; then
+            cargo run -p xtask --locked -- installers --target "$TARGET" --out dist
+          fi
+      - name: Upload the archives and installers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist-${{ matrix.os }}
-          path: dist/*
+          name: workstation-fabric-${{ matrix.target }}-${{ github.sha }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.exe
+            dist/*.deb
+            dist/*.AppImage
+            dist/*.dmg
           if-no-files-found: error
           retention-days: 7
+          # A rerun of every job uploads under the same name again.
+          overwrite: true
+          compression-level: 0
 
   release:
-    name: Publish release
-    needs: [prepare, build]
-    runs-on: ubuntu-latest
+    name: Release
+    needs: [plan, build]
+    # Only after every build succeeded.
+    if: needs.plan.outputs.action == 'publish' && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: write
-    env:
-      VERSION: ${{ needs.prepare.outputs.version }}
-      GH_TOKEN: ${{ github.token }}
+    # Releases change one run at a time. The release tool has no third-party dependencies
+    # (crates/xtask is std-only), so nothing but its own code, git and gh runs next to this
+    # job's write token. Keep it that way.
+    concurrency:
+      group: release
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update
+      - name: Plan again
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Another run may have published this version meanwhile. A release is never replaced.
+        run: cargo run -p xtask --locked -- plan --repo "$GITHUB_REPOSITORY" --branch "$GITHUB_REF_NAME"
+      - name: Write the release notes
+        if: steps.plan.outputs.action == 'publish'
+        # The version's CHANGELOG.md section as plain text, before anything is tagged or published
+        # (the plan already checked that it exists).
+        run: cargo run -p xtask --locked -- notes > notes.md
+      - name: Download the archives and installers
+        if: steps.plan.outputs.action == 'publish'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: dist-*
-          path: dist
+          pattern: workstation-fabric-*-${{ github.sha }}
           merge-multiple: true
-
-      - name: Create tag and GitHub release
+          path: release
+      - name: Check the assets
+        if: steps.plan.outputs.action == 'publish'
+        # Exactly the version's archives and installers. GitHub shows each asset's SHA-256.
+        run: cargo run -p xtask --locked -- check-assets --dir release
+      - name: Tag the built commit
+        # A retry after a failed release creation finds the tag already at this commit.
+        if: steps.plan.outputs.action == 'publish' && steps.plan.outputs.tagged != 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
         run: |
-          (cd dist && sha256sum * > SHA256SUMS)
-          awk -v v="$VERSION" '
-            $0 ~ "^## \\[" v "\\]" { on = 1; next }
-            on && /^## \[/ { exit }
-            on { print }
-          ' CHANGELOG.md > notes.md
-          gh release create "v$VERSION" dist/* \
-            --target "$GITHUB_SHA" \
-            --title "v$VERSION" \
-            --notes-file notes.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "v$VERSION" -m "Workstation Fabric $VERSION" "$GITHUB_SHA"
+          git push origin "refs/tags/v$VERSION"
+      - name: Publish the release
+        if: steps.plan.outputs.action == 'publish'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        # With assets, gh publishes only after every upload finished. Stopped during the uploads,
+        # it leaves a draft, which stops every retry until it is deleted (RELEASING.md).
+        run: gh release create "v$VERSION" release/* --verify-tag --title "Workstation Fabric $VERSION" --notes-file notes.md --latest

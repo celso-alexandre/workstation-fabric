@@ -240,7 +240,8 @@ pub fn open_main_window(store: &Entity<Store>, cx: &mut App) {
         show: true,
         display_id: display,
         window_min_size: Some(size(px(900.), px(600.))),
-        app_id: Some("workstation-fabric".into()),
+        // The installers' desktop entry is `wsf-app.desktop`; docks match windows to it by name.
+        app_id: Some("wsf-app".into()),
         ..Default::default()
     };
     store.update(cx, |s, _| s.opening = true);

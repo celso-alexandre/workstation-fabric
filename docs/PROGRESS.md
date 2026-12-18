@@ -15,6 +15,25 @@ from [ROADMAP.md](ROADMAP.md); levels from
 [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md). Where a status table further down
 says "simulation" or "type-checked", a hardware session may have gone further.
 
+## Release pipeline (R1) status (2026-12-18)
+
+Pass A of R1 ([ROADMAP.md](ROADMAP.md), D40), after steward's pipeline. Nothing
+of it has run on GitHub's runners, and nothing on macOS or ARM Linux. "Start
+when I sign in" comes in the next pass. Logs of the local runs were kept outside
+the repository.
+
+| Item | Status |
+|---|---|
+| Release tool (`crates/xtask`: version, notes, plan, package, installers, check-assets, icons) | Implemented, std-only (`cargo tree -p xtask -e normal` lists only `xtask`). 25 tests of its rules pass on Windows and in WSL (Ubuntu 26.04). Mutation pass in a throwaway copy: 109 rules broken one at a time, 107 made a test fail; the 2 others cannot change a result (a draft flag ending in a carriage return, which `lines()` already strips, and a version equal to the newest release, which the existing-release rule stops first). Four of the 107 were caught only after tests were added for them: a `+` in a version, `set_version` given a non-x.y.z, a marker deeper than where the programs look, and the 512-pixel icon |
+| Release workflow (plan, build per target, release) | Implemented; actionlint 1.7.12 passes (without shellcheck, which is not installed on the test PC). Never run on GitHub |
+| Plan against the repository | Run read-only on the test PC at `ec35386` with this change: it stopped with "CHANGELOG.md has no section for 0.1.0", as it must before the bump; `--branch development` gave "Only main publishes releases". In a throwaway clone after `xtask version 0.1.0` (only `CHANGELOG.md` changed; a second `version 0.1.0` was refused): publish 0.1.0, `tagged=false`; then the workflow's tag step made an annotated tag by `github-actions[bot]`, never pushed, and with the clone as its own remote the plan said publish with `tagged=true`; the tag at another commit and a lightweight tag each gave none with their reason |
+| Windows packages (`x86_64-pc-windows-msvc`) | Rehearsed on the test PC, unpack-only, with the NSIS cache checked equal to the pinned files: release build 8 min 47 s; `package` made the zip (8.7 MB) and `installers` the setup (7.7 MB) in 20 s, no tool downloaded. The unpacked zip and setup each held both programs, the licenses, the notices and their marker (`archive`, `nsis`); `wsf --version` and `wsf-app --version` printed `wsf 0.1.0` and `wsf-app 0.1.0` from both. The setup's uninstaller carries the stop code (its `nsExec` plugin is in it). Never installed |
+| Service stop in the setup | The NSIS macro, compiled with the pinned NSIS against a stand-in `wsf.exe` in a scratch folder (nothing installed, no registry change): no `wsf.exe` 0 ms; no service 0.2 s; a service that exits 3 s after the request 3.2 s, then the file was free; a service that does not stop gave up after 9.9 s with the file still in use. Not run with the real `wsf service`, the real setup or its uninstaller |
+| Linux packages (`x86_64-unknown-linux-gnu`) | Rehearsed in WSL (Ubuntu 26.04), unpack-only, after the pin step (all four sums matched): release build 2 min 26 s (warm cache); the archive (16.0 MB), the `.deb` (16.0 MB) and the AppImage (15.8 MB) in 15 s, no tool downloaded. Each held both programs, the licenses, the notices and its marker (`archive`, `deb`, `appimage`) where both programs find it; both `--version` lines were right from each. The `.deb`'s fields read back as written. `wsf-app` links libxcb, libxkbcommon, libxkbcommon-x11, libgcc_s, libm and libc; `wsf` only libgcc_s, libm and libc. Built on 26.04, `wsf-app` needs glibc 2.43 and `wsf` 2.34; the 2.39 of the `.deb` assumes the `ubuntu-24.04` build, which has not run. Never installed |
+| Linux ARM and macOS packages | Not built: only their runners can. The macOS archive's signing order (`wsf` in the bundle first) and the `.dmg` and `.app.tar.gz` checks are untested |
+| `check-assets` | On the 5 real files above and 4 empty stand-ins for the ARM and macOS assets: accepted; a stray `SHA256SUMS` and a missing `.dmg` each refused |
+| Icons | `crates/wsf-app/icons`, the tray's drawing at 16 to 1024 pixels; the tray's own 32-pixel icon is unchanged pixel for pixel (checked once against the old code). The `.deb` installs them as hicolor icons; the setup and the macOS app use the `.ico` and `.icns` |
+
 ## Phase 5 status (2026-12-17)
 
 | Item | Status |

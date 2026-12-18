@@ -1,0 +1,1228 @@
+//! Workstation Fabric's release tool: version bumps, release notes, the release plan, the
+//! archives and the installers. `docs/RELEASING.md` describes how the release workflow uses it.
+//! The functions here decide; `main.rs` reads the arguments and runs `gh`, `git`, `tar`,
+//! `cargo packager` and the unpacking tools.
+
+use std::cmp::Ordering;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub type Result<T> = std::result::Result<T, String>;
+
+const BUMP: &str = "Bump the version with `cargo run -p xtask -- version patch`.";
+
+/// The name of packages and archives, and of the `.deb`.
+pub const NAME: &str = "workstation-fabric";
+/// The name users see: the app bundle, the setup, the desktop entry and the release title.
+pub const PRODUCT: &str = "Workstation Fabric";
+/// The bundle identifier of the macOS app.
+pub const IDENTIFIER: &str = "workstation-fabric.app";
+
+/// `x.y.z` with plain numbers: digits only, no leading zeros.
+pub fn parse_version(text: &str) -> Option<[u64; 3]> {
+    let mut parts = text.split('.');
+    let mut version = [0; 3];
+    for slot in &mut version {
+        let part = parts.next()?;
+        if part.is_empty()
+            || !part.bytes().all(|b| b.is_ascii_digit())
+            || (part.len() > 1 && part.starts_with('0'))
+        {
+            return None;
+        }
+        *slot = part.parse().ok()?;
+    }
+    parts.next().is_none().then_some(version)
+}
+
+/// Orders two versions; anything that is not x.y.z sorts below every version.
+pub fn compare_versions(a: &str, b: &str) -> Ordering {
+    parse_version(a).cmp(&parse_version(b))
+}
+
+/// The version `request` (`patch`, `minor`, `major` or x.y.z) names after `current`.
+pub fn next_version(current: &str, request: &str) -> Result<String> {
+    let [major, minor, patch] = parse_version(current)
+        .ok_or_else(|| format!("The current version {current} is not x.y.z."))?;
+    let next = match request {
+        "major" => format!("{}.0.0", major + 1),
+        "minor" => format!("{major}.{}.0", minor + 1),
+        "patch" => format!("{major}.{minor}.{}", patch + 1),
+        _ if parse_version(request).is_some() => request.to_string(),
+        _ => return Err(format!("Use x.y.z, patch, minor or major, not {request}.")),
+    };
+    if compare_versions(&next, current) != Ordering::Greater {
+        return Err(format!(
+            "The new version {next} must be greater than {current}."
+        ));
+    }
+    Ok(next)
+}
+
+/// The version a bump to `request` releases. Normally the next one (`next_version`); naming the
+/// current version itself releases it as it is when `CHANGELOG.md` has no section for it yet,
+/// so the first release keeps the version the workspace started with.
+pub fn release_version(current: &str, request: &str, changelog: &str) -> Result<String> {
+    if request == current && !has_section(changelog, current) {
+        return Ok(current.to_string());
+    }
+    next_version(current, request)
+}
+
+/// Whether CHANGELOG.md has a `## [version]` section.
+fn has_section(changelog: &str, version: &str) -> bool {
+    let heading = format!("## [{version}]");
+    changelog.lines().any(|line| line.starts_with(&heading))
+}
+
+/// The quoted value of `key = "value"`, a line of Cargo.toml or Cargo.lock.
+fn quoted<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let rest = line
+        .trim()
+        .strip_prefix(key)?
+        .trim_start()
+        .strip_prefix('=')?;
+    rest.trim().strip_prefix('"')?.strip_suffix('"')
+}
+
+/// Line index and value of `version` in `[workspace.package]`.
+fn manifest_version(cargo_toml: &str) -> Result<(usize, String)> {
+    let mut section = "";
+    for (index, line) in cargo_toml.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            section = trimmed;
+        } else if section == "[workspace.package]"
+            && let Some(version) = quoted(line, "version")
+        {
+            return Ok((index, version.to_string()));
+        }
+    }
+    Err("Cargo.toml has no version in [workspace.package].".to_string())
+}
+
+/// Name, version and the version's line index of each `[[package]]` in Cargo.lock without a
+/// `source`: the workspace's own crates.
+fn lock_members(cargo_lock: &str) -> Vec<(String, String, usize)> {
+    #[derive(Default)]
+    struct Block {
+        name: String,
+        version: Option<(String, usize)>,
+        source: bool,
+    }
+    let mut members = Vec::new();
+    let mut finish = |block: Option<Block>| {
+        if let Some(Block {
+            name,
+            version: Some((version, index)),
+            source: false,
+        }) = block
+        {
+            members.push((name, version, index));
+        }
+    };
+    let mut block: Option<Block> = None;
+    for (index, line) in cargo_lock.lines().enumerate() {
+        if line.trim().starts_with('[') {
+            finish(block.take());
+            block = (line.trim() == "[[package]]").then(Block::default);
+        } else if let Some(block) = &mut block {
+            if let Some(name) = quoted(line, "name") {
+                block.name = name.to_string();
+            } else if let Some(version) = quoted(line, "version") {
+                block.version = Some((version.to_string(), index));
+            } else if quoted(line, "source").is_some() {
+                block.source = true;
+            }
+        }
+    }
+    finish(block);
+    members
+}
+
+/// The workspace version; fails when Cargo.toml and the workspace crates in Cargo.lock differ.
+pub fn current_version(cargo_toml: &str, cargo_lock: &str) -> Result<String> {
+    let (_, version) = manifest_version(cargo_toml)?;
+    let members = lock_members(cargo_lock);
+    if members.is_empty() {
+        return Err("Cargo.lock lists no workspace crate.".to_string());
+    }
+    let other: Vec<String> = members
+        .iter()
+        .filter(|(_, member, _)| *member != version)
+        .map(|(name, member, _)| format!("{name} {member}"))
+        .collect();
+    if !other.is_empty() {
+        return Err(format!(
+            "Versions disagree: Cargo.toml has {version}, Cargo.lock has {}. Run `cargo check` to update Cargo.lock, or undo the partial bump.",
+            other.join(", ")
+        ));
+    }
+    Ok(version)
+}
+
+/// Replaces the quoted value on the given lines, keeping everything else byte for byte.
+fn replace_on_lines(text: &str, lines: &[usize], old: &str, new: &str) -> String {
+    text.split_inclusive('\n')
+        .enumerate()
+        .map(|(index, line)| {
+            if lines.contains(&index) {
+                line.replacen(&format!("\"{old}\""), &format!("\"{new}\""), 1)
+            } else {
+                line.to_string()
+            }
+        })
+        .collect()
+}
+
+/// Cargo.toml and Cargo.lock with every workspace version set to `version`.
+pub fn set_version(cargo_toml: &str, cargo_lock: &str, version: &str) -> Result<(String, String)> {
+    let current = current_version(cargo_toml, cargo_lock)?;
+    if parse_version(version).is_none() {
+        return Err(format!("{version} is not x.y.z."));
+    }
+    let (line, _) = manifest_version(cargo_toml)?;
+    let members: Vec<usize> = lock_members(cargo_lock)
+        .into_iter()
+        .map(|(_, _, index)| index)
+        .collect();
+    Ok((
+        replace_on_lines(cargo_toml, &[line], &current, version),
+        replace_on_lines(cargo_lock, &members, &current, version),
+    ))
+}
+
+const UNRELEASED: &str = "## [Unreleased]";
+
+/// CHANGELOG.md with `Unreleased` renamed to `[version] - day` under a new empty `Unreleased`.
+pub fn release_changelog(text: &str, version: &str, day: &str) -> Result<String> {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let start = lines
+        .iter()
+        .position(|line| line.trim_end() == UNRELEASED)
+        .ok_or("CHANGELOG.md has no `## [Unreleased]` section.")?;
+    if has_section(text, version) {
+        return Err(format!("CHANGELOG.md already has a section for {version}."));
+    }
+    let listed = lines[start + 1..]
+        .iter()
+        .take_while(|line| !line.starts_with("## "))
+        .any(|line| line.starts_with("- "));
+    if !listed {
+        return Err("Nothing is listed under Unreleased in CHANGELOG.md.".to_string());
+    }
+    let end = if lines[start].ends_with("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut updated = String::with_capacity(text.len() + 32);
+    for (index, line) in lines.iter().enumerate() {
+        if index == start {
+            updated.push_str(&format!(
+                "{UNRELEASED}{end}{end}## [{version}] - {day}{end}"
+            ));
+        } else {
+            updated.push_str(line);
+        }
+    }
+    Ok(updated)
+}
+
+/// The UTC day of `seconds` since 1970, `2026-12-17`.
+pub fn utc_day(seconds: i64) -> String {
+    let days = seconds.div_euclid(86_400);
+    // Civil date from days (Howard Hinnant), proleptic Gregorian calendar.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Sets the version in Cargo.toml, Cargo.lock and CHANGELOG.md under `root`, and returns it.
+/// Every file is prepared before any is written, so a failure changes nothing.
+pub fn bump_version(root: &Path, request: &str, day: &str) -> Result<String> {
+    let read = |name: &str| {
+        fs::read_to_string(root.join(name)).map_err(|error| format!("Cannot read {name}: {error}"))
+    };
+    let (cargo_toml, cargo_lock, changelog) = (
+        read("Cargo.toml")?,
+        read("Cargo.lock")?,
+        read("CHANGELOG.md")?,
+    );
+    let next = release_version(
+        &current_version(&cargo_toml, &cargo_lock)?,
+        request,
+        &changelog,
+    )?;
+    let changelog = release_changelog(&changelog, &next, day)?;
+    let (cargo_toml, cargo_lock) = set_version(&cargo_toml, &cargo_lock, &next)?;
+    for (name, text) in [
+        ("Cargo.toml", cargo_toml),
+        ("Cargo.lock", cargo_lock),
+        ("CHANGELOG.md", changelog),
+    ] {
+        fs::write(root.join(name), text)
+            .map_err(|error| format!("Cannot write {name}: {error}"))?;
+    }
+    Ok(next)
+}
+
+/// The release notes of `version`: its CHANGELOG.md section as plain text. A summary paragraph
+/// if the section has one, then each group as its title line (`Added`, no `###`) followed by
+/// its items as `- item`, each on one line; a blank line between them, and no version heading.
+pub fn release_notes(text: &str, version: &str) -> Result<String> {
+    let heading = format!("## [{version}]");
+    let mut lines = text.lines();
+    if !lines.any(|line| line.starts_with(&heading)) {
+        return Err(format!("CHANGELOG.md has no section for {version}."));
+    }
+    let mut summary: Vec<&str> = Vec::new();
+    // (title, items) of each group.
+    let mut groups: Vec<(&str, Vec<String>)> = Vec::new();
+    for line in lines.take_while(|line| !line.starts_with("## ")) {
+        if let Some(title) = line.strip_prefix("### ") {
+            groups.push((title.trim(), Vec::new()));
+        } else if line.trim().is_empty() {
+            continue;
+        } else if let Some((_, items)) = groups.last_mut() {
+            if let Some(item) = line.strip_prefix("- ") {
+                items.push(item.trim().to_string());
+            } else if let Some(item) = items.last_mut().filter(|_| line.starts_with(' ')) {
+                // A wrapped item continues on an indented line.
+                item.push(' ');
+                item.push_str(line.trim());
+            } else {
+                return Err(format!(
+                    "CHANGELOG.md, {version}: write changes as `- ` items, not {line:?}."
+                ));
+            }
+        } else {
+            summary.push(line.trim());
+        }
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if !summary.is_empty() {
+        parts.push(summary.join(" "));
+    }
+    for (title, items) in groups.iter().filter(|(_, items)| !items.is_empty()) {
+        let items: Vec<String> = items.iter().map(|item| format!("- {item}")).collect();
+        parts.push(format!("{title}\n{}", items.join("\n")));
+    }
+    if groups.iter().all(|(_, items)| items.is_empty()) {
+        return Err(format!(
+            "The {version} section of CHANGELOG.md lists no changes."
+        ));
+    }
+    Ok(parts.join("\n\n"))
+}
+
+/// A GitHub release, as `gh api repos/{repo}/releases` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    pub tag: String,
+    pub draft: bool,
+}
+
+/// Releases from lines of `tag<TAB>draft`.
+pub fn parse_releases(tsv: &str) -> Vec<Release> {
+    tsv.lines()
+        .filter_map(|line| {
+            let mut fields = line.trim_end_matches('\r').split('\t');
+            let tag = fields.next().filter(|tag| !tag.is_empty())?;
+            Some(Release {
+                tag: tag.to_string(),
+                draft: fields.next() == Some("true"),
+            })
+        })
+        .collect()
+}
+
+/// Tag `v{version}` on the remote, as `git ls-remote` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteTag {
+    /// An annotated tag, with the commit it tags (its `^{}` line).
+    Annotated(String),
+    /// A tag without a `^{}` line, which the workflow never makes.
+    Lightweight,
+}
+
+/// Tag `tag` from `git ls-remote` output; `None` when it does not exist.
+pub fn remote_tag(ls_remote: &str, tag: &str) -> Option<RemoteTag> {
+    let name = format!("refs/tags/{tag}");
+    let find = |wanted: &str| {
+        ls_remote.lines().find_map(|line| {
+            let (commit, reference) = line.split_once('\t')?;
+            (reference.trim() == wanted).then(|| commit.trim().to_string())
+        })
+    };
+    match find(&format!("{name}^{{}}")) {
+        Some(commit) => Some(RemoteTag::Annotated(commit)),
+        None => find(&name).map(|_| RemoteTag::Lightweight),
+    }
+}
+
+/// What the plan reads from GitHub and git.
+pub struct Facts<'a> {
+    pub branch: &'a str,
+    pub version: &'a str,
+    pub releases: &'a [Release],
+    /// Tag `v{version}` on the remote, if it exists.
+    pub remote_tag: Option<&'a RemoteTag>,
+    pub head: &'a str,
+}
+
+/// What a push to `main` does.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Plan {
+    /// Build and publish the version as the latest release; `tagged` says its tag already
+    /// exists at this commit.
+    Publish {
+        tagged: bool,
+    },
+    None(String),
+}
+
+/// What a push to `branch` at `version` does: `main` publishes a version newer than every
+/// release; everything else publishes nothing.
+pub fn release_plan(facts: &Facts) -> Plan {
+    let Facts {
+        branch,
+        version,
+        releases,
+        remote_tag,
+        head,
+    } = *facts;
+    let tag = format!("v{version}");
+    if branch != "main" {
+        return Plan::None("Only main publishes releases.".to_string());
+    }
+    if parse_version(version).is_none() {
+        return Plan::None(format!(
+            "The version {version} is not plain x.y.z, the only kind {PRODUCT} publishes."
+        ));
+    }
+    let existing = releases.iter().find(|release| release.tag == tag);
+    // Only a token that can write sees drafts: the release job's second plan.
+    if existing.is_some_and(|release| release.draft) {
+        return Plan::None(format!(
+            "{tag} is a draft on GitHub, as a release creation stopped during its uploads leaves behind: delete the draft on GitHub, then run the workflow again."
+        ));
+    }
+    if existing.is_some() {
+        return Plan::None(format!("{tag} is already released. {BUMP}"));
+    }
+    let tag_commit = match remote_tag {
+        Some(RemoteTag::Lightweight) => {
+            return Plan::None(format!(
+                "{tag} is a lightweight tag; delete it on GitHub, the workflow creates an annotated one."
+            ));
+        }
+        Some(RemoteTag::Annotated(commit)) => Some(commit.as_str()),
+        None => None,
+    };
+    // A tag without a release at this commit: a run stopped between tagging and releasing.
+    let tagged = tag_commit == Some(head);
+    if tag_commit.is_some() && !tagged {
+        return Plan::None(format!(
+            "{tag} already tags another commit; delete it on GitHub or bump the version."
+        ));
+    }
+    let newest = releases
+        .iter()
+        .filter(|release| !release.draft)
+        .filter_map(|release| release.tag.strip_prefix('v'))
+        .filter(|version| parse_version(version).is_some())
+        .max_by(|a, b| compare_versions(a, b));
+    if let Some(newest) = newest
+        && compare_versions(version, newest) != Ordering::Greater
+    {
+        return Plan::None(format!("{version} is not newer than {newest}. {BUMP}"));
+    }
+    Plan::Publish { tagged }
+}
+
+/// The notes the release of `plan` will carry, `None` when nothing is released; an error when
+/// they would be missing or empty, so the plan fails before anything is built or tagged.
+pub fn plan_notes(changelog: &str, version: &str, plan: &Plan) -> Result<Option<String>> {
+    match plan {
+        Plan::None(_) => Ok(None),
+        Plan::Publish { .. } => release_notes(changelog, version).map(Some),
+    }
+}
+
+/// Width and height of a PNG, from its IHDR chunk.
+pub fn png_size(png: &[u8]) -> Result<(u32, u32)> {
+    let field = |at: usize| png.get(at..at + 4).and_then(|b| b.try_into().ok());
+    match (png.get(..8), png.get(12..16), field(16), field(20)) {
+        (Some(b"\x89PNG\r\n\x1a\n"), Some(b"IHDR"), Some(w), Some(h)) => {
+            Ok((u32::from_be_bytes(w), u32::from_be_bytes(h)))
+        }
+        _ => Err("Not a PNG file.".to_string()),
+    }
+}
+
+/// A Windows `.ico` holding each square PNG of at most 256 pixels as it is, smallest first;
+/// Windows reads PNG entries since Vista.
+pub fn ico(pngs: &[Vec<u8>]) -> Result<Vec<u8>> {
+    let mut images = Vec::new();
+    for png in pngs {
+        let (w, h) = png_size(png)?;
+        if w != h || w > 256 {
+            return Err(format!(
+                "An icon image must be square and at most 256 pixels, not {w}x{h}."
+            ));
+        }
+        images.push((w, png));
+    }
+    images.sort_by_key(|(size, _)| *size);
+    let count = u16::try_from(images.len()).map_err(|_| "Too many icon images.")?;
+    let mut out = [0u16, 1, count]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect::<Vec<u8>>();
+    let mut offset = 6 + 16 * images.len();
+    for (size, png) in &images {
+        // 0 stands for 256 in the one-byte width and height.
+        let side = u8::try_from(*size).unwrap_or(0);
+        out.extend([side, side, 0, 0]);
+        out.extend(1u16.to_le_bytes());
+        out.extend(32u16.to_le_bytes());
+        for value in [png.len(), offset] {
+            out.extend(
+                u32::try_from(value)
+                    .map_err(|_| "Icon too large.")?
+                    .to_le_bytes(),
+            );
+        }
+        offset += png.len();
+    }
+    for (_, png) in images {
+        out.extend(png);
+    }
+    Ok(out)
+}
+
+/// Apple's `.icns` types that hold a PNG of each side: the plain size and the double-density
+/// size it also serves.
+const ICNS_TYPES: [(u32, &[&[u8; 4]]); 7] = [
+    (16, &[b"icp4"]),
+    (32, &[b"icp5", b"ic11"]),
+    (64, &[b"icp6", b"ic12"]),
+    (128, &[b"ic07"]),
+    (256, &[b"ic08", b"ic13"]),
+    (512, &[b"ic09", b"ic14"]),
+    (1024, &[b"ic10"]),
+];
+
+/// A macOS `.icns` holding the square PNGs of 16 to 1024 pixels under Apple's types for them.
+pub fn icns(pngs: &[Vec<u8>]) -> Result<Vec<u8>> {
+    let mut entries = Vec::new();
+    for png in pngs {
+        let (w, h) = png_size(png)?;
+        let types = ICNS_TYPES
+            .iter()
+            .find(|(side, _)| *side == w && w == h)
+            .ok_or_else(|| format!("No .icns type holds a {w}x{h} image."))?
+            .1;
+        for kind in types {
+            entries.push((**kind, png));
+        }
+    }
+    entries.sort_by_key(|(kind, _)| *kind);
+    let mut body = Vec::new();
+    for (kind, png) in entries {
+        body.extend(kind);
+        let length = u32::try_from(png.len() + 8).map_err(|_| "Icon too large.")?;
+        body.extend(length.to_be_bytes());
+        body.extend(png);
+    }
+    let total = u32::try_from(body.len() + 8).map_err(|_| "Icon too large.")?;
+    let mut out = b"icns".to_vec();
+    out.extend(total.to_be_bytes());
+    out.extend(body);
+    Ok(out)
+}
+
+/// A platform Workstation Fabric publishes an archive for.
+pub struct Target {
+    pub triple: &'static str,
+    /// (file in `target/{triple}/release/`, path in the archive). Each is a program whose
+    /// `--version` the checks run; the CLI comes first.
+    pub binaries: &'static [(&'static str, &'static str)],
+    /// A `.zip` instead of a `.tar.gz`.
+    pub zip: bool,
+    /// The archive holds the app in a minimal `Workstation Fabric.app`, which `package` signs
+    /// ad hoc.
+    pub app: bool,
+    /// The installers cargo-packager makes for the target, holding the app and the CLI.
+    pub installers: &'static [Installer],
+}
+
+/// An installer cargo-packager makes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Installer {
+    /// cargo-packager's name for the format.
+    pub format: &'static str,
+    /// The word its `install-kind` marker holds, which will tell the updater how this copy was
+    /// installed.
+    pub kind: &'static str,
+    /// How cargo-packager's output name ends; for `app` it is a folder, which `installers`
+    /// archives.
+    pub output: &'static str,
+    /// The asset name, with `{version}` for the version.
+    pub asset: &'static str,
+    /// Paths, relative to where the installer unpacks, that must exist: each found as the last
+    /// whole components of an unpacked file's path (`find_file`). The first is the CLI, the
+    /// second the app, the last the `install-kind` marker.
+    pub required: &'static [&'static str],
+}
+
+/// The file that tells a copy how it was installed. It holds the kind's word and a newline.
+/// Nothing reads it yet; the updater (R2 in docs/ROADMAP.md) will, from the places
+/// `marker_places` lists.
+pub const MARKER: &str = "install-kind";
+
+/// The files every archive and installer carries besides the programs.
+pub const LICENSES: [&str; 3] = ["LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md"];
+
+/// The app bundle, as cargo-packager names it after the product.
+pub const APP_BUNDLE: &str = "Workstation Fabric.app";
+
+const WINDOWS_INSTALLED: &[&str] = &[
+    "wsf.exe",
+    "wsf-app.exe",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "THIRD_PARTY_NOTICES.md",
+    "install-kind",
+];
+const MAC_APP: &[&str] = &[
+    "Workstation Fabric.app/Contents/MacOS/wsf",
+    "Workstation Fabric.app/Contents/MacOS/wsf-app",
+    "Workstation Fabric.app/Contents/Info.plist",
+    "Workstation Fabric.app/Contents/Resources/workstation-fabric.icns",
+    "Workstation Fabric.app/Contents/Resources/LICENSE-MIT",
+    "Workstation Fabric.app/Contents/Resources/LICENSE-APACHE",
+    "Workstation Fabric.app/Contents/Resources/THIRD_PARTY_NOTICES.md",
+    "Workstation Fabric.app/Contents/_CodeSignature/CodeResources",
+    "Workstation Fabric.app/Contents/Resources/install-kind",
+];
+
+pub const TARGETS: [Target; 4] = [
+    Target {
+        triple: "x86_64-pc-windows-msvc",
+        binaries: &[("wsf.exe", "wsf.exe"), ("wsf-app.exe", "wsf-app.exe")],
+        zip: true,
+        app: false,
+        // No MSI: it installs for all users as administrator and could not stop the user's
+        // own running service (D40).
+        installers: &[Installer {
+            format: "nsis",
+            kind: "nsis",
+            output: "-setup.exe",
+            asset: "workstation-fabric_{version}_x64-setup.exe",
+            required: WINDOWS_INSTALLED,
+        }],
+    },
+    Target {
+        triple: "x86_64-unknown-linux-gnu",
+        binaries: &[("wsf", "wsf"), ("wsf-app", "wsf-app")],
+        zip: false,
+        app: false,
+        installers: &[
+            Installer {
+                format: "deb",
+                kind: "deb",
+                output: ".deb",
+                asset: "workstation-fabric_{version}_amd64.deb",
+                required: &[
+                    "usr/bin/wsf",
+                    "usr/bin/wsf-app",
+                    "usr/share/applications/wsf-app.desktop",
+                    "usr/share/icons/hicolor/256x256/apps/wsf-app.png",
+                    "usr/lib/wsf-app/LICENSE-MIT",
+                    "usr/lib/wsf-app/LICENSE-APACHE",
+                    "usr/lib/wsf-app/THIRD_PARTY_NOTICES.md",
+                    "usr/lib/wsf-app/install-kind",
+                ],
+            },
+            Installer {
+                format: "appimage",
+                kind: "appimage",
+                output: ".AppImage",
+                asset: "workstation-fabric_{version}_amd64.AppImage",
+                required: &[
+                    "squashfs-root/usr/bin/wsf",
+                    "squashfs-root/usr/bin/wsf-app",
+                    "squashfs-root/wsf-app.desktop",
+                    "squashfs-root/AppRun",
+                    "squashfs-root/usr/lib/wsf-app/LICENSE-MIT",
+                    "squashfs-root/usr/lib/wsf-app/LICENSE-APACHE",
+                    "squashfs-root/usr/lib/wsf-app/THIRD_PARTY_NOTICES.md",
+                    "squashfs-root/usr/lib/wsf-app/install-kind",
+                ],
+            },
+        ],
+    },
+    // The command-line tool only: the app has never been opened on ARM Linux (D40).
+    Target {
+        triple: "aarch64-unknown-linux-gnu",
+        binaries: &[("wsf", "wsf")],
+        zip: false,
+        app: false,
+        installers: &[],
+    },
+    // The app starts `wsf service` from its own folder, so the bundle holds both programs.
+    Target {
+        triple: "aarch64-apple-darwin",
+        binaries: &[
+            ("wsf", "wsf"),
+            ("wsf-app", "Workstation Fabric.app/Contents/MacOS/wsf-app"),
+            ("wsf", "Workstation Fabric.app/Contents/MacOS/wsf"),
+        ],
+        zip: false,
+        app: true,
+        installers: &[
+            Installer {
+                format: "dmg",
+                kind: "app",
+                output: ".dmg",
+                asset: "workstation-fabric_{version}_aarch64.dmg",
+                required: MAC_APP,
+            },
+            Installer {
+                format: "app",
+                kind: "app",
+                output: ".app",
+                asset: "workstation-fabric_{version}_aarch64.app.tar.gz",
+                required: MAC_APP,
+            },
+        ],
+    },
+];
+
+/// The target this tool runs on, the only one whose binaries it can start.
+pub const HOST: &str = if cfg!(all(
+    target_os = "windows",
+    target_env = "msvc",
+    target_arch = "x86_64"
+)) {
+    "x86_64-pc-windows-msvc"
+} else if cfg!(all(
+    target_os = "linux",
+    target_env = "gnu",
+    target_arch = "x86_64"
+)) {
+    "x86_64-unknown-linux-gnu"
+} else if cfg!(all(
+    target_os = "linux",
+    target_env = "gnu",
+    target_arch = "aarch64"
+)) {
+    "aarch64-unknown-linux-gnu"
+} else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    "aarch64-apple-darwin"
+} else {
+    ""
+};
+
+pub fn target(triple: &str) -> Result<&'static Target> {
+    TARGETS
+        .iter()
+        .find(|target| target.triple == triple)
+        .ok_or_else(|| {
+            let known: Vec<&str> = TARGETS.iter().map(|target| target.triple).collect();
+            format!("Unknown target {triple}; use one of {}.", known.join(", "))
+        })
+}
+
+/// `workstation-fabric-{version}-{triple}`, the archive's top folder.
+pub fn package_name(version: &str, target: &Target) -> String {
+    format!("{NAME}-{version}-{}", target.triple)
+}
+
+pub fn archive_name(version: &str, target: &Target) -> String {
+    let extension = if target.zip { "zip" } else { "tar.gz" };
+    format!("{}.{extension}", package_name(version, target))
+}
+
+/// Every asset a release of `version` publishes: the archives and the installers.
+pub fn asset_names(version: &str) -> Vec<String> {
+    TARGETS
+        .iter()
+        .flat_map(|target| {
+            std::iter::once(archive_name(version, target)).chain(
+                target
+                    .installers
+                    .iter()
+                    .map(|installer| installer_name(version, installer)),
+            )
+        })
+        .collect()
+}
+
+/// Fails unless `text`, a marker's content, is `kind` and a newline, as `stage` and
+/// `installers` write it.
+pub fn check_marker(text: &str, kind: &str) -> Result<()> {
+    if text != format!("{kind}\n") {
+        return Err(format!("The {MARKER} marker holds {text:?}, not {kind:?}."));
+    }
+    Ok(())
+}
+
+/// The folder of a `/`-separated path, `""` at the top.
+fn folder(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(dir, _)| dir)
+}
+
+/// Where the updater will look for the marker of the program `program`, a `/`-separated path,
+/// first match wins: beside it (Windows installers, archives), in `../lib/wsf-app/` (the `.deb`
+/// and the AppImage, where cargo-packager puts resources) and in `../Resources/` (the macOS
+/// app). A copy without a marker, a development build for one, will never update itself.
+pub fn marker_places(program: &str) -> Vec<String> {
+    let dir = folder(program);
+    let mut places = vec![if dir.is_empty() {
+        MARKER.to_string()
+    } else {
+        format!("{dir}/{MARKER}")
+    }];
+    // Nothing above the top folder belongs to the package.
+    if !dir.is_empty() {
+        let up = folder(dir);
+        for place in ["lib/wsf-app", "Resources"] {
+            places.push(if up.is_empty() {
+                format!("{place}/{MARKER}")
+            } else {
+                format!("{up}/{place}/{MARKER}")
+            });
+        }
+    }
+    places
+}
+
+/// The marker among `files` that the program `program` finds (`marker_places`).
+pub fn find_marker<'a>(program: &str, files: &'a [String]) -> Option<&'a String> {
+    marker_places(program)
+        .into_iter()
+        .find_map(|place| files.iter().find(|file| **file == place))
+}
+
+/// The asset name of an installer of `version`.
+pub fn installer_name(version: &str, installer: &Installer) -> String {
+    installer.asset.replace("{version}", version)
+}
+
+/// The first of `files` that is `path` or ends with `/` and `path`: whole path components, so
+/// `xusr/bin/wsf` is not `usr/bin/wsf`.
+pub fn find_file<'a>(files: &'a [String], path: &str) -> Option<&'a String> {
+    files.iter().find(|file| {
+        file.strip_suffix(path)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
+    })
+}
+
+/// The required paths of `installer` that no file of `files` ends with (`find_file`).
+pub fn missing_files<'a>(installer: &'a Installer, files: &[String]) -> Vec<&'a str> {
+    installer
+        .required
+        .iter()
+        .filter(|path| find_file(files, path).is_none())
+        .copied()
+        .collect()
+}
+
+/// What `program --version` must print: its name without `.exe` and the version, as clap
+/// prints it for `wsf` and `wsf-app` prints it itself.
+pub fn version_line(program: &str, version: &str) -> String {
+    let name = program.rsplit('/').next().unwrap_or(program);
+    format!("{} {version}", name.strip_suffix(".exe").unwrap_or(name))
+}
+
+/// The lines of cargo-packager's verbose log (`-v`, which also relays its tools' output) that
+/// report a download: its own (`Downloading https://...`) and appimagetool's runtime
+/// (`Downloading runtime file from ...`). The release job pins every tool beforehand, so a
+/// release build downloads nothing.
+pub fn downloads(log: &str) -> Vec<&str> {
+    log.lines()
+        .filter(|line| line.contains("Downloading "))
+        .map(str::trim)
+        .collect()
+}
+
+/// A JSON string literal.
+fn json(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// NSIS code cargo-packager puts before the setup's install section (`preinstallSection`).
+///
+/// First the service: a running `wsf.exe` cannot be replaced or deleted, and cargo-packager's
+/// script closes only the app. Before the files are copied, and in the uninstaller before they
+/// are deleted, a `wsf.exe` in the install folder is asked to stop the user's own service over
+/// its control channel (`wsf console shutdown`, D37), run hidden; it fails when none runs,
+/// which is fine. `wsf console shutdown` returns once the service has the request, not when it
+/// has exited, so the script then waits up to 10 s until `wsf.exe` can be opened for writing,
+/// which Windows refuses while any program runs from that file.
+///
+/// Then the user's `Path`: the install folder is appended to the current user's `Path` (HKCU,
+/// no administrator rights needed) unless it is there, and the uninstaller removes it after a
+/// successful uninstall. NSIS strings hold at most 1023 characters, so a longer `Path` is
+/// never rewritten.
+const NSIS_PREINSTALL: &str = r#"!include WinMessages.nsh
+
+!macro StopService
+  IfFileExists "$INSTDIR\wsf.exe" 0 service_stopped
+  nsExec::Exec /TIMEOUT=10000 '"$INSTDIR\wsf.exe" console shutdown'
+  Pop $0
+  StrCpy $1 0
+  service_wait:
+    ClearErrors
+    FileOpen $0 "$INSTDIR\wsf.exe" a
+    IfErrors service_busy
+    FileClose $0
+    Goto service_stopped
+  service_busy:
+    IntOp $1 $1 + 1
+    IntCmp $1 40 service_stopped
+    Sleep 250
+    Goto service_wait
+  service_stopped:
+!macroend
+
+Section -StopService
+  !insertmacro StopService
+SectionEnd
+
+Section un.StopService
+  !insertmacro StopService
+SectionEnd
+
+Section -AddToUserPath
+  ClearErrors
+  ReadRegStr $0 HKCU "Environment" "Path"
+  IfErrors 0 path_read
+  ; No Path value, or one too long to read: only a missing one is created.
+  StrCpy $1 0
+  path_find:
+    EnumRegValue $2 HKCU "Environment" $1
+    StrCmp $2 "" path_none
+    StrCmp $2 "Path" path_skip
+    IntOp $1 $1 + 1
+    Goto path_find
+  path_none:
+    WriteRegExpandStr HKCU "Environment" "Path" "$INSTDIR"
+    Goto path_changed
+  path_read:
+    StrCpy $1 ";$0;"
+    StrLen $2 ";$INSTDIR;"
+    StrCpy $3 0
+  path_scan:
+    StrCpy $4 $1 $2 $3
+    StrCmp $4 "" path_add
+    StrCmp $4 ";$INSTDIR;" path_done
+    IntOp $3 $3 + 1
+    Goto path_scan
+  path_add:
+    StrLen $3 $0
+    StrLen $4 $INSTDIR
+    IntOp $3 $3 + $4
+    IntOp $3 $3 + 1
+    IntCmp $3 ${NSIS_MAX_STRLEN} path_skip 0 path_skip
+    StrCpy $4 $0 1 -1
+    StrCmp $4 ";" 0 +2
+    StrCpy $0 $0 -1
+    StrCmp $0 "" 0 +3
+    StrCpy $0 "$INSTDIR"
+    Goto +2
+    StrCpy $0 "$0;$INSTDIR"
+    WriteRegExpandStr HKCU "Environment" "Path" $0
+  path_changed:
+    SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
+    Goto path_done
+  path_skip:
+    DetailPrint "Path is too long to change; add $INSTDIR to it yourself."
+  path_done:
+SectionEnd
+
+Function un.onUninstSuccess
+  ClearErrors
+  ReadRegStr $0 HKCU "Environment" "Path"
+  IfErrors path_done
+  StrLen $1 $0
+  IntCmp $1 1021 0 0 path_done
+  StrCpy $1 ";$0;"
+  StrLen $2 ";$INSTDIR;"
+  StrCpy $3 0
+  path_scan:
+    StrCpy $4 $1 $2 $3
+    StrCmp $4 "" path_scanned
+    StrCmp $4 ";$INSTDIR;" 0 path_next
+    StrCpy $4 $1 $3
+    IntOp $5 $3 + $2
+    StrCpy $5 $1 "" $5
+    StrCpy $1 "$4;$5"
+    Goto path_scan
+  path_next:
+    IntOp $3 $3 + 1
+    Goto path_scan
+  path_scanned:
+    StrCpy $1 $1 "" 1
+    StrCpy $1 $1 -1
+    StrCmp $1 $0 path_done
+    StrCmp $1 "" 0 +3
+    DeleteRegValue HKCU "Environment" "Path"
+    Goto +2
+    WriteRegExpandStr HKCU "Environment" "Path" $1
+    SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
+  path_done:
+FunctionEnd
+"#;
+
+/// The `.deb`'s `Depends`: what `wsf` and `wsf-app` link to, glibc as the Ubuntu 24.04 build
+/// needs it, and the Vulkan loader, which GPUI loads at run time to draw.
+pub const DEB_DEPENDS: &str =
+    "libc6 (>= 2.39), libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1";
+/// The `.deb`'s `Recommends`: Mesa's Vulkan drivers, the software fallback for a GPU without
+/// one of its own, and the libraries `wsf` opens at run time to stream a Linux desktop (D34):
+/// PipeWire and libva with its DRM part, under their Ubuntu 24.04 package names.
+pub const DEB_RECOMMENDS: &str = "mesa-vulkan-drivers, libpipewire-0.3-0t64, libva2, libva-drm2";
+
+/// cargo-packager's configuration for one installer of `target`: the app as the main binary
+/// with the CLI beside it, from `binaries` (the release folder), into `out`, with the icons in
+/// `icons` (`crates/wsf-app/icons`), the licenses from `root`, and the file `marker` as the
+/// package's `install-kind` resource. The setup stops the user's service before it replaces or
+/// deletes files, and adds the install folder to the user's `PATH` (`NSIS_PREINSTALL`).
+#[allow(clippy::too_many_arguments)]
+pub fn packager_config(
+    target: &Target,
+    installer: &Installer,
+    version: &str,
+    root: &Path,
+    binaries: &Path,
+    out: &Path,
+    icons: &Path,
+    marker: &Path,
+) -> String {
+    let path = |p: &Path| json(&p.to_string_lossy());
+    let mut pngs: Vec<String> = [32, 64, 128, 256, 512]
+        .iter()
+        .map(|side| path(&icons.join("png").join(format!("{NAME}-{side}.png"))))
+        .collect();
+    pngs.push(path(&icons.join(format!("{NAME}.ico"))));
+    pngs.push(path(&icons.join(format!("{NAME}.icns"))));
+    let resources: Vec<String> = LICENSES
+        .iter()
+        .map(|name| (root.join(name), *name))
+        .chain([(marker.to_path_buf(), MARKER)])
+        .map(|(src, name)| format!("{{ \"src\": {}, \"target\": {} }}", path(&src), json(name)))
+        .collect();
+    format!(
+        r#"{{
+  "name": {name},
+  "productName": {product},
+  "version": {version},
+  "identifier": {identifier},
+  "publisher": {product},
+  "description": "Combines several computers into one workstation over the local network",
+  "category": "Utility",
+  "targetTriple": {triple},
+  "binariesDir": {binaries},
+  "outDir": {out},
+  "formats": [{format}],
+  "binaries": [{{ "path": "wsf-app", "main": true }}, {{ "path": "wsf" }}],
+  "icons": [{icons}],
+  "resources": [{resources}],
+  "deb": {{
+    "packageName": {name},
+    "section": "net",
+    "priority": {priority},
+    "depends": [{depends}]
+  }},
+  "nsis": {{ "installerIcon": {ico}, "preinstallSection": {nsis} }},
+  "macos": {{ "minimumSystemVersion": "11.0", "signingIdentity": "-" }}
+}}
+"#,
+        name = json(NAME),
+        product = json(PRODUCT),
+        identifier = json(IDENTIFIER),
+        // cargo-packager 0.11.8 has no field for Recommends and writes the priority as the
+        // control file's `Priority:` line as it is, so Recommends follows it on its own line.
+        // `xtask installers` reads both fields back from the built package.
+        priority = json(&format!("optional\nRecommends: {DEB_RECOMMENDS}")),
+        depends = DEB_DEPENDS
+            .split(", ")
+            .map(json)
+            .collect::<Vec<_>>()
+            .join(", "),
+        nsis = json(NSIS_PREINSTALL),
+        version = json(version),
+        triple = json(target.triple),
+        binaries = path(binaries),
+        out = path(out),
+        format = json(installer.format),
+        icons = pngs.join(", "),
+        resources = resources.join(", "),
+        ico = path(&icons.join(format!("{NAME}.ico"))),
+    )
+}
+
+/// Fails unless `names` are exactly the assets a release of `version` publishes
+/// (`asset_names`).
+pub fn check_assets(names: &[String], version: &str) -> Result<()> {
+    let expected = asset_names(version);
+    let missing: Vec<&String> = expected
+        .iter()
+        .filter(|name| !names.contains(name))
+        .collect();
+    let extra: Vec<&String> = names
+        .iter()
+        .filter(|name| !expected.contains(name))
+        .collect();
+    if missing.is_empty() && extra.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "Release assets for {version}: missing {missing:?}, unexpected {extra:?}."
+    ))
+}
+
+/// `Info.plist` of the minimal app bundle that holds the app in the macOS archive.
+pub fn info_plist(version: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleExecutable</key>
+	<string>wsf-app</string>
+	<key>CFBundleIdentifier</key>
+	<string>{IDENTIFIER}</string>
+	<key>CFBundleName</key>
+	<string>{PRODUCT}</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>{version}</string>
+	<key>CFBundleVersion</key>
+	<string>{version}</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>
+"#
+    )
+}
+
+/// The archive's marker for the app in its bundle.
+const APP_MARKER: &str = "Workstation Fabric.app/Contents/Resources/install-kind";
+const APP_PLIST: &str = "Workstation Fabric.app/Contents/Info.plist";
+
+/// The documents every archive carries from the repository root.
+const DOCUMENTS: [&str; 5] = [
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "THIRD_PARTY_NOTICES.md",
+];
+
+/// The files `stage` puts in the archive, sorted, with `/` separators.
+pub fn archive_files(version: &str, target: &Target) -> Vec<String> {
+    let top = package_name(version, target);
+    let mut files: Vec<String> = target
+        .binaries
+        .iter()
+        .map(|(_, path)| *path)
+        .chain(DOCUMENTS)
+        .chain([MARKER])
+        .chain(target.app.then_some(APP_PLIST))
+        .chain(target.app.then_some(APP_MARKER))
+        .map(|path| format!("{top}/{path}"))
+        .collect();
+    files.sort();
+    files
+}
+
+/// Every file under `dir`, relative to it, sorted, with `/` separators. A link to a folder (the
+/// `Applications` link in a disk image) counts as a file and is not followed.
+pub fn list_files(dir: &Path) -> Result<Vec<String>> {
+    fn walk(dir: &Path, prefix: &str, files: &mut Vec<String>) -> Result<()> {
+        let entries =
+            fs::read_dir(dir).map_err(|error| format!("Cannot list {}: {error}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| format!("Cannot list {}: {error}", dir.display()))?;
+            let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+            let folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if folder {
+                walk(&entry.path(), &format!("{name}/"), files)?;
+            } else {
+                files.push(name);
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    walk(dir, "", &mut files)?;
+    files.sort();
+    Ok(files)
+}
+
+/// Copies the release binaries of `target` from `root/target/{triple}/release` and the
+/// documents (README.md, CHANGELOG.md, the licenses and the third-party notices) into a fresh
+/// `out/workstation-fabric-{version}-{triple}/`, with the app bundle on macOS, and writes the
+/// `install-kind` marker `archive` beside the CLI and in the app's `Resources`, before
+/// `package` signs the app.
+pub fn stage(root: &Path, out: &Path, target: &Target, version: &str) -> Result<PathBuf> {
+    let dir = out.join(package_name(version, target));
+    let fail = |what: &Path, error: std::io::Error| format!("{}: {error}", what.display());
+    if dir.exists() {
+        fs::remove_dir_all(&dir).map_err(|error| fail(&dir, error))?;
+    }
+    let release = root.join("target").join(target.triple).join("release");
+    let copies = target
+        .binaries
+        .iter()
+        .map(|(from, to)| (release.join(from), dir.join(to)))
+        .chain(
+            DOCUMENTS
+                .into_iter()
+                .map(|name| (root.join(name), dir.join(name))),
+        );
+    for (from, to) in copies {
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).map_err(|error| fail(parent, error))?;
+        }
+        fs::copy(&from, &to).map_err(|error| fail(&from, error))?;
+    }
+    let mut written = vec![(dir.join(MARKER), "archive\n".to_string())];
+    if target.app {
+        written.push((dir.join(APP_MARKER), "archive\n".to_string()));
+        written.push((dir.join(APP_PLIST), info_plist(version)));
+    }
+    for (path, text) in written {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| fail(parent, error))?;
+        }
+        fs::write(&path, text).map_err(|error| fail(&path, error))?;
+    }
+    Ok(dir)
+}
