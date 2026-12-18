@@ -594,7 +594,11 @@ async fn packet_loss_does_not_reach_the_decoder() {
     let (pair, sim) = Pair::impaired(&[Capability::Extend]).await;
     sim.set_loss(2);
     pair.view(1);
-    pair.frames(200).await;
+    // A number of losses, not of frames: a slow machine shows fewer frames in
+    // the same time, but each loss is what the test is about.
+    pair.until("ten dropped packets", || sim.dropped() >= 10)
+        .await;
+    pair.frames(10).await;
     assert_eq!(pair.log.undecodable.load(Ordering::SeqCst), 0);
     sim.set_loss(0);
     pair.stop().await;

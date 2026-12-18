@@ -400,6 +400,8 @@ pub struct NetSim {
     /// Percent of packets dropped target -> client.
     pub loss_down: Arc<AtomicU32>,
     pub blackhole: Arc<AtomicBool>,
+    /// Packets dropped so far, both directions.
+    pub dropped: Arc<AtomicU32>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -411,7 +413,9 @@ impl NetSim {
         let loss_up = Arc::new(AtomicU32::new(0));
         let loss_down = Arc::new(AtomicU32::new(0));
         let blackhole = Arc::new(AtomicBool::new(false));
+        let dropped = Arc::new(AtomicU32::new(0));
         let (up, down, hole) = (loss_up.clone(), loss_down.clone(), blackhole.clone());
+        let count = dropped.clone();
         let task = tokio::spawn(async move {
             let rng = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
             let drop_packet = |percent: &AtomicU32| {
@@ -421,8 +425,12 @@ impl NetSim {
                 x ^= x >> 7;
                 x ^= x << 17;
                 rng.store(x, Ordering::Relaxed);
-                hole.load(Ordering::Relaxed)
-                    || (x % 100) < u64::from(percent.load(Ordering::Relaxed))
+                let drop = hole.load(Ordering::Relaxed)
+                    || (x % 100) < u64::from(percent.load(Ordering::Relaxed));
+                if drop {
+                    count.fetch_add(1, Ordering::Relaxed);
+                }
+                drop
             };
             let mut client: Option<SocketAddr> = None;
             let (mut a, mut b) = (vec![0u8; 65536], vec![0u8; 65536]);
@@ -447,6 +455,7 @@ impl NetSim {
             loss_up,
             loss_down,
             blackhole,
+            dropped,
             task,
         }
     }
@@ -454,6 +463,10 @@ impl NetSim {
     pub fn set_loss(&self, percent: u32) {
         self.loss_up.store(percent, Ordering::Relaxed);
         self.loss_down.store(percent, Ordering::Relaxed);
+    }
+
+    pub fn dropped(&self) -> u32 {
+        self.dropped.load(Ordering::Relaxed)
     }
 
     pub fn set_blackhole(&self, on: bool) {
