@@ -280,6 +280,7 @@ impl Service {
                 ),
             },
             settings: self.settings,
+            saved: ServiceSettings::load(&self.home).unwrap_or_default(),
             running: self.running,
             permissions: self.permissions.clone(),
             peers: peers

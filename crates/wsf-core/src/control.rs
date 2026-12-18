@@ -169,6 +169,10 @@ pub struct Snapshot {
     pub device: DeviceInfo,
     /// The settings in effect (the file, then the command line).
     pub settings: ServiceSettings,
+    /// What `service.json` holds now, which the next start uses. The
+    /// defaults if the file is missing or unreadable.
+    #[serde(default)]
+    pub saved: ServiceSettings,
     pub running: Running,
     /// The OS permission report, read when the service started.
     pub permissions: Vec<OsPermission>,

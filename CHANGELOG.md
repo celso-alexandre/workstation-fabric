@@ -26,6 +26,19 @@ publish a version without a section in this file.
   same channel. New console commands `settings` (service.json: kvm, inject,
   discovery) and `shutdown`. A pairing prompt nobody answers expires after
   120 s.
+- The app (`wsf-app`, GPUI): a tray icon on Windows and Linux, a menu bar item
+  on macOS, with each paired device's daily actions (control, show on a
+  monitor, share the clipboard, the four permissions; Control only while this
+  device captures its input), release, the emergency hotkey, Open and Quit. A main window with the left rail, the Devices page
+  (paired devices and their permissions, connection, ping and unpair; devices
+  on the network with Pair; the pairing window with its countdown), the
+  Settings page (the switches of `service.json`, with Restart the service when
+  they differ from what runs) and the pairing dialog with the code in groups
+  of three. Arrangement, Displays, Key maps and Diagnostics show a placeholder.
+  The app starts `wsf service` when none runs, allows one instance per home,
+  follows the system's light or dark appearance and gives every control an
+  accessible name and role. Snapshots carry `saved`, what `service.json`
+  holds now.
 - Release workflow that runs only on promotion to `main`.
 - Local validation script (`scripts/check.sh`) and dependency license and
   advisory policy (`deny.toml`).

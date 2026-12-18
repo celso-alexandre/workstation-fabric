@@ -38,6 +38,7 @@ describes what exists today and the boundaries later phases build on.
 | `crates/wsf-core` | library | Identity, trust store, protocol, TLS, pairing, discovery, node and connection lifecycle, platform detection, KVM and display streaming logic (no I/O) |
 | `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays, the clipboard, the transport of the local control channel (`ipc`). The only crate with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb` on Linux; `libc` on macOS and Linux) |
 | `crates/wsf-cli` | binary `wsf` | Command-line front end: the background service (`wsf service`), its client (`wsf console`), the console grammar both share, and the interactive test console (`wsf run`) |
+| `crates/wsf-app` | binary `wsf-app` and a library | The app: a client of the service with a tray icon or menu bar item and a main window (GPUI, `tray-icon` on Windows and macOS, `ksni` on Linux). Uses `wsf-platform` only for the control channel |
 
 Outside the Rust workspace, `drivers/windows-display` holds the Windows virtual
 display driver, a small C++ program that Windows runs in a host process of its
@@ -218,6 +219,65 @@ Inside the process (`crates/wsf-cli`):
 
 Established peer sessions, control and streams belong to the node, not to a
 client: they keep running while no client is connected.
+
+## App (Phase 5b)
+
+`wsf-app` is a client of the service (D38). It runs in the tray (Windows,
+Linux) or the menu bar (macOS) with GPUI's `QuitMode::Explicit`, so it keeps
+running with no window open; the main window is opened on demand and closed,
+not hidden, when the user closes it.
+
+Threads:
+
+- GPUI's main thread draws the window, owns the tray icon and handles both
+  channels below.
+- The bridge thread (`bridge.rs`) runs a single-threaded tokio runtime with
+  the control client. It connects with `wsf_platform::ipc::connect`; if
+  nothing listens (not found, or refused) and no node holds the home lock, it
+  starts `wsf service` from the app's own directory (`wsf.exe` on Windows)
+  with stdin and stdout closed, stderr in `<home>/service.log` (truncated at
+  each start), no console window on Windows and its own process group on
+  Unix, then retries for up to 10 s. Once connected it subscribes, fetches a
+  snapshot, and fetches another after every `changed`. Snapshots, event
+  lines, pairing prompts, `raise` and the replies to console lines go to GPUI
+  over an `async-channel`; GPUI sends console lines, pairing answers,
+  reconnect, restart and quit the other way. A dropped connection shows "The
+  background service stopped" with a Start button; a `Hello` refused for its
+  version shows the service's message with Restart the service.
+- Linux only: `ksni` serves the StatusNotifierItem on threads of its own.
+
+Inside the crate:
+
+- `model`: everything the app shows, computed from a `Snapshot` without GPUI
+  types: the tray menu, labels, list order, the pairing texts, the settings
+  rows, and `Command`, the console line behind every action (full device
+  IDs). The unit tests are here.
+- `ui`: the `Store` entity (the last snapshot, the connection state, the
+  bridge, the open window), and the `MainWindow` view: the left rail, the
+  banners, the pages and the pairing dialog as a modal layer. Colours are the
+  mockups', light or dark from `window.appearance()` and redrawn when it
+  changes. The pairing countdown ticks locally with one 1 s timer while the
+  Devices page shows it. Every control has a role, an accessible name, a tab
+  stop, and Enter and Space activate it; Tab and Shift+Tab are bound to
+  `focus_next` and `focus_prev`. The views need only a `Store`, so they can be
+  drawn without a service.
+- `tray` (binary only): the native menu built from the model. Windows and
+  macOS: `tray-icon` with `muda` menus, created on GPUI's main thread after
+  start; the menu is replaced only when its entries change, so a menu the
+  user has open stays. Menu events reach GPUI through a channel, mapped by
+  item id to the menu shown when it was built. A left click on the Windows
+  icon opens the window. The icon is drawn in code;
+  on macOS it is a template image. Linux: a `ksni` tray with the same menu,
+  updated through its handle; without a StatusNotifierWatcher the app logs it
+  and opens its window instead.
+- `main`: arguments (`--home`, `--display`, `--show`, `--no-focus`), the
+  single-instance lock `<home>/app.lock` (a second app sends `raise` through
+  the service and exits), and the glue between the bridge, the store and the
+  tray.
+
+`examples/render_pages.rs` (feature `render`, Linux) draws every page, light
+and dark, and the pairing dialog from a fixture snapshot into PNG files with
+GPUI's headless renderer, for review without a window or a screen.
 
 ## Software KVM (Phase 2a)
 
@@ -438,8 +498,10 @@ encoder is `NvEncoder` where NVENC can encode the stream, else `VaEncoder`
   the libraries of the GPU in use is needed on the machine, and nothing at all
   to build.
 - `host`: one thread with its own tokio runtime per portal session, on a D-Bus
-  connection of its own. `ashpd` shares one connection per process, and that
-  one stops answering when the runtime that opened it ends. The thread ends the
+  connection of its own. `ashpd` runs zbus on `async-io` with zbus's own
+  executor thread (GPUI's Linux backend needs that, D38); on zbus's tokio
+  runtime, which it used before, its one shared connection stopped answering
+  when the runtime that opened it ended. The thread ends the
   stream when the desktop closes the session, and closes the session when its
   stream is dropped. A virtual display owns its session and its PipeWire stream:
   the compositor removes the monitor with them. Streams borrow its slot.

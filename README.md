@@ -33,7 +33,10 @@ compiled and tested in parts, not yet run on a desktop. See
 Phase 5a (background service): `wsf service` runs the node without a console,
 and `wsf console` talks to it over a local control channel that only the same
 OS user can open. Tested by automated tests on one Windows PC and on Linux in
-WSL; the app comes next.
+WSL. Phase 5b (the app, first part): `wsf-app`, a tray or menu bar app with a
+main window for devices, pairing and settings, a client of the service.
+Compiled for Windows and Linux and type-checked for macOS; it has not been run
+on any of them yet.
 
 ## Build and check
 
@@ -67,6 +70,21 @@ wsf console status          # one command, printed by the running service
 wsf console                 # an interactive console; `quit` leaves it
 wsf console shutdown        # stops the service
 ```
+
+Or start the app, which starts `wsf service` from its own directory if none
+runs (both binaries come from the same build):
+
+```bash
+wsf-app                     # tray icon (menu bar on macOS); opens its window
+                            # at once only while nothing is paired
+wsf-app --show              # open the window at start anyway
+```
+
+Its tray menu lists the paired devices with their actions; Open shows the
+window (Devices, pairing, Settings), and Quit stops the app and the service.
+Closing the window keeps both running. Starting it again brings the window up.
+`--home <dir>` picks another node home, `--display <n>` the monitor for the
+window (counted from 0) and `--no-focus` opens it without taking the focus.
 
 `wsf service` takes the same options as `wsf run` and also reads
 `service.json` in the home (`settings kvm on`, `settings inject off` and

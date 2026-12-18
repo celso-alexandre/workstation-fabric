@@ -1,0 +1,38 @@
+[package]
+name = "wsf-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "wsf-app"
+path = "src/main.rs"
+
+[[example]]
+name = "render_pages"
+required-features = ["render"]
+
+[lints]
+workspace = true
+
+[features]
+# Offscreen renders of the pages for review (`examples/render_pages.rs`, Linux).
+render = ["gpui/test-support", "gpui_platform/test-support", "dep:gpui_renderer_wgpu", "dep:image"]
+
+[dependencies]
+async-channel = "2.5"
+gpui = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
+tokio = { workspace = true, features = ["rt", "time", "macros", "io-util"] }
+wsf-core.workspace = true
+wsf-platform.workspace = true
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon = { version = "0.28", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_renderer_wgpu = { version = "=0.3.0", features = ["test-support"], optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+ksni = { version = "0.3.9", default-features = false, features = ["blocking", "async-io"] }

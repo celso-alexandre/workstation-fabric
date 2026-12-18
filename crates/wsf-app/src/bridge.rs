@@ -1,0 +1,393 @@
+//! The app's client of the background service. A tokio runtime on a thread of
+//! its own holds the control connection; GPUI and this thread talk through
+//! `async-channel`. If no service answers, it starts `wsf service` from the
+//! app's own directory.
+
+use std::fs::{self, File};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::time::{Instant, sleep, timeout};
+use wsf_core::control::{Client, Event, EventLine, PairingPrompt, Request, Snapshot};
+use wsf_platform::ipc::{self, ClientStream};
+
+/// How long a starting or restarting service may take to answer.
+const START_TIMEOUT: Duration = Duration::from_secs(10);
+const RETRY: Duration = Duration::from_millis(100);
+
+/// From GPUI to the service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToService {
+    /// One console command line.
+    Run(String),
+    Answer {
+        prompt: u64,
+        accept: bool,
+    },
+    /// Connect again, starting the service if none runs.
+    Reconnect,
+    /// Stop the service and start it again.
+    Restart,
+    /// Stop the service; then the app quits.
+    Quit,
+}
+
+/// The state of the connection, for the window and the tray.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServiceState {
+    Connecting,
+    Connected,
+    /// Not reachable, with the reason.
+    Stopped(String),
+    /// The service speaks another control protocol version; the text names
+    /// both.
+    Mismatch(String),
+}
+
+/// From the service to GPUI.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FromService {
+    State(ServiceState),
+    Snapshot(Box<Snapshot>),
+    Line(EventLine),
+    Prompt(Option<PairingPrompt>),
+    Raise,
+    /// The answer to a [`ToService::Run`]: the printed text or the error.
+    Reply {
+        line: String,
+        result: Result<String, String>,
+    },
+    /// The service was asked to stop: quit now.
+    Quit,
+}
+
+/// GPUI's end of the bridge. Sends never block; with no bridge thread behind
+/// it (see [`Bridge::detached`]) they go nowhere.
+#[derive(Clone)]
+pub struct Bridge {
+    tx: async_channel::Sender<ToService>,
+}
+
+impl Bridge {
+    /// Starts the bridge thread for the service of `home`.
+    pub fn start(home: PathBuf) -> io::Result<(Bridge, async_channel::Receiver<FromService>)> {
+        let (tx, commands) = async_channel::unbounded();
+        let (events, rx) = async_channel::unbounded();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        std::thread::Builder::new()
+            .name("wsf-bridge".into())
+            .spawn(move || runtime.block_on(run(home, commands, events)))?;
+        Ok((Bridge { tx }, rx))
+    }
+
+    /// A bridge to nothing, for views drawn without a service.
+    pub fn detached() -> Bridge {
+        Bridge {
+            tx: async_channel::unbounded().0,
+        }
+    }
+
+    pub fn send(&self, msg: ToService) {
+        let _ = self.tx.try_send(msg);
+    }
+
+    pub fn run(&self, command: &crate::model::Command) {
+        self.send(ToService::Run(command.line()));
+    }
+}
+
+enum ConnectError {
+    Mismatch(String),
+    Other(String),
+}
+
+/// How a connection ended.
+enum Ended {
+    Lost(String),
+    Restart,
+    Quit,
+    /// GPUI is gone.
+    Gone,
+}
+
+async fn run(
+    home: PathBuf,
+    commands: async_channel::Receiver<ToService>,
+    events: async_channel::Sender<FromService>,
+) {
+    let send = |msg| {
+        let _ = events.try_send(msg);
+    };
+    let mut child: Option<Child> = None;
+    let mut mismatch: Option<String> = None;
+    let mut connect = true;
+    loop {
+        if connect {
+            send(FromService::State(ServiceState::Connecting));
+            match connect_or_start(&home, &mut child).await {
+                Ok(client) => {
+                    mismatch = None;
+                    match serve(client, &home, &commands, &events).await {
+                        Ended::Quit => {
+                            send(FromService::Quit);
+                            return;
+                        }
+                        Ended::Gone => return,
+                        Ended::Restart => continue,
+                        Ended::Lost(reason) => {
+                            send(FromService::State(ServiceState::Stopped(reason)))
+                        }
+                    }
+                }
+                Err(ConnectError::Mismatch(text)) => {
+                    mismatch = Some(text.clone());
+                    send(FromService::State(ServiceState::Mismatch(text)));
+                }
+                Err(ConnectError::Other(reason)) => {
+                    send(FromService::State(ServiceState::Stopped(reason)));
+                }
+            }
+        }
+        connect = false;
+        let Ok(command) = commands.recv().await else {
+            return;
+        };
+        match command {
+            ToService::Quit => {
+                send(FromService::Quit);
+                return;
+            }
+            ToService::Reconnect => connect = true,
+            ToService::Restart => {
+                if let Some(text) = mismatch.take()
+                    && let Err(e) = stop_other_version(&home, &text).await
+                {
+                    send(FromService::State(ServiceState::Stopped(format!(
+                        "cannot stop the running service: {e}"
+                    ))));
+                    continue;
+                }
+                wait_unlocked(&home).await;
+                connect = true;
+            }
+            ToService::Run(line) => send(FromService::Reply {
+                line,
+                result: Err("the background service is not running".into()),
+            }),
+            ToService::Answer { .. } => {}
+        }
+    }
+}
+
+/// Serves one connection until it ends.
+async fn serve(
+    mut client: Client<ClientStream>,
+    home: &Path,
+    commands: &async_channel::Receiver<ToService>,
+    events: &async_channel::Sender<FromService>,
+) -> Ended {
+    let send = |msg| {
+        let _ = events.try_send(msg);
+    };
+    let lost = |e: wsf_core::Error| Ended::Lost(e.to_string());
+    if let Err(e) = client.request(Request::Subscribe).await {
+        return lost(e);
+    }
+    match client.snapshot().await {
+        Ok(snapshot) => send(FromService::Snapshot(Box::new(snapshot))),
+        Err(e) => return lost(e),
+    }
+    send(FromService::State(ServiceState::Connected));
+    loop {
+        tokio::select! {
+            event = client.next_event() => match event {
+                Ok(Event::Changed) => match client.snapshot().await {
+                    Ok(snapshot) => send(FromService::Snapshot(Box::new(snapshot))),
+                    Err(e) => return lost(e),
+                },
+                Ok(Event::Line(line)) => send(FromService::Line(line)),
+                Ok(Event::Pairing { prompt }) => send(FromService::Prompt(prompt)),
+                Ok(Event::Raise) => send(FromService::Raise),
+                Err(e) => return lost(e),
+            },
+            command = commands.recv() => match command {
+                Err(_) => return Ended::Gone,
+                Ok(ToService::Run(line)) => match client.run(&line).await {
+                    Ok(text) => send(FromService::Reply { line, result: Ok(text) }),
+                    Err(wsf_core::Error::Service(e)) => {
+                        send(FromService::Reply { line, result: Err(e) });
+                    }
+                    Err(e) => return lost(e),
+                },
+                Ok(ToService::Answer { prompt, accept }) => {
+                    match client.request(Request::PairAnswer { prompt, accept }).await {
+                        Ok(_) => {}
+                        Err(wsf_core::Error::Service(e)) => send(FromService::Reply {
+                            line: "pairing answer".into(),
+                            result: Err(e),
+                        }),
+                        Err(e) => return lost(e),
+                    }
+                }
+                Ok(ToService::Reconnect) => {}
+                Ok(ToService::Quit) => {
+                    let _ = client.shutdown().await;
+                    return Ended::Quit;
+                }
+                Ok(ToService::Restart) => {
+                    let _ = client.shutdown().await;
+                    // The connection closes when the service stops serving.
+                    let _ = timeout(START_TIMEOUT, async {
+                        while client.next_event().await.is_ok() {}
+                    })
+                    .await;
+                    drop(client);
+                    wait_unlocked(home).await;
+                    return Ended::Restart;
+                }
+            },
+        }
+    }
+}
+
+/// Connects to the service of `home`, starting it if none listens.
+async fn connect_or_start(
+    home: &Path,
+    child: &mut Option<Child>,
+) -> Result<Client<ClientStream>, ConnectError> {
+    let deadline = Instant::now() + START_TIMEOUT;
+    let mut started = false;
+    loop {
+        match ipc::connect(home).await {
+            Ok(stream) => {
+                return Client::connect(stream).await.map_err(|e| match e {
+                    wsf_core::Error::Service(text) => ConnectError::Mismatch(text),
+                    e => ConnectError::Other(e.to_string()),
+                });
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                // A held lock means a service is starting or stopping: wait.
+                if !started && !home_locked(home) {
+                    if let Some(old) = child.as_mut() {
+                        let _ = old.try_wait();
+                    }
+                    *child = Some(start_service(home).map_err(|e| {
+                        ConnectError::Other(format!("cannot start the background service: {e}"))
+                    })?);
+                    started = true;
+                }
+                let log = home.join("service.log");
+                let exited = started
+                    .then(|| child.as_mut()?.try_wait().ok().flatten())
+                    .flatten();
+                if let Some(status) = exited {
+                    return Err(ConnectError::Other(format!(
+                        "the background service stopped at its start ({status}); see {}",
+                        log.display()
+                    )));
+                }
+                if Instant::now() >= deadline {
+                    return Err(ConnectError::Other(format!(
+                        "the background service did not answer within 10 s; see {}",
+                        log.display()
+                    )));
+                }
+                sleep(RETRY).await;
+            }
+            Err(e) => return Err(ConnectError::Other(e.to_string())),
+        }
+    }
+}
+
+/// Whether a node holds the home's lock.
+fn home_locked(home: &Path) -> bool {
+    matches!(
+        wsf_core::lock_home(home),
+        Err(wsf_core::Error::AlreadyRunning(_))
+    )
+}
+
+/// Waits until no node holds the home's lock, for at most [`START_TIMEOUT`].
+async fn wait_unlocked(home: &Path) {
+    let deadline = Instant::now() + START_TIMEOUT;
+    while home_locked(home) && Instant::now() < deadline {
+        sleep(RETRY).await;
+    }
+}
+
+/// Starts `wsf service` from the app's directory, detached, without a
+/// console window; its stderr goes to `<home>/service.log`.
+fn start_service(home: &Path) -> io::Result<Child> {
+    let name = if cfg!(windows) { "wsf.exe" } else { "wsf" };
+    let exe = std::env::current_exe()?.with_file_name(name);
+    fs::create_dir_all(home)?;
+    let log = File::create(home.join("service.log"))?;
+    let mut command = Command::new(&exe);
+    command
+        .arg("--home")
+        .arg(home)
+        .arg("service")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    command
+        .spawn()
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", exe.display())))
+}
+
+/// Stops a service that speaks another protocol version: says hello in its
+/// version, taken from its refusal, then asks it to shut down.
+async fn stop_other_version(home: &Path, refusal: &str) -> io::Result<()> {
+    let version: u32 = refusal
+        .split("version ")
+        .nth(1)
+        .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|digits| digits.parse().ok())
+        .ok_or_else(|| io::Error::other("its protocol version is unknown"))?;
+    let mut stream = ipc::connect(home).await?;
+    let lines = format!(
+        "{{\"id\":1,\"req\":{{\"hello\":{{\"version\":{version}}}}}}}\n{{\"id\":2,\"req\":\"shutdown\"}}\n"
+    );
+    stream.write_all(lines.as_bytes()).await?;
+    let mut rest = Vec::new();
+    let _ = timeout(START_TIMEOUT, stream.read_to_end(&mut rest)).await;
+    Ok(())
+}
+
+/// Asks the app that holds the home to show its window (the single instance
+/// check), through the service.
+pub fn raise_running(home: &Path) -> wsf_core::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let raise = async {
+            let mut client = Client::connect(ipc::connect(home).await?).await?;
+            client.request(Request::Raise).await.map(drop)
+        };
+        timeout(Duration::from_secs(5), raise)
+            .await
+            .map_err(|_| wsf_core::Error::Timeout)?
+    })
+}

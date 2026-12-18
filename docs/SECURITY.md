@@ -459,7 +459,7 @@ parsers of complicated formats.
 ## Local control channel
 
 The node runs in one process per home (`wsf service`, or `wsf run`); the
-command line (`wsf console`) and later the app control it over a local
+command line (`wsf console`) and the app (`wsf-app`) control it over a local
 channel. Whoever can talk to it can do everything the console can: pair,
 grant permissions, control peers, show their displays, read the pairing code.
 So only the OS user who runs the service may reach it (trust boundary 3).
@@ -507,8 +507,30 @@ So only the OS user who runs the service may reach it (trust boundary 3).
 
 Limits: the check is by user, not by program. A Windows service running
 elevated and a client that is not, or the reverse, may fail the token check
-or the pipe's integrity rules; neither has been tried. Nothing is logged to a
-file yet.
+or the pipe's integrity rules; neither has been tried.
+
+### The app
+
+- `wsf-app` is one more client of the same user, with the same checks as
+  `wsf console`: it reaches the service only through the control channel and
+  can do what the console can, no more. It opens no network socket of its
+  own; nothing new is exposed on the network.
+- When no service answers, it starts `wsf service` with the same user and
+  rights, from the app's own directory, never through a shell or a path
+  search. It does so only when no node holds the home lock, so it never
+  starts a second node beside a running one.
+- The service's stderr goes to `<home>/service.log`, cut at each start. It
+  holds the service's warnings, which follow the logging rules above: device
+  IDs, names, addresses and errors, never key material, pairing codes or
+  clipboard text. It stays in the home and is never sent anywhere.
+- The pairing code appears only in the pairing dialog, which answers the
+  prompt by its id. A device name received from the network is shown as text,
+  never interpreted; menu texts escape the characters `muda` and DBusMenu
+  read as mnemonics.
+- `<home>/app.lock` only keeps a second app for the same home from starting;
+  that second app sends `raise` and exits.
+- Reports the app produces later (Diagnostics, "Copy a report") never include
+  keys, pairing codes or clipboard text.
 
 ## Key storage
 

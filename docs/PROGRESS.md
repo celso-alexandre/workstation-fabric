@@ -18,7 +18,8 @@ says "simulation" or "type-checked", a hardware session may have gone further.
 |---|---|
 | Toolkit trial (D11) | Done: GPUI chosen. Trial apps tested on the Windows PC (tray menu, two windows on monitor 2 without focus, accessibility tree, idle CPU), compiled on Linux, type-checked for macOS with a stand-in shader file. Screen readers, the macOS menu bar and the Linux tray not tried |
 | Background service and local control channel (5a, D37) | Implemented. Windows: tested in simulation: unit tests over in-memory pipes (hello first and version check, a line of exactly 1 MiB read and one byte more refused, bad JSON closing only that client, `raise` relayed), two clients of one service with a node on 127.0.0.1 (a `run "allow ... clipboard"` from one gives the other `changed` and the new permission), a stale pairing answer refused with two nodes on 127.0.0.1, the named pipe (a second first instance fails, a client of the same user passes the SID check), and the console demo test (`wsf service`, then `wsf console status` and `shutdown`). A scripted run on the PC paired two hidden services on 127.0.0.1 through two interactive `wsf console` clients (both showed the same code, both answered `y` over the channel, `pairing succeeded`); after both consoles quit, `wsf console peers` still showed the session connected. Linux (WSL, Ubuntu 26.04): tested in simulation: `scripts/check.sh` passed up to the release build, including the socket test (mode 0600, a client of the same user connects), the two service tests and the console demo test; `cargo deny` was not run there. macOS: type-checked only. Unanswered pairing prompts expire after 120 s (not covered by a test). No client of another user has been tried on any OS |
-| App window, tray and menu bar (5b) | Not started |
+| App window, tray and menu bar (5b, D38) | Slice B1 implemented: `wsf-app` with the tray (Windows, Linux) or menu bar (macOS), the main window with the left rail, the Devices page with pairing, the Settings page and the pairing dialog; it starts `wsf service` when none runs and allows one app per home. Windows: compiled, and the 10 unit tests of what it shows pass (console lines with full IDs and the right verb, permission checks and what they send, Control only while local capture runs, Show on monitor only for an online device with a local viewer, Stop showing for the monitor that shows it, the online count, list order, the code in groups of three, settings rows with a pending restart). Linux (WSL, Ubuntu 26.04): compiled. macOS: type-checked with a stand-in shader file. On the PC (release build, scratch home, two services on 127.0.0.1 with synthetic displays, with the owner's permission): the window opened on monitor 2 (focus not checked), idle CPU with the window open was 0.96 % of one core in one 60 s sample (57.8 MB), the UI Automation tree had the rail as tabs, the device as a list item, buttons with Invoke and switches with Toggle, and toggling "Share the clipboard" through UI Automation made the service report `clipboard allowed`. The tray icon and its menu were not used, no screen reader has read it, and it has not run on Linux or macOS. Offscreen renders of the pages come from `examples/render_pages.rs` (Linux) |
+| App pages Arrangement, Displays, Key maps, Diagnostics (5b, slice B2) | Not started: placeholders in the window |
 
 ## Manual tests for Phase 5a: the background service
 
@@ -57,6 +58,87 @@ the real one stays untouched.
 9. Start `wsf run` on the same home while the service runs: it refuses
    (a node is already running). Stop the service, start `wsf run`, and run
    step 2 against it: `wsf console` works with `wsf run` too.
+
+## Manual tests for Phase 5b: the app (next hardware session)
+
+The PC and the MacBook on the same commit of `development`, with release
+builds of both binaries (`cargo build --release`), started from
+`target/release`. Each part is short and optional; nothing here takes over
+input unless a step says so. Arrangement, Displays, Key maps and Diagnostics
+are placeholders in this version.
+
+### Part A: the app on each machine (5 minutes each)
+
+1. Start `wsf-app` (PC: `target\release\wsf-app.exe`; Mac:
+   `target/release/wsf-app`). Expected: a tray icon (PC, maybe under ^) or a
+   menu bar icon (Mac) appears, and `wsf service` runs (Task Manager or
+   Activity Monitor). The main window opens at once only while nothing is
+   paired; otherwise use Open Workstation Fabric in the icon's menu, or start
+   with `--show`.
+2. Close the main window. The icon stays; `wsf console status` in a terminal
+   still answers. Reopen the window from the icon's menu (PC: a left click on
+   the icon opens it too).
+3. Start `wsf-app` a second time: no second icon; the first app's window comes
+   to the front.
+4. Quit from the icon: the app and `wsf service` both end.
+5. Mac only: which app does macOS name in Privacy & Security when the service
+   asks for Input Monitoring, Accessibility and Screen Recording: `wsf`,
+   `wsf-app` or Terminal? Grants made to Terminal in earlier sessions may not
+   apply. Record what each list shows.
+6. Mac only, if the build failed with `xcrun: error: unable to find utility
+   "metal"`: build again with `--features gpui_platform/runtime_shaders` on
+   the `wsf-app` crate and record whether the window draws.
+7. Switch the system between light and dark: the window follows.
+
+### Part B: pairing and permissions from the windows (5 minutes)
+
+1. Unpair the two machines first if they are paired (Devices, the device,
+   Unpair, then Unpair again to confirm).
+2. On the Mac: Devices, Pair… (the countdown starts). On the PC: Devices, the
+   Mac under "On this network", Pair. Both windows show the same six digits in
+   groups of three; accept on both. Both list the other as paired, with every
+   switch off.
+3. On the Mac: turn on "Control this keyboard and mouse" and "Add virtual
+   displays" for the PC. On the PC: the tray menu shows the Mac with Control
+   and Show on monitor 2.
+4. Ping on the Devices page: the result line appears under the connection.
+
+### Part C: daily actions from the tray (10 minutes, takes over input)
+
+Starts only when the owner agrees; the emergency hotkey works throughout.
+
+1. PC Settings: turn on "Control other devices from this keyboard and mouse"
+   ("Applies after a restart" appears), then Restart the service. Tray, the
+   Mac, Show on monitor 2: the Mac's virtual display appears there; moving
+   into it controls the Mac. Stop showing on monitor 2 ends it.
+2. Tray, the Mac, Control: the PC's input goes to the Mac; Ctrl+Alt+Shift+F12
+   takes it back. While the PC controls the Mac, the Mac's window shows
+   "Desktop PC controls this Mac" with Release.
+3. Tray, the Mac, Share the clipboard on both machines (Mac: its menu bar
+   menu): copy on one, paste on the other.
+4. Close every window of the app on both machines and keep a stream running
+   for two minutes: it keeps running.
+
+### Part D: accessibility (optional, 10 minutes)
+
+1. PC: Narrator (Ctrl+Windows+Enter), then NVDA if installed. Tab through the
+   Devices page: each control is announced with its name and role, and
+   switches with their state. Record anything silent.
+2. Mac: VoiceOver (Command+F5), the same walk; the menu bar menu is read.
+
+### Part E: idle cost (optional, 3 minutes)
+
+With the app open and nothing streaming, Task Manager (PC) or Activity Monitor
+(Mac) shows `wsf-app` near 0 % CPU; after closing the window, lower still.
+Record the numbers.
+
+### Open questions for the Mac session
+
+- Whether `<home>/control.sock` fits the 104-byte socket path limit when the
+  home is under a long path (only a custom `--home` can be long; record the
+  path used).
+- Whether `runtime_shaders` is needed on this Mac (Part A, step 6).
+- Whether the menu bar menu updates while open, or only on the next open.
 
 ## Second hardware session (2026-12-17)
 

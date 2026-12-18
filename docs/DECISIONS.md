@@ -119,9 +119,12 @@ macros and 0BSD crates (1905 lines). The app draws its few controls itself.
 ### Costs accepted
 
 - With the app, `deny.toml` checks the six desktop targets only and gets
-  per-crate exceptions for the three MPL-2.0 crates and `ksni`, as the owner
-  approved. MPL-2.0 obliges us to publish changes to those crates' files, which
-  we do not make; it never covers our own code.
+  per-crate exceptions. The owner approved the two that ship: `option-ext`
+  (MPL-2.0, linked on Linux and macOS) and `ksni` (Unlicense, the Linux tray).
+  `cbindgen` (a macOS build script) and `dwrote` (built for no target we ship)
+  are not shipped; they have exceptions only because cargo-deny lists them.
+  MPL-2.0 obliges us to publish changes to those crates' files, which we do not
+  make; it never covers our own code.
 - macOS type-checks from Windows need the stand-in metallib, which
   `scripts/macos-typecheck/run.sh` writes once the app is in the workspace. A
   real Mac build needs Xcode's Metal toolchain, or
@@ -712,3 +715,40 @@ hardware-test workflow and the console demo tests keep working. Supersedes D7.
 
 Would change: a need for clients of other users or over the network (none is
 planned), or a snapshot that grows past what a full refetch costs.
+
+## D38. The app: a tray client of the service with a closable window (2026-12-17)
+
+`wsf-app` is a client of `wsf service` (D37) that lives in the tray on Windows
+and Linux and in the menu bar on macOS.
+
+- It quits only from its menu (`QuitMode::Explicit`). The main window closes
+  when the user closes it instead of hiding: an open GPUI window costs more
+  while idle than the tray alone (D11). Quit stops the service too; closing
+  the window, or the app ending any other way, leaves the service and every
+  session, control and stream running.
+- Every action is a console line (D37): each switch, button and menu item
+  sends one `Run` line, with full device IDs so that a prefix can never pick
+  another device. The app has no action API of its own; only pairing answers,
+  `raise` and `shutdown` use their own requests.
+- What it shows is computed from the snapshot by functions without GPUI types
+  (`crates/wsf-app/src/model.rs`), which the unit tests cover. GPUI only draws,
+  so the egui fallback of D11 stays cheap.
+- One app per home: it takes `<home>/app.lock`. A second start finds the lock
+  held, sends `raise` through the service, and exits; the first app opens or
+  focuses its window.
+- It starts the service: when nothing listens on the control channel and no
+  node holds the home lock, it starts `wsf service` from its own directory,
+  detached and without a console window, its stderr in `<home>/service.log`.
+- The tray menu is native: `tray-icon` with `muda` menus on Windows and macOS,
+  created on GPUI's main thread, and a StatusNotifierItem through `ksni` on
+  Linux. It is rebuilt from the model when its entries change.
+- A cost on Linux: GPUI's Linux backend, through its keyring crate `oo7`,
+  enables `ashpd`'s `async-io` runtime, and `ashpd` refuses to build with
+  both `async-io` and `tokio`. So `wsf-platform`'s portal code (input
+  injection, screen capture) uses `ashpd` on `async-io` too, with zbus's own
+  executor thread; the code is unchanged and still runs each portal session
+  on a tokio runtime of its own. That code had not run on a desktop before
+  the switch and has not since.
+
+Would change: the GPUI fallback of D11, or a need for an app that works
+without the service.

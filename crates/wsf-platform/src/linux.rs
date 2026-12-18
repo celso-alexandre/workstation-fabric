@@ -311,8 +311,11 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
         .build()?)
 }
 
-/// A connection of its own for the runtime of the caller. The one that
-/// `ashpd` shares stops working when the runtime that opened it ends.
+/// A connection of its own for each portal session. `ashpd` runs zbus on
+/// `async-io` (GPUI's Linux backend needs that, D38), with zbus's own executor
+/// thread, so its shared connection no longer dies with the tokio runtime
+/// that opened it, as it did on zbus's tokio runtime; a connection per call
+/// keeps the sessions independent anyway.
 async fn bus() -> ashpd::Result<ashpd::zbus::Connection> {
     Ok(ashpd::zbus::Connection::session().await?)
 }

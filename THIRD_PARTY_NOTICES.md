@@ -114,3 +114,14 @@ OTHER DEALINGS IN THE SOFTWARE.
 
 NVIDIA's driver libraries (`libcuda.so.1`, `libnvidia-encode.so.1`) are not
 included. They are opened at run time where the driver installed them.
+
+## Rust crates under other licenses
+
+`cargo deny` checks the license of every Rust crate against
+[deny.toml](deny.toml); a crate outside its list of permissive licenses needs
+a per-crate exception there. Of those, the app ships:
+
+- `option-ext` (MPL-2.0), linked unmodified into `wsf-app` on Linux and macOS
+  through `dirs` and `zed-font-kit`. Its source is available at
+  <https://crates.io/crates/option-ext>.
+- `ksni` (Unlicense), the Linux tray icon of `wsf-app`.

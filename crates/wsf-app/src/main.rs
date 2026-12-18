@@ -1,0 +1,209 @@
+//! `wsf-app`: the tray or menu bar app of Workstation Fabric, a client of
+//! `wsf service`, which it starts if none runs.
+//!
+//! Usage: wsf-app [--home <dir>] [--display <n>] [--show] [--no-focus]
+
+#![windows_subsystem = "windows"]
+
+mod tray;
+
+use std::ffi::OsString;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use gpui::{App, AppContext, Entity, QuitMode};
+use gpui_platform::application;
+use wsf_app::bridge::{self, Bridge, FromService, ServiceState, ToService};
+use wsf_app::model::{self, ServiceView, TrayAction};
+use wsf_app::ui::{self, Store, open_main_window};
+
+use crate::tray::Tray;
+
+const USAGE: &str = "usage: wsf-app [--home <dir>] [--display <n>] [--show] [--no-focus]";
+
+struct Args {
+    home: Option<PathBuf>,
+    /// Index into the displays GPUI lists.
+    display: Option<usize>,
+    /// Open the main window at start even if paired devices exist.
+    show: bool,
+    /// Open windows without taking the focus.
+    no_focus: bool,
+}
+
+fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> {
+    let mut parsed = Args {
+        home: None,
+        display: None,
+        show: false,
+        no_focus: false,
+    };
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--home") => parsed.home = Some(args.next().ok_or(USAGE)?.into()),
+            Some("--display") => {
+                let n = args.next().and_then(|n| n.to_str()?.parse().ok());
+                parsed.display = Some(n.ok_or(USAGE)?);
+            }
+            Some("--show") => parsed.show = true,
+            Some("--no-focus") => parsed.no_focus = true,
+            _ => return Err(USAGE.into()),
+        }
+    }
+    Ok(parsed)
+}
+
+/// The app's single-instance lock; `None` if another app holds it.
+fn take_app_lock(home: &Path) -> io::Result<Option<File>> {
+    fs::create_dir_all(home)?;
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.join("app.lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args(std::env::args_os().skip(1)) {
+        Ok(args) => args,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    let Some(home) = wsf_core::home_dir(args.home.clone()) else {
+        eprintln!("cannot find a data directory; pass --home or set WSF_HOME");
+        return ExitCode::FAILURE;
+    };
+    let _lock = match take_app_lock(&home) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            // Another app runs for this home: bring its window up instead.
+            if let Err(e) = bridge::raise_running(&home) {
+                eprintln!("another wsf-app runs for {}: {e}", home.display());
+            }
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            eprintln!("cannot lock {}: {e}", home.join("app.lock").display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let (bridge, from_service) = match Bridge::start(home) {
+        Ok(started) => started,
+        Err(e) => {
+            eprintln!("cannot start the service client: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    application()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx: &mut App| {
+            ui::bind_keys(cx);
+            let store = cx.new(|_| Store::new(bridge, args.display, !args.no_focus));
+            let (actions, tray_actions) = async_channel::unbounded();
+            let tray = Tray::start(actions);
+            if tray.is_none() {
+                // Without a tray the window is the only way in.
+                open_main_window(&store, cx);
+            }
+
+            let events_store = store.clone();
+            let show = args.show;
+            cx.spawn(async move |cx| {
+                let mut tray = tray;
+                let mut first = true;
+                while let Ok(msg) = from_service.recv().await {
+                    let quit = cx.update(|cx| {
+                        service_event(&events_store, tray.as_mut(), msg, &mut first, show, cx)
+                    });
+                    if quit {
+                        break;
+                    }
+                }
+                drop(tray);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+
+            cx.spawn(async move |cx| {
+                while let Ok(action) = tray_actions.recv().await {
+                    cx.update(|cx| tray_action(&store, action, cx));
+                }
+            })
+            .detach();
+        });
+    ExitCode::SUCCESS
+}
+
+/// Handles one message of the bridge; `true`: quit.
+fn service_event(
+    store: &Entity<Store>,
+    tray: Option<&mut Tray>,
+    msg: FromService,
+    first: &mut bool,
+    show: bool,
+    cx: &mut App,
+) -> bool {
+    let open = match &msg {
+        FromService::Quit => return true,
+        FromService::Raise => true,
+        FromService::Prompt(prompt) => prompt.is_some(),
+        FromService::Snapshot(s) => {
+            *first && (show || s.peers.is_empty() || s.pairing.prompt.is_some())
+        }
+        // Nothing else would tell that the app could not reach the service.
+        FromService::State(ServiceState::Stopped(_) | ServiceState::Mismatch(_)) => *first,
+        _ => false,
+    };
+    if matches!(
+        msg,
+        FromService::Snapshot(_)
+            | FromService::State(ServiceState::Stopped(_) | ServiceState::Mismatch(_))
+    ) {
+        *first = false;
+    }
+    let menu_changed = matches!(msg, FromService::Snapshot(_) | FromService::State(_));
+    store.update(cx, |s, cx| {
+        s.apply(msg);
+        cx.notify();
+    });
+    if menu_changed && let Some(tray) = tray {
+        let store = store.read(cx);
+        let view = match (&store.state, store.live()) {
+            (_, Some(snapshot)) => ServiceView::Connected(snapshot),
+            (ServiceState::Connecting, None) => ServiceView::Connecting,
+            (ServiceState::Mismatch(_), None) => ServiceView::OtherVersion,
+            _ => ServiceView::Stopped,
+        };
+        tray.update(model::tray_menu(view, std::env::consts::OS));
+    }
+    if open {
+        open_main_window(store, cx);
+    }
+    false
+}
+
+fn tray_action(store: &Entity<Store>, action: TrayAction, cx: &mut App) {
+    match action {
+        TrayAction::Open => open_main_window(store, cx),
+        TrayAction::Run(command) => store.read(cx).bridge.run(&command),
+        TrayAction::Quit => {
+            store.read(cx).bridge.send(ToService::Quit);
+            // The bridge answers with `Quit`; quit anyway if it cannot.
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        }
+    }
+}

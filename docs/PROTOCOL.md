@@ -833,7 +833,8 @@ code appears only in prompts.
 
 A snapshot holds: `device` (id, short id, name, platform, listen address, app
 version, protocol), `settings` in effect (`kvm`, `inject`, `discovery`),
-`running` (capture, inject, display host, display viewer, clipboard,
+`saved` (the same three as `service.json` holds now, which the next start
+uses; the defaults if the file is missing or unreadable), `running` (capture, inject, display host, display viewer, clipboard,
 discovery), `permissions` (the OS report read when the service started),
 `peers` (the paired peer as in `peers.json`, `clipboard_shared`,
 `placement`, `session`: address, `rtt_ms`, `since`, `dialed_by_self`,

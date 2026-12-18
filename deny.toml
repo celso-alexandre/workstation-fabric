@@ -2,6 +2,16 @@
 
 [graph]
 all-features = false
+# The desktop targets the product ships for. Crates only other targets use
+# (Android, iOS, the web) stay out of the license and advisory checks.
+targets = [
+  "x86_64-pc-windows-msvc",
+  "aarch64-pc-windows-msvc",
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-apple-darwin",
+  "aarch64-apple-darwin",
+]
 
 [advisories]
 # Known vulnerabilities always fail the check. Add an ignore entry only with a
@@ -25,7 +35,19 @@ allow = [
 confidence-threshold = 0.8
 # The list is policy, not inventory: keep entries no current crate uses.
 unused-allowed-license = "allow"
-exceptions = []
+# Per-crate exceptions the owner approved with the app (D11). MPL-2.0 covers
+# only the files of those crates, which we do not change.
+exceptions = [
+  # The Linux tray (StatusNotifierItem) of the app.
+  { crate = "ksni", allow = ["Unlicense"] },
+  # Linked on Linux and macOS through dirs and zed-font-kit (GPUI); shipped
+  # unmodified, source location in THIRD_PARTY_NOTICES.md.
+  { crate = "option-ext", allow = ["MPL-2.0"] },
+  # Build script of the macOS platform crate of GPUI only; not shipped.
+  { crate = "cbindgen", allow = ["MPL-2.0"] },
+  # Listed by cargo-deny in the graph, built for no target we ship.
+  { crate = "dwrote", allow = ["MPL-2.0"] },
+]
 
 [licenses.private]
 # The workspace crates are proprietary and unpublished.
