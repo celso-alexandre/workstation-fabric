@@ -130,4 +130,11 @@ tried on hardware yet.
 [security](docs/SECURITY.md), [decisions](docs/DECISIONS.md),
 [releasing](docs/RELEASING.md), [third-party notices](THIRD_PARTY_NOTICES.md).
 
-Proprietary. All rights reserved.
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT), at your option. Unless you state otherwise, any
+contribution you submit for inclusion in this work, as defined in the
+Apache-2.0 license, is licensed as above, without any additional terms or
+conditions. Third-party material keeps its own license; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -1100,7 +1100,7 @@ batch as Phase 2a (see "Remaining before Phase 1 counts as validated").
 
 | # | Criterion | Status | Evidence |
 |---|---|---|---|
-| 1 | Private repo, `main` and `development`, release-only CI | Done, CI untested | Repo private. GitHub default branch `main` (owner's choice, 2026-12-17); all work targets `development` (see AGENTS.md). The release workflow has never run: it triggers only on a push to `main` |
+| 1 | Private repo, `main` and `development`, release-only CI | Done, CI untested | Repo private until 2026-12-17, public since then under MIT OR Apache-2.0 (D39). GitHub default branch `main` (owner's choice, 2026-12-17); all work targets `development` (see AGENTS.md). The release workflow has never run: it triggers only on a push to `main` |
 | 2 | Local gate passes | Done on Windows and Linux | `scripts/check.sh` on Windows 11; fmt, clippy, all tests including ignored, release build on Ubuntu 26.04 (WSL2) |
 | 3 | mDNS discovery between machines | Done for Windows and macOS | First hardware session above. Linux: two processes on one host discover each other |
 | 4 | Pairing code comparison | Done on hardware | Integration tests; console demos on Windows and Linux |

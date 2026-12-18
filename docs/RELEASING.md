@@ -49,11 +49,12 @@ macOS rate, so it is not used.
 
 The workflow runs only on release promotion, never on `development`, feature
 branches, pull requests, tags or schedules. This keeps GitHub Actions usage
-to a few runs a month. A Free personal account gets a monthly compute
-allowance for private repositories, billed per minute. Researched in
-December 2026: $12 included, Linux x64 $0.006/min, Linux arm64 $0.005/min,
-Windows $0.010/min, macOS $0.062/min. The macOS job is the most expensive
-part of each release. Check current pricing before relying on these numbers.
+to a few runs a month. The repository has been public since 2026-12-17, and
+GitHub's standard hosted runners are free for public repositories, macOS
+included. While it was private, a Free personal account had a monthly compute
+allowance billed per minute (researched in December 2026: $12 included,
+Linux x64 $0.006/min, Linux arm64 $0.005/min, Windows $0.010/min, macOS
+$0.062/min). Check current terms before relying on either.
 
 The cost of this policy: a failure that only shows on macOS, Linux or ARM is
 found at release time, not when it was introduced. Reduce that risk by

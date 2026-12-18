@@ -752,3 +752,31 @@ and Linux and in the menu bar on macOS.
 
 Would change: the GPUI fallback of D11, or a need for an app that works
 without the service.
+
+## D39. Open source under MIT OR Apache-2.0, public repository (2026-12-17)
+
+The owner made the repository public and chose the license: MIT OR
+Apache-2.0 at the user's option, the usual pair in the Rust ecosystem
+(`LICENSE-MIT`, `LICENSE-APACHE`, `license` in `Cargo.toml`). Contributions are
+taken under the same terms unless stated otherwise.
+
+- Every dependency's license allows this, including the approved exceptions
+  (`option-ext` under MPL-2.0, `ksni` under the Unlicense, D11). The policy in
+  `deny.toml` stays: permissive licenses only, GPL, LGPL and AGPL only with the
+  owner's written approval, so the whole product stays usable under either
+  license.
+- Before the switch the history was checked: 46 commits by one author, no key,
+  certificate, token, node home, capture or log file ever committed, and none
+  of the usual secret patterns in any diff. The author email of every commit
+  is public with the repository.
+- Public repositories on GitHub Free get free standard runners and rulesets
+  (research, Part D), so the release workflow's macOS job costs nothing and
+  `main` can be protected. Neither has been set up yet.
+- Security problems are reported privately, never in a public issue
+  ([SECURITY.md](SECURITY.md#reporting)).
+- The research documents of 2026-12-16 assume a closed-source product. Their
+  license findings still hold: what a closed-source product could not link, a
+  product that stays MIT OR Apache-2.0 should not link either.
+
+Would change: a dependency under a copyleft license the owner wants, or a
+reason to relicense.

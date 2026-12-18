@@ -8,6 +8,8 @@ publish a version without a section in this file.
 
 ### Added
 
+- License: MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`); the
+  repository is public.
 - Rust workspace with `wsf-core` and the `wsf` command-line tool.
 - Device identity: Ed25519 key and self-signed certificate, device ID from
   the certificate hash.

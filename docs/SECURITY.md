@@ -574,5 +574,6 @@ or the pipe's integrity rules; neither has been tried.
 
 ## Reporting
 
-This is a private repository. Report security problems to the owner
-directly.
+The repository is public. Report security problems to the owner privately,
+for example through GitHub's private vulnerability reporting if it is enabled
+for the repository, never in a public issue.

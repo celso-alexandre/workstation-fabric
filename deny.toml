@@ -50,7 +50,8 @@ exceptions = [
 ]
 
 [licenses.private]
-# The workspace crates are proprietary and unpublished.
+# The workspace crates are unpublished (MIT OR Apache-2.0, see LICENSE-MIT and
+# LICENSE-APACHE); only dependencies are checked.
 ignore = true
 
 [bans]
