@@ -9,12 +9,14 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use xtask::{
-    FEED, Facts, Plan, Release, RemoteTag, TARGETS, archive_files, archive_name, asset_names,
-    bump_version, check_assets, check_marker, current_version, downloads, feed_json, find_file,
-    find_marker, icns, ico, info_plist, list_files, marker_places, missing_files, next_version,
-    packager_config, parse_releases, parse_version, plan_notes, png_size, release_changelog,
-    release_files, release_notes, release_plan, release_version, remote_tag, set_version,
-    sign_args, stage, target, utc_day, utc_time, version_line,
+    FEED, Facts, MAC_CERTIFICATE, Plan, Release, RemoteTag, TARGETS, archive_files, archive_name,
+    asset_names, bump_version, check_assets, check_marker, check_owners, check_requirement,
+    codesign_args, current_version, dmg_attach_args, dmg_create_args, downloads, feed_json,
+    find_file, find_marker, icns, ico, info_plist, list_files, mac_assets, mac_sign_targets,
+    mac_tar_args, marker_places, missing_files, next_version, packager_config, parse_releases,
+    parse_version, plan_notes, png_size, release_changelog, release_files, release_notes,
+    release_plan, release_version, remote_tag, set_version, sign_args, stage, target, utc_day,
+    utc_time, version_line,
 };
 
 /// A fresh directory, removed when dropped.
@@ -1366,4 +1368,159 @@ fn the_committed_icons_are_the_ones_cargo_packager_gets() {
         fs::read(icons.join("workstation-fabric.icns")).unwrap(),
         icns(&mac).unwrap()
     );
+}
+
+fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|arg| arg.to_string()).collect()
+}
+
+/// The project certificate is the one recorded in DECISIONS.md D41; empty, `mac-sign` refuses.
+#[test]
+fn the_mac_release_files_are_signed_inside_out_with_the_project_certificate() {
+    assert_eq!(MAC_CERTIFICATE, "772947B9FDB77C8E20A691A7D133128DC1052D44");
+    assert_eq!(
+        mac_assets("1.2.3"),
+        [
+            "workstation-fabric-1.2.3-aarch64-apple-darwin.tar.gz",
+            "workstation-fabric_1.2.3_aarch64.dmg",
+            "workstation-fabric_1.2.3_aarch64.app.tar.gz",
+        ]
+    );
+
+    let dir = Path::new("work");
+    let app = dir.join("Workstation Fabric.app");
+    let cli = app.join("Contents").join("MacOS").join("wsf");
+    // The CLI in the bundle before the bundle, which seals it; the archive's CLI beside it too.
+    assert_eq!(
+        mac_sign_targets(dir, false),
+        [(cli.clone(), Some("wsf")), (app.clone(), None)]
+    );
+    assert_eq!(
+        mac_sign_targets(dir, true),
+        [
+            (cli.clone(), Some("wsf")),
+            (app.clone(), None),
+            (dir.join("wsf"), Some("wsf"))
+        ]
+    );
+
+    let keychain = Path::new("/tmp/signing.keychain-db");
+    let path = |p: &Path| p.to_string_lossy().into_owned();
+    let mut with_id = strings(&[
+        "--force",
+        "--sign",
+        "772947B9FDB77C8E20A691A7D133128DC1052D44",
+        "--keychain",
+        "/tmp/signing.keychain-db",
+        // Never online: no timestamp from Apple's server.
+        "--timestamp=none",
+        "--identifier",
+        "wsf",
+    ]);
+    with_id.push(path(&cli));
+    assert_eq!(codesign_args(&cli, keychain, Some("wsf")), with_id);
+    // The bundle takes its identifier from Info.plist.
+    let mut bundle = strings(&[
+        "--force",
+        "--sign",
+        "772947B9FDB77C8E20A691A7D133128DC1052D44",
+        "--keychain",
+        "/tmp/signing.keychain-db",
+        "--timestamp=none",
+    ]);
+    bundle.push(path(&app));
+    assert_eq!(codesign_args(&app, keychain, None), bundle);
+
+    // bsdtar's spelling of owner 0.
+    let archive = Path::new("out/a.tar.gz");
+    assert_eq!(
+        mac_tar_args(archive, dir, "top"),
+        [
+            "--uid".to_string(),
+            "0".into(),
+            "--gid".into(),
+            "0".into(),
+            "-czf".into(),
+            path(archive),
+            "-C".into(),
+            path(dir),
+            "top".into()
+        ]
+    );
+    let dmg = Path::new("out/a.dmg");
+    let mount = Path::new("work/mounted");
+    assert_eq!(
+        dmg_attach_args(dmg, mount),
+        [
+            "attach".to_string(),
+            "-nobrowse".into(),
+            "-readonly".into(),
+            "-noautoopen".into(),
+            "-mountpoint".into(),
+            path(mount),
+            path(dmg)
+        ]
+    );
+    // The volume name cargo-packager 0.11.8 gives its image: the product name.
+    assert_eq!(
+        dmg_create_args(dir, dmg),
+        [
+            "create".to_string(),
+            "-volname".into(),
+            "Workstation Fabric".into(),
+            "-srcfolder".into(),
+            path(dir),
+            "-format".into(),
+            "UDZO".into(),
+            "-ov".into(),
+            path(dmg)
+        ]
+    );
+}
+
+#[test]
+fn a_signature_counts_only_when_its_requirement_names_the_certificate() {
+    let sha1 = "772947B9FDB77C8E20A691A7D133128DC1052D44";
+    for good in [
+        "Executable=/x/wsf\ndesignated => identifier \"wsf\" and certificate root = H\"772947b9fdb77c8e20a691a7d133128dc1052d44\"\n",
+        "designated => identifier \"workstation-fabric.app\" and certificate leaf = H\"772947B9FDB77C8E20A691A7D133128DC1052D44\"",
+        "designated => certificate leaf=H\"772947b9fdb77c8e20a691a7d133128dc1052d44\"",
+    ] {
+        assert_eq!(check_requirement(good, sha1), Ok(()), "{good}");
+    }
+    for bad in [
+        // Ad hoc: the hash of this one build.
+        "designated => cdhash H\"0123456789abcdef0123456789abcdef01234567\"",
+        // The certificate, or any build with this hash: still ad hoc.
+        "designated => (identifier \"wsf\" and certificate root = H\"772947b9fdb77c8e20a691a7d133128dc1052d44\") or cdhash H\"0123456789abcdef0123456789abcdef01234567\"",
+        "designated => identifier \"wsf\" and certificate root = H\"0000000000000000000000000000000000000000\"",
+        "designated => identifier \"wsf\" and (certificate root = H\"772947b9fdb77c8e20a691a7d133128dc1052d44\" or certificate root = H\"0000000000000000000000000000000000000000\")",
+        "designated => identifier \"wsf\" and certificate leaf[subject.CN] = \"Workstation Fabric\"",
+        "designated => anchor apple generic",
+        "",
+    ] {
+        assert!(check_requirement(bad, sha1).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn every_entry_of_a_mac_archive_is_owned_by_0() {
+    // bsdtar on macOS, then GNU tar.
+    let bsd = "\
+drwxr-xr-x  0 0      0           0 Dec 18 10:00 workstation-fabric-1.2.3-aarch64-apple-darwin/
+-rwxr-xr-x  0 0      0     1234567 Dec 18 10:00 workstation-fabric-1.2.3-aarch64-apple-darwin/wsf
+";
+    assert_eq!(check_owners(bsd), Ok(()));
+    let gnu = "-rwxr-xr-x 0/0     1234567 2026-12-18 10:00 top/wsf\n";
+    assert_eq!(check_owners(gnu), Ok(()));
+    for bad in [
+        "-rwxr-xr-x  0 501    20    1234567 Dec 18 10:00 top/wsf\n",
+        "-rwxr-xr-x  0 0      20    1234567 Dec 18 10:00 top/wsf\n",
+        "-rwxr-xr-x 1001/0     1234567 2026-12-18 10:00 top/wsf\n",
+        &format!("{bsd}-rw-r--r--  0 501    0          12 Dec 18 10:00 top/install-kind\n"),
+        "",
+        "\n",
+    ] {
+        assert!(check_owners(bad).is_err(), "{bad:?}");
+    }
 }

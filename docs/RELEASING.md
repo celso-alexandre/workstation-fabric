@@ -21,9 +21,10 @@ version.
 
 `.github/workflows/release.yml` runs on pushes to `main` and on nothing else:
 no `development`, feature branches, pull requests, tags, schedules or manual
-runs ([AGENTS.md](../AGENTS.md), "CI"). It has five jobs: plan, build, sign,
-verify and release. Sign and verify, and the release job's need for them,
-were added on 2026-12-18 and have not run on GitHub yet.
+runs ([AGENTS.md](../AGENTS.md), "CI"). It has six jobs: plan, build, sign-macos,
+sign, verify and release. sign-macos, sign and verify, and the release job's
+need for them, were added on 2026-12-18 and first run on GitHub with the next
+release.
 
 - **plan** (`ubuntu-24.04`, 10 min, only on `main`):
   `cargo run -p xtask --locked -- plan` reads the version, the repository's
@@ -61,9 +62,28 @@ were added on 2026-12-18 and have not run on GitHub yet.
   with `cargo install --locked` and kept by the job's cache. Every archive and
   installer is unpacked again and checked before upload ("The release tool").
   Each job uploads its files, kept 7 days, as the artifact
-  `workstation-fabric-<target>-<commit>`.
+  `workstation-fabric-<target>-<commit>`, except the macOS job, whose files
+  are signed again first: it uploads `unsigned-aarch64-apple-darwin-<commit>`,
+  which no `workstation-fabric-*` download pattern picks.
+- **sign-macos** (`macos-latest`, 20 min, `contents: read`, environment
+  `release`), only when the plan said publish and every build succeeded:
+  checks out without keeping the token, builds the release tool before any
+  secret is read and downloads the unsigned macOS files. A step that sees only
+  whether each secret is empty fails, naming `WSF_MAC_CERTIFICATE`,
+  `WSF_MAC_CERTIFICATE_PASSWORD` and this document, when either is. The next
+  step alone sees both: under `umask 077` it decodes the certificate into
+  `$RUNNER_TEMP`, creates `signing.keychain-db` there with a random password
+  (`openssl rand -hex 32`), locks it after 20 minutes, imports the
+  certificate for `/usr/bin/codesign` only, sets the key's partition list,
+  puts the keychain first in the user's search list, deletes the `.p12` and
+  prints the identity. `xtask mac-sign` then signs in a step without secrets;
+  a step that always runs removes the keychain from the search list and
+  deletes it; `xtask mac-check` checks the files after the keychain is gone;
+  the job uploads them as `workstation-fabric-aarch64-apple-darwin-<commit>`,
+  where the other jobs find them.
 - **sign** (`ubuntu-24.04`, 15 min, `contents: read`, environment `release`),
-  only when the plan said publish and every build succeeded: checks out
+  only when the plan said publish, every build succeeded and sign-macos
+  succeeded: checks out
   without keeping the token, builds the release tool before any secret is
   read, installs Ubuntu's `minisign` and prints its version, and downloads
   only the build artifacts (`workstation-fabric-*-<commit>`). A step that sees
@@ -73,17 +93,15 @@ were added on 2026-12-18 and have not run on GitHub yet.
   next alone sees the password and runs `xtask sign`; a step that always runs
   deletes the key. Then `xtask feed` writes `latest.json`, and the job uploads
   the 9 `.minisig` files and `latest.json` as `signatures-<commit>`, a name
-  the other jobs' download pattern never matches. A macOS signing job
-  (`sign-macos`, D41, decision 8) is not built yet: it waits for a probe on a
-  real Mac, and this job will then need it too.
+  the other jobs' download pattern never matches.
 - **verify** (`ubuntu-24.04`, 30 min, `contents: read`, no secrets and no
   environment), after sign: downloads the build artifacts and the signatures
   into one folder and runs
   `cargo test -p wsf-update --locked --test release_assets -- --ignored --nocapture`
   with `WSF_RELEASE_DIR` naming it ("The updater's signing key").
 - **release** (`ubuntu-24.04`, 20 min, `contents: write`, one at a time), only
-  when the plan said publish and the build, sign and verify jobs each
-  succeeded (its condition names all three results): plans again, since
+  when the plan said publish and the build, sign-macos, sign and verify jobs
+  each succeeded (its condition names all four results): plans again, since
   another run may have published meanwhile, and stops on a draft of the
   version. It writes the notes before anything else, downloads every archive
   and installer and the signatures, requires exactly the release's 19 files
@@ -143,6 +161,8 @@ section at the bump, before the release commit.
 | `installers --target <triple> --out <dir>` | Makes the target's installers with cargo-packager from the release build, one run per format with that format's `install-kind` marker as a resource, fails if cargo-packager's `-v` log shows a download ("Tools downloaded during the build"), names them as published, and checks each without installing it: unpacks it (`7z` for the setup, `dpkg-deb -x` plus its `Package`, `Depends` and `Recommends` for the `.deb`, `--appimage-extract` for the AppImage, `hdiutil attach` read-only for the `.dmg`, `tar` for the `.app.tar.gz`), requires its files, requires that `wsf` and `wsf-app` each find the marker with the format's word, runs both programs' `--version` when the target is the machine's own, and on macOS verifies the app's signature. |
 | `sign --dir <dir> --key <file>` | Signs each of the version's 9 assets in `<dir>` with `minisign -S -s <key> -m <asset> -t file:<asset> -x <asset>.minisig`, writing the password from `WSF_SIGNING_KEY_PASSWORD` to minisign's standard input. Signs nothing unless the password is set, every asset is there and the key file exists; stops at the first failure with minisign's message. |
 | `feed --dir <dir>` | Writes `<dir>/latest.json`: `version`, `pub_date` (UTC, `YYYY-MM-DDTHH:MM:SSZ`), `notes` (the release notes) and `signatures`, each asset's name with the text of its `.minisig`. Fails, writing nothing, when a signature file is missing. |
+| `mac-sign --dir <dir> --keychain <file>` | macOS only. Requires the version's three macOS assets in `<dir>` and refuses while `MAC_CERTIFICATE` is empty. Signs each again with the project certificate from the keychain `<file>`: `codesign --force --sign <MAC_CERTIFICATE> --keychain <file> --timestamp=none`, inside out (the bundle's `Contents/MacOS/wsf` with `--identifier wsf`, then the bundle, whose identifier `workstation-fabric.app` comes from `Info.plist`, and in the archive also the `wsf` beside it with `--identifier wsf`). The `.tar.gz` files are unpacked into a work folder, signed and packed again with every entry owned by 0; the `.dmg` is attached read-only, its volume copied out with `ditto`, the app signed there and a new image made with `hdiutil create -volname "Workstation Fabric" -format UDZO`. Runs only Apple's tools and `tar`, never a program from the packages. |
+| `mac-check --dir <dir>` | On the three signed macOS files: the checks of `package` and `installers` (file lists, markers, both programs' `--version`, `codesign --verify --strict`), plus `codesign --verify --strict` of every signed program, a designated requirement (`codesign -d -r-`) that names the project certificate (`certificate leaf` or `certificate root`) and never a `cdhash`, and every entry of both `.tar.gz` files owned by 0 (`tar --numeric-owner -tvzf`). |
 | `check-assets --dir <dir>` | Requires exactly the version's 19 files in `<dir>`: the 9 assets, a `.minisig` for each and `latest.json`. |
 | `icons --dir <dir>` | Packs the icon PNGs into `workstation-fabric.ico` and `workstation-fabric.icns` ([crates/wsf-app/icons/README.md](../crates/wsf-app/icons/README.md)). |
 
@@ -180,8 +200,10 @@ folder, `workstation-fabric-X.Y.Z-<target>/`, with the programs, `README.md`,
 
 The archive's app bundle is minimal: `Contents/Info.plist` (identifier
 `workstation-fabric.app`, macOS 11 or later), both programs in
-`Contents/MacOS` and the marker, signed ad hoc, `wsf` first. The installers'
-bundle has the same identifier and minimum, the icon and the licenses. No
+`Contents/MacOS` and the marker, signed ad hoc by `package`, `wsf` first. The
+installers' bundle has the same identifier and minimum, the icon and the
+licenses. In a release, `sign-macos` signs all three macOS files again with
+the project certificate ("The macOS signing certificate"). No
 Intel Mac build and no MSI (D40). No `SHA256SUMS`: GitHub shows the SHA-256
 of every asset on the release page and in its API.
 
@@ -388,11 +410,49 @@ no updater asks for, stops the run there too. It cannot tell whether the code
 in a file is good: anyone who can push to `main` gets anything signed
 ([SECURITY.md](SECURITY.md), "Updates").
 
+## The macOS signing certificate
+
+`sign-macos` signs the macOS release files with the project's free
+self-signed certificate instead of ad hoc, so that macOS can keep the app's
+permissions across updates (D41, decision 8). Its SHA-1 fingerprint is the
+constant `MAC_CERTIFICATE` in `crates/xtask`; nothing else of it is in the
+repository.
+
+- **Made once, by hand,** on 2026-12-18: common name "Workstation Fabric",
+  RSA 3072, valid until 2046-12-13, fingerprint
+  `772947B9FDB77C8E20A691A7D133128DC1052D44`, exported as a PKCS#12 file
+  encrypted with PBE-SHA1-3DES and a SHA-1 MAC, the form macOS's
+  `security import` reads.
+- **Backed up:** the `.p12` and its password in a password manager, never in
+  the repository.
+- **Two secrets of the environment `release`:** `WSF_MAC_CERTIFICATE`, the
+  base64 of the `.p12`, and `WSF_MAC_CERTIFICATE_PASSWORD`. Only the import
+  step of `sign-macos` sees them; the certificate lives only in a temporary
+  keychain that a step that always runs deletes.
+- **Replacing it** needs `MAC_CERTIFICATE` changed in the same release, and
+  costs every Mac one new allow of Screen Recording, Accessibility and Input
+  Monitoring: the designated requirement names the certificate.
+- **A stolen certificate and password** let a program that can already run on
+  a Mac be signed under this project's identifiers and keep the grants given
+  to Workstation Fabric. Replace it then.
+- **Empty `MAC_CERTIFICATE`:** `mac-sign` refuses, so the release fails closed
+  instead of shipping ad hoc files.
+
+Nothing of this has run yet: the job first runs on GitHub with the next
+release, and only the first update between two releases shows whether macOS
+keeps the grants and what the first open of a downloaded copy shows. If the
+grants are lost, the fallback is allowing the app again after each update.
+Packages made locally with `xtask package` and `xtask installers` stay signed
+ad hoc.
+
 ## Signing and notarization
 
-Nothing is signed by a publisher yet: macOS builds are signed ad hoc, Windows
-programs not at all, so Windows SmartScreen and macOS Gatekeeper ask before
-the first start of a browser download. `Unblock-File` on Windows and
+Nothing is signed by a publisher Apple or Microsoft knows yet: macOS release
+builds carry the project's self-signed certificate ("The macOS signing
+certificate"), which Gatekeeper does not trust, packages made locally are
+signed ad hoc, and Windows programs are not signed at all, so Windows
+SmartScreen and macOS Gatekeeper ask before the first start of a browser
+download. `Unblock-File` on Windows and
 `xattr -dr com.apple.quarantine "Workstation Fabric.app"` on macOS clear the
 mark. OS code signing and notarization are planned for Phase 7. SignPath
 Foundation signs Windows programs of open-source projects for free, but only
@@ -464,6 +524,8 @@ installing anything:
   with a throwaway minisign key, then the verify job's test with that key's
   public half put into `PUBLIC_KEY` of a scratch copy only, never committed
   ([PROGRESS.md](PROGRESS.md), "Updater (R2)").
+- `xtask mac-sign` and `xtask mac-check` need a Mac with the certificate in a
+  keychain; off a Mac only their argument lists and checks are unit-tested.
 - The tag step in a throwaway clone, never pushed.
 - `actionlint .github/workflows/release.yml`.
 
@@ -482,5 +544,5 @@ installing anything:
   empty, so the key and the password each reach exactly one step, and it runs
   the release tool it built (`target/debug/xtask`) instead of `cargo run`
   while a secret is present.
-- No macOS signing job yet; its certificate decision waits for a probe on a
-  real Mac (D41, decision 8).
+- macOS release files are signed again with a self-signed certificate in a
+  job of their own, `sign-macos`, instead of ad hoc (D41, decision 8).

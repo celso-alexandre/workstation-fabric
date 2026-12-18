@@ -185,6 +185,14 @@ cannot tell a mapped key from a pressed one.
   refuses each. Nothing tries to skip, script or pre-approve a prompt.
 - Unsigned or ad-hoc signed builds lose their grants when rebuilt, and when
   `wsf` runs in a terminal macOS attributes the grants to the terminal app.
+  Release builds since the updater carry the project's self-signed
+  certificate instead (D41, decision 8; RELEASING.md, "The macOS signing
+  certificate"), whose designated requirement names the identifier and the
+  certificate, not the build, so that macOS can keep the grants across
+  updates. Whether it does, and what the first open of a downloaded copy
+  shows, is unverified until the first update between two releases; if the
+  grants are lost, they have to be given again after each update. Packages
+  made locally stay ad hoc.
 - Secure Event Input (password fields, some password managers) hides
   keystrokes from the tap, so keyboard forwarding from that Mac stops while
   mouse forwarding continues. It is not detected yet: the maintained
@@ -641,9 +649,18 @@ against a compromised repository or account.
 The release side ([RELEASING.md](RELEASING.md), "The updater's signing
 key"; built on 2026-12-18, not run on GitHub yet):
 
-- **The sign job** is the only job that names the GitHub environment
-  `release`, which only `main` may use, and so the only one that can read the
-  password-protected secret key and its password. The build jobs, which
+- **The macOS signing job** (`sign-macos`) runs first on a macOS runner: it
+  imports the certificate into a temporary keychain with a random password in
+  the one step that sees `WSF_MAC_CERTIFICATE` and its password, signs the
+  three macOS files again with Apple's `codesign` (no timestamp, never
+  online) in a step without secrets, deletes the keychain in a step that
+  always runs, and then checks every signature, that each designated
+  requirement names the certificate and no `cdhash`, and that every archive
+  entry is owned by 0. The first release with it is the first time it runs.
+- **The sign job** and `sign-macos` are the only jobs that name the GitHub
+  environment `release`, which only `main` may use; each reads only its own
+  secrets. The sign job reads the password-protected secret key and its
+  password. The build jobs, which
   compile and run third-party code, never see them. The release tool is built
   before any secret is read; one step writes the key to the runner's
   temporary folder with mode 0600 and sees only the key, the signing step sees
@@ -728,8 +745,10 @@ place each kind replaces is found before anything is downloaded.
   renamed aside, the new one renamed in, the old one deleted. A bundle in a
   folder the user cannot write (an `/Applications` owned by another
   administrator) gets the message above, never an administrator prompt.
-  Whether macOS keeps the permission grants of the replaced bundle is not
-  known yet (D41, decision 8).
+  The release bundle carries the project's certificate, so the new bundle
+  has the same designated requirement as the old one; whether macOS keeps the
+  permission grants of the replaced bundle is unverified until the first
+  update (D41, decision 8).
 - **Archives (`archive`).** The folder holding the archive's marker (the
   program's folder, or for the app of the macOS archive the folder holding
   `Workstation Fabric.app`). The archive is unpacked with the system's `tar`

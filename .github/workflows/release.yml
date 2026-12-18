@@ -67,6 +67,7 @@ jobs:
             scope: --workspace
             installers: true
             timeout: 60
+            artifact: workstation-fabric
           # The command-line tool only: the app has never been opened on ARM Linux (D40).
           - name: Linux ARM
             runner: ubuntu-24.04-arm
@@ -74,18 +75,23 @@ jobs:
             scope: --workspace --exclude wsf-app
             installers: false
             timeout: 45
+            artifact: workstation-fabric
           - name: Windows
             runner: windows-latest
             target: x86_64-pc-windows-msvc
             scope: --workspace
             installers: true
             timeout: 60
+            artifact: workstation-fabric
           - name: macOS
             runner: macos-latest
             target: aarch64-apple-darwin
             scope: --workspace
             installers: true
             timeout: 45
+            # Signed again with the project certificate by sign-macos, which uploads them under
+            # the workstation-fabric-* name; no download pattern picks these.
+            artifact: unsigned
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
     env:
@@ -224,7 +230,7 @@ jobs:
       - name: Upload the archives and installers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: workstation-fabric-${{ matrix.target }}-${{ github.sha }}
+          name: ${{ matrix.artifact }}-${{ matrix.target }}-${{ github.sha }}
           path: |
             dist/*.zip
             dist/*.tar.gz
@@ -238,13 +244,101 @@ jobs:
           overwrite: true
           compression-level: 0
 
-  sign:
-    name: Sign
-    # A macOS signing job (sign-macos, DECISIONS.md D41, decision 8) will come before this one
-    # once a probe on a real Mac decided it; this job then needs it too.
+  sign-macos:
+    name: Sign for macOS
     needs: [plan, build]
     # Only after every build succeeded.
     if: needs.plan.outputs.action == 'publish' && needs.build.result == 'success'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    # Signs the macOS files again with the project's self-signed certificate instead of ad hoc,
+    # so that macOS can keep the app's permissions across updates (DECISIONS.md D41, decision
+    # 8). The only job that sees the certificate, and only in the step that imports it. The
+    # secrets belong to this environment, which only main may use. See RELEASING.md, "The macOS
+    # signing certificate".
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update
+      - name: Build the release tool
+        # Before the certificate exists; the steps below only run it.
+        run: cargo build -p xtask --locked
+      - name: Download the unsigned macOS files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-aarch64-apple-darwin-${{ github.sha }}
+          path: mac
+      - name: Check that both secrets are set
+        # Only whether each is empty reaches this step, never a secret.
+        env:
+          HAS_CERTIFICATE: ${{ secrets.WSF_MAC_CERTIFICATE != '' }}
+          HAS_PASSWORD: ${{ secrets.WSF_MAC_CERTIFICATE_PASSWORD != '' }}
+        run: |
+          if [ "$HAS_CERTIFICATE" != true ] || [ "$HAS_PASSWORD" != true ]; then
+            echo "::error::The secrets WSF_MAC_CERTIFICATE and WSF_MAC_CERTIFICATE_PASSWORD of the environment release must both be set (docs/RELEASING.md, \"The macOS signing certificate\")."
+            exit 1
+          fi
+      - name: Import the certificate into a temporary keychain
+        env:
+          WSF_MAC_CERTIFICATE: ${{ secrets.WSF_MAC_CERTIFICATE }}
+          WSF_MAC_CERTIFICATE_PASSWORD: ${{ secrets.WSF_MAC_CERTIFICATE_PASSWORD }}
+        run: |
+          umask 077
+          p12="$RUNNER_TEMP/signing.p12"
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          printf '%s' "$WSF_MAC_CERTIFICATE" | base64 --decode > "$p12"
+          keychain_password="$(openssl rand -hex 32)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 1200 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$p12" -k "$keychain" -P "$WSF_MAC_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+          # First in the user's search list, so that codesign finds the certificate's chain.
+          # shellcheck disable=SC2046 # one keychain path per word
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm -f "$p12"
+          security find-identity -p codesigning "$keychain"
+      - name: Sign the macOS files
+        # No secret in this step: the key stays in the keychain.
+        run: target/debug/xtask mac-sign --dir mac --keychain "$RUNNER_TEMP/signing.keychain-db"
+      - name: Delete the keychain
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          kept=()
+          for k in $(security list-keychains -d user | tr -d '"'); do
+            [ "$k" = "$keychain" ] || [ "$k" = "/private$keychain" ] || kept+=("$k")
+          done
+          security list-keychains -d user -s "${kept[@]}"
+          security delete-keychain "$keychain" 2> /dev/null || true
+          rm -f "$keychain" "$RUNNER_TEMP/signing.p12"
+      - name: Check the signed files
+        # After the keychain is gone: the signatures stand on their own.
+        run: target/debug/xtask mac-check --dir mac
+      - name: Upload the signed macOS files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: workstation-fabric-aarch64-apple-darwin-${{ github.sha }}
+          path: |
+            mac/*.tar.gz
+            mac/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+          compression-level: 0
+
+  sign:
+    name: Sign
+    needs: [plan, build, sign-macos]
+    # Only after every build succeeded and the macOS files carry the project certificate.
+    if: >-
+      needs.plan.outputs.action == 'publish' && needs.build.result == 'success' &&
+      needs.sign-macos.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -350,11 +444,12 @@ jobs:
 
   release:
     name: Release
-    needs: [plan, build, sign, verify]
+    needs: [plan, build, sign-macos, sign, verify]
     # Only after every build succeeded and every file was signed and verified.
     if: >-
       needs.plan.outputs.action == 'publish' && needs.build.result == 'success' &&
-      needs.sign.result == 'success' && needs.verify.result == 'success'
+      needs.sign-macos.result == 'success' && needs.sign.result == 'success' &&
+      needs.verify.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

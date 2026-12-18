@@ -14,6 +14,11 @@
 //!                                  comes from WSF_SIGNING_KEY_PASSWORD.
 //!   feed --dir <dir>               Write <dir>/latest.json from the version, its notes and the
 //!                                  .minisig files in <dir>.
+//!   mac-sign --dir <dir> --keychain <file>
+//!                                  Sign the three macOS assets in <dir> again with the project
+//!                                  certificate (MAC_CERTIFICATE) from <file>; macOS only.
+//!   mac-check --dir <dir>          Check the signed macOS assets: files, markers, programs,
+//!                                  signatures, the certificate in each requirement, owner 0.
 //!   check-assets --dir <dir>       Require exactly the version's files in <dir>: the assets,
 //!                                  their .minisig files and latest.json.
 //!   icons --dir <dir>              Pack <dir>/png into workstation-fabric.ico and <dir>/png/macos
@@ -25,12 +30,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use xtask::{
-    DEB_DEPENDS, DEB_RECOMMENDS, FEED, Facts, Installer, MARKER, NAME, Plan, Result, Target,
-    archive_files, archive_name, asset_names, bump_version, check_assets, check_marker,
-    current_version, downloads, feed_json, find_file, find_marker, icns, ico, installer_name,
-    list_files, missing_files, package_name, packager_config, parse_releases, plan_notes, png_size,
-    release_notes, release_plan, remote_tag, sign_args, stage, target, utc_day, utc_time,
-    version_line,
+    DEB_DEPENDS, DEB_RECOMMENDS, FEED, Facts, Installer, MAC_CERTIFICATE, MARKER, NAME, Plan,
+    Result, Target, archive_files, archive_name, asset_names, bump_version, check_assets,
+    check_marker, check_owners, check_requirement, codesign_args, current_version, dmg_attach_args,
+    dmg_create_args, downloads, feed_json, find_file, find_marker, icns, ico, installer_name,
+    list_files, mac_assets, mac_sign_targets, mac_tar_args, missing_files, package_name,
+    packager_config, parse_releases, plan_notes, png_size, release_notes, release_plan, remote_tag,
+    sign_args, stage, target, utc_day, utc_time, version_line,
 };
 
 fn main() -> ExitCode {
@@ -215,6 +221,20 @@ fn run(args: &[String]) -> Result<()> {
             .map_err(|error| format!("Cannot write {}: {error}", path.display()))?;
             println!("{}", path.display());
         }
+        "mac-sign" => {
+            let [dir, keychain] = options(rest, &["dir", "keychain"])?
+                .try_into()
+                .map_err(|_| USAGE)?;
+            mac_sign(
+                &root,
+                Path::new(&required(dir, "dir")?),
+                Path::new(&required(keychain, "keychain")?),
+            )?;
+        }
+        "mac-check" => {
+            let [dir] = options(rest, &["dir"])?.try_into().map_err(|_| USAGE)?;
+            mac_check(&root, Path::new(&required(dir, "dir")?))?;
+        }
         "check-assets" => {
             let [dir] = options(rest, &["dir"])?.try_into().map_err(|_| USAGE)?;
             let dir = PathBuf::from(required(dir, "dir")?);
@@ -251,7 +271,7 @@ fn pngs(dir: &Path) -> Result<Vec<Vec<u8>>> {
         .collect()
 }
 
-const USAGE: &str = "Usage: cargo run -p xtask -- version [x.y.z|patch|minor|major] | notes | plan --repo owner/name --branch name | package --target triple --out dir | installers --target triple --out dir | sign --dir dir --key file | feed --dir dir | check-assets --dir dir | icons --dir dir";
+const USAGE: &str = "Usage: cargo run -p xtask -- version [x.y.z|patch|minor|major] | notes | plan --repo owner/name --branch name | package --target triple --out dir | installers --target triple --out dir | sign --dir dir --key file | feed --dir dir | mac-sign --dir dir --keychain file | mac-check --dir dir | check-assets --dir dir | icons --dir dir";
 
 /// Signs every asset of the version in `dir` with minisign and the secret key `key`, whose
 /// password `WSF_SIGNING_KEY_PASSWORD` holds. Nothing is signed unless the password is set,
@@ -630,7 +650,6 @@ fn package(root: &Path, triple: &str, out: &Path) -> Result<()> {
     let out = &std::path::absolute(out).map_err(|error| format!("{}: {error}", out.display()))?;
     fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
     let staged = stage(root, out, target, &version)?;
-    let mut expected = archive_files(&version, target);
     let name = package_name(&version, target);
     if target.app {
         // Inside out: the CLI in the bundle first, then the bundle, which seals its files.
@@ -642,11 +661,6 @@ fn package(root: &Path, triple: &str, out: &Path) -> Result<()> {
                 out,
             )?;
         }
-        expected.push(format!(
-            "{name}/{}/Contents/_CodeSignature/CodeResources",
-            xtask::APP_BUNDLE
-        ));
-        expected.sort();
     }
     let archive = out.join(archive_name(&version, target));
     if archive.exists() {
@@ -664,16 +678,41 @@ fn package(root: &Path, triple: &str, out: &Path) -> Result<()> {
         .concat()
     };
     output(&tar(), &create, out)?;
+    check_archive(
+        target,
+        &archive,
+        &out.join(format!("{name}-check")),
+        &version,
+    )?;
+    println!("{}", archive.display());
+    Ok(())
+}
 
-    // Check the archive itself: unpack it into a fresh folder and look at what came out.
-    let check = out.join(format!("{name}-check"));
-    fresh(&check)?;
+/// Checks an archive of `target`: unpacks it into the fresh folder `check` and requires its
+/// exact file list, every marker word, each program's marker and `--version` (when built for
+/// this machine) and, with an app bundle, its signature. Removes `check` afterwards.
+fn check_archive(target: &Target, archive: &Path, check: &Path, version: &str) -> Result<()> {
+    let name = package_name(version, target);
+    let mut expected = archive_files(version, target);
+    if target.app {
+        expected.push(format!(
+            "{name}/{}/Contents/_CodeSignature/CodeResources",
+            xtask::APP_BUNDLE
+        ));
+        expected.sort();
+    }
+    fresh(check)?;
     output(
         &tar(),
-        &["-xf", &archive_arg, "-C", &check.to_string_lossy()],
-        out,
+        &[
+            "-xf",
+            &archive.to_string_lossy(),
+            "-C",
+            &check.to_string_lossy(),
+        ],
+        check,
     )?;
-    let found = list_files(&check)?;
+    let found = list_files(check)?;
     if found != expected {
         return Err(format!(
             "{} holds {found:?}, expected {expected:?}.",
@@ -685,12 +724,12 @@ fn package(root: &Path, triple: &str, out: &Path) -> Result<()> {
     }
     for (_, path) in target.binaries {
         check_program(
-            &check,
+            check,
             &format!("{name}/{path}"),
             &found,
             "archive",
             target,
-            &version,
+            version,
         )?;
     }
     if target.app {
@@ -698,10 +737,226 @@ fn package(root: &Path, triple: &str, out: &Path) -> Result<()> {
         output(
             Path::new("codesign"),
             &["--verify", "--strict", &app.to_string_lossy()],
-            out,
+            check,
         )?;
     }
-    fs::remove_dir_all(&check).map_err(|error| format!("{}: {error}", check.display()))?;
-    println!("{}", archive.display());
+    fs::remove_dir_all(check).map_err(|error| format!("{}: {error}", check.display()))?;
     Ok(())
+}
+
+/// The macOS assets of the version in `dir`, as absolute paths; fails naming any missing one.
+fn mac_files(root: &Path, dir: &Path) -> Result<(String, Vec<PathBuf>)> {
+    let version = version(root)?;
+    let dir = std::path::absolute(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let files: Vec<PathBuf> = mac_assets(&version)
+        .iter()
+        .map(|name| dir.join(name))
+        .collect();
+    let missing: Vec<&PathBuf> = files.iter().filter(|file| !file.is_file()).collect();
+    if !missing.is_empty() {
+        return Err(format!("{} lacks {missing:?}.", dir.display()));
+    }
+    Ok((version, files))
+}
+
+/// Signs the three macOS assets of the version in `dir` again with the project certificate in
+/// `keychain`: unpacks each into a work folder, signs inside out, and packs it again under the
+/// same name. Runs only Apple's tools and `tar`, never a program from the packages.
+fn mac_sign(root: &Path, dir: &Path, keychain: &Path) -> Result<()> {
+    if MAC_CERTIFICATE.is_empty() {
+        return Err("MAC_CERTIFICATE is empty: no certificate to sign with.".into());
+    }
+    if !cfg!(target_os = "macos") {
+        return Err("mac-sign runs on macOS only.".into());
+    }
+    if !keychain.is_file() {
+        return Err(format!("No keychain at {}.", keychain.display()));
+    }
+    let keychain = &std::path::absolute(keychain)
+        .map_err(|error| format!("{}: {error}", keychain.display()))?;
+    let (version, files) = mac_files(root, dir)?;
+    let [archive, app, dmg] = &files[..] else {
+        return Err(format!("Expected three macOS assets, not {files:?}."));
+    };
+    let parent = archive.parent().unwrap_or(archive);
+    let work = parent.join(".mac-sign");
+    fresh(&work)?;
+    let sign = |dir: &Path, cli_beside: bool| -> Result<()> {
+        for (path, identifier) in mac_sign_targets(dir, cli_beside) {
+            let args = codesign_args(&path, keychain, identifier);
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            output(Path::new("/usr/bin/codesign"), &args, dir)?;
+        }
+        Ok(())
+    };
+    let tar = Path::new("/usr/bin/tar");
+    let unpack = |file: &Path, into: &Path| -> Result<()> {
+        fresh(into)?;
+        output(
+            tar,
+            &[
+                "-xzf",
+                &file.to_string_lossy(),
+                "-C",
+                &into.to_string_lossy(),
+            ],
+            into,
+        )
+        .map(drop)
+    };
+    let pack = |file: &Path, from: &Path, name: &str| -> Result<()> {
+        let args = mac_tar_args(file, from, name);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        output(tar, &args, from).map(drop)
+    };
+
+    // The archive: the bundle and the CLI beside it, in the top folder.
+    let target = target("aarch64-apple-darwin")?;
+    let name = package_name(&version, target);
+    let unpacked = work.join("archive");
+    unpack(archive, &unpacked)?;
+    sign(&unpacked.join(&name), true)?;
+    pack(archive, &unpacked, &name)?;
+    println!("{}", archive.display());
+
+    // The `.app.tar.gz`: the bundle alone.
+    let unpacked = work.join("app");
+    unpack(app, &unpacked)?;
+    sign(&unpacked, false)?;
+    pack(app, &unpacked, xtask::APP_BUNDLE)?;
+    println!("{}", app.display());
+
+    // The `.dmg`: its whole volume copied out, signed and made into a new image.
+    let hdiutil = Path::new("/usr/bin/hdiutil");
+    let mounted = work.join("mounted");
+    let volume = work.join("volume");
+    fresh(&mounted)?;
+    let args = dmg_attach_args(dmg, &mounted);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    output(hdiutil, &args, &work)?;
+    let copied = output(
+        Path::new("/usr/bin/ditto"),
+        &[&mounted.to_string_lossy(), &volume.to_string_lossy()],
+        &work,
+    );
+    output(hdiutil, &["detach", &mounted.to_string_lossy()], &work)?;
+    copied?;
+    sign(&volume, false)?;
+    let made = work.join("signed.dmg");
+    let args = dmg_create_args(&volume, &made);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    output(hdiutil, &args, &work)?;
+    fs::rename(&made, dmg).map_err(|error| format!("{}: {error}", dmg.display()))?;
+    println!("{}", dmg.display());
+    fs::remove_dir_all(&work).map_err(|error| format!("{}: {error}", work.display()))
+}
+
+/// Checks the three macOS assets of the version in `dir` after `mac-sign`: everything `package`
+/// and `installers` check, every signed program and bundle's designated requirement names the
+/// project certificate, and every entry of both `.tar.gz` files is owned by 0.
+fn mac_check(root: &Path, dir: &Path) -> Result<()> {
+    let (version, files) = mac_files(root, dir)?;
+    let [archive, app, dmg] = &files[..] else {
+        return Err(format!("Expected three macOS assets, not {files:?}."));
+    };
+    let target = target("aarch64-apple-darwin")?;
+    let parent = archive.parent().unwrap_or(archive);
+    let work = parent.join(".mac-check");
+    fresh(&work)?;
+    check_archive(target, archive, &work.join("archive"), &version)?;
+    for installer in target.installers {
+        let file = parent.join(installer_name(&version, installer));
+        check_installer(target, installer, &file, &work, &version)?;
+    }
+    for file in [archive, app] {
+        let listing = output(
+            Path::new("/usr/bin/tar"),
+            &["--numeric-owner", "-tvzf", &file.to_string_lossy()],
+            &work,
+        )?;
+        check_owners(&listing).map_err(|error| format!("{}: {error}", file.display()))?;
+    }
+    let requirements = |dir: &Path, cli_beside: bool| -> Result<()> {
+        for (path, _) in mac_sign_targets(dir, cli_beside) {
+            output(
+                Path::new("/usr/bin/codesign"),
+                &["--verify", "--strict", &path.to_string_lossy()],
+                dir,
+            )?;
+            let said = output_all(
+                Path::new("/usr/bin/codesign"),
+                &["-d", "-r-", &path.to_string_lossy()],
+                dir,
+            )?;
+            check_requirement(&said, MAC_CERTIFICATE)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
+            println!("{}: signed with the project certificate", path.display());
+        }
+        Ok(())
+    };
+    let tar = Path::new("/usr/bin/tar");
+    let unpacked = work.join("archive-requirements");
+    fresh(&unpacked)?;
+    output(
+        tar,
+        &[
+            "-xzf",
+            &archive.to_string_lossy(),
+            "-C",
+            &unpacked.to_string_lossy(),
+        ],
+        &work,
+    )?;
+    requirements(&unpacked.join(package_name(&version, target)), true)?;
+    let unpacked = work.join("app-requirements");
+    fresh(&unpacked)?;
+    output(
+        tar,
+        &[
+            "-xzf",
+            &app.to_string_lossy(),
+            "-C",
+            &unpacked.to_string_lossy(),
+        ],
+        &work,
+    )?;
+    requirements(&unpacked, false)?;
+    let mounted = work.join("dmg-requirements");
+    fresh(&mounted)?;
+    let hdiutil = Path::new("/usr/bin/hdiutil");
+    let args = dmg_attach_args(dmg, &mounted);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    output(hdiutil, &args, &work)?;
+    let checked = requirements(&mounted, false);
+    output(hdiutil, &["detach", &mounted.to_string_lossy()], &work)?;
+    checked?;
+    fs::remove_dir_all(&work).map_err(|error| format!("{}: {error}", work.display()))?;
+    println!(
+        "{} holds the signed macOS files of {version}.",
+        parent.display()
+    );
+    Ok(())
+}
+
+/// Runs a program and returns what it printed on both outputs; fails on a non-zero exit.
+/// `codesign -d` prints part of its answer on standard error.
+fn output_all(program: &Path, args: &[&str], dir: &Path) -> Result<String> {
+    let result = Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .map_err(|error| format!("Cannot run {}: {error}", program.display()))?;
+    let said = [&result.stdout, &result.stderr]
+        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+        .join("\n");
+    if !result.status.success() {
+        return Err(format!(
+            "{} {} failed ({}): {}",
+            program.display(),
+            args.join(" "),
+            result.status,
+            said.trim()
+        ));
+    }
+    Ok(said)
 }

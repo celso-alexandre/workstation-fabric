@@ -806,6 +806,181 @@ pub fn release_files(version: &str) -> Vec<String> {
         .collect()
 }
 
+/// The SHA-1 fingerprint of the project's self-signed code-signing certificate (common name
+/// "Workstation Fabric", RSA 3072), made on 2026-12-18 and valid until 2046-12-13. `mac-sign`
+/// signs the macOS release files with it, so that macOS can keep the permissions granted to the
+/// app across updates (DECISIONS.md D41, decision 8). Empty, `mac-sign` refuses to run: the
+/// release then fails closed instead of shipping ad hoc signatures.
+pub const MAC_CERTIFICATE: &str = "772947B9FDB77C8E20A691A7D133128DC1052D44";
+
+/// The volume name of the `.dmg`: cargo-packager names it after the product.
+pub const DMG_VOLUME: &str = PRODUCT;
+
+/// The macOS assets of `version` that `mac-sign` signs again: the archive, the `.app.tar.gz` and
+/// the `.dmg`.
+pub fn mac_assets(version: &str) -> Vec<String> {
+    let Ok(mac) = target("aarch64-apple-darwin") else {
+        return Vec::new();
+    };
+    std::iter::once(archive_name(version, mac))
+        .chain(
+            mac.installers
+                .iter()
+                .map(|installer| installer_name(version, installer)),
+        )
+        .collect()
+}
+
+/// What `mac-sign` signs in a folder holding the app bundle, inside out: the CLI in the bundle
+/// (identifier `wsf`), then the bundle, whose identifier comes from its `Info.plist`; with
+/// `cli_beside` (the archive) also the CLI beside the bundle. Each with its identifier, if
+/// it needs one.
+pub fn mac_sign_targets(dir: &Path, cli_beside: bool) -> Vec<(PathBuf, Option<&'static str>)> {
+    let app = dir.join(APP_BUNDLE);
+    let mut targets = vec![
+        (app.join("Contents").join("MacOS").join("wsf"), Some("wsf")),
+        (app, None),
+    ];
+    if cli_beside {
+        targets.push((dir.join("wsf"), Some("wsf")));
+    }
+    targets
+}
+
+/// `codesign`'s arguments that sign `path` with the project certificate from `keychain`, with
+/// no timestamp, which would ask Apple's server, and the identifier `identifier` when given.
+pub fn codesign_args(path: &Path, keychain: &Path, identifier: Option<&str>) -> Vec<String> {
+    let mut args = vec![
+        "--force".to_string(),
+        "--sign".to_string(),
+        MAC_CERTIFICATE.to_string(),
+        "--keychain".to_string(),
+        keychain.to_string_lossy().into_owned(),
+        "--timestamp=none".to_string(),
+    ];
+    if let Some(identifier) = identifier {
+        args.extend(["--identifier".to_string(), identifier.to_string()]);
+    }
+    args.push(path.to_string_lossy().into_owned());
+    args
+}
+
+/// macOS `tar` (bsdtar) writing `archive` from `name` in `dir`, every entry owned by user and
+/// group 0.
+pub fn mac_tar_args(archive: &Path, dir: &Path, name: &str) -> Vec<String> {
+    [
+        "--uid",
+        "0",
+        "--gid",
+        "0",
+        "-czf",
+        &archive.to_string_lossy(),
+        "-C",
+        &dir.to_string_lossy(),
+        name,
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+/// `hdiutil` attaching `dmg` read-only at `mountpoint`, without Finder.
+pub fn dmg_attach_args(dmg: &Path, mountpoint: &Path) -> Vec<String> {
+    [
+        "attach",
+        "-nobrowse",
+        "-readonly",
+        "-noautoopen",
+        "-mountpoint",
+        &mountpoint.to_string_lossy(),
+        &dmg.to_string_lossy(),
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+/// `hdiutil` making the compressed disk image `dmg` from `folder`, under the volume name
+/// cargo-packager gives it.
+pub fn dmg_create_args(folder: &Path, dmg: &Path) -> Vec<String> {
+    [
+        "create",
+        "-volname",
+        DMG_VOLUME,
+        "-srcfolder",
+        &folder.to_string_lossy(),
+        "-format",
+        "UDZO",
+        "-ov",
+        &dmg.to_string_lossy(),
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+/// Fails unless `text`, what `codesign -d -r-` printed, gives a designated requirement that
+/// names the certificate `sha1` (as `certificate leaf` or `certificate root`, in either case)
+/// and no other certificate, and never a `cdhash`, which an ad hoc signature has and which
+/// changes with every build.
+pub fn check_requirement(text: &str, sha1: &str) -> Result<()> {
+    let lower = text.to_ascii_lowercase();
+    let sha1 = sha1.to_ascii_lowercase();
+    if lower.contains("cdhash") {
+        return Err(format!(
+            "The designated requirement names a cdhash, not the certificate: {text:?}."
+        ));
+    }
+    // Every `H"..."` hash after `certificate leaf =` or `certificate root =`.
+    let mut named = Vec::new();
+    for (index, _) in lower.match_indices("certificate ") {
+        let rest = &lower[index + "certificate ".len()..];
+        let Some(rest) = ["leaf", "root"]
+            .iter()
+            .find_map(|which| rest.strip_prefix(which))
+        else {
+            continue;
+        };
+        let Some(hash) = rest
+            .trim_start()
+            .strip_prefix('=')
+            .map(str::trim_start)
+            .and_then(|rest| rest.strip_prefix("h\""))
+            .and_then(|rest| rest.split('"').next())
+        else {
+            continue;
+        };
+        named.push(hash.to_string());
+    }
+    if named.is_empty() || named.iter().any(|hash| *hash != sha1) {
+        return Err(format!(
+            "The designated requirement does not name only the certificate {sha1}: {text:?}."
+        ));
+    }
+    Ok(())
+}
+
+/// Fails unless every entry `tar --numeric-owner -tvzf` listed in `listing` is owned by user
+/// and group 0: bsdtar prints `mode links uid gid size ...`, GNU tar `mode uid/gid size ...`.
+pub fn check_owners(listing: &str) -> Result<()> {
+    let mut entries = 0;
+    for line in listing.lines().filter(|line| !line.trim().is_empty()) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let owner = match fields.get(1) {
+            Some(both) if both.contains('/') => both.split_once('/'),
+            _ => fields
+                .get(2)
+                .zip(fields.get(3))
+                .map(|(uid, gid)| (*uid, *gid)),
+        };
+        if owner != Some(("0", "0")) {
+            return Err(format!("An archive entry is not owned by 0: {line:?}."));
+        }
+        entries += 1;
+    }
+    if entries == 0 {
+        return Err("The archive lists no entries.".into());
+    }
+    Ok(())
+}
+
 /// minisign's arguments that sign `dir/asset` with the secret key `key` into
 /// `dir/asset.minisig`, with the trusted comment `file:<asset>` that the updater requires.
 /// minisign reads the key's password from its standard input.

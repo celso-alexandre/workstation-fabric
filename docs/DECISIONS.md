@@ -879,18 +879,27 @@ The updater of milestone R2 ([ROADMAP.md](ROADMAP.md)) follows steward's
    new app starts the service again (the setup with `/R`). `wsf update`
    installs only while the app is closed (its `app.lock` free), leaves the
    service stopped and says how to start it.
-8. **macOS:** a free self-signed certificate (common name "Workstation
-   Fabric"), with secrets `WSF_MAC_CERTIFICATE` (a base64 `.p12`) and
-   `WSF_MAC_CERTIFICATE_PASSWORD` in `release`, used by a macOS job of its own
-   with Apple's tools only. Each program keeps the designated requirement
-   codesign derives from its identifier and the certificate, never the code's
-   hash (`cdhash`), so that permission grants may survive an update; the job
-   checks that no requirement names a `cdhash`. Signing fails closed while the
-   certificate's
-   fingerprint constant is empty. This decision waits for a probe on a real
-   Mac before its job is built: whether a grant survives an update when the
-   certificate is in no keychain on that Mac, and what the first open of a
-   downloaded copy shows.
+8. **macOS:** release builds for the Mac are signed with the project's free
+   self-signed certificate instead of ad hoc, so that macOS can keep Screen
+   Recording, Accessibility and Input Monitoring grants across updates.
+   Certificate: common name "Workstation Fabric", RSA 3072, valid until
+   2046-12-13, SHA-1 fingerprint `772947B9FDB77C8E20A691A7D133128DC1052D44`
+   (the constant `MAC_CERTIFICATE` in `crates/xtask`; empty, signing fails
+   closed). Secrets `WSF_MAC_CERTIFICATE` (base64 of a PKCS#12 encrypted with
+   PBE-SHA1-3DES and a SHA-1 MAC, the form macOS's `security import` reads)
+   and `WSF_MAC_CERTIFICATE_PASSWORD` in `release`, used only by a macOS job of
+   its own, `sign-macos`, with Apple's tools only. Each program keeps the
+   designated requirement codesign derives from its identifier and the
+   certificate, never the code's hash (`cdhash`), and the job checks that no
+   requirement names a `cdhash`. Changed on 2026-12-18: no separate probe on
+   a Mac comes first; the first real update between two releases shows
+   whether grants survive and what the first open of a downloaded copy
+   shows. If grants do not survive, the fallback is allowing the app again
+   after each update. A stolen certificate and password let a program that
+   can already run on a Mac be signed under this project's identifiers and
+   keep the grants given to Workstation Fabric. Replacing the certificate
+   costs every Mac one new allow and needs the constant changed. Packages made
+   locally with `xtask package` and `xtask installers` stay signed ad hoc.
 9. **HTTPS:** ureq 3 (`rustls-no-provider`), rustls with `ring` (D12) and the
    OS's root certificates through rustls-native-certs, all in one crate,
    `wsf-update`, the only crate with an HTTP client. HTTPS only, no proxy, at
@@ -913,5 +922,5 @@ meant for another format, version or platform, because the signed comment
 names the exact file ([SECURITY.md](SECURITY.md), "Updates").
 
 Would change: a release key that must be replaced (a release that trusts both
-keys comes first), GitHub serving release files from another host, or the Mac
-probe of decision 8 showing that grants do not survive.
+keys comes first), GitHub serving release files from another host, or the
+first update on a Mac showing that grants do not survive (decision 8).
