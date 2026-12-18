@@ -26,5 +26,12 @@ if $with_ignored; then
 fi
 run cargo build --workspace --release --locked
 run cargo deny check
+# The license texts every package carries must match Cargo.lock.
+run cargo fetch --locked
+run cargo about generate --frozen about.hbs -o THIRD_PARTY_LICENSES.md
+if ! git diff --quiet -- THIRD_PARTY_LICENSES.md; then
+  echo "THIRD_PARTY_LICENSES.md was out of date and has been regenerated; commit it." >&2
+  exit 1
+fi
 
 echo "All checks passed."

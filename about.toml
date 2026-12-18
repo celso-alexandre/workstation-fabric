@@ -1,0 +1,32 @@
+# cargo-about configuration: the license texts of every crate compiled into
+# `wsf` and `wsf-app`, written to THIRD_PARTY_LICENSES.md with about.hbs.
+# Regenerate after any change to Cargo.lock (docs/RELEASING.md):
+#   cargo fetch --locked && cargo about generate --frozen about.hbs -o THIRD_PARTY_LICENSES.md
+# Offline (--frozen), so the file depends on Cargo.lock alone; crates without a
+# packaged license file get the standard text of their license.
+# deny.toml decides which licenses are allowed; this list only has to cover them.
+accepted = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+  "CC0-1.0",
+  "MPL-2.0",
+  "Unlicense",
+]
+# The targets the release ships for (crates/xtask, TARGETS).
+targets = [
+  "x86_64-pc-windows-msvc",
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "aarch64-apple-darwin",
+]
+# Build scripts and dev-dependencies are not part of the shipped programs.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+# The workspace's own crates are under LICENSE-MIT and LICENSE-APACHE.
+private = { ignore = true }

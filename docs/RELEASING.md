@@ -47,7 +47,7 @@ runs ([AGENTS.md](../AGENTS.md), "CI"). It has three jobs.
 
   | Job | Runner | Steps |
   |---|---|---|
-  | Linux | `ubuntu-24.04` | GPUI's apt libraries, fmt, `cargo deny check`, clippy, `cargo test --release`, release build, the archive, the `.deb` and the AppImage |
+  | Linux | `ubuntu-24.04` | GPUI's apt libraries, fmt, `cargo deny check`, `THIRD_PARTY_LICENSES.md` against `Cargo.lock`, clippy, `cargo test --release`, release build, the archive, the `.deb` and the AppImage |
   | Linux ARM | `ubuntu-24.04-arm` | clippy, `cargo test --release` and the release build without `wsf-app`, the archive with `wsf` only |
   | Windows | `windows-latest` | clippy, `cargo test --release`, release build, the zip and the NSIS setup |
   | macOS | `macos-latest` (Apple silicon) | the Metal toolchain if missing, clippy, `cargo test --release`, release build, the archive with the app bundle, the `.dmg` and the `.app.tar.gz` |
@@ -78,7 +78,8 @@ code, git and gh runs next to the write token. Keep it that way: its tests may
 use other crates as dev-dependencies, which `cargo run` never compiles. The
 toolchain is the one `rust-toolchain.toml` pins, installed with
 `rustup toolchain install --no-self-update`. `cargo deny` is the release
-binary of version 0.22.3, checked against its published SHA-256.
+binary of version 0.22.3 and `cargo about` that of version 0.9.3, each
+checked against its published SHA-256.
 
 ## When a run fails
 
@@ -141,8 +142,8 @@ folder:
 
 The archives, for a manual setup or the command line alone. Each has one
 folder, `workstation-fabric-X.Y.Z-<target>/`, with the programs, `README.md`,
-`CHANGELOG.md`, `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD_PARTY_NOTICES.md` and
-the marker:
+`CHANGELOG.md`, `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD_PARTY_LICENSES.md`,
+`THIRD_PARTY_NOTICES.md` and the marker:
 
 | Asset | Programs |
 |---|---|
@@ -158,12 +159,27 @@ bundle has the same identifier and minimum, the icon and the licenses. No
 Intel Mac build and no MSI (D40). No `SHA256SUMS`: GitHub shows the SHA-256
 of every asset on the release page and in its API.
 
-Every installer carries `LICENSE-MIT`, `LICENSE-APACHE` and
-`THIRD_PARTY_NOTICES.md` as cargo-packager resources: beside the programs in
+Every installer carries `LICENSE-MIT`, `LICENSE-APACHE`,
+`THIRD_PARTY_LICENSES.md` and `THIRD_PARTY_NOTICES.md` as cargo-packager
+resources: beside the programs in
 the setup, in `/usr/lib/wsf-app/` in the `.deb` and the AppImage, in
 `Contents/Resources` in the app. The icon is the tray's drawing
 ([crates/wsf-app/icons](../crates/wsf-app/icons/README.md)); `wsf-app.exe`
 does not embed it yet.
+
+`THIRD_PARTY_LICENSES.md` holds the license text of every Rust crate compiled
+into `wsf` and `wsf-app` for the four targets, as their MIT, Apache-2.0, BSD
+and other licenses ask of every copy handed out. cargo-about makes it from
+`Cargo.lock` with [about.toml](../about.toml) and [about.hbs](../about.hbs),
+offline after `cargo fetch --locked`, so the same lock gives the same file on
+every OS (checked on Windows and in Linux on 2026-12-18). It is committed;
+`scripts/check.sh` and the Linux build job make it again and fail when it
+differs, so a change to `Cargo.lock` needs the regenerated file in the same
+commit:
+
+```bash
+cargo fetch --locked && cargo about generate --frozen about.hbs -o THIRD_PARTY_LICENSES.md
+```
 
 The `.deb` depends on what the two programs link (`libc6 (>= 2.39)`,
 `libgcc-s1`, `libxcb1`, `libxkbcommon0`, `libxkbcommon-x11-0`) and on the
@@ -322,7 +338,8 @@ promotion only. Enable a ruleset that blocks force-pushes and deletion of
 
 On `development`, on an explicit approval that names the version:
 
-1. `cargo update` as its own commit, after reading what changed.
+1. `cargo update` as its own commit, after reading what changed, with
+   `THIRD_PARTY_LICENSES.md` regenerated in the same commit.
 2. `cargo run -p xtask --locked -- version <x.y.z>`; shorten the renamed
    section of `CHANGELOG.md` to brief notes, update
    [PROGRESS.md](PROGRESS.md), and commit.

@@ -30,7 +30,9 @@ scripts/check.sh
 ```
 
 It runs `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`, a
-release build and `cargo deny check`. Add `--with-ignored` to include tests
+release build, `cargo deny check`, and checks with `cargo about` that
+`THIRD_PARTY_LICENSES.md` matches `Cargo.lock` (regenerate and commit it with
+any change to the lock, see [docs/RELEASING.md](docs/RELEASING.md)). Add `--with-ignored` to include tests
 that need multicast or real network interfaces; on Windows the mDNS test
 then triggers a firewall prompt the first time.
 

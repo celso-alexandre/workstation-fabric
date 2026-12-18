@@ -26,6 +26,10 @@ env:
   # SHA-256 of cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz, from the
   # release's published .sha256 file.
   CARGO_DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+  CARGO_ABOUT_VERSION: 0.9.3
+  # SHA-256 of cargo-about-0.9.3-x86_64-unknown-linux-musl.tar.gz, from the
+  # release's published .sha256 file.
+  CARGO_ABOUT_SHA256: 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
 
 jobs:
   plan:
@@ -122,6 +126,21 @@ jobs:
           tar -xzf deny.tgz --strip-components=1
           cd "$GITHUB_WORKSPACE"
           "$RUNNER_TEMP/cargo-deny" check
+      - name: Third-party license texts match Cargo.lock (cargo about)
+        # Every package carries THIRD_PARTY_LICENSES.md from the repository; a stale one fails.
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          mkdir -p "$RUNNER_TEMP/about"
+          cd "$RUNNER_TEMP/about"
+          curl -sSfL -o about.tgz \
+            "https://github.com/EmbarkStudios/cargo-about/releases/download/$CARGO_ABOUT_VERSION/cargo-about-$CARGO_ABOUT_VERSION-x86_64-unknown-linux-musl.tar.gz"
+          echo "$CARGO_ABOUT_SHA256  about.tgz" | sha256sum -c -
+          tar -xzf about.tgz --strip-components=1
+          cd "$GITHUB_WORKSPACE"
+          # Offline after fetching every target's crates, so the result depends on Cargo.lock alone.
+          cargo fetch --locked
+          "$RUNNER_TEMP/about/cargo-about" generate --frozen about.hbs -o THIRD_PARTY_LICENSES.md
+          git diff --exit-code -- THIRD_PARTY_LICENSES.md
       - name: Clippy
         run: cargo clippy ${{ matrix.scope }} --all-targets --locked -- -D warnings
       - name: Test

@@ -65,12 +65,13 @@ delete `~/Library/LaunchAgents/workstation-fabric.app.plist` (macOS) or
 
 ## Build and check
 
-Requires the Rust toolchain pinned in `rust-toolchain.toml` and
-[cargo-deny](https://github.com/EmbarkStudios/cargo-deny).
+Requires the Rust toolchain pinned in `rust-toolchain.toml`,
+[cargo-deny](https://github.com/EmbarkStudios/cargo-deny) and
+[cargo-about](https://github.com/EmbarkStudios/cargo-about).
 
 ```bash
 cargo build --release
-scripts/check.sh            # fmt, clippy, tests, release build, cargo deny
+scripts/check.sh            # fmt, clippy, tests, release build, cargo deny, cargo about
 ```
 
 Releases are built by the release workflow from a push to `main`, with the
@@ -159,7 +160,8 @@ tried on hardware yet.
 [feasibility](docs/FEASIBILITY.md), [platform support](docs/PLATFORM_SUPPORT.md),
 [performance](docs/PERFORMANCE.md), [architecture](docs/ARCHITECTURE.md), [protocol](docs/PROTOCOL.md),
 [security](docs/SECURITY.md), [decisions](docs/DECISIONS.md),
-[releasing](docs/RELEASING.md), [third-party notices](THIRD_PARTY_NOTICES.md).
+[releasing](docs/RELEASING.md), [third-party notices](THIRD_PARTY_NOTICES.md),
+[third-party licenses](THIRD_PARTY_LICENSES.md).
 
 ## License
 
@@ -168,4 +170,5 @@ Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 contribution you submit for inclusion in this work, as defined in the
 Apache-2.0 license, is licensed as above, without any additional terms or
 conditions. Third-party material keeps its own license; see
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and, for the Rust crates the
+programs are built from, [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

@@ -587,6 +587,7 @@ fn each_installer_must_hold_the_app_the_cli_and_the_licenses() {
         "$PLUGINSDIR/System.dll",
         "LICENSE-APACHE",
         "LICENSE-MIT",
+        "THIRD_PARTY_LICENSES.md",
         "THIRD_PARTY_NOTICES.md",
         "install-kind",
         "uninstall.exe",
@@ -599,6 +600,7 @@ fn each_installer_must_hold_the_app_the_cli_and_the_licenses() {
         [
             "wsf.exe",
             "LICENSE-APACHE",
+            "THIRD_PARTY_LICENSES.md",
             "THIRD_PARTY_NOTICES.md",
             "install-kind"
         ]
@@ -613,6 +615,7 @@ fn each_installer_must_hold_the_app_the_cli_and_the_licenses() {
         "usr/share/icons/hicolor/256x256/apps/wsf-app.png",
         "usr/lib/wsf-app/LICENSE-MIT",
         "usr/lib/wsf-app/LICENSE-APACHE",
+        "usr/lib/wsf-app/THIRD_PARTY_LICENSES.md",
         "usr/lib/wsf-app/THIRD_PARTY_NOTICES.md",
         "usr/lib/wsf-app/install-kind",
     ];
@@ -646,6 +649,7 @@ fn each_installer_must_hold_the_app_the_cli_and_the_licenses() {
         "Workstation Fabric.app/Contents/Resources/workstation-fabric.icns",
         "Workstation Fabric.app/Contents/Resources/LICENSE-MIT",
         "Workstation Fabric.app/Contents/Resources/LICENSE-APACHE",
+        "Workstation Fabric.app/Contents/Resources/THIRD_PARTY_LICENSES.md",
         "Workstation Fabric.app/Contents/Resources/THIRD_PARTY_NOTICES.md",
         "Workstation Fabric.app/Contents/Resources/install-kind",
         "Workstation Fabric.app/Contents/_CodeSignature/CodeResources",
@@ -653,7 +657,7 @@ fn each_installer_must_hold_the_app_the_cli_and_the_licenses() {
     for installer in mac.installers {
         assert!(missing_files(installer, &files(&app)).is_empty());
         assert_eq!(
-            missing_files(installer, &files(&app[..8])),
+            missing_files(installer, &files(&app[..9])),
             [
                 "Workstation Fabric.app/Contents/_CodeSignature/CodeResources",
                 "Workstation Fabric.app/Contents/Resources/install-kind"
@@ -681,7 +685,12 @@ fn each_installer_must_hold_the_app_the_cli_and_the_licenses() {
                 name(1) == "wsf-app" || name(1) == "wsf-app.exe",
                 "{installer:?}"
             );
-            for license in ["LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md"] {
+            for license in [
+                "LICENSE-MIT",
+                "LICENSE-APACHE",
+                "THIRD_PARTY_LICENSES.md",
+                "THIRD_PARTY_NOTICES.md",
+            ] {
                 assert!(
                     installer
                         .required
@@ -848,7 +857,12 @@ fn cargo_packager_gets_the_app_as_main_binary_the_cli_licenses_and_icons() {
         assert!(config.contains(expected), "{expected} in {config}");
     }
     // Every package carries the licenses and the third-party notices.
-    for license in ["LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md"] {
+    for license in [
+        "LICENSE-MIT",
+        "LICENSE-APACHE",
+        "THIRD_PARTY_LICENSES.md",
+        "THIRD_PARTY_NOTICES.md",
+    ] {
         let entry = format!(
             "{{ \"src\": {}, \"target\": \"{license}\" }}",
             quoted(&root.join(license))
@@ -946,6 +960,7 @@ fn each_archive_holds_its_programs_and_documents() {
         "LICENSE-APACHE",
         "LICENSE-MIT",
         "README.md",
+        "THIRD_PARTY_LICENSES.md",
         "THIRD_PARTY_NOTICES.md",
         "install-kind",
     ];
@@ -979,6 +994,7 @@ fn each_archive_holds_its_programs_and_documents() {
             "CHANGELOG.md",
             "LICENSE-MIT",
             "LICENSE-APACHE",
+            "THIRD_PARTY_LICENSES.md",
             "THIRD_PARTY_NOTICES.md",
         ] {
             fs::write(root.0.join(name), name).unwrap();

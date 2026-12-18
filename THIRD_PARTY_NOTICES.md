@@ -3,7 +3,8 @@
 Workstation Fabric is licensed under MIT OR Apache-2.0 (see
 [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE)). It includes
 the following third-party material, which remains under its own license. Rust crate dependencies are
-listed and license-checked by `cargo deny` (see [deny.toml](deny.toml)).
+license-checked by `cargo deny` (see [deny.toml](deny.toml)), and their license texts are in
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 ## Chromium key code table
 

@@ -590,7 +590,12 @@ pub struct Installer {
 pub const MARKER: &str = "install-kind";
 
 /// The files every archive and installer carries besides the programs.
-pub const LICENSES: [&str; 3] = ["LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY_NOTICES.md"];
+pub const LICENSES: [&str; 4] = [
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "THIRD_PARTY_LICENSES.md",
+    "THIRD_PARTY_NOTICES.md",
+];
 
 /// The app bundle, as cargo-packager names it after the product.
 pub const APP_BUNDLE: &str = "Workstation Fabric.app";
@@ -600,6 +605,7 @@ const WINDOWS_INSTALLED: &[&str] = &[
     "wsf-app.exe",
     "LICENSE-MIT",
     "LICENSE-APACHE",
+    "THIRD_PARTY_LICENSES.md",
     "THIRD_PARTY_NOTICES.md",
     "install-kind",
 ];
@@ -610,6 +616,7 @@ const MAC_APP: &[&str] = &[
     "Workstation Fabric.app/Contents/Resources/workstation-fabric.icns",
     "Workstation Fabric.app/Contents/Resources/LICENSE-MIT",
     "Workstation Fabric.app/Contents/Resources/LICENSE-APACHE",
+    "Workstation Fabric.app/Contents/Resources/THIRD_PARTY_LICENSES.md",
     "Workstation Fabric.app/Contents/Resources/THIRD_PARTY_NOTICES.md",
     "Workstation Fabric.app/Contents/_CodeSignature/CodeResources",
     "Workstation Fabric.app/Contents/Resources/install-kind",
@@ -649,6 +656,7 @@ pub const TARGETS: [Target; 4] = [
                     "usr/share/icons/hicolor/256x256/apps/wsf-app.png",
                     "usr/lib/wsf-app/LICENSE-MIT",
                     "usr/lib/wsf-app/LICENSE-APACHE",
+                    "usr/lib/wsf-app/THIRD_PARTY_LICENSES.md",
                     "usr/lib/wsf-app/THIRD_PARTY_NOTICES.md",
                     "usr/lib/wsf-app/install-kind",
                 ],
@@ -665,6 +673,7 @@ pub const TARGETS: [Target; 4] = [
                     "squashfs-root/AppRun",
                     "squashfs-root/usr/lib/wsf-app/LICENSE-MIT",
                     "squashfs-root/usr/lib/wsf-app/LICENSE-APACHE",
+                    "squashfs-root/usr/lib/wsf-app/THIRD_PARTY_LICENSES.md",
                     "squashfs-root/usr/lib/wsf-app/THIRD_PARTY_NOTICES.md",
                     "squashfs-root/usr/lib/wsf-app/install-kind",
                 ],
@@ -1152,11 +1161,12 @@ const APP_MARKER: &str = "Workstation Fabric.app/Contents/Resources/install-kind
 const APP_PLIST: &str = "Workstation Fabric.app/Contents/Info.plist";
 
 /// The documents every archive carries from the repository root.
-const DOCUMENTS: [&str; 5] = [
+const DOCUMENTS: [&str; 6] = [
     "README.md",
     "CHANGELOG.md",
     "LICENSE-MIT",
     "LICENSE-APACHE",
+    "THIRD_PARTY_LICENSES.md",
     "THIRD_PARTY_NOTICES.md",
 ];
 

@@ -62,6 +62,8 @@ publish a version without a section in this file.
 - The Windows setup stops a running `wsf service` before it replaces or
   removes files, and adds the install folder to the user's `PATH`.
 - `wsf-app --version`.
+- `THIRD_PARTY_LICENSES.md` in every package: the license texts of the Rust
+  crates the programs are built from.
 - "Start when I sign in" in the app's Settings starts the app at sign-in for
   the current user. It is off until turned on; the Windows uninstaller removes
   it.
