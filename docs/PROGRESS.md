@@ -5,8 +5,11 @@ virtual display, shown on the Windows PC over Wi-Fi and controlled from there.
 That was the first hardware session, below; the second one tried the key map
 and the fixes made after the first. The sources on Windows (3e) and
 Linux (3f), the Windows display driver (3g) and everything about Linux desktops
-have not met real hardware. Viewers on macOS and Linux do not exist. Next, by the
-owner's priorities of 2026-12-17: the interface (Phase 5), then an installable
+have not met real hardware. Viewers on macOS and Linux do not exist. By the
+owner's priorities of 2026-12-17 the interface (Phase 5) came first: the
+background service, the tray and menu bar and the main window are built, tested
+on the Windows PC with simulated peers and compiled for Linux and macOS (Phase 5
+status below); nothing of it has met a second machine. Next: an installable
 release, then Phase 3 again ([ROADMAP.md](ROADMAP.md), D36). Criteria are
 from [ROADMAP.md](ROADMAP.md); levels from
 [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md). Where a status table further down
@@ -20,6 +23,8 @@ says "simulation" or "type-checked", a hardware session may have gone further.
 | Background service and local control channel (5a, D37) | Implemented. Windows: tested in simulation: unit tests over in-memory pipes (hello first and version check, a line of exactly 1 MiB read and one byte more refused, bad JSON closing only that client, `raise` relayed), two clients of one service with a node on 127.0.0.1 (a `run "allow ... clipboard"` from one gives the other `changed` and the new permission), a stale pairing answer refused with two nodes on 127.0.0.1, the named pipe (a second first instance fails, a client of the same user passes the SID check), and the console demo test (`wsf service`, then `wsf console status` and `shutdown`). A scripted run on the PC paired two hidden services on 127.0.0.1 through two interactive `wsf console` clients (both showed the same code, both answered `y` over the channel, `pairing succeeded`); after both consoles quit, `wsf console peers` still showed the session connected. Linux (WSL, Ubuntu 26.04): tested in simulation: `scripts/check.sh` passed up to the release build, including the socket test (mode 0600, a client of the same user connects), the two service tests and the console demo test; `cargo deny` was not run there. macOS: type-checked only. Unanswered pairing prompts expire after 120 s (not covered by a test). No client of another user has been tried on any OS |
 | App window, tray and menu bar (5b, D38) | Slice B1 implemented: `wsf-app` with the tray (Windows, Linux) or menu bar (macOS), the main window with the left rail, the Devices page with pairing, the Settings page and the pairing dialog; it starts `wsf service` when none runs and allows one app per home. Windows: compiled, and the 10 unit tests of what it shows pass (console lines with full IDs and the right verb, permission checks and what they send, Control only while local capture runs, Show on monitor only for an online device with a local viewer, Stop showing for the monitor that shows it, the online count, list order, the code in groups of three, settings rows with a pending restart). Linux (WSL, Ubuntu 26.04): compiled. macOS: type-checked with a stand-in shader file. On the PC (release build, scratch home, two services on 127.0.0.1 with synthetic displays, with the owner's permission): the window opened on monitor 2 (focus not checked), idle CPU with the window open was 0.96 % of one core in one 60 s sample (57.8 MB), the UI Automation tree had the rail as tabs, the device as a list item, buttons with Invoke and switches with Toggle, and toggling "Share the clipboard" through UI Automation made the service report `clipboard allowed`. The tray icon and its menu were not used, no screen reader has read it, and it has not run on Linux or macOS. Offscreen renders of the pages come from `examples/render_pages.rs` (Linux) |
 | App pages Arrangement, Displays, Key maps, Diagnostics (5b, slice B2) | Implemented as in the mockups, every action a console line with full IDs. Arrangement: the local monitors to scale, placed devices beside their edge, the monitors that show a device, Left / Right / Above / Below / Nowhere per device, Show on and Stop showing per monitor, and the pointer sentences; no dragging (placement is chosen per device; dragging along an edge would need the topology to store an offset). Displays: the chooser (device, monitor, a new virtual display with the monitor's size or a common one, 60 / 120 / 165 Hz and sharp text, or one of the device's screens; sizes are what the display looks like, and sharp text doubles the pixels in each direction with `x2`, where the console's `x2` only doubles the scale), the displays shown here with state, configuration and counters, and those peers view; while the page shows a running display the bridge fetches a snapshot every second. Key maps: the four presets as check boxes, plain or Mac F keys with the legend, single keys with Remove. Diagnostics: abilities and OS permissions, the events with a filter in local time, Copy a report. Windows: compiled, and the 18 unit tests of the model pass; the new ones cover the canvas geometry, the pointer sentences, the chooser's `view` lines, the display rows, preset tick and untick lines down to `clear`, the `fkeys` line, Remove lines that `parse_key` accepts after the console's split at spaces, the event filter and a report without the pending pairing code. macOS: type-checked. On the PC (release build, scratch home, two services on 127.0.0.1, with the owner's permission): the window opened on monitor 2 without taking the focus (the foreground window before and after belonged to other programs), idle CPU with the window open was 0.94 % of one core in one 60 s sample (53.6 MB), the Arrangement page's UI Automation tree had the placement as a radio group (Left, Right, Above, Below, Nowhere) and Show on monitor 1 and 2, and choosing Left through UI Automation made the service report `placed left`. Displays, Key maps and Diagnostics were rendered offscreen only; nothing ran on Linux or macOS |
+| App paths run on the PC, and those not run | Run on the PC on 2026-12-17 (release build, scratch homes, with the owner's permission and clicks): tray only, without a window, idle CPU was 0.34 % of one core in one 60 s sample (39.1 MB); a second start exited with 0 and opened the first app's window on monitor 2; in the tray menu the owner ticked Share the clipboard under the device, and the trust store saved `allow_clipboard: true`; Quit closed the window and the icon. With no service running and a `service.json` that turned injection and discovery off, the app started exactly one `wsf service`, which read that file and listened on UDP `[::]:47800` (no firewall prompt was noticed), and Quit from the tray stopped the app and that service. Not run on any OS: Restart the service, the Displays chooser (not rendered either), the menu bar on macOS, the tray on Linux, any screen reader. A started service that waits for a permission dialog (the Wayland portal) is not started twice: fixed from reading the code, not run |
+| Not built (mockup items) | Start when I sign in (with the release), the pill in the picture and the toasts while in control, dragging on the Arrangement canvas, "Add a key" in the window (`wsf console keymap <id> set`), editing the name and port in the window (`wsf service --name`, `--port`), per-display rate changes on a running stream. Port, `--bind` and `--peer-addr` apply only to a service started from the command line; the app starts it without flags |
 
 ## Manual tests for Phase 5a: the background service
 
@@ -155,6 +160,28 @@ Record the numbers.
   path used).
 - Whether `runtime_shaders` is needed on this Mac (Part A, step 6).
 - Whether the menu bar menu updates while open, or only on the next open.
+
+### Part F: a Linux desktop (optional, 15 minutes)
+
+Decides the egui fallback of D11 for Linux. A Linux PC or a spare disk with
+KDE Plasma 6 (Wayland) and, if possible, a GNOME session with the AppIndicator
+extension; an X11 session if one is installed. Release build from the same
+commit.
+
+1. Start `wsf-app` in the Wayland session. The first start of the service asks
+   for the RemoteDesktop permission (the portal dialog). Answer it within a
+   minute. Expected: one dialog, not two, and the app connects; if it said
+   "did not answer within 10 s", press Start once more and record whether a
+   second dialog appeared (there must be one service only: `pgrep -a wsf`).
+2. The tray icon appears (KDE: in the system tray; GNOME: only with the
+   AppIndicator extension). Its menu lists the paired devices and the same
+   items as on the PC. Open, then Quit: the app and the service end.
+3. The window draws, follows light and dark, and can be moved between
+   monitors. Repeat steps 1 to 3 in an X11 session.
+4. Orca (Super+Alt+S on GNOME; `orca` on KDE): Tab through the Devices page.
+   Each control is read with its name and role; switches with their state.
+   Record anything silent: silence here is a reason to fall back to egui.
+5. Record which desktop, session type and versions were used.
 
 ## Second hardware session (2026-12-17)
 

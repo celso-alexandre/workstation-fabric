@@ -11,7 +11,8 @@ The phases below keep their content, but the work goes in this order:
 
 1. **Interface (Phase 5):** the background service, the tray and menu bar, and
    the main window, as in the [mockups](mockups/interface.html). The toolkit
-   trial of [DECISIONS.md](DECISIONS.md) D11 chose GPUI.
+   trial of [DECISIONS.md](DECISIONS.md) D11 chose GPUI. Built on 2026-12-17
+   (D37, D38); its manual tests on real machines are in [PROGRESS.md](PROGRESS.md).
 2. **Build and release:** the release workflow on `main` produces an app that
    installs and runs on each OS, not only bare binaries. Then `development` is
    promoted to `main` for the first time, with the owner's approval of that

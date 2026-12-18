@@ -298,15 +298,19 @@ async fn connect_or_start(
                 ) =>
             {
                 // A held lock means a service is starting or stopping: wait.
-                if !started && !home_locked(home) {
-                    if let Some(old) = child.as_mut() {
-                        let _ = old.try_wait();
-                    }
+                // So does a service this app started that still runs: it
+                // takes the lock only after its adapters are open, and on
+                // Wayland that waits for the portal's permission dialog.
+                let still_starting = child
+                    .as_mut()
+                    .is_some_and(|old| matches!(old.try_wait(), Ok(None)));
+                if !started && !still_starting && !home_locked(home) {
                     *child = Some(start_service(home).map_err(|e| {
                         ConnectError::Other(format!("cannot start the background service: {e}"))
                     })?);
                     started = true;
                 }
+                started |= still_starting;
                 let log = home.join("service.log");
                 let exited = started
                     .then(|| child.as_mut()?.try_wait().ok().flatten())
@@ -319,7 +323,8 @@ async fn connect_or_start(
                 }
                 if Instant::now() >= deadline {
                     return Err(ConnectError::Other(format!(
-                        "the background service did not answer within 10 s; see {}",
+                        "the background service did not answer within 10 s; it may be waiting \
+                         for a permission dialog. See {}",
                         log.display()
                     )));
                 }
