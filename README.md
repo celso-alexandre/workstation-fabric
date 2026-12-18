@@ -57,6 +57,12 @@ publisher yet, so Windows and macOS ask before the first start. Linux packages
 need glibc 2.39 or newer (Ubuntu 24.04 or later). See
 [docs/RELEASING.md](docs/RELEASING.md).
 
+The app starts with the system only after "Start when I sign in" is turned
+on in its Settings. The Windows uninstaller removes that entry; on macOS and
+Linux removing the app leaves it behind, so turn the switch off first, or
+delete `~/Library/LaunchAgents/workstation-fabric.app.plist` (macOS) or
+`~/.config/autostart/wsf-app.desktop` (Linux).
+
 ## Build and check
 
 Requires the Rust toolchain pinned in `rust-toolchain.toml` and

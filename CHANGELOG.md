@@ -62,6 +62,9 @@ publish a version without a section in this file.
 - The Windows setup stops a running `wsf service` before it replaces or
   removes files, and adds the install folder to the user's `PATH`.
 - `wsf-app --version`.
+- "Start when I sign in" in the app's Settings starts the app at sign-in for
+  the current user. It is off until turned on; the Windows uninstaller removes
+  it.
 - The app icon for the installers, drawn like the tray icon.
 - Local validation script (`scripts/check.sh`) and dependency license and
   advisory policy (`deny.toml`).

@@ -813,6 +813,12 @@ Decided on 2026-12-18:
   administrator into Program Files, and could not stop the service the user
   runs from it before replacing `wsf.exe`; the per-user setup can, through
   the service's own control channel (D37). steward ships both.
+- "Start when I sign in" on the Settings page is off until the user turns it
+  on: the app never adds itself to sign-in by itself, although the mockup
+  shows the switch on. Its state is the per-user entry the OS keeps (the Run
+  key on Windows, a LaunchAgent on macOS, an autostart desktop entry on
+  Linux), not a setting of `service.json`, and it never needs administrator
+  rights.
 - The release workflow keeps a single trigger, a push to `main`, without
   steward's manual trigger; a failed run is retried with GitHub's re-run
   ([AGENTS.md](../AGENTS.md), "CI").

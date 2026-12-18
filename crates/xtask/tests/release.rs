@@ -898,6 +898,12 @@ fn cargo_packager_gets_the_app_as_main_binary_the_cli_licenses_and_icons() {
         "Sleep 250",
         "Section -StopService\n  !insertmacro StopService\nSectionEnd",
         "Section un.StopService\n  !insertmacro StopService\nSectionEnd",
+        // The uninstaller removes "Start when I sign in", except when the setup runs it
+        // with /P before installing another version.
+        "Section un.RemoveSignIn",
+        r#"${GetOptions} $CMDLINE \"/P\" $0
+  IfErrors 0 sign_in_kept
+  DeleteRegValue HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\Run\" \"Workstation Fabric\""#,
         // The user's Path, the folder appended after a ";".
         r#"ReadRegStr $0 HKCU \"Environment\" \"Path\""#,
         r#"StrCpy $0 \"$0;$INSTDIR\""#,

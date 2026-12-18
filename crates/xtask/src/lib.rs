@@ -881,6 +881,11 @@ fn json(text: &str) -> String {
 /// has exited, so the script then waits up to 10 s until `wsf.exe` can be opened for writing,
 /// which Windows refuses while any program runs from that file.
 ///
+/// The uninstaller also removes the app's "Start when I sign in" entry, the
+/// value `Workstation Fabric` under the user's `Run` key, unless it runs with
+/// `/P` as the setup runs the old uninstaller before it installs another
+/// version: then the user's choice stays.
+///
 /// Then the user's `Path`: the install folder is appended to the current user's `Path` (HKCU,
 /// no administrator rights needed) unless it is there, and the uninstaller removes it after a
 /// successful uninstall. NSIS strings hold at most 1023 characters, so a longer `Path` is
@@ -912,6 +917,16 @@ SectionEnd
 
 Section un.StopService
   !insertmacro StopService
+SectionEnd
+
+Section un.RemoveSignIn
+  ; The uninstall the setup runs before it installs another version passes /P:
+  ; the user's choice to start at sign-in stays.
+  ClearErrors
+  ${GetOptions} $CMDLINE "/P" $0
+  IfErrors 0 sign_in_kept
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Workstation Fabric"
+  sign_in_kept:
 SectionEnd
 
 Section -AddToUserPath

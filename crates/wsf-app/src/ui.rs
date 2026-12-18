@@ -16,7 +16,7 @@ use wsf_core::DeviceId;
 use wsf_core::control::{MAX_LINES, OwnershipInfo, PairingPrompt, PeerInfo, Snapshot};
 
 use crate::bridge::{Bridge, FromService, ServiceState, ToService};
-use crate::model::{self, Command, DisplayRow, LineFilter, ShowWhat, Status};
+use crate::model::{self, Command, DisplayRow, LineFilter, ShowWhat, StartAtSignIn, Status};
 
 actions!(wsf_app, [FocusNext, FocusPrev]);
 
@@ -124,6 +124,10 @@ pub struct Store {
     pub display: Option<usize>,
     /// Whether opened windows take the focus.
     pub focus: bool,
+    /// The app's sign-in entry, as last read from the OS.
+    pub start: StartAtSignIn,
+    /// Where that entry lives; `None` until checked.
+    autostart: Option<wsf_platform::autostart::Entry>,
 }
 
 impl Store {
@@ -138,6 +142,53 @@ impl Store {
             opening: false,
             display,
             focus,
+            start: StartAtSignIn::default(),
+            autostart: None,
+        }
+    }
+
+    /// Finds the app's sign-in entry in the OS and reads it (at start).
+    pub fn check_start_at_sign_in(&mut self) {
+        match wsf_platform::autostart::app_entry() {
+            Ok(entry) => {
+                self.autostart = Some(entry);
+                self.read_start_at_sign_in();
+            }
+            Err(e) => {
+                self.start = StartAtSignIn {
+                    on: None,
+                    error: Some(format!("Not available here: {e}.")),
+                }
+            }
+        }
+    }
+
+    fn read_start_at_sign_in(&mut self) {
+        let Some(entry) = &self.autostart else { return };
+        self.start = match entry.is_set() {
+            Ok(on) => StartAtSignIn {
+                on: Some(on),
+                error: None,
+            },
+            Err(e) => StartAtSignIn {
+                on: None,
+                error: Some(format!("Cannot read {}: {e}.", entry.location())),
+            },
+        };
+    }
+
+    /// Writes or removes the sign-in entry, then reads it again.
+    pub fn toggle_start_at_sign_in(&mut self) {
+        let (Some(entry), Some(on)) = (&self.autostart, self.start.on) else {
+            return;
+        };
+        let failed = entry.set(!on).err().map(|e| {
+            let to = if on { "off" } else { "on" };
+            format!("Cannot turn it {to}: {e}.")
+        });
+        self.read_start_at_sign_in();
+        if failed.is_some() {
+            self.start.error = failed;
         }
     }
 
@@ -1501,18 +1552,47 @@ impl MainWindow {
     }
 
     fn settings(&self, ui: &Ui, cx: &mut Context<Self>) -> impl IntoElement {
+        // The app's own switch, which works without the service.
+        let waiting = self.store.read(cx).snapshot.is_none();
+        let start = model::start_row(&self.store.read(cx).start);
+        let start_switch = ui
+            .switch(
+                "setting-start",
+                start.title,
+                start.detail.clone(),
+                start.on,
+                !start.usable,
+            )
+            .when(start.usable, |d| {
+                d.on_click(cx.listener(|this, _, _, cx| {
+                    this.store.update(cx, |s, cx| {
+                        s.toggle_start_at_sign_in();
+                        cx.notify();
+                    });
+                }))
+            });
+        let start_setting = ui
+            .setting(waiting, start.title, start.detail, start_switch)
+            .into_any_element();
         let store = self.store.read(cx);
         let title = ui.heading("page-title", "Settings", 1);
+        let os = std::env::consts::OS;
+        let kind = model::device_kind(os);
         let Some(s) = store.snapshot.clone() else {
-            return div().child(title).child(
-                ui.text("no-data", "Waiting for the background service.")
-                    .text_color(ui.t.muted),
-            );
+            return div()
+                .flex()
+                .flex_col()
+                .max_w(px(760.))
+                .child(title)
+                .child(
+                    ui.text("no-data", "Waiting for the background service.")
+                        .text_color(ui.t.muted),
+                )
+                .child(ui.label("this-pc-label", format!("This {kind}")))
+                .child(ui.card().child(start_setting));
         };
         let live = store.state == ServiceState::Connected;
         let bridge = store.bridge.clone();
-        let os = std::env::consts::OS;
-        let kind = model::device_kind(os);
         let t = ui.t;
         let rows = model::settings_rows(&s, os);
         let restart = rows.iter().any(|r| r.restart);
@@ -1536,6 +1616,7 @@ impl MainWindow {
                 value("name-value", s.device.name.clone()),
             )
             .into_any_element(),
+            start_setting,
         ];
         for (i, row) in rows.iter().enumerate() {
             let detail = if row.restart {

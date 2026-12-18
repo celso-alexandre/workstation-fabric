@@ -534,6 +534,31 @@ or the pipe's integrity rules; neither has been tried.
   the pending pairing prompt or its code, or clipboard text; event lines carry
   neither. A unit test checks that a pending code stays out.
 
+### Start when I sign in
+
+- The app adds itself to sign-in only when the user turns the Settings
+  switch on, and removes the entry when it is turned off (D40). It is off
+  after an install.
+- The entry is per user and never needs administrator rights: the value
+  `Workstation Fabric` under
+  `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` holding the
+  quoted path of `wsf-app.exe`; the LaunchAgent
+  `~/Library/LaunchAgents/workstation-fabric.app.plist` that runs `wsf-app`
+  once at sign-in, without `KeepAlive`; or
+  `$XDG_CONFIG_HOME/autostart/wsf-app.desktop` (by default
+  `~/.config/autostart`). It starts the copy that wrote it, with no
+  arguments. Under an AppImage it starts the AppImage file, and only when
+  the running program lies inside that image's mount (`APPDIR`), since other
+  programs inherit `APPIMAGE`.
+- Whoever can write the user's profile can already change these entries;
+  the switch shows only whether the entry exists, not what it starts.
+- The Windows uninstaller removes the Run value, except when the setup runs
+  it with `/P` to replace an older version. Uninstalling on macOS (deleting
+  the app) or Linux (`apt remove`, deleting the AppImage) leaves the
+  LaunchAgent or the desktop entry behind, since nothing there reaches the
+  user's home; it then starts a program that no longer exists. Turn the
+  switch off before uninstalling, or delete the file.
+
 ## Key storage
 
 - `identity.key` holds the Ed25519 private key as a PKCS#8 file in the node

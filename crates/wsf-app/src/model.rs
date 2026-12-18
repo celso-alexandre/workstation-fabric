@@ -663,6 +663,43 @@ pub fn settings_rows(snapshot: &Snapshot, os: &str) -> Vec<SettingRow> {
     ]
 }
 
+/// The Settings switch that starts the app at sign-in.
+pub const START_AT_SIGN_IN: &str = "Start when I sign in";
+
+/// What the app knows of its sign-in entry, which the OS keeps, not
+/// `service.json`. It is off until the user turns it on (D40).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartAtSignIn {
+    /// Whether the entry exists; `None` while it could not be read.
+    pub on: Option<bool>,
+    /// Why the last read or change failed.
+    pub error: Option<String>,
+}
+
+/// The "Start when I sign in" switch as the Settings page shows it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct StartRow {
+    pub title: &'static str,
+    pub detail: String,
+    pub on: bool,
+    /// Whether a click can change it: only when its state is known.
+    pub usable: bool,
+}
+
+pub fn start_row(state: &StartAtSignIn) -> StartRow {
+    let mut detail = "Runs in the tray.".to_string();
+    if let Some(error) = &state.error {
+        detail.push(' ');
+        detail.push_str(error);
+    }
+    StartRow {
+        title: START_AT_SIGN_IN,
+        detail,
+        on: state.on == Some(true),
+        usable: state.on.is_some(),
+    }
+}
+
 /// `2560×1440`.
 pub fn size_label(width: u32, height: u32) -> String {
     format!("{width}×{height}")
@@ -1578,6 +1615,39 @@ mod tests {
     };
     use wsf_core::protocol::ScreenInfo;
     use wsf_core::video::{DisplayMode, DisplayTarget};
+
+    #[test]
+    fn start_at_sign_in_shows_the_os_entry_and_why_it_failed() {
+        let row = |on, error: Option<&str>| {
+            start_row(&StartAtSignIn {
+                on,
+                error: error.map(String::from),
+            })
+        };
+        // Off until the user turns it on; the subtitle of the mockup.
+        assert_eq!(StartAtSignIn::default().on, None);
+        assert_eq!(
+            row(Some(false), None),
+            StartRow {
+                title: "Start when I sign in",
+                detail: "Runs in the tray.".into(),
+                on: false,
+                usable: true,
+            }
+        );
+        assert!(row(Some(true), None).on);
+        // A change that failed: the switch shows what the OS has, and why.
+        let failed = row(Some(false), Some("Cannot turn it on: access denied."));
+        assert_eq!(
+            failed.detail,
+            "Runs in the tray. Cannot turn it on: access denied."
+        );
+        assert!(!failed.on && failed.usable);
+        // Unreadable: off, and a click cannot change what is unknown.
+        let unknown = row(None, Some("Cannot read it: no HOME."));
+        assert!(!unknown.on && !unknown.usable);
+        assert!(!row(None, None).usable);
+    }
 
     fn screen(x: i32) -> ScreenInfo {
         ScreenInfo {

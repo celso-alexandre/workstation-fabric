@@ -201,6 +201,20 @@ it in the uninstaller's `un.onUninstSuccess`; a `Path` longer than NSIS's 1023
 characters is left alone with a message. Both parts are copied from steward;
 the stop is new here.
 
+### Start when I sign in and uninstalling
+
+The app's "Start when I sign in" switch writes a per-user entry only when the
+user turns it on ([SECURITY.md](SECURITY.md), "Start when I sign in"). The
+setup's uninstaller removes it on Windows, the value `Workstation Fabric`
+under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, in a section
+`un.RemoveSignIn` of the same NSIS text. It keeps the value when it runs with
+`/P`, which is how the setup runs the old uninstaller before it installs
+another version, so an upgrade keeps the user's choice. No package on macOS
+or Linux can reach the user's home when it is removed: deleting the app or
+`apt remove` leaves `~/Library/LaunchAgents/workstation-fabric.app.plist` or
+`~/.config/autostart/wsf-app.desktop` behind. Turn the switch off first, or
+delete that file.
+
 ### Install kind markers
 
 Each package carries a one-line file `install-kind` that says how the copy was

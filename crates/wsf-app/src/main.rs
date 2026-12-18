@@ -117,7 +117,11 @@ fn main() -> ExitCode {
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
             ui::bind_keys(cx);
-            let store = cx.new(|_| Store::new(bridge, args.display, !args.no_focus));
+            let store = cx.new(|_| {
+                let mut store = Store::new(bridge, args.display, !args.no_focus);
+                store.check_start_at_sign_in();
+                store
+            });
             let (actions, tray_actions) = async_channel::unbounded();
             let tray = Tray::start(actions);
             if tray.is_none() {
