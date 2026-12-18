@@ -634,6 +634,32 @@ can push to `main` or start the release workflow can get anything signed. The
 signature guards against a changed file on GitHub's hosts or on the way, not
 against a compromised repository or account.
 
+The release side ([RELEASING.md](RELEASING.md), "The updater's signing
+key"; built on 2026-12-18, not run on GitHub yet):
+
+- **The sign job** is the only job that names the GitHub environment
+  `release`, which only `main` may use, and so the only one that can read the
+  password-protected secret key and its password. The build jobs, which
+  compile and run third-party code, never see them. The release tool is built
+  before any secret is read; one step writes the key to the runner's
+  temporary folder with mode 0600 and sees only the key, the signing step sees
+  only the password, and a step that always runs deletes the key. It signs
+  every file with Ubuntu's `minisign`, comment `file:<name>`.
+- **The verify job,** without secrets, without the environment and with
+  read-only permission, runs the updater's own feed parser and signature check
+  with the key built into the updater on every file and on `latest.json`. The
+  release job publishes only after it passed, so a release whose files an
+  installed copy would refuse is never published, and while the built-in key
+  is empty nothing can be.
+- **A leaked key and password** let whoever holds them sign any file, which
+  every installed copy then accepts once it is served from the release's
+  address on GitHub: that also needs control of a release on this repository
+  or a way to intercept the HTTPS connection to GitHub. The key alone,
+  without its password, signs nothing unless the password is guessed.
+  Recovery is the key change in RELEASING.md: a release that trusts a new
+  key, signed with the old one, and secrets switched; copies that never
+  install it keep trusting the leaked key.
+
 ## Key storage
 
 - `identity.key` holds the Ed25519 private key as a PKCS#8 file in the node

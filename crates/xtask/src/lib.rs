@@ -245,6 +245,18 @@ pub fn utc_day(seconds: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// The UTC time of `seconds` since 1970 in RFC 3339 to the second, `2026-12-17T09:05:00Z`.
+pub fn utc_time(seconds: i64) -> String {
+    let second = seconds.rem_euclid(86_400);
+    format!(
+        "{}T{:02}:{:02}:{:02}Z",
+        utc_day(seconds),
+        second / 3600,
+        second / 60 % 60,
+        second % 60
+    )
+}
+
 /// Sets the version in Cargo.toml, Cargo.lock and CHANGELOG.md under `root`, and returns it.
 /// Every file is prepared before any is written, so a failure changes nothing.
 pub fn bump_version(root: &Path, request: &str, day: &str) -> Result<String> {
@@ -776,6 +788,63 @@ pub fn asset_names(version: &str) -> Vec<String> {
         .collect()
 }
 
+/// The release's feed for the updater: the version, its notes and every asset's signature.
+pub const FEED: &str = "latest.json";
+
+/// Every file a release of `version` publishes: its assets, a minisign signature
+/// `<asset>.minisig` for each, and the feed.
+pub fn release_files(version: &str) -> Vec<String> {
+    let assets = asset_names(version);
+    let signatures: Vec<String> = assets
+        .iter()
+        .map(|asset| format!("{asset}.minisig"))
+        .collect();
+    assets
+        .into_iter()
+        .chain(signatures)
+        .chain([FEED.to_string()])
+        .collect()
+}
+
+/// minisign's arguments that sign `dir/asset` with the secret key `key` into
+/// `dir/asset.minisig`, with the trusted comment `file:<asset>` that the updater requires.
+/// minisign reads the key's password from its standard input.
+pub fn sign_args(dir: &Path, key: &Path, asset: &str) -> Vec<String> {
+    let file = dir.join(asset).to_string_lossy().into_owned();
+    vec![
+        "-S".to_string(),
+        "-s".to_string(),
+        key.to_string_lossy().into_owned(),
+        "-m".to_string(),
+        file.clone(),
+        "-t".to_string(),
+        format!("file:{asset}"),
+        "-x".to_string(),
+        format!("{file}.minisig"),
+    ]
+}
+
+/// `latest.json`: the version, when it was published (`utc_time`), its release notes and each
+/// asset's signature file as text, in the order given.
+pub fn feed_json(
+    version: &str,
+    pub_date: &str,
+    notes: &str,
+    signatures: &[(String, String)],
+) -> String {
+    let entries: Vec<String> = signatures
+        .iter()
+        .map(|(asset, text)| format!("    {}: {}", json(asset), json(text)))
+        .collect();
+    format!(
+        "{{\n  \"version\": {},\n  \"pub_date\": {},\n  \"notes\": {},\n  \"signatures\": {{\n{}\n  }}\n}}\n",
+        json(version),
+        json(pub_date),
+        json(notes),
+        entries.join(",\n")
+    )
+}
+
 /// Fails unless `text`, a marker's content, is `kind` and a newline, as `stage` and
 /// `installers` write it.
 pub fn check_marker(text: &str, kind: &str) -> Result<()> {
@@ -1106,10 +1175,10 @@ pub fn packager_config(
     )
 }
 
-/// Fails unless `names` are exactly the assets a release of `version` publishes
-/// (`asset_names`).
+/// Fails unless `names` are exactly the files a release of `version` publishes
+/// (`release_files`).
 pub fn check_assets(names: &[String], version: &str) -> Result<()> {
-    let expected = asset_names(version);
+    let expected = release_files(version);
     let missing: Vec<&String> = expected
         .iter()
         .filter(|name| !names.contains(name))

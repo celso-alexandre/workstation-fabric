@@ -10,21 +10,27 @@
 //!                                  Archive the release binaries and check the archive.
 //!   installers --target <triple> --out <dir>
 //!                                  Make the target's installers with cargo-packager and check each.
-//!   check-assets --dir <dir>       Require exactly the version's assets in <dir>.
+//!   sign --dir <dir> --key <file>  Sign every asset in <dir> with minisign; the key's password
+//!                                  comes from WSF_SIGNING_KEY_PASSWORD.
+//!   feed --dir <dir>               Write <dir>/latest.json from the version, its notes and the
+//!                                  .minisig files in <dir>.
+//!   check-assets --dir <dir>       Require exactly the version's files in <dir>: the assets,
+//!                                  their .minisig files and latest.json.
 //!   icons --dir <dir>              Pack <dir>/png into workstation-fabric.ico and <dir>/png/macos
 //!                                  into workstation-fabric.icns.
 
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 
 use xtask::{
-    DEB_DEPENDS, DEB_RECOMMENDS, Facts, Installer, MARKER, NAME, Plan, Result, Target,
-    archive_files, archive_name, bump_version, check_assets, check_marker, current_version,
-    downloads, find_file, find_marker, icns, ico, installer_name, list_files, missing_files,
-    package_name, packager_config, parse_releases, plan_notes, png_size, release_notes,
-    release_plan, remote_tag, stage, target, utc_day, version_line,
+    DEB_DEPENDS, DEB_RECOMMENDS, FEED, Facts, Installer, MARKER, NAME, Plan, Result, Target,
+    archive_files, archive_name, asset_names, bump_version, check_assets, check_marker,
+    current_version, downloads, feed_json, find_file, find_marker, icns, ico, installer_name,
+    list_files, missing_files, package_name, packager_config, parse_releases, plan_notes, png_size,
+    release_notes, release_plan, remote_tag, sign_args, stage, target, utc_day, utc_time,
+    version_line,
 };
 
 fn main() -> ExitCode {
@@ -48,14 +54,17 @@ fn root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Today's UTC day, `2026-12-17`.
-fn today() -> Result<String> {
+/// Seconds since 1970.
+fn now() -> Result<i64> {
     let elapsed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|error| format!("The clock is before 1970: {error}"))?;
-    Ok(utc_day(
-        i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX),
-    ))
+    Ok(i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// Today's UTC day, `2026-12-17`.
+fn today() -> Result<String> {
+    Ok(utc_day(now()?))
 }
 
 fn read(path: &Path) -> Result<String> {
@@ -176,6 +185,36 @@ fn run(args: &[String]) -> Result<()> {
                 println!("{} ({} bytes)", path.display(), bytes.len());
             }
         }
+        "sign" => {
+            let [dir, key] = options(rest, &["dir", "key"])?
+                .try_into()
+                .map_err(|_| USAGE)?;
+            sign(
+                &root,
+                Path::new(&required(dir, "dir")?),
+                Path::new(&required(key, "key")?),
+            )?;
+        }
+        "feed" => {
+            let [dir] = options(rest, &["dir"])?.try_into().map_err(|_| USAGE)?;
+            let dir = PathBuf::from(required(dir, "dir")?);
+            let version = version(&root)?;
+            let notes = release_notes(&read(&root.join("CHANGELOG.md"))?, &version)?;
+            let signatures = asset_names(&version)
+                .into_iter()
+                .map(|asset| {
+                    let text = read(&dir.join(format!("{asset}.minisig")))?;
+                    Ok((asset, text))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let path = dir.join(FEED);
+            fs::write(
+                &path,
+                feed_json(&version, &utc_time(now()?), &notes, &signatures),
+            )
+            .map_err(|error| format!("Cannot write {}: {error}", path.display()))?;
+            println!("{}", path.display());
+        }
         "check-assets" => {
             let [dir] = options(rest, &["dir"])?.try_into().map_err(|_| USAGE)?;
             let dir = PathBuf::from(required(dir, "dir")?);
@@ -189,7 +228,7 @@ fn run(args: &[String]) -> Result<()> {
                 })
                 .collect::<Result<Vec<_>>>()?;
             check_assets(&names, &version)?;
-            println!("{} holds every asset of {version}.", dir.display());
+            println!("{} holds every file of {version}.", dir.display());
         }
         _ => return Err(USAGE.to_string()),
     }
@@ -212,7 +251,61 @@ fn pngs(dir: &Path) -> Result<Vec<Vec<u8>>> {
         .collect()
 }
 
-const USAGE: &str = "Usage: cargo run -p xtask -- version [x.y.z|patch|minor|major] | notes | plan --repo owner/name --branch name | package --target triple --out dir | installers --target triple --out dir | check-assets --dir dir | icons --dir dir";
+const USAGE: &str = "Usage: cargo run -p xtask -- version [x.y.z|patch|minor|major] | notes | plan --repo owner/name --branch name | package --target triple --out dir | installers --target triple --out dir | sign --dir dir --key file | feed --dir dir | check-assets --dir dir | icons --dir dir";
+
+/// Signs every asset of the version in `dir` with minisign and the secret key `key`, whose
+/// password `WSF_SIGNING_KEY_PASSWORD` holds. Nothing is signed unless the password is set,
+/// every asset is there and the key exists; the first failure stops it.
+fn sign(root: &Path, dir: &Path, key: &Path) -> Result<()> {
+    let password = std::env::var("WSF_SIGNING_KEY_PASSWORD")
+        .ok()
+        .filter(|password| !password.is_empty())
+        .ok_or("Set WSF_SIGNING_KEY_PASSWORD to the signing key's password.")?;
+    let version = version(root)?;
+    let assets = asset_names(&version);
+    let missing: Vec<&String> = assets
+        .iter()
+        .filter(|asset| !dir.join(asset).is_file())
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "{} lacks {missing:?}; nothing was signed.",
+            dir.display()
+        ));
+    }
+    if !key.is_file() {
+        return Err(format!("No signing key at {}.", key.display()));
+    }
+    for asset in &assets {
+        let mut child = Command::new("minisign")
+            .args(sign_args(dir, key, asset))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("Cannot run minisign; is it installed? {error}"))?;
+        // minisign reads the password from its standard input when that is not a terminal.
+        let written = child
+            .stdin
+            .take()
+            .map(|mut stdin| stdin.write_all(format!("{password}\n").as_bytes()));
+        let result = child
+            .wait_with_output()
+            .map_err(|error| format!("minisign: {error}"))?;
+        if !result.status.success() {
+            return Err(format!(
+                "minisign could not sign {asset} ({}): {}",
+                result.status,
+                String::from_utf8_lossy(&result.stderr).trim()
+            ));
+        }
+        if let Some(Err(error)) = written {
+            return Err(format!("Cannot pass the password to minisign: {error}"));
+        }
+        println!("{asset}.minisig");
+    }
+    Ok(())
+}
 
 fn plan(root: &Path, repo: &str, branch: &str) -> Result<()> {
     let valid = |part: &str| {

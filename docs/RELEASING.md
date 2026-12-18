@@ -21,7 +21,9 @@ version.
 
 `.github/workflows/release.yml` runs on pushes to `main` and on nothing else:
 no `development`, feature branches, pull requests, tags, schedules or manual
-runs ([AGENTS.md](../AGENTS.md), "CI"). It has three jobs.
+runs ([AGENTS.md](../AGENTS.md), "CI"). It has five jobs: plan, build, sign,
+verify and release. Sign and verify, and the release job's need for them,
+were added on 2026-12-18 and have not run on GitHub yet.
 
 - **plan** (`ubuntu-24.04`, 10 min, only on `main`):
   `cargo run -p xtask --locked -- plan` reads the version, the repository's
@@ -60,12 +62,32 @@ runs ([AGENTS.md](../AGENTS.md), "CI"). It has three jobs.
   installer is unpacked again and checked before upload ("The release tool").
   Each job uploads its files, kept 7 days, as the artifact
   `workstation-fabric-<target>-<commit>`.
+- **sign** (`ubuntu-24.04`, 15 min, `contents: read`, environment `release`),
+  only when the plan said publish and every build succeeded: checks out
+  without keeping the token, builds the release tool before any secret is
+  read, installs Ubuntu's `minisign` and prints its version, and downloads
+  only the build artifacts (`workstation-fabric-*-<commit>`). A step that sees
+  only whether each secret is empty fails, naming `WSF_SIGNING_KEY`,
+  `WSF_SIGNING_KEY_PASSWORD` and this document, when either is. The next step
+  alone sees the key and writes it to `$RUNNER_TEMP` under `umask 077`; the
+  next alone sees the password and runs `xtask sign`; a step that always runs
+  deletes the key. Then `xtask feed` writes `latest.json`, and the job uploads
+  the 9 `.minisig` files and `latest.json` as `signatures-<commit>`, a name
+  the other jobs' download pattern never matches. A macOS signing job
+  (`sign-macos`, D41, decision 8) is not built yet: it waits for a probe on a
+  real Mac, and this job will then need it too.
+- **verify** (`ubuntu-24.04`, 30 min, `contents: read`, no secrets and no
+  environment), after sign: downloads the build artifacts and the signatures
+  into one folder and runs
+  `cargo test -p wsf-update --locked --test release_assets -- --ignored --nocapture`
+  with `WSF_RELEASE_DIR` naming it ("The updater's signing key").
 - **release** (`ubuntu-24.04`, 20 min, `contents: write`, one at a time), only
-  when the plan said publish and every build succeeded: plans again, since
+  when the plan said publish and the build, sign and verify jobs each
+  succeeded (its condition names all three results): plans again, since
   another run may have published meanwhile, and stops on a draft of the
   version. It writes the notes before anything else, downloads every archive
-  and installer, requires exactly the release's 9 assets (`xtask
-  check-assets`), creates the annotated tag
+  and installer and the signatures, requires exactly the release's 19 files
+  (`xtask check-assets`), creates the annotated tag
   `git tag -a vX.Y.Z -m "Workstation Fabric X.Y.Z"` at the built commit as
   `github-actions[bot]`, pushes it, and publishes with
   `gh release create vX.Y.Z release/* --verify-tag --title "Workstation Fabric X.Y.Z" --notes-file notes.md --latest`.
@@ -119,7 +141,9 @@ section at the bump, before the release commit.
 | `plan --repo <owner/name> --branch <name>` | The plan above, which also requires the release's notes; writes `action`, `version` and `tagged` to `$GITHUB_OUTPUT` when set. |
 | `package --target <triple> --out <dir>` | Stages and archives one target with its `install-kind` markers, then unpacks the archive into a fresh folder and checks its exact file list, that every marker holds `archive`, that each program finds a marker, and runs each program's `--version` when the target is the machine's own; on macOS it signs the app ad hoc and verifies the signature. |
 | `installers --target <triple> --out <dir>` | Makes the target's installers with cargo-packager from the release build, one run per format with that format's `install-kind` marker as a resource, fails if cargo-packager's `-v` log shows a download ("Tools downloaded during the build"), names them as published, and checks each without installing it: unpacks it (`7z` for the setup, `dpkg-deb -x` plus its `Package`, `Depends` and `Recommends` for the `.deb`, `--appimage-extract` for the AppImage, `hdiutil attach` read-only for the `.dmg`, `tar` for the `.app.tar.gz`), requires its files, requires that `wsf` and `wsf-app` each find the marker with the format's word, runs both programs' `--version` when the target is the machine's own, and on macOS verifies the app's signature. |
-| `check-assets --dir <dir>` | Requires exactly the version's 9 assets in `<dir>`. |
+| `sign --dir <dir> --key <file>` | Signs each of the version's 9 assets in `<dir>` with `minisign -S -s <key> -m <asset> -t file:<asset> -x <asset>.minisig`, writing the password from `WSF_SIGNING_KEY_PASSWORD` to minisign's standard input. Signs nothing unless the password is set, every asset is there and the key file exists; stops at the first failure with minisign's message. |
+| `feed --dir <dir>` | Writes `<dir>/latest.json`: `version`, `pub_date` (UTC, `YYYY-MM-DDTHH:MM:SSZ`), `notes` (the release notes) and `signatures`, each asset's name with the text of its `.minisig`. Fails, writing nothing, when a signature file is missing. |
+| `check-assets --dir <dir>` | Requires exactly the version's 19 files in `<dir>`: the 9 assets, a `.minisig` for each and `latest.json`. |
 | `icons --dir <dir>` | Packs the icon PNGs into `workstation-fabric.ico` and `workstation-fabric.icns` ([crates/wsf-app/icons/README.md](../crates/wsf-app/icons/README.md)). |
 
 Every rule is a function with unit tests in `crates/xtask/tests/release.rs`,
@@ -128,9 +152,11 @@ to see a test fail ([PROGRESS.md](PROGRESS.md)).
 
 ## What a release holds
 
-Nine assets. The installers hold the app (`wsf-app`, the main program) and the
-CLI (`wsf`) side by side, because the app starts `wsf service` from its own
-folder:
+Nineteen files: nine assets, a minisign signature `<asset>.minisig` for each,
+and `latest.json`, the updater's feed (version, publication time, release
+notes and every signature; [SECURITY.md](SECURITY.md), "Updates"). The
+installers hold the app (`wsf-app`, the main program) and the CLI (`wsf`) side
+by side, because the app starts `wsf service` from its own folder:
 
 | Asset | What it is |
 |---|---|
@@ -298,6 +324,54 @@ gh release download vX.Y.Z --repo gabaeba/workstation-fabric --pattern '*_x64-se
 The release page shows each asset's SHA-256 to compare with `Get-FileHash` or
 `sha256sum`.
 
+## The updater's signing key
+
+The sign job signs with a minisign (Ed25519) key whose secret half is
+protected by a password (D41). Its public half is built into the updater as
+`wsf_update::PUBLIC_KEY`, the second line of minisign's `.pub` file. The key
+does not exist yet: `PUBLIC_KEY` is empty, so the verify job fails and no
+release can publish until the steps below are done.
+
+- **Made once, by hand,** in WSL with Ubuntu's `minisign`, the tool the sign
+  job uses, typing the password when it asks; never by a script:
+  `minisign -G -p workstation-fabric.pub -s workstation-fabric.key`.
+- **Backed up:** `workstation-fabric.key` and its password in a password
+  manager, never in the repository or a file in it.
+- **Built in:** the second line of `workstation-fabric.pub` becomes
+  `PUBLIC_KEY` in `crates/wsf-update/src/lib.rs`, in its own commit.
+- **Two secrets of the GitHub environment `release`,** each added only with an
+  explicit approval: `WSF_SIGNING_KEY`, the whole text of
+  `workstation-fabric.key`, and `WSF_SIGNING_KEY_PASSWORD`, its password, which
+  is typed into `gh secret set` and never passes through a script. The environment's deployment
+  branches are `main` only, so a workflow edited on another branch cannot read
+  them; plain repository secrets would be readable from any branch. The
+  environment must exist with that rule before the first run that signs:
+  GitHub creates a missing environment on its first use, without any rule.
+  Only the sign job names the environment today (a macOS signing job will
+  too, with its own secrets), each secret reaches only the step that needs
+  it, and the build, verify and release jobs never see them. A push to `main`
+  can still get a build signed.
+- **Changing the key** needs a code change first: `PUBLIC_KEY` holds one key,
+  so the updater and the verify job must first accept a signature by either
+  of two built-in keys. One release that trusts both, signed with the old key,
+  teaches every installed copy the new one; then the secrets switch to the
+  new key, and later releases trust only it.
+- **A lost key or password** cannot be recovered: copies that trust only that
+  key never accept another release, and each must be reinstalled by hand.
+
+What the verify job proves: with the code an installed copy runs
+(`wsf_update::feed` and `wsf_update::verify`) and the built-in key, never a key
+from the environment, `latest.json` parses and names the workspace version;
+it signs exactly the files present besides the `.minisig` files and itself,
+each entry equal to that file's `.minisig`; every file verifies over its
+complete bytes with the trusted comment `file:<name>`; and every file the
+updater would ask for (each install kind on each target, download or notice)
+is in the release. It also requires exactly the release's 19 files
+(`xtask::check_assets`, as the release job does), so a missing `.dmg`, which
+no updater asks for, stops the run there too. It cannot tell whether the code
+in a file is good: anyone who can push to `main` gets anything signed
+([SECURITY.md](SECURITY.md), "Updates").
+
 ## Signing and notarization
 
 Nothing is signed by a publisher yet: macOS builds are signed ad hoc, Windows
@@ -370,6 +444,10 @@ installing anything:
   macOS packages are built and checked only on their runners.
 - `xtask check-assets --dir <dir>` on the collected files, with empty stand-ins
   named as the missing assets.
+- `xtask sign` and `xtask feed` in WSL on stand-in files named as the assets,
+  with a throwaway minisign key, then the verify job's test with that key's
+  public half put into `PUBLIC_KEY` of a scratch copy only, never committed
+  ([PROGRESS.md](PROGRESS.md), "Updater (R2)").
 - The tag step in a throwaway clone, never pushed.
 - `actionlint .github/workflows/release.yml`.
 
@@ -384,5 +462,9 @@ installing anything:
 - The release tool checks that each program finds its marker where the
   updater looks, and the updater's tests check that every file it asks for
   is one the release tool publishes.
-- No `sign` and `verify` jobs, no `latest.json` and no minisign signatures
-  yet: the second pass of R2. The updater's checks exist (D41).
+- The sign job checks the secrets in a step that sees only whether each is
+  empty, so the key and the password each reach exactly one step, and it runs
+  the release tool it built (`target/debug/xtask`) instead of `cargo run`
+  while a secret is present.
+- No macOS signing job yet; its certificate decision waits for a probe on a
+  real Mac (D41, decision 8).

@@ -5,14 +5,16 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use xtask::{
-    Facts, Plan, Release, RemoteTag, TARGETS, archive_files, archive_name, asset_names,
-    bump_version, check_assets, check_marker, current_version, downloads, find_file, find_marker,
-    icns, ico, info_plist, list_files, marker_places, missing_files, next_version, packager_config,
-    parse_releases, parse_version, plan_notes, png_size, release_changelog, release_notes,
-    release_plan, release_version, remote_tag, set_version, stage, target, utc_day, version_line,
+    FEED, Facts, Plan, Release, RemoteTag, TARGETS, archive_files, archive_name, asset_names,
+    bump_version, check_assets, check_marker, current_version, downloads, feed_json, find_file,
+    find_marker, icns, ico, info_plist, list_files, marker_places, missing_files, next_version,
+    packager_config, parse_releases, parse_version, plan_notes, png_size, release_changelog,
+    release_files, release_notes, release_plan, release_version, remote_tag, set_version,
+    sign_args, stage, target, utc_day, utc_time, version_line,
 };
 
 /// A fresh directory, removed when dropped.
@@ -541,7 +543,20 @@ fn a_release_holds_the_archives_and_the_installers() {
         archive_name("1.2.3", target("x86_64-pc-windows-msvc").unwrap()),
         "workstation-fabric-1.2.3-x86_64-pc-windows-msvc.zip"
     );
-    let all: Vec<String> = expected.iter().map(|name| name.to_string()).collect();
+    // A release publishes the 9 assets, a minisign signature for each and the feed: 19 files.
+    let all: Vec<String> = expected
+        .iter()
+        .map(|name| name.to_string())
+        .chain(expected.iter().map(|name| format!("{name}.minisig")))
+        .chain(["latest.json".to_string()])
+        .collect();
+    assert_eq!(all.len(), 19);
+    assert_eq!(FEED, "latest.json");
+    let mut files = release_files("1.2.3");
+    files.sort();
+    let mut sorted = all.clone();
+    sorted.sort();
+    assert_eq!(files, sorted);
     assert!(check_assets(&all, "1.2.3").is_ok());
     for gone in [
         "workstation-fabric-1.2.3-x86_64-pc-windows-msvc.zip",
@@ -549,6 +564,9 @@ fn a_release_holds_the_archives_and_the_installers() {
         "workstation-fabric_1.2.3_x64-setup.exe",
         "workstation-fabric_1.2.3_amd64.AppImage",
         "workstation-fabric_1.2.3_aarch64.dmg",
+        "workstation-fabric_1.2.3_aarch64.dmg.minisig",
+        "workstation-fabric-1.2.3-x86_64-pc-windows-msvc.zip.minisig",
+        "latest.json",
     ] {
         let fewer: Vec<String> = all.iter().filter(|n| *n != gone).cloned().collect();
         let message = check_assets(&fewer, "1.2.3").unwrap_err();
@@ -560,14 +578,232 @@ fn a_release_holds_the_archives_and_the_installers() {
         "workstation-fabric_1.2.3_amd64.deb.sig",
         "wsf-1.2.3-x86_64-pc-windows-msvc.zip",
         "SHA256SUMS",
+        "latest.json.minisig",
+        "workstation-fabric_1.2.3_amd64.deb.minisig.minisig",
+        "workstation-fabric_1.2.4_amd64.deb.minisig",
     ] {
         let mut extra = all.clone();
         extra.push(stray.to_string());
         let message = check_assets(&extra, "1.2.3").unwrap_err();
         assert!(message.contains(stray), "{message}");
     }
-    // Another version's files are not this release.
-    assert!(check_assets(&asset_names("1.2.4"), "1.2.3").is_err());
+    // The assets alone are not a release any more, and another version's files are not this one.
+    assert!(check_assets(&asset_names("1.2.3"), "1.2.3").is_err());
+    assert!(check_assets(&release_files("1.2.4"), "1.2.3").is_err());
+}
+
+#[test]
+fn the_feed_date_is_the_utc_time_to_the_second() {
+    assert_eq!(utc_time(0), "1970-01-01T00:00:00Z");
+    assert_eq!(utc_time(-1), "1969-12-31T23:59:59Z");
+    assert_eq!(utc_time(951_868_799), "2000-02-29T23:59:59Z");
+    assert_eq!(utc_time(1_798_761_599), "2026-12-31T23:59:59Z");
+    assert_eq!(utc_time(1_798_794_301), "2027-01-01T09:05:01Z");
+}
+
+/// minisign signs one asset into `<asset>.minisig` with the comment the updater requires.
+#[test]
+fn each_asset_is_signed_with_its_own_name_as_the_trusted_comment() {
+    let dir = Path::new("release");
+    let key = Path::new("keys/wsf.key");
+    let asset = "workstation-fabric_1.2.3_x64-setup.exe";
+    let file = dir.join(asset).to_string_lossy().into_owned();
+    assert_eq!(
+        sign_args(dir, key, asset),
+        [
+            "-S".to_string(),
+            "-s".to_string(),
+            key.to_string_lossy().into_owned(),
+            "-m".to_string(),
+            file.clone(),
+            "-t".to_string(),
+            "file:workstation-fabric_1.2.3_x64-setup.exe".to_string(),
+            "-x".to_string(),
+            format!("{file}.minisig"),
+        ]
+    );
+}
+
+/// The workspace version, as the release tool reads it.
+fn workspace_version() -> String {
+    let root = repository();
+    current_version(&read(&root, "Cargo.toml"), &read(&root, "Cargo.lock")).unwrap()
+}
+
+/// Runs the release tool with `args`, `password` as WSF_SIGNING_KEY_PASSWORD and `path` as
+/// PATH; returns whether it succeeded and what it said on standard error.
+fn xtask(args: &[&Path], password: Option<&str>, path: &Path) -> (bool, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xtask"));
+    command
+        .args(args)
+        .env("PATH", path)
+        .env_remove("WSF_SIGNING_KEY_PASSWORD");
+    if let Some(password) = password {
+        command.env("WSF_SIGNING_KEY_PASSWORD", password);
+    }
+    let output = command.output().unwrap();
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn signing_needs_the_password_every_asset_the_key_and_minisign() {
+    let version = workspace_version();
+    let release = Temp::new();
+    let elsewhere = Temp::new();
+    let key = elsewhere.0.join("wsf.key");
+    // A PATH without minisign.
+    let path = &elsewhere.0;
+    let sign = [
+        Path::new("sign"),
+        Path::new("--dir"),
+        &release.0,
+        Path::new("--key"),
+        &key,
+    ];
+    for password in [None, Some("")] {
+        let (ok, said) = xtask(&sign, password, path);
+        assert!(!ok && said.contains("WSF_SIGNING_KEY_PASSWORD"), "{said}");
+    }
+    // Every missing asset is named, and nothing is signed.
+    let assets = asset_names(&version);
+    for asset in &assets[1..] {
+        fs::write(release.0.join(asset), "package").unwrap();
+    }
+    let (ok, said) = xtask(&sign, Some("pw"), path);
+    assert!(
+        !ok && said.contains(&assets[0]) && said.contains("nothing was signed"),
+        "{said}"
+    );
+    fs::write(release.0.join(&assets[0]), "package").unwrap();
+    let (ok, said) = xtask(&sign, Some("pw"), path);
+    assert!(!ok && said.contains("No signing key"), "{said}");
+    fs::write(&key, "key").unwrap();
+    let (ok, said) = xtask(&sign, Some("pw"), path);
+    assert!(!ok && said.contains("Cannot run minisign"), "{said}");
+    assert_eq!(
+        list_files(&release.0).unwrap().len(),
+        9,
+        "no signature written"
+    );
+}
+
+/// Signing through a stand-in `minisign` script that records its arguments and standard input
+/// and exits with `FAKE_EXIT`.
+#[cfg(unix)]
+#[test]
+fn signing_runs_minisign_per_asset_with_the_password_and_stops_when_it_fails() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let version = workspace_version();
+    let release = Temp::new();
+    let bin = Temp::new();
+    let record = Temp::new();
+    let key = bin.0.join("wsf.key");
+    fs::write(&key, "key").unwrap();
+    let assets = asset_names(&version);
+    for asset in &assets {
+        fs::write(release.0.join(asset), "package").unwrap();
+    }
+    let script = bin.0.join("minisign");
+    fs::write(
+        &script,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$FAKE_RECORD/args\"\ncat >> \"$FAKE_RECORD/stdin\"\necho 'Wrong password for that key' >&2\nexit \"$FAKE_EXIT\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let sign = |exit: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .args([
+                Path::new("sign"),
+                Path::new("--dir"),
+                &release.0,
+                Path::new("--key"),
+                &key,
+            ])
+            // The stand-in first, the system's tools for the script after it.
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.0.display()))
+            .env("WSF_SIGNING_KEY_PASSWORD", "pass word")
+            .env("FAKE_RECORD", &record.0)
+            .env("FAKE_EXIT", exit)
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let (ok, said) = sign("0");
+    assert!(ok, "{said}");
+    let expected: Vec<String> = assets
+        .iter()
+        .flat_map(|asset| sign_args(&release.0, &key, asset))
+        .collect();
+    assert_eq!(
+        read(&record.0, "args").lines().collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(read(&record.0, "stdin"), "pass word\n".repeat(9));
+    // A refusal stops at the first asset, with minisign's message.
+    fs::remove_file(record.0.join("args")).unwrap();
+    let (ok, said) = sign("2");
+    assert!(
+        !ok && said.contains(&format!("could not sign {}", assets[0]))
+            && said.contains("Wrong password for that key"),
+        "{said}"
+    );
+    assert_eq!(read(&record.0, "args").lines().count(), 9, "one call");
+}
+
+#[test]
+fn the_feed_carries_the_versions_notes_and_every_signature() {
+    let version = workspace_version();
+    let release = Temp::new();
+    let empty = Temp::new();
+    let assets = asset_names(&version);
+    let mut signatures = Vec::new();
+    for (index, asset) in assets.iter().enumerate() {
+        let text = format!(
+            "untrusted comment: x\nRUQ{index}\ntrusted comment: file:{asset}\nsig{index}\n"
+        );
+        fs::write(release.0.join(format!("{asset}.minisig")), &text).unwrap();
+        signatures.push((asset.clone(), text));
+    }
+    let feed = [Path::new("feed"), Path::new("--dir"), &release.0];
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let (ok, said) = xtask(&feed, None, &empty.0);
+    assert!(ok, "{said}");
+    let written = read(&release.0, "latest.json");
+    // The date is when it was written, to the second.
+    let before = i64::try_from(before).unwrap();
+    let pub_date = (before..before + 60)
+        .map(utc_time)
+        .find(|date| written.contains(&format!("\"pub_date\": \"{date}\"")))
+        .unwrap_or_else(|| panic!("no pub_date of this minute in {written}"));
+    let notes = release_notes(&read(&repository(), "CHANGELOG.md"), &version).unwrap();
+    assert_eq!(written, feed_json(&version, &pub_date, &notes, &signatures));
+    // A missing signature: no feed.
+    fs::remove_file(release.0.join("latest.json")).unwrap();
+    fs::remove_file(release.0.join(format!("{}.minisig", assets[3]))).unwrap();
+    let (ok, said) = xtask(&feed, None, &empty.0);
+    assert!(!ok && said.contains(&assets[3]), "{said}");
+    assert!(!release.0.join("latest.json").exists());
+}
+
+#[test]
+fn the_feed_is_json_with_escaped_text() {
+    let signatures = [
+        ("a.zip".to_string(), "line\n\"quoted\"\\".to_string()),
+        ("b.deb".to_string(), "tab\there".to_string()),
+    ];
+    assert_eq!(
+        feed_json("1.2.3", "2026-12-18T10:00:00Z", "Added\n- é", &signatures),
+        "{\n  \"version\": \"1.2.3\",\n  \"pub_date\": \"2026-12-18T10:00:00Z\",\n  \"notes\": \"Added\\u000a- é\",\n  \"signatures\": {\n    \"a.zip\": \"line\\u000a\\\"quoted\\\"\\\\\",\n    \"b.deb\": \"tab\\u0009here\"\n  }\n}\n"
+    );
 }
 
 #[test]

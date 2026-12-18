@@ -776,3 +776,23 @@ fn the_report_names_the_file_or_why_there_is_none() {
     assert_eq!(json["latest"]["status"], "newer");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The feed the release tool writes is the feed the updater reads.
+#[test]
+fn the_release_tools_feed_reads_back_unchanged() {
+    let signatures = vec![
+        (ASSET.to_string(), GOOD.to_string()),
+        (
+            "workstation-fabric_0.2.0_amd64.deb".to_string(),
+            fixture("other-format.minisig"),
+        ),
+    ];
+    let notes = "Added\n- Faster pairing: \"quoted\" \\ é";
+    let text = xtask::feed_json("0.2.0", &xtask::utc_time(1_797_634_075), notes, &signatures);
+    let f = feed(text.as_bytes()).unwrap();
+    assert_eq!(f.version, "0.2.0");
+    assert_eq!(f.day.as_deref(), Some("2026-12-18"));
+    assert_eq!(f.notes, notes);
+    assert_eq!(f.signatures, signatures.into_iter().collect());
+    assert_eq!(verify(&f, ASSET, PACKAGE, key()), Ok(()));
+}
