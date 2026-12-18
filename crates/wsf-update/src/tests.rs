@@ -122,10 +122,11 @@ fn feed_json(version: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-/// A mispasted release key would refuse every file; until it exists the key is empty.
+/// A truncated or mispasted release key would refuse every file; only the verify job would
+/// find it otherwise.
 #[test]
-fn the_built_in_key_is_empty_or_a_minisign_public_key() {
-    assert!(PUBLIC_KEY.is_empty() || PublicKey::from_base64(PUBLIC_KEY).is_ok());
+fn the_built_in_key_is_a_minisign_public_key() {
+    assert!(PublicKey::from_base64(PUBLIC_KEY).is_ok());
 }
 
 #[test]

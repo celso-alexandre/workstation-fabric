@@ -338,23 +338,29 @@ The release page shows each asset's SHA-256 to compare with `Get-FileHash` or
 
 The sign job signs with a minisign (Ed25519) key whose secret half is
 protected by a password (D41). Its public half is built into the updater as
-`wsf_update::PUBLIC_KEY`, the second line of minisign's `.pub` file. The key
-does not exist yet: `PUBLIC_KEY` is empty, so the verify job fails and no
-release can publish until the steps below are done.
+`wsf_update::PUBLIC_KEY`, the second line of minisign's `.pub` file. An empty
+`PUBLIC_KEY` would make the verify job fail, so no release publishes without
+the key.
 
-- **Made once, by hand,** in WSL with Ubuntu's `minisign`, the tool the sign
-  job uses, typing the password when it asks; never by a script:
-  `minisign -G -p workstation-fabric.pub -s workstation-fabric.key`.
+- **Made once,** on 2026-12-18 in WSL with Ubuntu's `minisign` 0.12, the tool
+  the sign job uses: `minisign -G -p workstation-fabric.pub -s
+  workstation-fabric.key`, key id F709B5AD25A81B20, in
+  `~/wsf-release-keys` outside the repository. Its password is random, was
+  made in WSL and handed to minisign on standard input, and sits in a file
+  only that user can read; it was never printed or typed into a log.
 - **Backed up:** `workstation-fabric.key` and its password in a password
   manager, never in the repository or a file in it.
-- **Built in:** the second line of `workstation-fabric.pub` becomes
-  `PUBLIC_KEY` in `crates/wsf-update/src/lib.rs`, in its own commit.
+- **Built in:** the second line of `workstation-fabric.pub` is `PUBLIC_KEY` in
+  `crates/wsf-update/src/lib.rs`, in its own commit; a unit test checks that
+  it parses as a minisign public key.
 - **Two secrets of the GitHub environment `release`,** each added only with an
   explicit approval: `WSF_SIGNING_KEY`, the whole text of
-  `workstation-fabric.key`, and `WSF_SIGNING_KEY_PASSWORD`, its password, which
-  is typed into `gh secret set` and never passes through a script. The environment's deployment
-  branches are `main` only, so a workflow edited on another branch cannot read
-  them; plain repository secrets would be readable from any branch. The
+  `workstation-fabric.key`, added on 2026-12-18 from the file through
+  `gh secret set`, and `WSF_SIGNING_KEY_PASSWORD`, its password, set by hand,
+  never by a script. The environment was created on 2026-12-18 with `main` as
+  its only deployment branch and no required reviewer, so a workflow edited
+  on another branch cannot read them; plain repository secrets would be
+  readable from any branch. The
   environment must exist with that rule before the first run that signs:
   GitHub creates a missing environment on its first use, without any rule.
   Only the sign job names the environment today (a macOS signing job will

@@ -606,8 +606,9 @@ HTTP client, each with a unit test:
   signature covers too, must be exactly `file:<name>`, checked only after the
   signature verified. The name carries the version, the format and the
   platform, so a signature for another file is refused.
-- **Fail closed.** The release key does not exist yet, so the built-in key is
-  empty and every file is refused ("no signing key is built into this copy").
+- **Fail closed.** A copy without a built-in key refuses every file ("no
+  signing key is built into this copy"). The release key, id F709B5AD25A81B20,
+  is built in since 2026-12-18.
 - **Order.** Nothing is requested without a key and a signature entry for the
   file, and a download's bytes are returned only after the signature check
   passed on all of them.
