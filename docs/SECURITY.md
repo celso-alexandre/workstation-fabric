@@ -603,6 +603,6 @@ or the pipe's integrity rules; neither has been tried.
 ## Reporting
 
 Report security problems privately, never in a public issue.
-The repository is public since 2026-12-18. GitHub's private vulnerability
-reporting is not enabled for it yet (checked on 2026-12-18); once it is, use
-it.
+The repository is public since 2026-12-18, with GitHub's private
+vulnerability reporting on since the same day: use "Report a vulnerability"
+under the repository's Security tab.
