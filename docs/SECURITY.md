@@ -6,7 +6,7 @@ surveillance or remote control. Security is a product requirement, not a
 feature.
 
 This document covers what is implemented in Phase 1, Phase 2 (software KVM: 2a
-core and Windows, 2b macOS, 2c Linux receiver, and the shared clipboard) and Phase 3 (display streams) and the model later phases must follow. The pairing protocol
+core and Windows, 2b macOS, 2c Linux receiver, and the shared clipboard), Phase 3 (display streams) and the update check (R2), and the model later phases must follow. The pairing protocol
 has not been audited by a third party.
 
 ## Assets
@@ -24,7 +24,10 @@ has not been audited by a third party.
 ## Trust boundaries
 
 1. The local network. Untrusted. Anyone on it can send packets, advertise
-   over mDNS, and attempt connections.
+   over mDNS, and attempt connections. The only connection beyond it is an
+   update check or download the user asks for (`wsf update`), over HTTPS to
+   GitHub only; what it returns is untrusted text until a file's signature
+   verified (see "Updates").
 2. A paired peer. Authenticated, but trusted only for what the user granted.
    Pairing establishes identity, not permission. Permissions are per peer:
    control of this device's input (Phase 2a), viewing its screens and extending
@@ -559,6 +562,78 @@ or the pipe's integrity rules; neither has been tried.
   user's home; it then starts a program that no longer exists. Turn the
   switch off before uninstalling, or delete the file.
 
+## Updates
+
+`wsf update` (R2, D41) asks GitHub whether a newer release exists and names
+the file of that release that would replace this copy. It goes online only
+when run: nothing checks at start or in the background. Installing is not
+built yet (it comes in the third pass of R2), so today `wsf update` downloads,
+writes and runs nothing. The rules a release file must pass are already in
+`crates/wsf-update`, the only crate with an HTTP client, each with a unit
+test:
+
+- **Version.** Only a plain `x.y.z` (digits, no leading zeros) strictly
+  greater than the running version is an update. The same version is "up to
+  date"; an older or non-plain one means the feed offers nothing newer, and
+  nothing is downloaded. A 404 or 410 for the feed means the latest release
+  publishes no update information yet (0.1.0 has none).
+- **Addresses.** The feed is
+  `https://github.com/gabaeba/workstation-fabric/releases/latest/download/latest.json`;
+  a file's address is built from fixed parts, the checked version and a file
+  name limited to `[A-Za-z0-9._-]` without a leading dot:
+  `https://github.com/gabaeba/workstation-fabric/releases/download/v<version>/<name>`.
+  The feed carries no addresses; unknown fields in it are ignored.
+- **The feed's text.** `latest.json` is read only up to 64 KiB. Each signature
+  in it may hold 1 KiB. The notes lose control characters (except newlines)
+  and bidi controls and are cut at 8 KiB; the date is kept only as a
+  `YYYY-MM-DD` day. Text from the network quoted in an error is cleaned the
+  same way and cut at 200 bytes.
+- **The file for this copy.** A pure function of the install kind, the target
+  the copy was built for and the version gives the exact name the release tool
+  publishes. The kind is the word in the `install-kind` marker every release
+  package carries, looked for from the folder of the running program, first
+  found wins: beside it, in `../lib/wsf-app/`, in `../Resources/`. A copy
+  without a marker (any development build) or with an unknown word is "not
+  installed from a release" and never updates itself. A `.deb` gets a notice
+  with the download address and `sudo apt install ./<file>.deb`: apt owns it.
+- **The signature.** The feed's entry for that file name must verify with
+  minisign's Ed25519 over the complete downloaded bytes, with the public key
+  built into the program (another key id is refused), in the prehashed form
+  only (legacy and unknown forms are refused). Its trusted comment, which the
+  signature covers too, must be exactly `file:<name>`, checked only after the
+  signature verified. The name carries the version, the format and the
+  platform, so a signature for another file is refused.
+- **Fail closed.** The release key does not exist yet, so the built-in key is
+  empty and every file is refused ("no signing key is built into this copy").
+- **Order.** Nothing is requested without a key and a signature entry for the
+  file, and a download's bytes are returned only after the signature check
+  passed on all of them.
+- **Transport.** HTTPS only, with the OS's root certificates
+  (rustls-native-certs; when none load, the check fails) and rustls with `ring`
+  (D12). No proxy: proxy variables of the environment are ignored. No cookies.
+  The HTTP library follows no redirect; the updater follows at most 3, only to
+  `https://github.com/` and `https://release-assets.githubusercontent.com/`
+  (the chain GitHub answered on 2026-12-18), or to a path starting with one
+  `/` on the same host. An address with a user name, a port, another scheme or
+  host, `//`, spaces or control characters, a redirect without an address and
+  a fourth redirect are refused. Caps per request, counted while reading: the
+  feed 64 KiB and 30 s, a file 128 MiB and 10 minutes; connecting may take
+  10 s.
+
+What GitHub sees: the request, the internet address it comes from and the
+user agent `workstation-fabric/<version>`. Nothing about the device, its
+name, its peers or its settings is sent.
+
+`latest.json` is not signed. A changed feed can withhold updates or show other
+notes; it cannot make the updater accept a file that is unsigned, older, or
+meant for another format, version or platform.
+
+What a signature does not protect against: it proves that a file came from
+the project's release pipeline, not that the code in it is good. Anyone who
+can push to `main` or start the release workflow can get anything signed. The
+signature guards against a changed file on GitHub's hosts or on the way, not
+against a compromised repository or account.
+
 ## Key storage
 
 - `identity.key` holds the Ed25519 private key as a PKCS#8 file in the node
@@ -574,7 +649,9 @@ or the pipe's integrity rules; neither has been tried.
 
 ## Privacy
 
-- No telemetry or analytics. Nothing is sent outside the local network.
+- No telemetry or analytics. Nothing is sent outside the local network,
+  except an update check or download that you ask for: it goes to GitHub
+  only, which sees your internet address and the installed version.
 - No storage of keystrokes, screen content, audio, microphone data or
   clipboard history.
 - Logs contain device IDs, names and addresses, display modes and stream

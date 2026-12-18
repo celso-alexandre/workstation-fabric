@@ -2,6 +2,7 @@
 
 mod commands;
 mod service;
+mod update;
 
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -72,6 +73,17 @@ enum Command {
         /// A console command, for example `status` or `allow <id> clipboard`.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
+    },
+    /// Check GitHub for a newer release and say which file would replace
+    /// this copy. Contacts GitHub only, and only when run.
+    Update {
+        /// Only report. Installing is not built yet, so this is what
+        /// `wsf update` does without it too.
+        #[arg(long)]
+        check: bool,
+        /// Print the report as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -212,6 +224,9 @@ async fn run(cli: Cli) -> Result<()> {
             serve(home, effective(Some(file), &args), args, false).await?;
         }
         Command::Console { command } => console_client(&home, &command.join(" ")).await?,
+        Command::Update { check: _, json } => {
+            tokio::task::spawn_blocking(move || update::run(json)).await??;
+        }
     }
     Ok(())
 }

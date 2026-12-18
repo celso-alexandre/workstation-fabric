@@ -174,8 +174,11 @@ panics at runtime if both providers are compiled in without a process default.
 
 Cost: `ring` has no post-quantum key exchange, so sessions use X25519, P-256
 or P-384. rustls 0.23.48 marks `ring::default_provider()` deprecated for this
-reason; the single call site allows the deprecation. Recorded LAN traffic
-could be decrypted by a future quantum attacker.
+reason; its two call sites allow the deprecation: the peer connections
+(`wsf-core`, `tls.rs`) and, since 2026-12-18, the updater's HTTPS client
+(`wsf-update`, `http.rs`, D41). Recorded LAN traffic, and an update check
+recorded on the way to GitHub, could be decrypted by a future quantum
+attacker.
 
 Revisit before the first public release, or when `ring` gains ML-KEM: switch
 to `aws-lc-rs` (X25519MLKEM768) or another provider with hybrid key exchange.
@@ -829,3 +832,86 @@ Decided on 2026-12-18:
 
 Would change: an Intel Mac or ARM Linux machine to test on, or a reason to
 keep the repository private past the first release.
+
+## D41. R2: the updater's decisions (2026-12-18)
+
+The updater of milestone R2 ([ROADMAP.md](ROADMAP.md)) follows steward's
+(D40). Decided on 2026-12-18, each from options with their costs:
+
+1. **Its own updater**, with `minisign-verify` 0.3.2 (one crate, MIT, no
+   dependencies, by minisign's author) for signatures. Rejected:
+   cargo-packager-updater, which steward measured at 44 more crates with a
+   second HTTP client that follows any redirect, reads proxy variables and caps
+   no body, never checks the signed comment, builds shell command strings from
+   paths and exits the process from inside the library; self_update and
+   velopack, which bring a second client or a different installer format.
+2. **Which copies update themselves:** the Windows setup (NSIS), the AppImage,
+   the macOS app and the four archives. A Mac copy installed from the `.dmg` or
+   the `.app.tar.gz` carries the same `app` marker and updates from the
+   `.app.tar.gz`. The `.deb` gets a notice instead: apt and dpkg own
+   `/usr/bin`, so the updater shows the download address and
+   `sudo apt install ./<file>.deb`, after which the app is quit from its menu
+   and opened again.
+3. **Only when asked:** `wsf update` and the app's Check for updates button.
+   Never at start and never in the background. Rejected: a check at start or
+   every few hours, which adds network moments the product does not have.
+4. **The signing key:** a minisign Ed25519 key with a password, made by hand in
+   WSL, so no script sees the password. Its secrets, `WSF_SIGNING_KEY` and
+   `WSF_SIGNING_KEY_PASSWORD`, live in the GitHub environment `release`, which
+   only `main` may deploy to. The `sign` job signs with Ubuntu's `minisign`.
+   Both `sign` and the macOS signing job (decision 8) name that environment,
+   and each step sees only the secrets of its own job. Rejected: signing inside
+   each build job, where the key would sit beside every dependency's build
+   scripts; a key without a password, which a leaked backup makes usable at
+   once.
+5. **The feed:** a `latest.json` asset on each release, read from
+   `https://github.com/gabaeba/workstation-fabric/releases/latest/download/latest.json`,
+   a link GitHub documents that never serves a draft or a pre-release. It
+   carries no addresses: the updater builds every address itself. Rejected:
+   GitHub's API (anonymous requests are rate-limited) and reading the version
+   from the `releases/latest` web redirect (undocumented).
+6. **A `verify` job** without secrets runs the updater's own code on every
+   file before the release job may publish. Rejected: `minisign -V` in the
+   sign job, which is not the code installed copies run.
+7. **The service during an install:** it is stopped through the control
+   channel before any file changes, and the install waits up to 10 s for the
+   home lock; it is refused if the service does not stop. From the app, the
+   new app starts the service again (the setup with `/R`). `wsf update`
+   installs only while the app is closed (its `app.lock` free), leaves the
+   service stopped and says how to start it.
+8. **macOS:** a free self-signed certificate (common name "Workstation
+   Fabric"), with secrets `WSF_MAC_CERTIFICATE` (a base64 `.p12`) and
+   `WSF_MAC_CERTIFICATE_PASSWORD` in `release`, used by a macOS job of its own
+   with Apple's tools only. Each program keeps the designated requirement
+   codesign derives from its identifier and the certificate, never the code's
+   hash (`cdhash`), so that permission grants may survive an update; the job
+   checks that no requirement names a `cdhash`. Signing fails closed while the
+   certificate's
+   fingerprint constant is empty. This decision waits for a probe on a real
+   Mac before its job is built: whether a grant survives an update when the
+   certificate is in no keychain on that Mac, and what the first open of a
+   downloaded copy shows.
+9. **HTTPS:** ureq 3 (`rustls-no-provider`), rustls with `ring` (D12) and the
+   OS's root certificates through rustls-native-certs, all in one crate,
+   `wsf-update`, the only crate with an HTTP client. HTTPS only, no proxy, at
+   most 3 redirects, only to github.com and release-assets.githubusercontent.com
+   (the chain GitHub answered on 2026-12-18) or to a path on the same host.
+   Caps: the feed 64 KiB and 30 s, a file 128 MiB and 10 minutes. ureq 3.6.0,
+   rustls-native-certs 0.8.5 and minisign-verify 0.3.2 add 10 crates to the
+   lock across the four targets (schannel on Windows, security-framework on
+   macOS, openssl-probe on Linux). ureq turns on rustls's TLS 1.2 support for
+   the whole workspace; peer connections still allow TLS 1.3 only, which their
+   configurations set explicitly.
+10. **Privacy:** the Privacy section of [SECURITY.md](SECURITY.md) says that
+    nothing leaves the local network except an update check or download the
+    user asks for, which goes to GitHub only and shows GitHub the internet
+    address and the installed version.
+
+`latest.json` is not signed. A changed feed can withhold updates or show other
+notes; it cannot make the updater accept a file that is unsigned, older, or
+meant for another format, version or platform, because the signed comment
+names the exact file ([SECURITY.md](SECURITY.md), "Updates").
+
+Would change: a release key that must be replaced (a release that trusts both
+keys comes first), GitHub serving release files from another host, or the Mac
+probe of decision 8 showing that grants do not survive.

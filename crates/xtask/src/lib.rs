@@ -570,7 +570,7 @@ pub struct Target {
 pub struct Installer {
     /// cargo-packager's name for the format.
     pub format: &'static str,
-    /// The word its `install-kind` marker holds, which will tell the updater how this copy was
+    /// The word its `install-kind` marker holds, which tells the updater how this copy was
     /// installed.
     pub kind: &'static str,
     /// How cargo-packager's output name ends; for `app` it is a folder, which `installers`
@@ -585,8 +585,7 @@ pub struct Installer {
 }
 
 /// The file that tells a copy how it was installed. It holds the kind's word and a newline.
-/// Nothing reads it yet; the updater (R2 in docs/ROADMAP.md) will, from the places
-/// `marker_places` lists.
+/// The updater (`crates/wsf-update`) reads it from the places `marker_places` lists.
 pub const MARKER: &str = "install-kind";
 
 /// The files every archive and installer carries besides the programs.
@@ -791,7 +790,7 @@ fn folder(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
-/// Where the updater will look for the marker of the program `program`, a `/`-separated path,
+/// Where the updater looks for the marker of the program `program`, a `/`-separated path,
 /// first match wins: beside it (Windows installers, archives), in `../lib/wsf-app/` (the `.deb`
 /// and the AppImage, where cargo-packager puts resources) and in `../Resources/` (the macOS
 /// app). A copy without a marker, a development build for one, will never update itself.

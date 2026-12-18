@@ -6,6 +6,12 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `wsf update --check` says whether a newer release exists and which of its
+  files would replace this copy. It contacts GitHub only when run and
+  installs nothing yet.
+
 ## [0.1.0] - 2026-12-18
 
 The first release of Workstation Fabric: pair computers on the same network,

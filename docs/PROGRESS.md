@@ -15,6 +15,18 @@ from [ROADMAP.md](ROADMAP.md); levels from
 [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md). Where a status table further down
 says "simulation" or "type-checked", a hardware session may have gone further.
 
+## Updater (R2) status (2026-12-18)
+
+Pass 1 of R2 ([ROADMAP.md](ROADMAP.md), D41): the trust core and the report.
+Nothing is signed or installed yet.
+
+| Item | Status |
+|---|---|
+| Trust core (`crates/wsf-update`: feed, version decision, install kind, release file per kind and target, redirects, caps, signature checks, download) | Implemented; compiled and tested on Windows. 13 unit tests, without network: plain versions and file names, the version decision, the feed's shapes and each cap (64 KiB, 1 KiB per signature, 8 KiB of notes, the day), every refusal of the signature check against fixtures made with minisign 0.12 and throwaway keys (another key, another version's and another format's name, minisign's default comment, a comment with control and bidi characters, the legacy form, changed bytes, a changed comment), a download that returns only checked bytes and asks nothing without a key or a signature entry, the redirect chain GitHub answered on 2026-12-18 and each refused host and form, the marker lookup order and unknown words, the file of every kind on every target, and that each file the updater asks for is one the release tool publishes. The HTTPS client's 3 tests run against a plain HTTP server on 127.0.0.1 (a body at the cap and one byte over, a redirect returned unfollowed) and check that plain HTTP is refused before connecting. The built-in key is empty, so every file is refused. Not compiled for Linux or macOS in this pass |
+| `wsf update [--check] [--json]` | Implemented; tested on Windows. Run once from a debug build on the test PC on 2026-12-18 against GitHub: it followed the redirect for 0.1.0's missing `latest.json` and printed "No update information yet" and "not installed from a release", with exit code 0, as text and as JSON. Installs nothing |
+| Signing, `latest.json`, the sign and verify jobs (pass 2) | Not started |
+| Installing, the service stop, the app's Updates card (pass 3) | Not started |
+
 ## Release pipeline (R1) status (2026-12-18)
 
 Passes A and B of R1 ([ROADMAP.md](ROADMAP.md), D40): the pipeline after

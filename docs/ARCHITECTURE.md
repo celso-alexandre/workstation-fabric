@@ -37,8 +37,9 @@ describes what exists today and the boundaries later phases build on.
 |---|---|---|
 | `crates/wsf-core` | library | Identity, trust store, protocol, TLS, pairing, discovery, node and connection lifecycle, platform detection, KVM and display streaming logic (no I/O) |
 | `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays, the clipboard, the transport of the local control channel (`ipc`), the per-user sign-in entry of the app (`autostart`). The only crate with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb` on Linux; `libc` on macOS and Linux) |
-| `crates/wsf-cli` | binary `wsf` | Command-line front end: the background service (`wsf service`), its client (`wsf console`), the console grammar both share, and the interactive test console (`wsf run`) |
+| `crates/wsf-cli` | binary `wsf` | Command-line front end: the background service (`wsf service`), its client (`wsf console`), the console grammar both share, the interactive test console (`wsf run`) and the update check (`wsf update`) |
 | `crates/wsf-app` | binary `wsf-app` and a library | The app: a client of the service with a tray icon or menu bar item and a main window (GPUI, `tray-icon` on Windows and macOS, `ksni` on Linux). Uses `wsf-platform` only for the control channel |
+| `crates/wsf-update` | library | The updater's trust core and its HTTPS client, the only HTTP client in the workspace (ureq with rustls and `ring`, the OS's root certificates through rustls-native-certs, `minisign-verify` for signatures): the feed, the version decision, the install kind from the package's marker, the release file for this copy, redirects limited to GitHub, size and time caps, signature checks and the download that returns only checked bytes ([SECURITY.md](SECURITY.md), "Updates"). Does not depend on `wsf-core` |
 | `crates/xtask` | binary `xtask` | The release tool: versions, release notes, the release plan, the archives and installers and their checks ([RELEASING.md](RELEASING.md)). No third-party dependencies, never shipped |
 
 Outside the Rust workspace, `drivers/windows-display` holds the Windows virtual
@@ -205,6 +206,15 @@ machines can be tested without codecs or windows. On Wayland the injector
 starts the RemoteDesktop portal session before the node, waiting for the
 permission dialog, because the screens come from that session.
 
+`wsf update [--check] [--json]` reads the latest release's `latest.json` from
+GitHub through `wsf-update` and prints the installed version and install
+kind, or why this copy cannot update itself; a newer version with its day and
+notes and the release file that would replace this copy, or for a `.deb` its
+address and the apt command; or "no update information yet" for a release
+without a feed. `--json` prints the same report as JSON. It exits non-zero
+only when the check failed. It touches neither the home nor the service, and
+installs nothing yet: `--check` exists for the install step to come.
+
 Inside the process (`crates/wsf-cli`):
 
 - `commands`: the console grammar, one line in and the text it prints out.
@@ -216,6 +226,7 @@ Inside the process (`crates/wsf-cli`):
   snapshots, and implements `wsf_core::control::Handler`. An accept loop takes
   clients from `wsf_platform::ipc` and hands them to `control::Server`, which
   serves at most 16 at a time.
+- `update`: `wsf update`, the report as text or JSON.
 - `main`: flags, adapters, startup and shutdown, and the two consoles.
 
 Established peer sessions, control and streams belong to the node, not to a

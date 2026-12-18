@@ -137,8 +137,10 @@ lists ready-made ones, `keymap <id-prefix> use ctrl-is-command` makes Ctrl
 copy and paste on a Mac, and `keymap <id-prefix> fkeys mac` turns F1 to F12
 into the Mac's top-row functions. On macOS, `wsf run` lists the permissions it
 still needs (Input Monitoring, Post Event). What works and what does not yet is in
-[docs/PROGRESS.md](docs/PROGRESS.md). `wsf --help` lists the other commands (`id`,
-`discover`, `peers`, `unpair`).
+[docs/PROGRESS.md](docs/PROGRESS.md). `wsf update --check` asks GitHub whether a newer
+release exists and names the file that would replace this copy; it contacts
+GitHub only when run and installs nothing yet. `wsf --help` lists the other
+commands (`id`, `discover`, `peers`, `unpair`).
 
 Displays: the connection can be tried with `wsf run --test-display` on both
 devices. Without that option `wsf` streams real displays from Windows and macOS

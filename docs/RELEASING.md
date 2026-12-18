@@ -234,10 +234,10 @@ delete that file.
 ### Install kind markers
 
 Each package carries a one-line file `install-kind` that says how the copy was
-installed. Nothing reads it yet: the updater (R2 in [ROADMAP.md](ROADMAP.md))
-will, to choose which asset replaces a copy, and a copy without one, a
-development build for one, will never update itself. From the folder D of the
-running program it will look, first match wins, in `D/install-kind`,
+installed. The updater (`crates/wsf-update`, R2 in [ROADMAP.md](ROADMAP.md)) reads it
+to choose which asset replaces a copy, and a copy without one, a
+development build for one, never updates itself. From the folder D of the
+running program it looks, first match wins, in `D/install-kind`,
 `D/../lib/wsf-app/install-kind` and `D/../Resources/install-kind`; the release
 tool requires that both `wsf` and `wsf-app` find their package's marker that
 way.
@@ -382,6 +382,7 @@ installing anything:
 - Every package carries the licenses and the third-party notices, and the
   checks run `--version` of both programs, not only the CLI.
 - The release tool checks that each program finds its marker where the
-  updater will look, since no updater code exists yet to ask.
-- No `sign` and `verify` jobs, no `latest.json` and no minisign signatures:
-  that is R2, after the repository is public.
+  updater looks, and the updater's tests check that every file it asks for
+  is one the release tool publishes.
+- No `sign` and `verify` jobs, no `latest.json` and no minisign signatures
+  yet: the second pass of R2. The updater's checks exist (D41).
