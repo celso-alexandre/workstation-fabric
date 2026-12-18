@@ -7447,6 +7447,7 @@ dependencies = [
  "gpui_platform",
  "gpui_renderer_wgpu",
  "image",
+ "jiff",
  "ksni",
  "tokio",
  "tray-icon",

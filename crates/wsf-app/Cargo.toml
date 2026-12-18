@@ -25,6 +25,8 @@ render = ["gpui/test-support", "gpui_platform/test-support", "dep:gpui_renderer_
 async-channel = "2.5"
 gpui = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
+# Local time of event lines; already in the tree through gpui.
+jiff = "0.2"
 tokio = { workspace = true, features = ["rt", "time", "macros", "io-util"] }
 wsf-core.workspace = true
 wsf-platform.workspace = true

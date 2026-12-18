@@ -238,10 +238,14 @@ Threads:
   with stdin and stdout closed, stderr in `<home>/service.log` (truncated at
   each start), no console window on Windows and its own process group on
   Unix, then retries for up to 10 s. Once connected it subscribes, fetches a
-  snapshot, and fetches another after every `changed`. Snapshots, event
-  lines, pairing prompts, `raise` and the replies to console lines go to GPUI
-  over an `async-channel`; GPUI sends console lines, pairing answers,
-  reconnect, restart and quit the other way. A dropped connection shows "The
+  snapshot, and fetches another after every `changed`. The counters of
+  running displays change without `changed`, so while the window shows the
+  Displays page and a display runs, GPUI sends `Poll(true)` and the bridge
+  fetches a snapshot every second on its own timer; `Poll(false)` comes when
+  the page changes, nothing runs any more or the window closes. Nothing polls
+  otherwise. Snapshots, event lines, pairing prompts, `raise` and the replies
+  to console lines go to GPUI over an `async-channel`; GPUI sends console
+  lines, pairing answers, polling, reconnect, restart and quit the other way. A dropped connection shows "The
   background service stopped" with a Start button; a `Hello` refused for its
   version shows the service's message with Restart the service.
 - Linux only: `ksni` serves the StatusNotifierItem on threads of its own.
@@ -250,11 +254,23 @@ Inside the crate:
 
 - `model`: everything the app shows, computed from a `Snapshot` without GPUI
   types: the tray menu, labels, list order, the pairing texts, the settings
-  rows, and `Command`, the console line behind every action (full device
-  IDs). The unit tests are here.
+  rows, the Arrangement canvas (monitors to scale, placed devices beside the
+  edge of the monitors' bounding box) and the pointer sentences, the display
+  rows and the chooser's `view` lines, the preset and key rows of a key map,
+  the abilities, the event filter and the text of "Copy a report" (local
+  times through `jiff`), and `Command`, the console line behind every action
+  (full device IDs). The unit tests are here.
 - `ui`: the `Store` entity (the last snapshot, the connection state, the
-  bridge, the open window), and the `MainWindow` view: the left rail, the
-  banners, the pages and the pairing dialog as a modal layer. Colours are the
+  bridge, the open window, at most 200 event lines), and the `MainWindow`
+  view: the left rail, the banners, the pages (Devices, Arrangement,
+  Displays, Key maps, Diagnostics, Settings) and the pairing dialog as a modal
+  layer. Choices are segmented controls exposed as radio groups, presets as
+  check boxes. The Arrangement canvas is drawn, not dragged: placement is
+  chosen per device with Left, Right, Above, Below or Nowhere. In the
+  Displays chooser a size is the size the display looks like: "Sharp text
+  (HiDPI)" doubles the pixels in each direction and adds `x2` (2560×1440 at
+  60 Hz becomes `5120x2880@60x2`), while the console's own `x2` keeps the
+  pixels and only doubles the scale. Colours are the
   mockups', light or dark from `window.appearance()` and redrawn when it
   changes. The pairing countdown ticks locally with one 1 s timer while the
   Devices page shows it. Every control has a role, an accessible name, a tab

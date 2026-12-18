@@ -5,16 +5,18 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Context, ElementId, Entity, FocusHandle, FontWeight, KeyBinding, Rgba,
-    SharedString, Stateful, Subscription, Task, TitlebarOptions, Toggled, Window, WindowAppearance,
-    WindowBounds, WindowHandle, WindowOptions, actions, div, prelude::*, px, rgb, rgba, size,
+    AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, ElementId, Entity, FocusHandle,
+    FontWeight, KeyBinding, Rgba, SharedString, Stateful, Subscription, Task, TitlebarOptions,
+    Toggled, Window, WindowAppearance, WindowBounds, WindowHandle, WindowOptions, actions, div,
+    prelude::*, px, rgb, rgba, size,
 };
 use gpui::{Div, Role};
+use jiff::tz::TimeZone;
 use wsf_core::DeviceId;
 use wsf_core::control::{MAX_LINES, OwnershipInfo, PairingPrompt, PeerInfo, Snapshot};
 
 use crate::bridge::{Bridge, FromService, ServiceState, ToService};
-use crate::model::{self, Command};
+use crate::model::{self, Command, DisplayRow, LineFilter, ShowWhat, Status};
 
 actions!(wsf_app, [FocusNext, FocusPrev]);
 
@@ -301,32 +303,27 @@ impl Page {
             Page::Settings => "settings",
         }
     }
+}
 
-    /// The one line the pages of the next slice show for now.
-    fn placeholder(self) -> &'static str {
-        match self {
-            Page::Arrangement => {
-                "Where each device sits comes in the next version. Meanwhile: `wsf console place <id> left`."
-            }
-            Page::Displays => {
-                "Showing displays from here comes in the next version. Meanwhile: the tray menu, or `wsf console view <id> on <n>`."
-            }
-            Page::KeyMaps => {
-                "Key maps come in the next version. Meanwhile: `wsf console keymap <id> use <preset>`."
-            }
-            Page::Diagnostics => {
-                "Checks and events come in the next version. Meanwhile: `wsf console displays` and `wsf console status`."
-            }
-            Page::Devices | Page::Settings => "",
-        }
-    }
+/// The open "Show a display…" chooser of the Displays page.
+#[derive(Clone, Copy)]
+struct Chooser {
+    peer: Option<DeviceId>,
+    monitor: usize,
+    what: ShowWhat,
 }
 
 pub struct MainWindow {
     store: Entity<Store>,
     page: Page,
+    /// The device of the Devices and Key maps pages.
     selected: Option<DeviceId>,
     confirm_unpair: bool,
+    chooser: Option<Chooser>,
+    events: LineFilter,
+    /// Whether the bridge was asked to poll for display counters.
+    polling: bool,
+    bridge: Bridge,
     focus: FocusHandle,
     dialog_focus: FocusHandle,
     /// A theme forced for renders; `None`: the system's appearance.
@@ -334,6 +331,15 @@ pub struct MainWindow {
     shown_prompt: Option<u64>,
     tick: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+impl Drop for MainWindow {
+    /// A closed window stops the polling it asked for.
+    fn drop(&mut self) {
+        if self.polling {
+            self.bridge.send(ToService::Poll(false));
+        }
+    }
 }
 
 impl MainWindow {
@@ -348,11 +354,16 @@ impl MainWindow {
                 cx.notify();
             }),
         ];
+        let bridge = store.read(cx).bridge.clone();
         let mut view = MainWindow {
             store,
             page: Page::Devices,
             selected: None,
             confirm_unpair: false,
+            chooser: None,
+            events: LineFilter::All,
+            polling: false,
+            bridge,
             focus,
             dialog_focus: cx.focus_handle(),
             theme_override: None,
@@ -413,6 +424,66 @@ impl MainWindow {
 
     fn needs_tick(&self, cx: &App) -> bool {
         self.page == Page::Devices && self.store.read(cx).window_secs_left().is_some()
+    }
+
+    /// Asks the bridge for a snapshot every second while the Displays page
+    /// shows counters of a running display, and stops it otherwise.
+    fn poll_if_needed(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let wanted =
+            self.page == Page::Displays && store.live().is_some_and(model::displays_running);
+        if wanted != self.polling {
+            self.bridge.send(ToService::Poll(wanted));
+            self.polling = wanted;
+        }
+    }
+
+    /// The selected device, or the first paired one if it is gone.
+    fn select_valid(&mut self, s: &Snapshot) -> Option<DeviceId> {
+        if self
+            .selected
+            .is_none_or(|id| !s.peers.iter().any(|p| p.peer.id == id))
+        {
+            self.selected = model::paired_in_order(s).first().map(|p| p.peer.id);
+            self.confirm_unpair = false;
+        }
+        self.selected
+    }
+
+    /// Opens the chooser for `peer` if it is online, else the first online
+    /// device.
+    fn open_chooser(&mut self, peer: Option<DeviceId>, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let devices = store.snapshot.as_ref().map(model::chooser_devices);
+        let online = |id: &DeviceId| {
+            devices
+                .as_ref()
+                .is_some_and(|d| d.iter().any(|p| p.peer.id == *id))
+        };
+        let first = devices.as_ref().and_then(|d| d.first()).map(|p| p.peer.id);
+        self.chooser = Some(Chooser {
+            peer: peer.filter(online).or(first),
+            monitor: 1,
+            what: ShowWhat::DEFAULT,
+        });
+        cx.notify();
+    }
+
+    fn edit_chooser(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Chooser)) {
+        if let Some(chooser) = self.chooser.as_mut() {
+            edit(chooser);
+        }
+        cx.notify();
+    }
+
+    fn waiting(&self, ui: &Ui, page: Page) -> gpui::AnyElement {
+        div()
+            .child(ui.heading("page-title", page.title(), 1))
+            .child(
+                ui.text("no-data", "Waiting for the background service.")
+                    .text_color(ui.t.muted),
+            )
+            .into_any_element()
     }
 }
 
@@ -594,6 +665,159 @@ impl Ui {
             .text_color(self.t.accent)
     }
 
+    /// The frame of a segmented control, a radio group.
+    fn segments(&self, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+        div()
+            .id(id)
+            .role(Role::RadioGroup)
+            .aria_label(label)
+            .flex()
+            .flex_none()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(7.))
+            .bg(self.t.side)
+            .border_1()
+            .border_color(self.t.line)
+    }
+
+    /// One choice of a segmented control; the caller adds the click.
+    fn segment(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        on: bool,
+    ) -> Stateful<Div> {
+        let label = label.into();
+        let t = self.t;
+        div()
+            .id(id)
+            .role(Role::RadioButton)
+            .aria_label(label.clone())
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .focusable()
+            .tab_stop(!self.modal)
+            .px(px(10.))
+            .py(px(3.))
+            .rounded(px(5.))
+            .border_1()
+            .cursor_pointer()
+            .whitespace_nowrap()
+            .map(|d| {
+                if on {
+                    d.bg(t.card)
+                        .border_color(t.line)
+                        .font_weight(FontWeight::SEMIBOLD)
+                } else {
+                    d.border_color(t.side)
+                        .text_color(t.muted)
+                        .hover(|s| s.text_color(t.fg))
+                }
+            })
+            .focus_visible(|s| s.border_color(t.fg))
+            .child(label)
+    }
+
+    /// A check box with a title and a detail; the caller adds the click.
+    fn check(
+        &self,
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        detail: impl Into<SharedString>,
+        on: bool,
+    ) -> Stateful<Div> {
+        let (title, detail) = (title.into(), detail.into());
+        let t = self.t;
+        div()
+            .id(id)
+            .role(Role::CheckBox)
+            .aria_label(title.clone())
+            .aria_description(detail.clone())
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .focusable()
+            .tab_stop(!self.modal)
+            .flex()
+            .items_start()
+            .gap(px(9.))
+            .p(px(12.))
+            .rounded(px(8.))
+            .border_1()
+            .cursor_pointer()
+            .map(|d| {
+                if on {
+                    d.bg(t.accent_soft).border_color(t.accent)
+                } else {
+                    d.bg(t.card).border_color(t.line).hover(|s| s.bg(t.hover))
+                }
+            })
+            .focus_visible(|s| s.border_color(t.fg))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(px(16.))
+                    .mt(px(1.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .text_size(px(11.))
+                    .map(|d| {
+                        if on {
+                            d.bg(t.accent)
+                                .border_color(t.accent)
+                                .text_color(t.accent_fg)
+                                .child("✓")
+                        } else {
+                            d.border_color(t.muted)
+                        }
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w(px(0.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(div().text_size(px(12.)).text_color(t.muted).child(detail)),
+            )
+    }
+
+    fn status(&self, id: impl Into<ElementId>, status: Status) -> Stateful<Div> {
+        let t = self.t;
+        let (fg, bg) = match status {
+            Status::Ok => (t.ok, t.hover),
+            Status::Missing => (t.warn, t.warn_soft),
+            Status::Off => (t.muted, t.side),
+        };
+        self.text(id, status.word())
+            .flex_none()
+            .w(px(64.))
+            .flex()
+            .justify_center()
+            .py(px(2.))
+            .rounded_full()
+            .text_size(px(12.))
+            .bg(bg)
+            .text_color(fg)
+    }
+
+    /// A row of a form: a muted label left, the control right of it.
+    fn field(&self, label: impl Into<SharedString>, control: impl IntoElement) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .w(px(130.))
+                    .flex_none()
+                    .text_color(self.t.muted)
+                    .child(label.into()),
+            )
+            .child(control)
+    }
+
     fn dot(&self, online: bool) -> Div {
         div().flex_none().size(px(8.)).rounded_full().bg(if online {
             self.t.ok
@@ -674,6 +898,7 @@ impl Ui {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.tick_if_needed(cx);
+        self.poll_if_needed(cx);
         let dark = self
             .theme_override
             .unwrap_or_else(|| is_dark(window.appearance()));
@@ -684,6 +909,14 @@ impl Render for MainWindow {
         };
         let t = ui.t;
         let prompt = store.prompt().cloned();
+        let page = match self.page {
+            Page::Devices => self.devices(&ui, cx).into_any_element(),
+            Page::Arrangement => self.arrangement(&ui, window, cx),
+            Page::Displays => self.displays(&ui, cx),
+            Page::KeyMaps => self.keymaps(&ui, cx),
+            Page::Diagnostics => self.diagnostics(&ui, cx),
+            Page::Settings => self.settings(&ui, cx).into_any_element(),
+        };
         let content = div()
             .id("content")
             .flex_1()
@@ -695,11 +928,7 @@ impl Render for MainWindow {
             .px(px(26.))
             .py(px(22.))
             .children(self.banners(&ui, cx))
-            .child(match self.page {
-                Page::Devices => self.devices(&ui, cx).into_any_element(),
-                Page::Settings => self.settings(&ui, cx).into_any_element(),
-                page => self.placeholder(&ui, page).into_any_element(),
-            });
+            .child(page);
         div()
             .id("root")
             .role(Role::Application)
@@ -890,18 +1119,6 @@ impl MainWindow {
         banners
     }
 
-    fn placeholder(&self, ui: &Ui, page: Page) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(ui.heading("page-title", page.title(), 1))
-            .child(
-                ui.text("placeholder", page.placeholder())
-                    .text_color(ui.t.muted),
-            )
-    }
-
     fn devices(&mut self, ui: &Ui, cx: &mut Context<Self>) -> impl IntoElement {
         let store = self.store.read(cx);
         let Some(s) = store.snapshot.clone() else {
@@ -914,15 +1131,8 @@ impl MainWindow {
         let secs_left = store.window_secs_left();
         let bridge = store.bridge.clone();
         let t = ui.t;
+        let selected = self.select_valid(&s);
         let paired = model::paired_in_order(&s);
-        if self
-            .selected
-            .is_none_or(|id| !s.peers.iter().any(|p| p.peer.id == id))
-        {
-            self.selected = paired.first().map(|p| p.peer.id);
-            self.confirm_unpair = false;
-        }
-        let selected = self.selected;
 
         let header = div()
             .flex()
@@ -1161,9 +1371,10 @@ impl MainWindow {
                     .child(
                         div().flex().flex_none().gap(px(10.)).child(control).child(
                             ui.button("show-display", "Show a display…", Kind::Normal)
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.go(Page::Displays, cx)),
-                                ),
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.go(Page::Displays, cx);
+                                    this.open_chooser(Some(id), cx);
+                                })),
                         ),
                     ),
             )
@@ -1545,4 +1756,931 @@ impl MainWindow {
                     })),
             )
     }
+}
+
+/// A click handler that runs a console line.
+fn on_run(
+    bridge: &Bridge,
+    command: Command,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let bridge = bridge.clone();
+    move |_, _, _| bridge.run(&command)
+}
+
+impl MainWindow {
+    fn arrangement(&self, ui: &Ui, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let store = self.store.read(cx);
+        let Some(s) = store.snapshot.clone() else {
+            return self.waiting(ui, Page::Arrangement);
+        };
+        let live = store.state == ServiceState::Connected;
+        let bridge = store.bridge.clone();
+        let t = ui.t;
+        let os = std::env::consts::OS;
+        let kind = model::device_kind(os);
+
+        // The content column: the window less the rail and the padding.
+        let width = (f32::from(window.viewport_size().width) - 196. - 52.).max(420.);
+        let height = 240.;
+        let c = model::canvas(&s, width, height);
+        let canvas = div()
+            .id("canvas")
+            .role(Role::Group)
+            .aria_label(SharedString::from(format!(
+                "Monitors of this {kind} and the devices beside them"
+            )))
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h(px(height))
+            .mt(px(14.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(t.line)
+            .bg(t.side)
+            .overflow_hidden()
+            .children(c.monitors.iter().map(|m| {
+                let r = m.rect;
+                let title = if m.main {
+                    format!("Monitor {} · main", m.number)
+                } else {
+                    format!("Monitor {}", m.number)
+                };
+                let shows = m.shows.is_some();
+                let detail = m.shows.clone().unwrap_or_else(|| m.size.clone());
+                div()
+                    .id(eid(format!("monitor-{}", m.number)))
+                    .role(Role::Label)
+                    .aria_label(SharedString::from(format!("{title}, {detail}")))
+                    .absolute()
+                    .left(px(r.x))
+                    .top(px(r.y))
+                    .w(px(r.w))
+                    .h(px(r.h))
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .p(px(8.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .overflow_hidden()
+                    .map(|d| {
+                        if shows {
+                            d.bg(t.accent)
+                                .border_color(t.accent)
+                                .text_color(t.accent_fg)
+                        } else {
+                            d.bg(t.card).border_color(t.line)
+                        }
+                    })
+                    .child(
+                        div()
+                            .text_size(px(22.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(m.number.to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                            .child(div().when(!shows, |d| d.text_color(t.muted)).child(detail)),
+                    )
+            }))
+            .children(c.peers.iter().map(|p| {
+                let r = p.rect;
+                let state = if p.online {
+                    format!("placed {}", p.side)
+                } else {
+                    "offline".to_string()
+                };
+                let screen = p.screen.clone().unwrap_or_else(|| "screens unknown".into());
+                div()
+                    .id(eid(format!("canvas-peer-{}", p.id)))
+                    .role(Role::Label)
+                    .aria_label(SharedString::from(format!("{}, {screen}, {state}", p.name)))
+                    .absolute()
+                    .left(px(r.x))
+                    .top(px(r.y))
+                    .w(px(r.w))
+                    .h(px(r.h))
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .p(px(8.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(t.accent)
+                    .bg(t.accent_soft)
+                    .overflow_hidden()
+                    .when(!p.online, |d| d.border_dashed().opacity(0.6))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(p.name.clone()),
+                            )
+                            .child(div().text_size(px(11.)).text_color(t.muted).child(screen)),
+                    )
+                    .child(div().text_size(px(11.)).child(state))
+            }));
+        let canvas = if s.local_screens.is_empty() {
+            ui.muted("no-monitors", format!("This {kind} reported no monitors."))
+                .mt(px(14.))
+                .into_any_element()
+        } else {
+            canvas.into_any_element()
+        };
+
+        let paired = model::paired_in_order(&s);
+        let cards: Vec<Div> =
+            paired
+                .iter()
+                .map(|peer| {
+                    let id = peer.peer.id;
+                    let name = peer.peer.name.clone();
+                    let place = ui
+                        .segments(eid(format!("place-{id}")), format!("Where {name} sits"))
+                        .children(model::placement_options(peer).into_iter().enumerate().map(
+                            |(i, o)| {
+                                ui.segment(eid(format!("place-{id}-{i}")), o.label, o.on)
+                                    .when(live && !o.on, |d| d.on_click(on_run(&bridge, o.command)))
+                            },
+                        ));
+                    let actions = model::monitor_actions(&s, peer);
+                    let why = if !s.running.display_viewer {
+                        format!("None. This {kind} cannot show displays.")
+                    } else {
+                        "None. The device is offline.".to_string()
+                    };
+                    let monitors =
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .justify_end()
+                            .gap(px(8.))
+                            .when(actions.is_empty(), |d| {
+                                d.child(ui.muted(eid(format!("no-monitor-{id}")), why))
+                            })
+                            .children(actions.into_iter().enumerate().map(
+                                |(i, (label, command))| {
+                                    ui.button(
+                                        eid(format!("monitor-action-{id}-{i}")),
+                                        label,
+                                        Kind::Normal,
+                                    )
+                                    .when(live, |b| b.on_click(on_run(&bridge, command)))
+                                },
+                            ));
+                    ui.card()
+                        .p(px(16.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .child(
+                            ui.label(eid(format!("arrange-{id}")), name)
+                                .mt(px(0.))
+                                .mb(px(0.)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(12.))
+                                .child(format!("Sits beside this {kind}"))
+                                .child(place),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(12.))
+                                .child(div().flex_none().child("Shown on a monitor here"))
+                                .child(monitors),
+                        )
+                })
+                .collect();
+        let pointer = ui
+            .card()
+            .p(px(16.))
+            .w(px(330.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                ui.label("pointer-label", "How the pointer moves")
+                    .mt(px(0.))
+                    .mb(px(0.)),
+            )
+            .children(paired.iter().enumerate().map(|(i, p)| {
+                ui.text(
+                    eid(format!("pointer-{i}")),
+                    model::pointer_sentence(&s, p, os),
+                )
+                .text_size(px(12.5))
+            }))
+            .when(paired.is_empty(), |d| {
+                d.child(ui.muted(
+                    "pointer-none",
+                    format!("Nothing is paired: the pointer stays on this {kind}."),
+                ))
+            });
+
+        div()
+            .flex()
+            .flex_col()
+            .child(ui.heading("page-title", "Arrangement", 1))
+            .child(
+                ui.muted(
+                    "arrange-sub",
+                    format!(
+                        "Choose where each device sits beside this {kind}'s monitors. Changes apply at once."
+                    ),
+                )
+                .mt(px(2.)),
+            )
+            .child(canvas)
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(14.))
+                    .mt(px(16.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.))
+                            .when(cards.is_empty(), |d| {
+                                d.child(ui.muted("no-paired", "No paired devices yet."))
+                            })
+                            .children(cards),
+                    )
+                    .child(pointer),
+            )
+            .into_any_element()
+    }
+
+    fn displays(&self, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
+        let store = self.store.read(cx);
+        let Some(s) = store.snapshot.clone() else {
+            return self.waiting(ui, Page::Displays);
+        };
+        let live = store.state == ServiceState::Connected;
+        let bridge = store.bridge.clone();
+        let os = std::env::consts::OS;
+        let kind = model::device_kind(os);
+
+        let header = div()
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(ui.heading("page-title", "Displays", 1))
+                    .child(
+                        ui.muted(
+                            "displays-sub",
+                            format!(
+                                "Shown on this {kind}, and this {kind}'s screens that peers view."
+                            ),
+                        )
+                        .mt(px(2.)),
+                    ),
+            )
+            .child(
+                ui.button("show-display", "Show a display…", Kind::Primary)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_chooser(None, cx))),
+            );
+        let chooser = self.chooser.map(|c| self.chooser_card(ui, &s, c, live, cx));
+
+        let shown: Vec<Div> = model::shown_here(&s)
+            .into_iter()
+            .enumerate()
+            .map(|(i, row)| display_card(ui, &format!("shown-{i}"), row, &bridge, live))
+            .collect();
+        let viewed: Vec<Div> = model::viewed_by_peers(&s, os)
+            .into_iter()
+            .enumerate()
+            .map(|(i, row)| display_card(ui, &format!("viewed-{i}"), row, &bridge, live))
+            .collect();
+
+        div()
+            .flex()
+            .flex_col()
+            .max_w(px(860.))
+            .child(header)
+            .children(chooser)
+            .child(ui.label("shown-label", "Shown here"))
+            .when(shown.is_empty(), |d| {
+                d.child(ui.card().p(px(16.)).child(ui.muted(
+                    "shown-none",
+                    format!("No monitor of this {kind} shows a display."),
+                )))
+            })
+            .child(div().flex().flex_col().gap(px(10.)).children(shown))
+            .child(ui.label(
+                "viewed-label",
+                format!("This {kind}'s screens, viewed by peers"),
+            ))
+            .when(viewed.is_empty(), |d| {
+                d.child(
+                    ui.card()
+                        .p(px(16.))
+                        .child(ui.muted("viewed-none", model::viewed_by_peers_none(&s, os))),
+                )
+            })
+            .child(div().flex().flex_col().gap(px(10.)).children(viewed))
+            .into_any_element()
+    }
+
+    fn chooser_card(
+        &self,
+        ui: &Ui,
+        s: &Snapshot,
+        c: Chooser,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let os = std::env::consts::OS;
+        let kind = model::device_kind(os);
+        let devices = model::chooser_devices(s);
+        let device = if devices.is_empty() {
+            ui.muted("chooser-no-device", "No paired device is online.")
+                .into_any_element()
+        } else {
+            ui.segments("chooser-device", "Device")
+                .flex_wrap()
+                .children(devices.iter().map(|p| {
+                    let id = p.peer.id;
+                    ui.segment(
+                        eid(format!("chooser-device-{id}")),
+                        p.peer.name.clone(),
+                        c.peer == Some(id),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.edit_chooser(cx, |c| {
+                            if c.peer != Some(id) {
+                                c.peer = Some(id);
+                                // Its screens are another device's.
+                                if matches!(c.what, ShowWhat::Screen(_)) {
+                                    c.what = ShowWhat::DEFAULT;
+                                }
+                            }
+                        })
+                    }))
+                }))
+                .into_any_element()
+        };
+        let monitor = ui.segments("chooser-monitor", "Monitor here").children(
+            (1..=s.local_screens.len()).map(|n| {
+                ui.segment(
+                    eid(format!("chooser-monitor-{n}")),
+                    format!("Monitor {n}"),
+                    c.monitor == n,
+                )
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.edit_chooser(cx, |c| c.monitor = n)),
+                )
+            }),
+        );
+        let screens = c
+            .peer
+            .map(|id| model::peer_screen_labels(s, &id))
+            .unwrap_or_default();
+        let is_virtual = matches!(c.what, ShowWhat::Virtual { .. });
+        let what = ui
+            .segments("chooser-what", "What")
+            .flex_wrap()
+            .child(
+                ui.segment("chooser-what-virtual", "A new virtual display", is_virtual)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.edit_chooser(cx, |c| {
+                            if !matches!(c.what, ShowWhat::Virtual { .. }) {
+                                c.what = ShowWhat::DEFAULT;
+                            }
+                        })
+                    })),
+            )
+            .children(screens.into_iter().enumerate().map(|(i, label)| {
+                let k = i + 1;
+                ui.segment(
+                    eid(format!("chooser-what-screen-{k}")),
+                    label,
+                    c.what == ShowWhat::Screen(k),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.edit_chooser(cx, |c| c.what = ShowWhat::Screen(k))
+                }))
+            }));
+        let mut rows = vec![
+            ui.field("Device", device),
+            ui.field("Monitor here", monitor),
+            ui.field("What", what),
+        ];
+        if let ShowWhat::Virtual { size, hz, hidpi } = c.what {
+            let own = s
+                .local_screens
+                .get(c.monitor.wrapping_sub(1))
+                .map(|m| (m.width, m.height));
+            let sizes = ui.segments("chooser-size", "Size").flex_wrap().children(
+                model::size_choices(s, c.monitor).into_iter().map(|(w, h)| {
+                    let is_own = own == Some((w, h));
+                    let label = if is_own {
+                        format!("{}, the monitor's", model::size_label(w, h))
+                    } else {
+                        model::size_label(w, h)
+                    };
+                    ui.segment(
+                        eid(format!("chooser-size-{w}x{h}")),
+                        label,
+                        size.or(own) == Some((w, h)),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.edit_chooser(cx, |c| {
+                            if let ShowWhat::Virtual { size, .. } = &mut c.what {
+                                *size = (!is_own).then_some((w, h));
+                            }
+                        })
+                    }))
+                }),
+            );
+            let rates = ui
+                .segments("chooser-rate", "Rate")
+                .children(model::RATES.into_iter().map(|r| {
+                    ui.segment(eid(format!("chooser-rate-{r}")), format!("{r} Hz"), hz == r)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit_chooser(cx, |c| {
+                                if let ShowWhat::Virtual { hz, .. } = &mut c.what {
+                                    *hz = r;
+                                }
+                            })
+                        }))
+                }));
+            let sharp = ui
+                .switch(
+                    "chooser-hidpi",
+                    "Sharp text (HiDPI)",
+                    model::HIDPI_NOTE,
+                    hidpi,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.edit_chooser(cx, |c| {
+                        if let ShowWhat::Virtual { hidpi, .. } = &mut c.what {
+                            *hidpi = !*hidpi;
+                        }
+                    })
+                }));
+            rows.push(ui.field("Size", sizes));
+            rows.push(ui.field("Rate", rates));
+            rows.push(ui.field("Sharp text (HiDPI)", sharp));
+        }
+        let command = c
+            .peer
+            .and_then(|id| model::show_command(s, id, c.monitor, c.what));
+        let note = if !s.running.display_viewer {
+            Some(format!("This {kind} cannot show displays of peers."))
+        } else {
+            c.peer
+                .zip(command.as_ref())
+                .map(|(id, command)| model::show_note(s, &id, command, os))
+        };
+        let command = command.filter(|_| live && s.running.display_viewer);
+        let show = ui
+            .button("chooser-show", "Show", Kind::Primary)
+            .when(command.is_none(), |b| b.opacity(0.55))
+            .when_some(command, |b, command| {
+                let bridge = self.bridge.clone();
+                b.on_click(cx.listener(move |this, _, _, cx| {
+                    bridge.run(&command);
+                    this.chooser = None;
+                    cx.notify();
+                }))
+            });
+        let cancel = ui
+            .button("chooser-cancel", "Cancel", Kind::Normal)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.chooser = None;
+                cx.notify();
+            }));
+        ui.card()
+            .p(px(16.))
+            .mt(px(14.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(ui.heading("chooser-title", "Show a display", 3))
+            .children(rows)
+            .when_some(note, |d, note| d.child(ui.muted("chooser-note", note)))
+            .child(div().flex().gap(px(10.)).child(show).child(cancel))
+    }
+
+    fn keymaps(&mut self, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
+        let store = self.store.read(cx);
+        let Some(s) = store.snapshot.clone() else {
+            return self.waiting(ui, Page::KeyMaps);
+        };
+        let live = store.state == ServiceState::Connected;
+        let bridge = store.bridge.clone();
+        let t = ui.t;
+        let kind = model::device_kind(std::env::consts::OS);
+        let title = ui.heading("page-title", "Key maps", 1);
+        let Some(id) = self.select_valid(&s) else {
+            return div()
+                .child(title)
+                .child(ui.muted("no-paired", "No paired devices yet.").mt(px(2.)))
+                .into_any_element();
+        };
+        let name = model::peer_name(&s, &id);
+
+        let selector = ui.segments("keymap-device", "Device").flex_wrap().children(
+            model::paired_in_order(&s).into_iter().map(|p| {
+                let pid = p.peer.id;
+                ui.segment(
+                    eid(format!("keymap-device-{pid}")),
+                    p.peer.name.clone(),
+                    pid == id,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected = Some(pid);
+                    this.confirm_unpair = false;
+                    cx.notify();
+                }))
+            }),
+        );
+        let header = div()
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div().flex().flex_col().min_w(px(0.)).child(title).child(
+                    ui.muted(
+                        "keymap-sub",
+                        format!(
+                            "Keys this {kind} sends to {name}. Changes apply the next time control starts."
+                        ),
+                    )
+                    .mt(px(2.)),
+                ),
+            )
+            .child(selector);
+
+        let presets = div().flex().flex_wrap().gap(px(10.)).mt(px(14.)).children(
+            model::preset_rows(&s, id)
+                .into_iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    ui.check(eid(format!("preset-{i}")), row.title, row.detail, row.on)
+                        .w(px(250.))
+                        .when(live, |d| d.on_click(on_run(&bridge, row.toggle)))
+                }),
+        );
+
+        let mac = model::fkeys_mac(&s, &id);
+        let fkeys = |mac: bool| Command::KeymapFkeys { peer: id, mac };
+        let fkeys_choice = ui
+            .segments("fkeys", "F1 to F12")
+            .child(
+                ui.segment("fkeys-plain", "Plain F keys", !mac)
+                    .when(live && mac, |d| d.on_click(on_run(&bridge, fkeys(false)))),
+            )
+            .child(
+                ui.segment("fkeys-mac", "Mac functions", mac)
+                    .when(live && !mac, |d| d.on_click(on_run(&bridge, fkeys(true)))),
+            );
+        let legend = model::mac_fkey_legend();
+        let key = |i: usize, function: &String| {
+            div()
+                .id(eid(format!("fkey-{i}")))
+                .role(Role::Label)
+                .aria_label(SharedString::from(format!("F{}: {function}", i + 1)))
+                .flex()
+                .flex_col()
+                .items_center()
+                .flex_1()
+                .min_w(px(0.))
+                .p(px(6.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(t.line)
+                .bg(t.bg)
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("F{}", i + 1)),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(t.muted)
+                        .child(function.clone()),
+                )
+        };
+        let fkeys_card = ui
+            .card()
+            .p(px(16.))
+            .mt(px(16.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(ui.label("fkeys-label", "F1 to F12").mt(px(0.)).mb(px(0.)))
+                    .child(fkeys_choice),
+            )
+            .when(mac, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .mt(px(12.))
+                        .children(legend.iter().enumerate().take(6).map(|(i, f)| key(i, f))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .mt(px(6.))
+                        .children(legend.iter().enumerate().skip(6).map(|(i, f)| key(i, f))),
+                )
+                .child(
+                    ui.muted("fkeys-note", "A single-key entry below wins over this row.")
+                        .mt(px(10.)),
+                )
+            });
+
+        let rows = model::key_rows(&s, id);
+        let none = rows.is_empty();
+        let keys = ui
+            .card()
+            .children(rows.into_iter().enumerate().map(|(i, row)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.))
+                    .px(px(16.))
+                    .py(px(9.))
+                    .when(i > 0, |d| d.border_t_1().border_color(t.line))
+                    .child(
+                        ui.text(
+                            eid(format!("key-{i}")),
+                            format!("{} → {}", row.from, row.to),
+                        )
+                        .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        ui.button(eid(format!("key-remove-{i}")), "Remove", Kind::Normal)
+                            .aria_label(SharedString::from(format!("Remove {}", row.from)))
+                            .when(live, |b| b.on_click(on_run(&bridge, row.remove))),
+                    )
+            }))
+            .when(none, |d| {
+                d.child(
+                    ui.muted("no-keys", "No single keys changed.")
+                        .px(px(16.))
+                        .py(px(11.)),
+                )
+            });
+
+        div()
+            .flex()
+            .flex_col()
+            .max_w(px(860.))
+            .child(header)
+            .child(presets)
+            .child(
+                ui.muted(
+                    "presets-note",
+                    "Ticking or unticking a preset rebuilds the map from the ticked presets; it replaces single keys.",
+                )
+                .mt(px(8.)),
+            )
+            .child(fkeys_card)
+            .child(ui.label("keys-label", "Single keys"))
+            .child(keys)
+            .child(
+                ui.muted(
+                    "keys-add",
+                    format!(
+                        "To add a key, use the console: wsf console keymap {} set <key> <key>",
+                        id.short()
+                    ),
+                )
+                .mt(px(8.)),
+            )
+            .into_any_element()
+    }
+
+    fn diagnostics(&self, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
+        let store = self.store.read(cx);
+        let Some(s) = store.snapshot.clone() else {
+            return self.waiting(ui, Page::Diagnostics);
+        };
+        let t = ui.t;
+        let os = std::env::consts::OS;
+
+        let header = div()
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(ui.heading("page-title", "Diagnostics", 1))
+                    .child(
+                        ui.muted("diag-sub", model::diagnostics_header(&s, os))
+                            .mt(px(2.)),
+                    ),
+            )
+            .child(
+                ui.button("copy-report", "Copy a report", Kind::Normal)
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_report(cx))),
+            );
+        let abilities = ui.card().w(px(400.)).flex_none().children(
+            model::ability_rows(&s, os)
+                .into_iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    let spoken = format!("{}: {}, {}", row.title, row.status.word(), row.reason);
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(12.))
+                        .px(px(16.))
+                        .py(px(10.))
+                        .when(i > 0, |d| d.border_t_1().border_color(t.line))
+                        .child(
+                            ui.status(eid(format!("ability-{i}")), row.status)
+                                .aria_label(SharedString::from(spoken)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w(px(0.))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(row.title))
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(t.muted)
+                                        .child(row.reason),
+                                ),
+                        )
+                }),
+        );
+
+        let filter = self.events;
+        let filters =
+            ui.segments("event-filter", "Show events")
+                .children(LineFilter::ALL.into_iter().map(|f| {
+                    ui.segment(eid(format!("events-{}", f.title())), f.title(), f == filter)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.events = f;
+                            cx.notify();
+                        }))
+                }));
+        let tz = TimeZone::system();
+        let lines = model::filtered_lines(&s.lines, filter);
+        let none = lines.is_empty();
+        let log = div()
+            .id("events")
+            .role(Role::List)
+            .aria_label("Events")
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .mt(px(10.))
+            .text_size(px(12.))
+            .children(lines.into_iter().enumerate().map(|(i, line)| {
+                let time = model::clock(line.time_ms, &tz);
+                div()
+                    .id(eid(format!("event-{i}")))
+                    .role(Role::ListItem)
+                    .aria_label(SharedString::from(format!("{time} {}", line.text)))
+                    .flex()
+                    .gap(px(10.))
+                    .child(div().flex_none().w(px(58.)).text_color(t.muted).child(time))
+                    .child(div().flex_1().min_w(px(0.)).child(line.text.clone()))
+            }))
+            .when(none, |d| d.child(ui.muted("no-events", "No events yet.")));
+        let events = ui
+            .card()
+            .p(px(16.))
+            .flex_1()
+            .min_w(px(0.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Events"))
+                    .child(filters),
+            )
+            .child(log);
+
+        div()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(16.))
+                    .mt(px(14.))
+                    .child(abilities)
+                    .child(events),
+            )
+            .into_any_element()
+    }
+
+    /// Writes the report to the clipboard; it holds no pairing code.
+    fn copy_report(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let report = store
+            .snapshot
+            .as_ref()
+            .map(|s| model::report(s, &TimeZone::system()));
+        let Some(report) = report else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(report));
+        self.store.update(cx, |s, cx| {
+            s.notice = Some(Notice {
+                error: false,
+                text: "Copied a report to the clipboard.".into(),
+            });
+            cx.notify();
+        });
+    }
+}
+
+/// A display of the Displays page: what it is, its state, its configuration
+/// and its counters, with Stop showing for one shown here.
+fn display_card(ui: &Ui, key: &str, row: DisplayRow, bridge: &Bridge, live: bool) -> Div {
+    let stop_label = SharedString::from(format!("Stop showing: {}", row.title));
+    ui.card()
+        .p(px(16.))
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w(px(0.))
+                        .child(
+                            ui.text(eid(format!("{key}-title")), row.title)
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .child(ui.muted(eid(format!("{key}-target")), row.target)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(ui.chip(eid(format!("{key}-state")), row.state))
+                        .when_some(row.stop, |d, stop| {
+                            d.child(
+                                ui.button(eid(format!("{key}-stop")), "Stop showing", Kind::Normal)
+                                    .aria_label(stop_label)
+                                    .when(live, |b| b.on_click(on_run(bridge, stop))),
+                            )
+                        }),
+                ),
+        )
+        .when_some(row.config, |d, config| {
+            d.child(ui.muted(eid(format!("{key}-config")), config).mt(px(6.)))
+        })
+        .children(row.stats.into_iter().enumerate().map(|(i, line)| {
+            // Continuation lines stand under the text after "measured:".
+            let indent = line.starts_with(' ');
+            ui.muted(eid(format!("{key}-stat-{i}")), line.trim().to_string())
+                .when(indent, |d| d.pl(px(72.)))
+        }))
 }

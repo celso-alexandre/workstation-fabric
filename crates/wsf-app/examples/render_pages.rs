@@ -25,9 +25,10 @@ mod linux {
     use wsf_app::bridge::{Bridge, FromService, ServiceState};
     use wsf_app::ui::{MainWindow, Page, Store};
     use wsf_core::control::{
-        DeviceInfo, DisplayInfo, EventLine, LineKind, OwnershipInfo, PairingInfo, PairingPrompt,
-        PeerInfo, Running, ServiceSettings, SessionView, Snapshot,
+        DeviceInfo, DisplayInfo, EventLine, KeyMapInfo, LineKind, OwnershipInfo, PairingInfo,
+        PairingPrompt, PeerInfo, PeerScreens, Running, ServiceSettings, SessionView, Snapshot,
     };
+    use wsf_core::kvm::Side;
     use wsf_core::protocol::ScreenInfo;
     use wsf_core::video::{DisplayMode, DisplayTarget};
     use wsf_core::{DeviceId, DiscoveredPeer, DisplayRole, PairedPeer};
@@ -54,6 +55,7 @@ mod linux {
         macbook.paired_at = 1_797_379_200;
         macbook.allow_control = true;
         macbook.allow_clipboard = true;
+        macbook.allow_view = true;
         let mut workstation = PairedPeer::new(
             linux,
             "Linux workstation",
@@ -88,7 +90,7 @@ mod linux {
                 PeerInfo {
                     peer: macbook,
                     clipboard_shared: true,
-                    placement: None,
+                    placement: Some(Side::Left),
                     session: Some(SessionView {
                         addr: mac_addr,
                         rtt_ms: 2.7,
@@ -113,23 +115,56 @@ mod linux {
                 paired: false,
             }],
             ownership: OwnershipInfo::Controlling { peer: mac },
-            displays: vec![DisplayInfo {
-                role: DisplayRole::Viewer,
-                peer: mac,
-                target: DisplayTarget::Virtual(DisplayMode {
-                    width: 2560,
-                    height: 1440,
-                    refresh_mhz: 60_000,
-                    scale_milli: 1000,
-                }),
-                screen: Some(screen(2560)),
-                state: "running".into(),
-                config: Some("2560x1440 at 60 Hz, Hevc Yuv420".into()),
-                stats: Vec::new(),
-            }],
+            displays: vec![
+                DisplayInfo {
+                    role: DisplayRole::Viewer,
+                    peer: mac,
+                    target: DisplayTarget::Virtual(DisplayMode {
+                        width: 2560,
+                        height: 1440,
+                        refresh_mhz: 60_000,
+                        scale_milli: 1000,
+                    }),
+                    screen: Some(screen(2560)),
+                    state: "running".into(),
+                    config: Some("2560x1440 at 60 Hz, Hevc Yuv420".into()),
+                    stats: STATS.lines().map(String::from).collect(),
+                },
+                DisplayInfo {
+                    role: DisplayRole::Source,
+                    peer: mac,
+                    target: DisplayTarget::Screen(screen(0)),
+                    screen: Some(screen(0)),
+                    state: "running".into(),
+                    config: Some("2560x1440 at 60 Hz, H264 Yuv420".into()),
+                    stats: Vec::new(),
+                },
+            ],
             local_screens: vec![screen(0), screen(2560)],
-            peer_screens: Vec::new(),
-            keymaps: Vec::new(),
+            peer_screens: vec![PeerScreens {
+                peer: mac,
+                screens: vec![ScreenInfo {
+                    x: 0,
+                    y: 0,
+                    width: 1512,
+                    height: 982,
+                    scale_milli: 1000,
+                    primary: true,
+                }],
+            }],
+            keymaps: vec![KeyMapInfo {
+                peer: mac,
+                entries: [
+                    ("Left Ctrl", "Left Command"),
+                    ("Left Windows", "Left Option"),
+                    ("Left Alt", "Left Control"),
+                    ("CapsLock", "Escape"),
+                ]
+                .map(|(from, to)| (from.to_string(), to.to_string()))
+                .to_vec(),
+                fkeys: "mac".into(),
+                presets: vec!["ctrl-is-command".into(), "mac-functions".into()],
+            }],
             pairing: PairingInfo {
                 window_open: prompt,
                 window_secs_left: if prompt { 102 } else { 0 },
@@ -142,12 +177,43 @@ mod linux {
                     initiated: false,
                 }),
             },
-            lines: vec![EventLine {
-                time_ms: 0,
-                kind: LineKind::Network,
-                text: format!("ping {} min/avg/max 2.51/2.70/6.02 ms", mac.short()),
-            }],
+            lines: lines(mac),
         }
+    }
+
+    /// The counters as the console prints them for a viewer.
+    const STATS: &str = "\
+measured:  0.4 of 66.4 Mbit/s, loss 0.0 %, parity 5.0 %, round trip 2.7 ms
+           capture to encoded 8.4 ms (p99 11.2), to first packet 0.3 ms (p99 0.6), first packet to complete 0.4 ms (p99 0.9)
+           to decoded 0.4 ms (p99 0.7), to presented 2.3 ms (p99 4.1), between frames 16.7 ms (p99 17.1)
+           frames: 11387 sent, 11387 received, 11380 shown, 7 skipped, 0 dropped, 9 recovered by resend, 0 by parity
+estimated: network one way 1.4 ms (half the round trip), capture to presented 12.4 ms (measured stages plus network, not glass to glass)";
+
+    /// Event lines of every kind, a few seconds apart.
+    fn lines(mac: DeviceId) -> Vec<EventLine> {
+        let short = mac.short();
+        [
+            (LineKind::Network, format!("connected {short} MacBook Pro 192.168.18.111:47800")),
+            (LineKind::Pairing, "pairing window closed".to_string()),
+            (LineKind::Displays, format!("screens {short} 1: 1512x982+0+0@100%*")),
+            (
+                LineKind::Displays,
+                format!("showing a virtual display of {short} MacBook Pro (2560x1440 at 60 Hz, Hevc Yuv420)"),
+            ),
+            (LineKind::Control, format!("control started {short} (controller)")),
+            (LineKind::Clipboard, format!("clipboard shared with {short} MacBook Pro")),
+            (LineKind::Control, format!("control ended {short} emergency hotkey")),
+            (LineKind::Other, "settings kvm on in service.json".to_string()),
+            (LineKind::Network, format!("ping {short} min/avg/max 2.51/2.70/6.02 ms")),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (kind, text))| EventLine {
+            time_ms: 1_797_438_355_000 + i as u64 * 7_000,
+            kind,
+            text,
+        })
+        .collect()
     }
 
     fn render(

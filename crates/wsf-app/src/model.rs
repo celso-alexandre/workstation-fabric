@@ -2,9 +2,16 @@
 //! labels, the console line behind each action, list order and the settings
 //! rows. No GPUI types here, so another toolkit could reuse it (D11).
 
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use wsf_core::control::{
-    EventLine, OwnershipInfo, PairingPrompt, PeerInfo, ServiceSettings, Snapshot,
+    DisplayInfo, EventLine, KeyMapInfo, LineKind, OwnershipInfo, PairingPrompt, PeerInfo,
+    ServiceSettings, Snapshot,
 };
+use wsf_core::keymap::{self, PRESETS};
+use wsf_core::kvm::Side;
+use wsf_core::protocol::ScreenInfo;
+use wsf_core::video::{DisplayMode, DisplayTarget};
 use wsf_core::{Capability, DeviceId, DiscoveredPeer, DisplayRole};
 
 /// The emergency hotkey as people press it on this OS (D16).
@@ -58,7 +65,39 @@ pub enum Command {
         peer: DeviceId,
         monitor: usize,
     },
+    /// Show a new virtual display of this mode on local monitor `monitor`.
+    ViewMode {
+        peer: DeviceId,
+        monitor: usize,
+        mode: DisplayMode,
+    },
+    /// Show the device's screen `screen`, counted from 1, on `monitor`.
+    ViewScreen {
+        peer: DeviceId,
+        monitor: usize,
+        screen: usize,
+    },
     Unview(usize),
+    /// `None`: the device sits nowhere.
+    Place {
+        peer: DeviceId,
+        side: Option<Side>,
+    },
+    /// Replace the key map with these presets, merged in order.
+    KeymapUse {
+        peer: DeviceId,
+        presets: Vec<&'static str>,
+    },
+    KeymapClear(DeviceId),
+    KeymapFkeys {
+        peer: DeviceId,
+        mac: bool,
+    },
+    /// Remove the entry of a key, named as [`KeyMapInfo`] names it.
+    KeymapUnset {
+        peer: DeviceId,
+        key: String,
+    },
     Allow {
         peer: DeviceId,
         what: Capability,
@@ -99,7 +138,41 @@ impl Command {
             Command::Stop => "stop".into(),
             Command::Release => "release".into(),
             Command::View { peer, monitor } => format!("view {peer} on {monitor}"),
+            Command::ViewMode {
+                peer,
+                monitor,
+                mode,
+            } => {
+                let hidpi = if mode.scale_milli >= 2000 { "x2" } else { "" };
+                format!(
+                    "view {peer} on {monitor} {}x{}@{}{hidpi}",
+                    mode.width,
+                    mode.height,
+                    hz_label(mode.refresh_mhz)
+                )
+            }
+            Command::ViewScreen {
+                peer,
+                monitor,
+                screen,
+            } => format!("view {peer} on {monitor} screen {screen}"),
             Command::Unview(monitor) => format!("unview {monitor}"),
+            Command::Place { peer, side: None } => format!("unplace {peer}"),
+            Command::Place {
+                peer,
+                side: Some(side),
+            } => format!("place {peer} {side}"),
+            Command::KeymapUse { peer, presets } => {
+                format!("keymap {peer} use {}", presets.join(" "))
+            }
+            Command::KeymapClear(peer) => format!("keymap {peer} clear"),
+            Command::KeymapFkeys { peer, mac } => {
+                format!("keymap {peer} fkeys {}", if *mac { "mac" } else { "plain" })
+            }
+            // The console splits at spaces; `parse_key` ignores `-`.
+            Command::KeymapUnset { peer, key } => {
+                format!("keymap {peer} unset {}", key.replace(' ', "-"))
+            }
             Command::Allow { peer, what, on } => {
                 let verb = if *on { "allow" } else { "deny" };
                 format!("{verb} {peer} {}", capability_word(*what))
@@ -201,15 +274,39 @@ pub fn monitors_showing(snapshot: &Snapshot, id: &DeviceId) -> Vec<usize> {
         .displays
         .iter()
         .filter(|d| d.role == DisplayRole::Viewer && d.peer == *id)
-        .filter_map(|d| {
-            let screen = d.screen?;
-            let index = snapshot.local_screens.iter().position(|s| *s == screen)?;
-            Some(index + 1)
-        })
+        .filter_map(|d| monitor_number(snapshot, d.screen.as_ref()?))
         .collect();
     monitors.sort_unstable();
     monitors.dedup();
     monitors
+}
+
+/// A local monitor's number, counted from 1 as `screens` prints them.
+fn monitor_number(snapshot: &Snapshot, screen: &ScreenInfo) -> Option<usize> {
+    let index = snapshot.local_screens.iter().position(|s| s == screen)?;
+    Some(index + 1)
+}
+
+/// Show on, or stop showing on, each local monitor, as the tray and the
+/// Arrangement page offer them. Showing needs a local display viewer and the
+/// device online.
+pub fn monitor_actions(snapshot: &Snapshot, peer: &PeerInfo) -> Vec<(String, Command)> {
+    let id = peer.peer.id;
+    let showing = monitors_showing(snapshot, &id);
+    let mut actions = Vec::new();
+    if snapshot.running.display_viewer && peer.session.is_some() {
+        for monitor in 1..=snapshot.local_screens.len() {
+            if !showing.contains(&monitor) {
+                let command = Command::View { peer: id, monitor };
+                actions.push((format!("Show on monitor {monitor}"), command));
+            }
+        }
+    }
+    for monitor in showing {
+        let label = format!("Stop showing on monitor {monitor}");
+        actions.push((label, Command::Unview(monitor)));
+    }
+    actions
 }
 
 /// The four permissions this device gives a peer, with their texts.
@@ -350,22 +447,8 @@ fn device_submenu(s: &Snapshot, peer: &PeerInfo, os: &str) -> MenuEntry {
             online.then_some(Command::Control(id)).and_then(run),
         ));
     }
-    let showing = monitors_showing(s, &id);
-    if s.running.display_viewer && online {
-        for monitor in 1..=s.local_screens.len() {
-            if !showing.contains(&monitor) {
-                entries.push(item(
-                    format!("Show on monitor {monitor}"),
-                    run(Command::View { peer: id, monitor }),
-                ));
-            }
-        }
-    }
-    for monitor in showing {
-        entries.push(item(
-            format!("Stop showing on monitor {monitor}"),
-            run(Command::Unview(monitor)),
-        ));
+    for (label, command) in monitor_actions(s, peer) {
+        entries.push(item(label, run(command)));
     }
     let check = |label: String, what: Capability, on: bool, locked: bool| MenuEntry::Check {
         label,
@@ -580,12 +663,919 @@ pub fn settings_rows(snapshot: &Snapshot, os: &str) -> Vec<SettingRow> {
     ]
 }
 
+/// `2560×1440`.
+pub fn size_label(width: u32, height: u32) -> String {
+    format!("{width}×{height}")
+}
+
+/// A refresh rate in Hz as the console writes it: `60`, `59.94`.
+pub fn hz_label(refresh_mhz: u32) -> String {
+    format!("{}", f64::from(refresh_mhz) / 1000.0)
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// A device's screens as it reported them.
+fn screens_of<'a>(snapshot: &'a Snapshot, id: &DeviceId) -> &'a [ScreenInfo] {
+    let found = snapshot.peer_screens.iter().find(|p| p.peer == *id);
+    found.map_or(&[], |p| p.screens.as_slice())
+}
+
+/// A device's primary screen, or its first.
+fn primary_screen<'a>(snapshot: &'a Snapshot, id: &DeviceId) -> Option<&'a ScreenInfo> {
+    let screens = screens_of(snapshot, id);
+    screens.iter().find(|s| s.primary).or(screens.first())
+}
+
+/// What a monitor here shows of a device: `virtual display 2560×1440 at 60
+/// Hz`, `screen 2`. A HiDPI display by the size it looks like, then its
+/// pixels.
+fn shown_words(snapshot: &Snapshot, id: &DeviceId, target: &DisplayTarget) -> String {
+    match target {
+        DisplayTarget::Virtual(m) => {
+            let scale = m.scale_milli.max(1);
+            let looks = |pixels: u32| (u64::from(pixels) * 1000 / u64::from(scale)) as u32;
+            let hidpi = if scale > 1000 {
+                format!(", HiDPI ({} pixels)", size_label(m.width, m.height))
+            } else {
+                String::new()
+            };
+            format!(
+                "virtual display {} at {} Hz{hidpi}",
+                size_label(looks(m.width), looks(m.height)),
+                hz_label(m.refresh_mhz)
+            )
+        }
+        DisplayTarget::Screen(screen) => {
+            match screens_of(snapshot, id).iter().position(|s| s == screen) {
+                Some(index) => format!("screen {}", index + 1),
+                None => format!("a screen of {}", size_label(screen.width, screen.height)),
+            }
+        }
+    }
+}
+
+/// A box on the Arrangement canvas, in canvas pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    fn of(s: &ScreenInfo) -> Rect {
+        Rect {
+            x: s.x as f32,
+            y: s.y as f32,
+            w: s.width as f32,
+            h: s.height as f32,
+        }
+    }
+
+    pub fn right(&self) -> f32 {
+        self.x + self.w
+    }
+
+    pub fn bottom(&self) -> f32 {
+        self.y + self.h
+    }
+
+    fn union(self, other: Rect) -> Rect {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        Rect {
+            x,
+            y,
+            w: self.right().max(other.right()) - x,
+            h: self.bottom().max(other.bottom()) - y,
+        }
+    }
+}
+
+/// A local monitor on the canvas.
+pub struct CanvasMonitor {
+    pub number: usize,
+    pub rect: Rect,
+    pub main: bool,
+    /// `2560×1440 · 100 %`.
+    pub size: String,
+    /// What it shows of a device, if anything.
+    pub shows: Option<String>,
+}
+
+/// A placed device on the canvas.
+pub struct CanvasPeer {
+    pub id: DeviceId,
+    pub name: String,
+    pub side: Side,
+    pub online: bool,
+    pub rect: Rect,
+    /// The size of its primary screen, if it reported its screens.
+    pub screen: Option<String>,
+}
+
+pub struct Canvas {
+    pub monitors: Vec<CanvasMonitor>,
+    pub peers: Vec<CanvasPeer>,
+}
+
+const CANVAS_MARGIN: f32 = 16.0;
+/// The size a device that reported no screens is drawn at.
+const UNKNOWN_SCREEN: (f32, f32) = (1920.0, 1080.0);
+
+/// The Arrangement canvas of `width` by `height` pixels: the local monitors
+/// to scale as the desktop places them, and each placed device beside that
+/// edge of their bounding box, at the size of its primary screen.
+pub fn canvas(snapshot: &Snapshot, width: f32, height: f32) -> Canvas {
+    let Some(bounds) = snapshot
+        .local_screens
+        .iter()
+        .map(Rect::of)
+        .reduce(Rect::union)
+    else {
+        return Canvas {
+            monitors: Vec::new(),
+            peers: Vec::new(),
+        };
+    };
+    let gap = 0.06 * bounds.w.max(bounds.h);
+    let mut peers = Vec::new();
+    for side in Side::ALL {
+        let placed: Vec<&PeerInfo> = paired_in_order(snapshot)
+            .into_iter()
+            .filter(|p| p.placement == Some(side))
+            .collect();
+        let sizes: Vec<(f32, f32)> = placed
+            .iter()
+            .map(|p| {
+                primary_screen(snapshot, &p.peer.id)
+                    .map_or(UNKNOWN_SCREEN, |s| (s.width as f32, s.height as f32))
+            })
+            .collect();
+        // Several devices on one side stand in a row along that edge.
+        let horizontal = matches!(side, Side::Above | Side::Below);
+        let along = |(w, h): (f32, f32)| if horizontal { w } else { h };
+        let total = sizes.iter().copied().map(along).sum::<f32>()
+            + gap * sizes.len().saturating_sub(1) as f32;
+        let mut at = if horizontal {
+            bounds.x + (bounds.w - total) / 2.0
+        } else {
+            bounds.y + (bounds.h - total) / 2.0
+        };
+        for (p, (w, h)) in placed.into_iter().zip(sizes) {
+            let rect = match side {
+                Side::Left => Rect {
+                    x: bounds.x - gap - w,
+                    y: at,
+                    w,
+                    h,
+                },
+                Side::Right => Rect {
+                    x: bounds.right() + gap,
+                    y: at,
+                    w,
+                    h,
+                },
+                Side::Above => Rect {
+                    x: at,
+                    y: bounds.y - gap - h,
+                    w,
+                    h,
+                },
+                Side::Below => Rect {
+                    x: at,
+                    y: bounds.bottom() + gap,
+                    w,
+                    h,
+                },
+            };
+            at += along((w, h)) + gap;
+            peers.push(CanvasPeer {
+                id: p.peer.id,
+                name: p.peer.name.clone(),
+                side,
+                online: p.session.is_some(),
+                rect,
+                screen: primary_screen(snapshot, &p.peer.id).map(|s| size_label(s.width, s.height)),
+            });
+        }
+    }
+    let all = peers.iter().map(|p| p.rect).fold(bounds, Rect::union);
+    let scale = ((width - 2.0 * CANVAS_MARGIN) / all.w)
+        .min((height - 2.0 * CANVAS_MARGIN) / all.h)
+        .max(0.0);
+    let (x0, y0) = (
+        (width - all.w * scale) / 2.0 - all.x * scale,
+        (height - all.h * scale) / 2.0 - all.y * scale,
+    );
+    let fit = |r: Rect| Rect {
+        x: x0 + r.x * scale,
+        y: y0 + r.y * scale,
+        w: r.w * scale,
+        h: r.h * scale,
+    };
+    for p in &mut peers {
+        p.rect = fit(p.rect);
+    }
+    let monitors = snapshot
+        .local_screens
+        .iter()
+        .enumerate()
+        .map(|(i, m)| CanvasMonitor {
+            number: i + 1,
+            rect: fit(Rect::of(m)),
+            main: m.primary,
+            size: format!(
+                "{} · {} %",
+                size_label(m.width, m.height),
+                m.scale_milli / 10
+            ),
+            shows: snapshot
+                .displays
+                .iter()
+                .find(|d| d.role == DisplayRole::Viewer && d.screen == Some(*m))
+                .map(|d| {
+                    format!(
+                        "{}, {} · move in to control",
+                        peer_name(snapshot, &d.peer),
+                        shown_words(snapshot, &d.peer, &d.target)
+                    )
+                }),
+        })
+        .collect();
+    Canvas { monitors, peers }
+}
+
+pub fn side_title(side: Side) -> &'static str {
+    match side {
+        Side::Left => "Left",
+        Side::Right => "Right",
+        Side::Above => "Above",
+        Side::Below => "Below",
+    }
+}
+
+/// One choice of "Sits beside this PC".
+pub struct PlacementOption {
+    pub label: &'static str,
+    pub on: bool,
+    pub command: Command,
+}
+
+/// Left, Right, Above, Below and Nowhere for a paired device.
+pub fn placement_options(peer: &PeerInfo) -> Vec<PlacementOption> {
+    let id = peer.peer.id;
+    let sides = Side::ALL.into_iter().map(Some).chain([None]);
+    sides
+        .map(|side| PlacementOption {
+            label: side.map_or("Nowhere", side_title),
+            on: peer.placement == side,
+            command: Command::Place { peer: id, side },
+        })
+        .collect()
+}
+
+/// `monitor 1`, `monitors 1 and 3`, `monitors 1, 2 and 3`.
+fn monitors_words(numbers: &[usize]) -> String {
+    match numbers {
+        [] => "the monitors".into(),
+        [one] => format!("monitor {one}"),
+        [rest @ .., last] => {
+            let rest: Vec<String> = rest.iter().map(ToString::to_string).collect();
+            format!("monitors {} and {last}", rest.join(", "))
+        }
+    }
+}
+
+fn right(s: &ScreenInfo) -> i64 {
+    i64::from(s.x) + i64::from(s.width)
+}
+
+fn bottom(s: &ScreenInfo) -> i64 {
+    i64::from(s.y) + i64::from(s.height)
+}
+
+/// How the pointer reaches a device from here, in sentences: past an edge
+/// for its placement, into its picture for each monitor that shows it.
+pub fn pointer_sentence(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> String {
+    let name = &peer.peer.name;
+    let screens = &snapshot.local_screens;
+    let mut parts = Vec::new();
+    if let (Some(side), false) = (peer.placement, screens.is_empty()) {
+        let min_x = screens.iter().map(|s| i64::from(s.x)).min().unwrap_or(0);
+        let min_y = screens.iter().map(|s| i64::from(s.y)).min().unwrap_or(0);
+        let max_x = screens.iter().map(right).max().unwrap_or(0);
+        let max_y = screens.iter().map(bottom).max().unwrap_or(0);
+        let (edge, on_edge): (&str, &dyn Fn(&ScreenInfo) -> bool) = match side {
+            Side::Left => ("left", &|s| i64::from(s.x) == min_x),
+            Side::Right => ("right", &|s| right(s) == max_x),
+            Side::Above => ("top", &|s| i64::from(s.y) == min_y),
+            Side::Below => ("bottom", &|s| bottom(s) == max_y),
+        };
+        let numbers: Vec<usize> = (1..=screens.len())
+            .filter(|n| on_edge(&screens[n - 1]))
+            .collect();
+        parts.push(format!(
+            "From {}, past the {edge} edge, into {name}'s own screen.",
+            monitors_words(&numbers)
+        ));
+    }
+    for m in monitors_showing(snapshot, &peer.peer.id) {
+        let me = &screens[m - 1];
+        let overlap_y = |n: &ScreenInfo| i64::from(n.y) < bottom(me) && i64::from(me.y) < bottom(n);
+        let overlap_x = |n: &ScreenInfo| i64::from(n.x) < right(me) && i64::from(me.x) < right(n);
+        let neighbour = (1..=screens.len()).filter(|n| *n != m).find_map(|n| {
+            let other = &screens[n - 1];
+            let way = if right(other) == i64::from(me.x) && overlap_y(other) {
+                "to the right"
+            } else if right(me) == i64::from(other.x) && overlap_y(other) {
+                "to the left"
+            } else if bottom(other) == i64::from(me.y) && overlap_x(other) {
+                "downwards"
+            } else if bottom(me) == i64::from(other.y) && overlap_x(other) {
+                "upwards"
+            } else {
+                return None;
+            };
+            Some((n, way))
+        });
+        parts.push(match neighbour {
+            Some((n, way)) => {
+                format!("From monitor {n} {way}, into {name}'s picture on monitor {m}.")
+            }
+            None => format!("Anywhere on monitor {m}, in {name}'s picture."),
+        });
+    }
+    if parts.is_empty() {
+        let kind = device_kind(os);
+        return format!(
+            "{name} sits nowhere and no monitor here shows it: the pointer stays on this {kind}."
+        );
+    }
+    parts.push("Out again the same way.".into());
+    parts.join(" ")
+}
+
+/// A display of the Displays page.
+pub struct DisplayRow {
+    pub title: String,
+    pub target: String,
+    pub state: String,
+    pub config: Option<String>,
+    /// The counters as the console prints them.
+    pub stats: Vec<String>,
+    /// Viewers: the line that stops showing it.
+    pub stop: Option<Command>,
+}
+
+/// The displays this device shows, by monitor.
+pub fn shown_here(snapshot: &Snapshot) -> Vec<DisplayRow> {
+    let mut rows: Vec<(usize, DisplayRow)> = snapshot
+        .displays
+        .iter()
+        .filter(|d| d.role == DisplayRole::Viewer)
+        .map(|d| {
+            let name = peer_name(snapshot, &d.peer);
+            let monitor = d.screen.as_ref().and_then(|s| monitor_number(snapshot, s));
+            let title = match monitor {
+                Some(m) => format!("Monitor {m} shows {name}"),
+                None => format!("{name}, waiting for a monitor"),
+            };
+            let target = capitalized(&shown_words(snapshot, &d.peer, &d.target));
+            let mut row = display_row(d, title, target);
+            row.stop = monitor.map(Command::Unview);
+            (monitor.unwrap_or(usize::MAX), row)
+        })
+        .collect();
+    rows.sort_by_key(|(monitor, _)| *monitor);
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
+fn display_row(d: &DisplayInfo, title: String, target: String) -> DisplayRow {
+    DisplayRow {
+        title,
+        target,
+        state: capitalized(&d.state),
+        config: d.config.clone(),
+        stats: d.stats.clone(),
+        stop: None,
+    }
+}
+
+/// The displays of this device that peers view.
+pub fn viewed_by_peers(snapshot: &Snapshot, os: &str) -> Vec<DisplayRow> {
+    let kind = device_kind(os);
+    snapshot
+        .displays
+        .iter()
+        .filter(|d| d.role == DisplayRole::Source)
+        .map(|d| {
+            let name = peer_name(snapshot, &d.peer);
+            let (what, target) = match &d.target {
+                DisplayTarget::Virtual(m) => (
+                    format!("a virtual display of this {kind}"),
+                    format!(
+                        "{} at {} Hz",
+                        size_label(m.width, m.height),
+                        hz_label(m.refresh_mhz)
+                    ),
+                ),
+                DisplayTarget::Screen(s) => (
+                    match monitor_number(snapshot, s) {
+                        Some(n) => format!("monitor {n} of this {kind}"),
+                        None => format!("a screen of this {kind}"),
+                    },
+                    size_label(s.width, s.height),
+                ),
+            };
+            display_row(d, format!("{name} views {what}"), target)
+        })
+        .collect()
+}
+
+/// What "This PC's screens, viewed by peers" says when no peer views one.
+pub fn viewed_by_peers_none(snapshot: &Snapshot, os: &str) -> String {
+    let kind = device_kind(os);
+    let peers = &snapshot.peers;
+    if peers
+        .iter()
+        .any(|p| p.peer.allow_view || p.peer.allow_extend)
+    {
+        return "None.".into();
+    }
+    match peers.as_slice() {
+        [] => "None. Nothing is paired.".into(),
+        [one] => format!(
+            "None. {} may not view this {kind}'s screens (Devices).",
+            one.peer.name
+        ),
+        _ => format!("None. No paired device may view this {kind}'s screens (Devices)."),
+    }
+}
+
+/// Whether any display runs, so its counters change.
+pub fn displays_running(snapshot: &Snapshot) -> bool {
+    snapshot.displays.iter().any(|d| d.state == "running")
+}
+
+/// What "Show a display…" shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShowWhat {
+    /// A new virtual display; `size: None` is the monitor's own.
+    Virtual {
+        size: Option<(u32, u32)>,
+        hz: u32,
+        hidpi: bool,
+    },
+    /// The device's screen, counted from 1.
+    Screen(usize),
+}
+
+impl ShowWhat {
+    pub const DEFAULT: ShowWhat = ShowWhat::Virtual {
+        size: None,
+        hz: 60,
+        hidpi: false,
+    };
+}
+
+/// The rates a new virtual display can have.
+pub const RATES: [u32; 3] = [60, 120, 165];
+const COMMON_SIZES: [(u32, u32); 3] = [(1920, 1080), (2560, 1440), (3840, 2160)];
+
+/// The devices a display can come from: online paired devices.
+pub fn chooser_devices(snapshot: &Snapshot) -> Vec<&PeerInfo> {
+    let peers = paired_in_order(snapshot).into_iter();
+    peers.filter(|p| p.session.is_some()).collect()
+}
+
+/// Sizes for a new virtual display on `monitor`: its own first, then a few
+/// common ones.
+pub fn size_choices(snapshot: &Snapshot, monitor: usize) -> Vec<(u32, u32)> {
+    let screen = snapshot.local_screens.get(monitor.wrapping_sub(1));
+    let own = screen.map(|s| (s.width, s.height));
+    let common = COMMON_SIZES.into_iter().filter(|c| Some(*c) != own);
+    own.into_iter().chain(common).collect()
+}
+
+/// "Its screen k" for each screen the device reported.
+pub fn peer_screen_labels(snapshot: &Snapshot, id: &DeviceId) -> Vec<String> {
+    let screens = screens_of(snapshot, id).iter().enumerate();
+    screens
+        .map(|(i, s)| format!("Its screen {}, {}", i + 1, size_label(s.width, s.height)))
+        .collect()
+}
+
+/// The `view` line for the chooser's choice; `None` if it names a monitor
+/// or screen that does not exist.
+pub fn show_command(
+    snapshot: &Snapshot,
+    peer: DeviceId,
+    monitor: usize,
+    what: ShowWhat,
+) -> Option<Command> {
+    let screen = snapshot.local_screens.get(monitor.checked_sub(1)?)?;
+    Some(match what {
+        // The size is the one it looks like: HiDPI doubles the pixels in each
+        // direction. The console's `x2` alone only doubles the scale.
+        ShowWhat::Virtual { size, hz, hidpi } => {
+            let (width, height) = size.unwrap_or((screen.width, screen.height));
+            let factor = if hidpi { 2 } else { 1 };
+            Command::ViewMode {
+                peer,
+                monitor,
+                mode: DisplayMode {
+                    width: width * factor,
+                    height: height * factor,
+                    refresh_mhz: hz * 1000,
+                    scale_milli: factor * 1000,
+                },
+            }
+        }
+        ShowWhat::Screen(k) => {
+            (1..=screens_of(snapshot, &peer).len())
+                .contains(&k)
+                .then_some(())?;
+            Command::ViewScreen {
+                peer,
+                monitor,
+                screen: k,
+            }
+        }
+    })
+}
+
+/// What "Sharp text (HiDPI)" costs.
+pub const HIDPI_NOTE: &str = "Twice the pixels in each direction at the same apparent size: needs more network and encoder time; the source may refuse a size its encoder cannot make.";
+
+/// The muted text under the chooser: the permission it needs, and what
+/// HiDPI does.
+pub fn show_note(snapshot: &Snapshot, peer: &DeviceId, command: &Command, os: &str) -> String {
+    let name = peer_name(snapshot, peer);
+    let kind = device_kind(os);
+    match command {
+        Command::ViewMode { mode, .. } => {
+            let mut note = format!("{name} must allow this {kind} to add virtual displays.");
+            if mode.scale_milli >= 2000 {
+                note.push(' ');
+                note.push_str(HIDPI_NOTE);
+            }
+            note
+        }
+        _ => format!("{name} must allow this {kind} to view its screens."),
+    }
+}
+
+fn preset_title(name: &'static str) -> &'static str {
+    match name {
+        "swap-ctrl-command" => "Swap Ctrl and Command",
+        "ctrl-is-command" => "Ctrl is Command",
+        "mac-positions" => "Mac positions",
+        "mac-functions" => "Mac functions",
+        other => other,
+    }
+}
+
+/// The key map for keys sent to a device, if it has one.
+pub fn keymap_of<'a>(snapshot: &'a Snapshot, id: &DeviceId) -> Option<&'a KeyMapInfo> {
+    snapshot.keymaps.iter().find(|k| k.peer == *id)
+}
+
+/// A preset of the Key maps page.
+pub struct PresetRow {
+    pub title: &'static str,
+    pub detail: &'static str,
+    pub on: bool,
+    /// The line that ticks or unticks it: the ticked presets in their
+    /// order, or `clear` when none is left.
+    pub toggle: Command,
+}
+
+pub fn preset_rows(snapshot: &Snapshot, peer: DeviceId) -> Vec<PresetRow> {
+    let ticked: Vec<&str> = keymap_of(snapshot, &peer)
+        .map(|k| k.presets.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+    PRESETS
+        .iter()
+        .map(|&(name, detail)| {
+            let on = ticked.contains(&name);
+            let next: Vec<&'static str> = PRESETS
+                .iter()
+                .map(|p| p.0)
+                .filter(|n| if *n == name { !on } else { ticked.contains(n) })
+                .collect();
+            let toggle = if next.is_empty() {
+                Command::KeymapClear(peer)
+            } else {
+                Command::KeymapUse {
+                    peer,
+                    presets: next,
+                }
+            };
+            PresetRow {
+                title: preset_title(name),
+                detail,
+                on,
+                toggle,
+            }
+        })
+        .collect()
+}
+
+/// Whether F1 to F12 send the Mac's functions.
+pub fn fkeys_mac(snapshot: &Snapshot, peer: &DeviceId) -> bool {
+    keymap_of(snapshot, peer).is_some_and(|k| k.fkeys == "mac")
+}
+
+/// What F1 to F12 send with Mac functions, in order.
+pub fn mac_fkey_legend() -> Vec<String> {
+    use keymap::*;
+    [
+        BRIGHTNESS_DOWN,
+        BRIGHTNESS_UP,
+        MISSION_CONTROL,
+        SPOTLIGHT,
+        DICTATION,
+        DO_NOT_DISTURB,
+        PREVIOUS_TRACK,
+        PLAY_PAUSE,
+        NEXT_TRACK,
+        MUTE,
+        VOLUME_DOWN,
+        VOLUME_UP,
+    ]
+    .into_iter()
+    .map(|usage| key_name(usage, None))
+    .collect()
+}
+
+/// A single key of a map: key pressed, key sent and the line that removes it.
+pub struct KeyRow {
+    pub from: String,
+    pub to: String,
+    pub remove: Command,
+}
+
+pub fn key_rows(snapshot: &Snapshot, peer: DeviceId) -> Vec<KeyRow> {
+    let entries = keymap_of(snapshot, &peer).map_or(&[][..], |k| k.entries.as_slice());
+    entries
+        .iter()
+        .map(|(from, to)| KeyRow {
+            from: from.clone(),
+            to: to.clone(),
+            remove: Command::KeymapUnset {
+                peer,
+                key: from.clone(),
+            },
+        })
+        .collect()
+}
+
+/// "This PC, version 0.1.0, listening on port 47800."
+pub fn diagnostics_header(snapshot: &Snapshot, os: &str) -> String {
+    format!(
+        "This {}, version {}, listening on port {}.",
+        device_kind(os),
+        snapshot.device.app_version,
+        snapshot.device.listen.port()
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Ok,
+    Missing,
+    Off,
+}
+
+impl Status {
+    pub fn word(self) -> &'static str {
+        match self {
+            Status::Ok => "ok",
+            Status::Missing => "missing",
+            Status::Off => "off",
+        }
+    }
+}
+
+/// An ability of this device, or an OS permission, with why it is so.
+pub struct AbilityRow {
+    pub title: String,
+    pub status: Status,
+    pub reason: String,
+}
+
+pub fn ability_rows(snapshot: &Snapshot, os: &str) -> Vec<AbilityRow> {
+    let kind = device_kind(os);
+    let (r, set) = (snapshot.running, snapshot.settings);
+    let row = |title: &str, status, reason: &str| AbilityRow {
+        title: title.into(),
+        status,
+        reason: reason.into(),
+    };
+    let not_running = "On in Settings, but not running";
+    let mut rows = vec![
+        match (r.capture, set.kvm) {
+            (true, _) => row("Capture keyboard and mouse", Status::Ok, "Running"),
+            (false, true) => row("Capture keyboard and mouse", Status::Missing, not_running),
+            (false, false) => row(
+                "Capture keyboard and mouse",
+                Status::Off,
+                &format!("Off: turn on \u{201c}{CAPTURE_SETTING}\u{201d} in Settings"),
+            ),
+        },
+        {
+            let title = format!("Let peers control this {kind}");
+            match (r.inject, set.inject) {
+                (true, _) => row(&title, Status::Ok, "Running, for peers allowed to control"),
+                (false, true) => row(&title, Status::Missing, not_running),
+                (false, false) => row(
+                    &title,
+                    Status::Off,
+                    &format!("Off: \u{201c}Never let peers control this {kind}\u{201d} is on"),
+                ),
+            }
+        },
+        if r.display_viewer {
+            row("Show displays of peers", Status::Ok, "Running")
+        } else {
+            row(
+                "Show displays of peers",
+                Status::Missing,
+                "Not available on this device",
+            )
+        },
+        {
+            let title = format!("Stream this {kind}'s screens");
+            if r.display_host {
+                row(&title, Status::Ok, "Running")
+            } else {
+                row(&title, Status::Missing, "Not available on this device")
+            }
+        },
+        if r.clipboard {
+            row("Share the clipboard", Status::Ok, "Running")
+        } else {
+            row(
+                "Share the clipboard",
+                Status::Missing,
+                "No clipboard access on this device",
+            )
+        },
+        match (r.discovery, set.discovery) {
+            (true, _) => row("Find devices", Status::Ok, "mDNS on the local network"),
+            (false, true) => row("Find devices", Status::Missing, not_running),
+            (false, false) => row("Find devices", Status::Off, "Off in Settings"),
+        },
+    ];
+    for p in &snapshot.permissions {
+        let (status, word) = if p.granted {
+            (Status::Ok, "Granted")
+        } else {
+            (Status::Missing, "Not granted")
+        };
+        rows.push(row(
+            &p.name,
+            status,
+            &format!("{word} · needed for {}", p.needed_for),
+        ));
+    }
+    rows
+}
+
+/// The filter of the event list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineFilter {
+    All,
+    Control,
+    Displays,
+    /// Network and pairing.
+    Network,
+}
+
+impl LineFilter {
+    pub const ALL: [LineFilter; 4] = [
+        LineFilter::All,
+        LineFilter::Control,
+        LineFilter::Displays,
+        LineFilter::Network,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            LineFilter::All => "All",
+            LineFilter::Control => "Control",
+            LineFilter::Displays => "Displays",
+            LineFilter::Network => "Network",
+        }
+    }
+
+    /// Clipboard and other lines only under All.
+    pub fn keeps(self, kind: LineKind) -> bool {
+        match self {
+            LineFilter::All => true,
+            LineFilter::Control => kind == LineKind::Control,
+            LineFilter::Displays => kind == LineKind::Displays,
+            LineFilter::Network => matches!(kind, LineKind::Network | LineKind::Pairing),
+        }
+    }
+}
+
+/// The event lines a filter keeps, oldest first.
+pub fn filtered_lines(lines: &[EventLine], filter: LineFilter) -> Vec<&EventLine> {
+    lines.iter().filter(|l| filter.keeps(l.kind)).collect()
+}
+
+/// `HH:MM:SS` of an event line in a time zone (the system's in the app).
+pub fn clock(time_ms: u64, tz: &TimeZone) -> String {
+    let time = i64::try_from(time_ms).ok();
+    match time.and_then(|ms| Timestamp::from_millisecond(ms).ok()) {
+        Some(t) => t.to_zoned(tz.clone()).strftime("%H:%M:%S").to_string(),
+        None => "--:--:--".into(),
+    }
+}
+
+fn kind_word(kind: LineKind) -> &'static str {
+    match kind {
+        LineKind::Network => "network",
+        LineKind::Pairing => "pairing",
+        LineKind::Control => "control",
+        LineKind::Displays => "displays",
+        LineKind::Clipboard => "clipboard",
+        LineKind::Other => "other",
+    }
+}
+
+/// The text of "Copy a report": versions, settings, what runs, permissions
+/// and the event lines. Never the pending pairing prompt and its code; event
+/// lines carry no codes and no clipboard text.
+pub fn report(snapshot: &Snapshot, tz: &TimeZone) -> String {
+    let s = snapshot;
+    let on = |b: bool| if b { "on" } else { "off" };
+    let settings = |x: ServiceSettings| {
+        format!(
+            "kvm {}, inject {}, discovery {}",
+            on(x.kvm),
+            on(x.inject),
+            on(x.discovery)
+        )
+    };
+    let r = s.running;
+    let mut out = vec![
+        "Workstation Fabric report".to_string(),
+        format!("app version {}", s.device.app_version),
+        format!("protocol {}", s.device.protocol),
+        format!("platform {}", s.device.platform),
+        format!("settings in effect: {}", settings(s.settings)),
+        format!("settings saved: {}", settings(s.saved)),
+        format!(
+            "running: capture {}, inject {}, display host {}, display viewer {}, clipboard {}, discovery {}",
+            on(r.capture),
+            on(r.inject),
+            on(r.display_host),
+            on(r.display_viewer),
+            on(r.clipboard),
+            on(r.discovery)
+        ),
+        "permissions:".into(),
+    ];
+    if s.permissions.is_empty() {
+        out.push("  none reported".into());
+    }
+    for p in &s.permissions {
+        let granted = if p.granted { "granted" } else { "not granted" };
+        out.push(format!(
+            "  {}: {granted}, needed for {}",
+            p.name, p.needed_for
+        ));
+    }
+    out.push("events (local time):".into());
+    for line in &s.lines {
+        out.push(format!(
+            "  {} {} {}",
+            clock(line.time_ms, tz),
+            kind_word(line.kind),
+            line.text
+        ));
+    }
+    out.join("\n") + "\n"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::net::SocketAddr;
     use wsf_core::PairedPeer;
-    use wsf_core::control::{DeviceInfo, DisplayInfo, PairingInfo, Running, SessionView};
+    use wsf_core::control::{
+        DeviceInfo, DisplayInfo, KeyMapInfo, OsPermission, PairingInfo, PeerScreens, Running,
+        SessionView,
+    };
     use wsf_core::protocol::ScreenInfo;
     use wsf_core::video::{DisplayMode, DisplayTarget};
 
@@ -727,6 +1717,20 @@ mod tests {
                     on: true,
                 },
                 "settings kvm on".into(),
+            ),
+            (
+                Command::Place {
+                    peer: id,
+                    side: Some(Side::Above),
+                },
+                format!("place {full} above"),
+            ),
+            (
+                Command::Place {
+                    peer: id,
+                    side: None,
+                },
+                format!("unplace {full}"),
             ),
         ];
         for (command, line) in cases {
@@ -1036,6 +2040,404 @@ mod tests {
         assert_eq!(
             ping_summary("ping failed: timed out"),
             "ping failed: timed out"
+        );
+    }
+
+    fn mac_screen() -> ScreenInfo {
+        ScreenInfo {
+            x: 0,
+            y: 0,
+            width: 1512,
+            height: 982,
+            scale_milli: 1000,
+            primary: true,
+        }
+    }
+
+    fn virtual_display(peer: DeviceId, on: ScreenInfo) -> DisplayInfo {
+        DisplayInfo {
+            role: DisplayRole::Viewer,
+            peer,
+            target: DisplayTarget::Virtual(DisplayMode {
+                width: 2560,
+                height: 1440,
+                refresh_mhz: 60_000,
+                scale_milli: 1000,
+            }),
+            screen: Some(on),
+            state: "running".into(),
+            config: None,
+            stats: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn canvas_draws_monitors_to_scale_and_a_placed_device_beside_its_edge() {
+        let id = DeviceId([MAC; 32]);
+        let mut mac = peer(MAC, "Mac", true);
+        mac.placement = Some(Side::Right);
+        let mut s = snapshot(vec![mac, peer(0xbb, "Unplaced", true)]);
+        s.peer_screens = vec![PeerScreens {
+            peer: id,
+            screens: vec![mac_screen()],
+        }];
+        s.displays.push(virtual_display(id, screen(2560)));
+        let c = canvas(&s, 800.0, 240.0);
+        let [one, two] = &c.monitors[..] else {
+            panic!("two monitors");
+        };
+        let close = |a: f32, b: f32| (a - b).abs() < 0.01;
+        assert_eq!((one.number, one.main, two.main), (1, true, false));
+        assert_eq!(one.size, "2560×1440 · 100 %");
+        assert!(close(one.rect.w, two.rect.w) && close(one.rect.right(), two.rect.x));
+        assert!(close(one.rect.w / one.rect.h, 2560.0 / 1440.0));
+        assert_eq!(one.shows, None);
+        assert_eq!(
+            two.shows.as_deref(),
+            Some("Mac, virtual display 2560×1440 at 60 Hz · move in to control")
+        );
+        // Only the placed device, right of monitor 2, centred on the
+        // monitors and at the scale of its own screen.
+        let [p] = &c.peers[..] else {
+            panic!("one placed device");
+        };
+        assert_eq!(
+            (p.side, p.screen.as_deref()),
+            (Side::Right, Some("1512×982"))
+        );
+        assert!(p.rect.x > two.rect.right());
+        assert!(close(
+            p.rect.y + p.rect.h / 2.0,
+            one.rect.y + one.rect.h / 2.0
+        ));
+        assert!(close(p.rect.w / one.rect.w, 1512.0 / 2560.0));
+        for r in c.monitors.iter().map(|m| m.rect).chain([p.rect]) {
+            assert!(r.x >= 0.0 && r.y >= 0.0 && r.right() <= 800.0 && r.bottom() <= 240.0);
+        }
+        assert_eq!(
+            placement_options(&s.peers[0])
+                .iter()
+                .map(|o| (o.label, o.on, o.command.line()))
+                .collect::<Vec<_>>()[1..],
+            [
+                ("Right", true, format!("place {id} right")),
+                ("Above", false, format!("place {id} above")),
+                ("Below", false, format!("place {id} below")),
+                ("Nowhere", false, format!("unplace {id}")),
+            ]
+        );
+    }
+
+    #[test]
+    fn pointer_sentence_names_the_edge_and_the_picture() {
+        let id = DeviceId([MAC; 32]);
+        let mut mac = peer(MAC, "MacBook Pro", true);
+        mac.placement = Some(Side::Left);
+        let mut s = snapshot(vec![mac]);
+        s.displays.push(virtual_display(id, screen(2560)));
+        assert_eq!(
+            pointer_sentence(&s, &s.peers[0], "windows"),
+            "From monitor 1, past the left edge, into MacBook Pro's own screen. \
+             From monitor 1 to the right, into MacBook Pro's picture on monitor 2. \
+             Out again the same way."
+        );
+        s.peers[0].placement = Some(Side::Above);
+        s.displays.clear();
+        assert_eq!(
+            pointer_sentence(&s, &s.peers[0], "windows"),
+            "From monitors 1 and 2, past the top edge, into MacBook Pro's own screen. \
+             Out again the same way."
+        );
+        s.peers[0].placement = None;
+        assert_eq!(
+            pointer_sentence(&s, &s.peers[0], "macos"),
+            "MacBook Pro sits nowhere and no monitor here shows it: the pointer stays on this Mac."
+        );
+    }
+
+    #[test]
+    fn chooser_lines_take_the_monitor_size_rate_hidpi_and_screen() {
+        let id = DeviceId([MAC; 32]);
+        let mut s = snapshot(vec![peer(MAC, "Mac", true), peer(0xbb, "Off", false)]);
+        s.local_screens[1].width = 3440;
+        s.peer_screens = vec![PeerScreens {
+            peer: id,
+            screens: vec![mac_screen(), screen(1512)],
+        }];
+        let names: Vec<&str> = chooser_devices(&s)
+            .iter()
+            .map(|p| p.peer.name.as_str())
+            .collect();
+        assert_eq!(names, ["Mac"]);
+        let line = |monitor, what| show_command(&s, id, monitor, what).map(|c| c.line());
+        assert_eq!(
+            line(2, ShowWhat::DEFAULT),
+            Some(format!("view {id} on 2 3440x1440@60"))
+        );
+        let hidpi = ShowWhat::Virtual {
+            size: Some((3840, 2160)),
+            hz: 120,
+            hidpi: true,
+        };
+        // HiDPI looks like the chosen size: twice the pixels each way.
+        assert_eq!(
+            line(1, hidpi),
+            Some(format!("view {id} on 1 7680x4320@120x2"))
+        );
+        let own_hidpi = ShowWhat::Virtual {
+            size: None,
+            hz: 60,
+            hidpi: true,
+        };
+        assert_eq!(
+            line(1, own_hidpi),
+            Some(format!("view {id} on 1 5120x2880@60x2"))
+        );
+        assert_eq!(
+            line(1, ShowWhat::Screen(2)),
+            Some(format!("view {id} on 1 screen 2"))
+        );
+        assert_eq!(line(1, ShowWhat::Screen(3)), None);
+        assert_eq!(line(3, ShowWhat::DEFAULT), None);
+        assert_eq!(line(0, ShowWhat::DEFAULT), None);
+        assert_eq!(
+            size_choices(&s, 2),
+            [(3440, 1440), (1920, 1080), (2560, 1440), (3840, 2160)]
+        );
+        assert_eq!(size_choices(&s, 1)[..2], [(2560, 1440), (1920, 1080)]);
+        assert_eq!(
+            peer_screen_labels(&s, &id),
+            ["Its screen 1, 1512×982", "Its screen 2, 2560×1440"]
+        );
+        let command = show_command(&s, id, 1, own_hidpi).unwrap();
+        assert_eq!(
+            show_note(&s, &id, &command, "windows"),
+            "Mac must allow this PC to add virtual displays. Twice the pixels in each \
+             direction at the same apparent size: needs more network and encoder time; \
+             the source may refuse a size its encoder cannot make."
+        );
+        // Shown here by the size it looks like.
+        s.displays.push(DisplayInfo {
+            target: match command {
+                Command::ViewMode { mode, .. } => DisplayTarget::Virtual(mode),
+                other => panic!("{other:?}"),
+            },
+            ..virtual_display(id, screen(0))
+        });
+        assert_eq!(
+            shown_here(&s)[0].target,
+            "Virtual display 2560×1440 at 60 Hz, HiDPI (5120×2880 pixels)"
+        );
+    }
+
+    #[test]
+    fn displays_page_rows_and_why_none_is_viewed() {
+        let id = DeviceId([MAC; 32]);
+        let mut s = snapshot(vec![peer(MAC, "Mac", true)]);
+        assert!(!displays_running(&s));
+        assert_eq!(
+            viewed_by_peers_none(&s, "windows"),
+            "None. Mac may not view this PC's screens (Devices)."
+        );
+        s.peers[0].peer.allow_view = true;
+        assert_eq!(viewed_by_peers_none(&s, "windows"), "None.");
+        let mut shown = virtual_display(id, screen(2560));
+        shown.stats = vec!["measured:  60 fps".into(), "estimated: 12 ms".into()];
+        s.displays.push(shown);
+        s.displays.push(DisplayInfo {
+            role: DisplayRole::Source,
+            target: DisplayTarget::Screen(screen(0)),
+            screen: Some(screen(0)),
+            state: "waiting (no session)".into(),
+            ..virtual_display(id, screen(0))
+        });
+        assert!(displays_running(&s));
+        let [row] = &shown_here(&s)[..] else {
+            panic!("one shown display");
+        };
+        assert_eq!(row.title, "Monitor 2 shows Mac");
+        assert_eq!(row.target, "Virtual display 2560×1440 at 60 Hz");
+        assert_eq!(row.state, "Running");
+        assert_eq!(row.stats, ["measured:  60 fps", "estimated: 12 ms"]);
+        assert_eq!(row.stop, Some(Command::Unview(2)));
+        let [source] = &viewed_by_peers(&s, "windows")[..] else {
+            panic!("one viewed display");
+        };
+        assert_eq!(source.title, "Mac views monitor 1 of this PC");
+        assert_eq!(source.state, "Waiting (no session)");
+        assert_eq!(source.stop, None);
+    }
+
+    #[test]
+    fn presets_tick_untick_and_clear() {
+        let id = DeviceId([MAC; 32]);
+        let mut s = snapshot(vec![peer(MAC, "Mac", true)]);
+        let lines = |s: &Snapshot| {
+            preset_rows(s, id)
+                .iter()
+                .map(|r| (r.title, r.on, r.toggle.line()))
+                .collect::<Vec<_>>()
+        };
+        // No key map: ticking one uses it alone.
+        assert_eq!(
+            lines(&s)[1],
+            (
+                "Ctrl is Command",
+                false,
+                format!("keymap {id} use ctrl-is-command")
+            )
+        );
+        s.keymaps = vec![KeyMapInfo {
+            peer: id,
+            entries: Vec::new(),
+            fkeys: "mac".into(),
+            presets: vec!["mac-functions".into(), "ctrl-is-command".into()],
+        }];
+        assert_eq!(
+            lines(&s),
+            [
+                (
+                    "Swap Ctrl and Command",
+                    false,
+                    format!("keymap {id} use swap-ctrl-command ctrl-is-command mac-functions")
+                ),
+                (
+                    "Ctrl is Command",
+                    true,
+                    format!("keymap {id} use mac-functions")
+                ),
+                (
+                    "Mac positions",
+                    false,
+                    format!("keymap {id} use ctrl-is-command mac-positions mac-functions")
+                ),
+                (
+                    "Mac functions",
+                    true,
+                    format!("keymap {id} use ctrl-is-command")
+                ),
+            ]
+        );
+        s.keymaps[0].presets = vec!["mac-functions".into()];
+        assert_eq!(lines(&s)[3].2, format!("keymap {id} clear"));
+        assert!(fkeys_mac(&s, &id));
+        assert_eq!(
+            Command::KeymapFkeys {
+                peer: id,
+                mac: false
+            }
+            .line(),
+            format!("keymap {id} fkeys plain")
+        );
+        assert_eq!(mac_fkey_legend()[2], "Mission Control");
+        assert_eq!(mac_fkey_legend().len(), 12);
+    }
+
+    #[test]
+    fn remove_lines_parse_as_the_console_splits_them() {
+        let id = DeviceId([MAC; 32]);
+        let mut s = snapshot(vec![peer(MAC, "Mac", true)]);
+        s.keymaps = vec![KeyMapInfo {
+            peer: id,
+            // Named as the service names them: local OS names for the key
+            // pressed, the peer's for the key sent.
+            entries: vec![
+                ("Left Ctrl".into(), "Left Command".into()),
+                ("CapsLock".into(), "Escape".into()),
+                ("Right Windows".into(), "Mission Control".into()),
+            ],
+            fkeys: "plain".into(),
+            presets: Vec::new(),
+        }];
+        let rows = key_rows(&s, id);
+        assert_eq!(rows[0].from, "Left Ctrl");
+        assert_eq!(rows[0].to, "Left Command");
+        for row in rows {
+            let line = row.remove.line();
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let ["keymap", who, "unset", key] = words[..] else {
+                panic!("{line}");
+            };
+            assert_eq!(who, id.to_string());
+            assert_eq!(
+                keymap::parse_key(key).ok(),
+                keymap::parse_key(&row.from).ok(),
+                "{line}"
+            );
+            assert!(keymap::parse_key(key).is_ok(), "{line}");
+        }
+    }
+
+    #[test]
+    fn event_filter_groups_kinds() {
+        let line = |kind| EventLine {
+            time_ms: 0,
+            kind,
+            text: format!("{kind:?}"),
+        };
+        let lines: Vec<EventLine> = [
+            LineKind::Network,
+            LineKind::Pairing,
+            LineKind::Control,
+            LineKind::Displays,
+            LineKind::Clipboard,
+            LineKind::Other,
+        ]
+        .into_iter()
+        .map(line)
+        .collect();
+        let texts = |filter| {
+            filtered_lines(&lines, filter)
+                .iter()
+                .map(|l| l.text.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(texts(LineFilter::All).len(), 6);
+        assert_eq!(texts(LineFilter::Control), ["Control"]);
+        assert_eq!(texts(LineFilter::Displays), ["Displays"]);
+        assert_eq!(texts(LineFilter::Network), ["Network", "Pairing"]);
+        let utc_plus_one = TimeZone::fixed(jiff::tz::offset(1));
+        assert_eq!(
+            clock(1_797_379_200_000 + 3_723_000, &utc_plus_one),
+            "02:02:03"
+        );
+    }
+
+    #[test]
+    fn report_leaves_out_the_pairing_code() {
+        let mut s = snapshot(vec![peer(MAC, "Mac", true)]);
+        s.pairing.prompt = Some(PairingPrompt {
+            id: 7,
+            code: "418 207".into(),
+            peer: DeviceId([MAC; 32]),
+            name: "Mac".into(),
+            platform: "macos/aarch64".into(),
+            initiated: false,
+        });
+        s.permissions = vec![OsPermission {
+            name: "Input Monitoring".into(),
+            granted: false,
+            needed_for: "capture".into(),
+        }];
+        s.lines = vec![EventLine {
+            time_ms: 0,
+            kind: LineKind::Control,
+            text: "control started aaaa (controller)".into(),
+        }];
+        let report = report(&s, &TimeZone::UTC);
+        assert!(!report.contains("418"), "{report}");
+        assert!(!report.contains("207"), "{report}");
+        assert!(report.contains("app version 0.1.0"), "{report}");
+        assert!(report.contains("settings saved: kvm off, inject on, discovery on"));
+        assert!(report.contains("Input Monitoring: not granted, needed for capture"));
+        assert!(report.contains("  00:00:00 control control started aaaa (controller)"));
+
+        let rows = ability_rows(&s, "windows");
+        assert_eq!(rows[0].status, Status::Ok);
+        assert_eq!(rows.last().map(|r| r.status), Some(Status::Missing));
+        assert_eq!(
+            diagnostics_header(&s, "windows"),
+            "This PC, version 0.1.0, listening on port 47800."
         );
     }
 }

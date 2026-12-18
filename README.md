@@ -33,10 +33,11 @@ compiled and tested in parts, not yet run on a desktop. See
 Phase 5a (background service): `wsf service` runs the node without a console,
 and `wsf console` talks to it over a local control channel that only the same
 OS user can open. Tested by automated tests on one Windows PC and on Linux in
-WSL. Phase 5b (the app, first part): `wsf-app`, a tray or menu bar app with a
-main window for devices, pairing and settings, a client of the service.
-Compiled for Windows and Linux and type-checked for macOS; it has not been run
-on any of them yet.
+WSL. Phase 5b (the app): `wsf-app`, a tray or menu bar app with a main window
+for devices and pairing, where each device sits, the displays shown here and
+viewed by peers, key maps, diagnostics and settings, a client of the service.
+Compiled for Windows and Linux and type-checked for macOS; the first part ran
+once on the Windows PC against services on 127.0.0.1.
 
 ## Build and check
 

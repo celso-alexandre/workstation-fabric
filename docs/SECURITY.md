@@ -529,8 +529,10 @@ or the pipe's integrity rules; neither has been tried.
   read as mnemonics.
 - `<home>/app.lock` only keeps a second app for the same home from starting;
   that second app sends `raise` and exits.
-- Reports the app produces later (Diagnostics, "Copy a report") never include
-  keys, pairing codes or clipboard text.
+- "Copy a report" (Diagnostics) puts versions, settings, what runs, the OS
+  permissions and the event lines on the clipboard. It never includes keys,
+  the pending pairing prompt or its code, or clipboard text; event lines carry
+  neither. A unit test checks that a pending code stays out.
 
 ## Key storage
 

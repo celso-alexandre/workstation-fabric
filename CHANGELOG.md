@@ -36,8 +36,20 @@ publish a version without a section in this file.
   on the network with Pair; the pairing window with its countdown), the
   Settings page (the switches of `service.json`, with Restart the service when
   they differ from what runs) and the pairing dialog with the code in groups
-  of three. Arrangement, Displays, Key maps and Diagnostics show a placeholder.
-  The app starts `wsf service` when none runs, allows one instance per home,
+  of three. The Arrangement page draws the local monitors to scale with each
+  placed device beside its edge and the monitors that show a device, sets
+  where each device sits (Left, Right, Above, Below, Nowhere) and which
+  monitor shows it, and says in sentences how the pointer reaches it; no
+  dragging yet. The Displays page shows a display through a chooser (device,
+  monitor, a new virtual display with size, rate and sharp text, or one of the
+  device's screens; sharp text keeps the apparent size and doubles the pixels
+  in each direction, unlike the console's `x2`), lists what this device shows with its state,
+  configuration and counters, and the displays peers view; while it shows a
+  running display the app fetches a snapshot once a second. The Key maps page
+  ticks the four presets, switches F1 to F12 between plain keys and the Mac's
+  functions, and removes single keys. The Diagnostics page lists what this
+  device can do and its OS permissions, the events with a filter, and Copy a
+  report (never a pairing code or clipboard text). The app starts `wsf service` when none runs, allows one instance per home,
   follows the system's light or dark appearance and gives every control an
   accessible name and role. Snapshots carry `saved`, what `service.json`
   holds now.

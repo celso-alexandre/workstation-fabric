@@ -10,13 +10,15 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep, timeout};
 use wsf_core::control::{Client, Event, EventLine, PairingPrompt, Request, Snapshot};
 use wsf_platform::ipc::{self, ClientStream};
 
 /// How long a starting or restarting service may take to answer.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_millis(100);
+/// How often snapshots are fetched while the window shows display counters.
+const POLL: Duration = Duration::from_secs(1);
 
 /// From GPUI to the service.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +35,9 @@ pub enum ToService {
     Restart,
     /// Stop the service; then the app quits.
     Quit,
+    /// Fetch a snapshot every second (`true`), or only after `changed`. The
+    /// counters of running displays change without a `changed` event.
+    Poll(bool),
 }
 
 /// The state of the connection, for the window and the tray.
@@ -126,13 +131,14 @@ async fn run(
     let mut child: Option<Child> = None;
     let mut mismatch: Option<String> = None;
     let mut connect = true;
+    let mut poll = false;
     loop {
         if connect {
             send(FromService::State(ServiceState::Connecting));
             match connect_or_start(&home, &mut child).await {
                 Ok(client) => {
                     mismatch = None;
-                    match serve(client, &home, &commands, &events).await {
+                    match serve(client, &home, &commands, &events, &mut poll).await {
                         Ended::Quit => {
                             send(FromService::Quit);
                             return;
@@ -180,16 +186,19 @@ async fn run(
                 result: Err("the background service is not running".into()),
             }),
             ToService::Answer { .. } => {}
+            ToService::Poll(on) => poll = on,
         }
     }
 }
 
-/// Serves one connection until it ends.
+/// Serves one connection until it ends. While `poll` is set it also fetches
+/// a snapshot every [`POLL`].
 async fn serve(
     mut client: Client<ClientStream>,
     home: &Path,
     commands: &async_channel::Receiver<ToService>,
     events: &async_channel::Sender<FromService>,
+    poll: &mut bool,
 ) -> Ended {
     let send = |msg| {
         let _ = events.try_send(msg);
@@ -203,8 +212,14 @@ async fn serve(
         Err(e) => return lost(e),
     }
     send(FromService::State(ServiceState::Connected));
+    let mut ticker = interval(POLL);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
+            _ = ticker.tick(), if *poll => match client.snapshot().await {
+                Ok(snapshot) => send(FromService::Snapshot(Box::new(snapshot))),
+                Err(e) => return lost(e),
+            },
             event = client.next_event() => match event {
                 Ok(Event::Changed) => match client.snapshot().await {
                     Ok(snapshot) => send(FromService::Snapshot(Box::new(snapshot))),
@@ -235,6 +250,12 @@ async fn serve(
                     }
                 }
                 Ok(ToService::Reconnect) => {}
+                Ok(ToService::Poll(on)) => {
+                    if on && !*poll {
+                        ticker.reset();
+                    }
+                    *poll = on;
+                }
                 Ok(ToService::Quit) => {
                     let _ = client.shutdown().await;
                     return Ended::Quit;
