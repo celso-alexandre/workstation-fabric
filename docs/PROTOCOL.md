@@ -72,7 +72,7 @@ read or written:
 2. Session and media ALPN: the `DeviceId` must be in the trust store.
    Otherwise close with `UNAUTHORIZED`.
 3. Session and media ALPN, dialing side: the `DeviceId` must equal the device
-   we meant to reach. Otherwise close with `WRONG_PEER`.
+   it meant to reach. Otherwise close with `WRONG_PEER`.
 4. Pairing ALPN: accepted only while the local pairing window is open and no
    other pairing attempt holds it. Otherwise close with `PAIRING_CLOSED`.
 5. Media ALPN: accepted only if this device waits for that stream from that
@@ -385,9 +385,9 @@ Done on the controller (`topology::KvmController`):
   the right edge of the rightmost screen with a peer placed `right` starts a
   request. Crossing is blocked while any mouse button is held, so there is no
   cross-machine drag.
-- Entry is proportional: the position along the bounding box of our screens
-  on that axis maps to the same fraction along the peer's, onto its opposite
-  outer edge.
+- Entry is proportional: the position along the bounding box of the local
+  screens on that axis maps to the same fraction along the peer's, onto its
+  opposite outer edge.
 - While controlling, the local cursor is parked at the centre of the
   primary local screen and the capture reports offsets from that point.
   Offsets convert through logical pixels, `delta_peer = delta_local /
@@ -395,9 +395,9 @@ Done on the controller (`topology::KvmController`):
   units, clamped to the peer's screens. An offset beyond a quarter of the
   primary screen means the cursor left the parking point: it is parked again
   and that sample dropped.
-- Pushing past the peer's edge that faces us ends control and puts the local
-  cursor at the proportional point on our edge. Crossing is disarmed after
-  any end of control until the cursor leaves the edge.
+- Pushing past the peer's edge that faces this device ends control and puts
+  the local cursor at the proportional point on the local edge. Crossing is
+  disarmed after any end of control until the cursor leaves the edge.
 - `control <peer>` starts at the centre of the peer's primary screen. Without
   a placement there is no return edge; use `stop` or the hotkey.
 

@@ -10,8 +10,8 @@ Instructions for anyone, human or tool, who changes this repository.
   branch from it, and open pull requests against it, never against `main`.
 - `main` is the GitHub default branch and holds released versions only.
   Never commit to it directly, never force-push it, and never merge
-  `development` into it without the owner's explicit approval of that
-  specific release. See [docs/RELEASING.md](docs/RELEASING.md).
+  `development` into it without an explicit approval of that specific
+  release. See [docs/RELEASING.md](docs/RELEASING.md).
 - Short-lived feature branches may branch from `development` and must merge
   back into it. No other long-lived branches.
 
@@ -58,7 +58,8 @@ not installed.
 ## Dependencies
 
 - Licenses must be permissive and allowed by [deny.toml](deny.toml). No GPL,
-  LGPL or AGPL code in the product without the owner's written approval.
+  LGPL or AGPL code in the product without a written approval recorded in
+  [docs/DECISIONS.md](docs/DECISIONS.md).
 - Prefer the standard library and crates already in the tree. Justify every
   new dependency in the commit message.
 - No Electron, embedded browsers, JavaScript front ends, mandatory cloud

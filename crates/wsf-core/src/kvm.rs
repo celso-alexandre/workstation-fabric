@@ -963,12 +963,12 @@ mod tests {
         assert_eq!(layout.keymap(a), Some(&expected));
         assert_eq!(layout.keymap(b), None);
 
-        let owner = KeyMap::presets(&["ctrl-is-command"]).unwrap();
-        layout.set_keymap(c, Some(owner.clone())).unwrap();
+        let ctrl_is_command = KeyMap::presets(&["ctrl-is-command"]).unwrap();
+        layout.set_keymap(c, Some(ctrl_is_command.clone())).unwrap();
         let text = std::fs::read_to_string(home.join("layout.json")).unwrap();
         assert!(text.contains(r#""AltLeft": "ControlLeft""#), "{text}");
         let mut layout = Layout::load(&home).unwrap();
-        assert_eq!(layout.keymap(c), Some(&owner));
+        assert_eq!(layout.keymap(c), Some(&ctrl_is_command));
         layout.set_keymap(c, Some(KeyMap::default())).unwrap();
         assert_eq!(
             Layout::load(&home).unwrap().keymap(c),

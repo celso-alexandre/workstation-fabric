@@ -5,7 +5,7 @@ No operating system is deferred to a later phase: every phase lands on
 Windows, macOS and Linux, or documents why a platform cannot do it.
 Progress against these items lives in [PROGRESS.md](PROGRESS.md).
 
-## Current priorities (owner, 2026-12-17)
+## Current priorities (2026-12-17)
 
 The phases below keep their content, but the work goes in this order:
 
@@ -15,10 +15,10 @@ The phases below keep their content, but the work goes in this order:
    (D37, D38); its manual tests on real machines are in [PROGRESS.md](PROGRESS.md).
 2. **Build and release:** the release workflow on `main` produces an app that
    installs and runs on each OS, not only bare binaries. Then `development` is
-   promoted to `main` for the first time, with the owner's approval of that
-   release ([RELEASING.md](RELEASING.md)). This pulls the installers forward
-   from Phase 7; signing and notarization stay there unless an app cannot run
-   without them.
+   promoted to `main` for the first time, with an explicit approval of
+   that release ([RELEASING.md](RELEASING.md)). This pulls the installers
+   forward from Phase 7; signing and notarization stay there unless an app
+   cannot run without them.
 3. **Phase 3, where it stopped:** the next hardware session in
    [PROGRESS.md](PROGRESS.md), viewers on macOS and Linux, the PC and Linux as
    sources, the display driver.
@@ -106,7 +106,7 @@ NVDEC, the cursor drawn by the viewer, measurements on real hardware.
   and GUI become clients.
 - Device management, topology editor, display assignment, audio mixer,
   permissions, diagnostics, tray and menu bar.
-- Mockups of the main screens, accepted by the owner on 2026-12-17:
+- Mockups of the main screens, accepted on 2026-12-17:
   [mockups/interface.html](mockups/interface.html). Toolkit: GPUI, chosen after
   the trial of 2026-12-17 (D11).
 

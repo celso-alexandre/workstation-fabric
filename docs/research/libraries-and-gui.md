@@ -6,7 +6,7 @@ Status as of 2026-12-16. Scope: a closed-source, possibly commercial, native des
 
 - **[V]** Verified: read directly from the cited primary source (crates.io API, docs.rs, the project's own repository or site, GitHub docs) during this research.
 - **[S]** Secondary: reported by a news or third-party site and not confirmed in a primary source.
-- **[I]** Inference: my reasoning from verified facts. Not tested.
+- **[I]** Inference: reasoning from verified facts. Not tested.
 - **[U]** Could not be verified.
 
 Crate versions and dates come from the crates.io API (`https://crates.io/api/v1/crates/<name>`), queried on 2026-12-16. "Released" means the publish date of the newest non-yanked stable version.
@@ -173,7 +173,7 @@ parity, plus the license policy. Results and the decision (GPUI) are in
 
 Answers to the open questions below that the trial settled: 1 and 2 no longer
 apply (D26); 3: `ksni`, no GTK; 4: per-crate exceptions for `option-ext`,
-`cbindgen`, `dwrote` (MPL-2.0) and `ksni` (Unlicense), approved by the owner; 8:
+`cbindgen`, `dwrote` (MPL-2.0) and `ksni` (Unlicense), approved; 8:
 the workspace keeps pinning `rust-toolchain.toml` and bumps it when GPUI needs a
 newer release.
 

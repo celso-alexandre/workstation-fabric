@@ -1,6 +1,6 @@
 # Releasing
 
-`main` receives a commit only when the owner approves a release. Every push
+`main` receives a commit only for an approved release. Every push
 to `main` runs the release workflow, which validates, builds and publishes.
 
 ## Steps
@@ -10,7 +10,7 @@ to `main` runs the release workflow, which validates, builds and publishes.
 3. Move the `Unreleased` entries in [CHANGELOG.md](../CHANGELOG.md) under a
    new `## [X.Y.Z] - YYYY-MM-DD` heading.
 4. Run `scripts/check.sh` and commit to `development`.
-5. Review the release candidate and get the owner's explicit approval.
+5. Review the release candidate and approve it explicitly.
 6. Promote with a fast-forward merge:
 
    ```bash
@@ -50,7 +50,7 @@ macOS rate, so it is not used.
 The workflow runs only on release promotion, never on `development`, feature
 branches, pull requests, tags or schedules. This keeps GitHub Actions usage
 to a few runs a month. The repository is private until its first release,
-when the owner plans to make it public; GitHub's standard hosted runners are
+when it becomes public; GitHub's standard hosted runners are
 free for public repositories, macOS included. While it is private, a Free
 personal account has a monthly compute allowance billed per minute
 (researched in December 2026: $12 included, Linux x64 $0.006/min, Linux arm64

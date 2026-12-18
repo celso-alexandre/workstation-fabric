@@ -476,11 +476,11 @@ mod tests {
 
     #[test]
     fn presets_merge_in_order() {
-        let owner = KeyMap::presets(&["ctrl-is-command"]).unwrap();
-        assert_eq!(owner.apply(LEFT_CTRL), LEFT_META);
-        assert_eq!(owner.apply(LEFT_META), LEFT_ALT);
-        assert_eq!(owner.apply(LEFT_ALT), LEFT_CTRL);
-        assert_eq!(owner.apply(RIGHT_CTRL), RIGHT_CTRL);
+        let ctrl_is_command = KeyMap::presets(&["ctrl-is-command"]).unwrap();
+        assert_eq!(ctrl_is_command.apply(LEFT_CTRL), LEFT_META);
+        assert_eq!(ctrl_is_command.apply(LEFT_META), LEFT_ALT);
+        assert_eq!(ctrl_is_command.apply(LEFT_ALT), LEFT_CTRL);
+        assert_eq!(ctrl_is_command.apply(RIGHT_CTRL), RIGHT_CTRL);
         // The later preset wins for Left Alt and Left Meta; Left Ctrl keeps
         // the earlier entry; mac-functions turns fkeys on.
         let merged =
@@ -491,7 +491,7 @@ mod tests {
         assert_eq!(merged.apply(RIGHT_ALT), RIGHT_META);
         assert_eq!(merged.fkeys, FKeys::Mac);
         // ctrl-is-command lost its Left Alt entry to mac-positions.
-        assert_eq!(owner.contained_presets(), ["ctrl-is-command"]);
+        assert_eq!(ctrl_is_command.contained_presets(), ["ctrl-is-command"]);
         assert_eq!(
             merged.contained_presets(),
             ["mac-positions", "mac-functions"]

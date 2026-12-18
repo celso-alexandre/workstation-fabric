@@ -6,7 +6,7 @@ That was the first hardware session, below; the second one tried the key map
 and the fixes made after the first. The sources on Windows (3e) and
 Linux (3f), the Windows display driver (3g) and everything about Linux desktops
 have not met real hardware. Viewers on macOS and Linux do not exist. By the
-owner's priorities of 2026-12-17 the interface (Phase 5) came first: the
+priorities of 2026-12-17 the interface (Phase 5) came first: the
 background service, the tray and menu bar and the main window are built, tested
 on the Windows PC with simulated peers and compiled for Linux and macOS (Phase 5
 status below); nothing of it has met a second machine. Next: an installable
@@ -21,9 +21,9 @@ says "simulation" or "type-checked", a hardware session may have gone further.
 |---|---|
 | Toolkit trial (D11) | Done: GPUI chosen. Trial apps tested on the Windows PC (tray menu, two windows on monitor 2 without focus, accessibility tree, idle CPU), compiled on Linux, type-checked for macOS with a stand-in shader file. Screen readers, the macOS menu bar and the Linux tray not tried |
 | Background service and local control channel (5a, D37) | Implemented. Windows: tested in simulation: unit tests over in-memory pipes (hello first and version check, a line of exactly 1 MiB read and one byte more refused, bad JSON closing only that client, `raise` relayed), two clients of one service with a node on 127.0.0.1 (a `run "allow ... clipboard"` from one gives the other `changed` and the new permission), a stale pairing answer refused with two nodes on 127.0.0.1, the named pipe (a second first instance fails, a client of the same user passes the SID check), and the console demo test (`wsf service`, then `wsf console status` and `shutdown`). A scripted run on the PC paired two hidden services on 127.0.0.1 through two interactive `wsf console` clients (both showed the same code, both answered `y` over the channel, `pairing succeeded`); after both consoles quit, `wsf console peers` still showed the session connected. Linux (WSL, Ubuntu 26.04): tested in simulation: `scripts/check.sh` passed up to the release build, including the socket test (mode 0600, a client of the same user connects), the two service tests and the console demo test; `cargo deny` was not run there. macOS: type-checked only. Unanswered pairing prompts expire after 120 s (not covered by a test). No client of another user has been tried on any OS |
-| App window, tray and menu bar (5b, D38) | Slice B1 implemented: `wsf-app` with the tray (Windows, Linux) or menu bar (macOS), the main window with the left rail, the Devices page with pairing, the Settings page and the pairing dialog; it starts `wsf service` when none runs and allows one app per home. Windows: compiled, and the 10 unit tests of what it shows pass (console lines with full IDs and the right verb, permission checks and what they send, Control only while local capture runs, Show on monitor only for an online device with a local viewer, Stop showing for the monitor that shows it, the online count, list order, the code in groups of three, settings rows with a pending restart). Linux (WSL, Ubuntu 26.04): compiled. macOS: type-checked with a stand-in shader file. On the PC (release build, scratch home, two services on 127.0.0.1 with synthetic displays, with the owner's permission): the window opened on monitor 2 (focus not checked), idle CPU with the window open was 0.96 % of one core in one 60 s sample (57.8 MB), the UI Automation tree had the rail as tabs, the device as a list item, buttons with Invoke and switches with Toggle, and toggling "Share the clipboard" through UI Automation made the service report `clipboard allowed`. The tray icon and its menu were not used, no screen reader has read it, and it has not run on Linux or macOS. Offscreen renders of the pages come from `examples/render_pages.rs` (Linux) |
-| App pages Arrangement, Displays, Key maps, Diagnostics (5b, slice B2) | Implemented as in the mockups, every action a console line with full IDs. Arrangement: the local monitors to scale, placed devices beside their edge, the monitors that show a device, Left / Right / Above / Below / Nowhere per device, Show on and Stop showing per monitor, and the pointer sentences; no dragging (placement is chosen per device; dragging along an edge would need the topology to store an offset). Displays: the chooser (device, monitor, a new virtual display with the monitor's size or a common one, 60 / 120 / 165 Hz and sharp text, or one of the device's screens; sizes are what the display looks like, and sharp text doubles the pixels in each direction with `x2`, where the console's `x2` only doubles the scale), the displays shown here with state, configuration and counters, and those peers view; while the page shows a running display the bridge fetches a snapshot every second. Key maps: the four presets as check boxes, plain or Mac F keys with the legend, single keys with Remove. Diagnostics: abilities and OS permissions, the events with a filter in local time, Copy a report. Windows: compiled, and the 18 unit tests of the model pass; the new ones cover the canvas geometry, the pointer sentences, the chooser's `view` lines, the display rows, preset tick and untick lines down to `clear`, the `fkeys` line, Remove lines that `parse_key` accepts after the console's split at spaces, the event filter and a report without the pending pairing code. macOS: type-checked. On the PC (release build, scratch home, two services on 127.0.0.1, with the owner's permission): the window opened on monitor 2 without taking the focus (the foreground window before and after belonged to other programs), idle CPU with the window open was 0.94 % of one core in one 60 s sample (53.6 MB), the Arrangement page's UI Automation tree had the placement as a radio group (Left, Right, Above, Below, Nowhere) and Show on monitor 1 and 2, and choosing Left through UI Automation made the service report `placed left`. Displays, Key maps and Diagnostics were rendered offscreen only; nothing ran on Linux or macOS |
-| App paths run on the PC, and those not run | Run on the PC on 2026-12-17 (release build, scratch homes, with the owner's permission and clicks): tray only, without a window, idle CPU was 0.34 % of one core in one 60 s sample (39.1 MB); a second start exited with 0 and opened the first app's window on monitor 2; in the tray menu the owner ticked Share the clipboard under the device, and the trust store saved `allow_clipboard: true`; Quit closed the window and the icon. With no service running and a `service.json` that turned injection and discovery off, the app started exactly one `wsf service`, which read that file and listened on UDP `[::]:47800` (no firewall prompt was noticed), and Quit from the tray stopped the app and that service. Not run on any OS: Restart the service, the Displays chooser (not rendered either), the menu bar on macOS, the tray on Linux, any screen reader. A started service that waits for a permission dialog (the Wayland portal) is not started twice: fixed from reading the code, not run |
+| App window, tray and menu bar (5b, D38) | Slice B1 implemented: `wsf-app` with the tray (Windows, Linux) or menu bar (macOS), the main window with the left rail, the Devices page with pairing, the Settings page and the pairing dialog; it starts `wsf service` when none runs and allows one app per home. Windows: compiled, and the 10 unit tests of what it shows pass (console lines with full IDs and the right verb, permission checks and what they send, Control only while local capture runs, Show on monitor only for an online device with a local viewer, Stop showing for the monitor that shows it, the online count, list order, the code in groups of three, settings rows with a pending restart). Linux (WSL, Ubuntu 26.04): compiled. macOS: type-checked with a stand-in shader file. On the PC (release build, scratch home, two services on 127.0.0.1 with synthetic displays): the window opened on monitor 2 (focus not checked), idle CPU with the window open was 0.96 % of one core in one 60 s sample (57.8 MB), the UI Automation tree had the rail as tabs, the device as a list item, buttons with Invoke and switches with Toggle, and toggling "Share the clipboard" through UI Automation made the service report `clipboard allowed`. The tray icon and its menu were not used, no screen reader has read it, and it has not run on Linux or macOS. Offscreen renders of the pages come from `examples/render_pages.rs` (Linux) |
+| App pages Arrangement, Displays, Key maps, Diagnostics (5b, slice B2) | Implemented as in the mockups, every action a console line with full IDs. Arrangement: the local monitors to scale, placed devices beside their edge, the monitors that show a device, Left / Right / Above / Below / Nowhere per device, Show on and Stop showing per monitor, and the pointer sentences; no dragging (placement is chosen per device; dragging along an edge would need the topology to store an offset). Displays: the chooser (device, monitor, a new virtual display with the monitor's size or a common one, 60 / 120 / 165 Hz and sharp text, or one of the device's screens; sizes are what the display looks like, and sharp text doubles the pixels in each direction with `x2`, where the console's `x2` only doubles the scale), the displays shown here with state, configuration and counters, and those peers view; while the page shows a running display the bridge fetches a snapshot every second. Key maps: the four presets as check boxes, plain or Mac F keys with the legend, single keys with Remove. Diagnostics: abilities and OS permissions, the events with a filter in local time, Copy a report. Windows: compiled, and the 18 unit tests of the model pass; the new ones cover the canvas geometry, the pointer sentences, the chooser's `view` lines, the display rows, preset tick and untick lines down to `clear`, the `fkeys` line, Remove lines that `parse_key` accepts after the console's split at spaces, the event filter and a report without the pending pairing code. macOS: type-checked. On the PC (release build, scratch home, two services on 127.0.0.1): the window opened on monitor 2 without taking the focus (the foreground window before and after belonged to other programs), idle CPU with the window open was 0.94 % of one core in one 60 s sample (53.6 MB), the Arrangement page's UI Automation tree had the placement as a radio group (Left, Right, Above, Below, Nowhere) and Show on monitor 1 and 2, and choosing Left through UI Automation made the service report `placed left`. Displays, Key maps and Diagnostics were rendered offscreen only; nothing ran on Linux or macOS |
+| App paths run on the PC, and those not run | Run on the PC on 2026-12-17 (release build, scratch homes, with clicks by hand in the tray menu): tray only, without a window, idle CPU was 0.34 % of one core in one 60 s sample (39.1 MB); a second start exited with 0 and opened the first app's window on monitor 2; in the tray menu a click ticked Share the clipboard under the device, and the trust store saved `allow_clipboard: true`; Quit closed the window and the icon. With no service running and a `service.json` that turned injection and discovery off, the app started exactly one `wsf service`, which read that file and listened on UDP `[::]:47800` (no firewall prompt was noticed), and Quit from the tray stopped the app and that service. Not run on any OS: Restart the service, the Displays chooser (not rendered either), the menu bar on macOS, the tray on Linux, any screen reader. A started service that waits for a permission dialog (the Wayland portal) is not started twice: fixed from reading the code, not run |
 | Not built (mockup items) | Start when I sign in (with the release), the pill in the picture and the toasts while in control, dragging on the Arrangement canvas, "Add a key" in the window (`wsf console keymap <id> set`), editing the name and port in the window (`wsf service --name`, `--port`), per-display rate changes on a running stream. Port, `--bind` and `--peer-addr` apply only to a service started from the command line; the app starts it without flags |
 
 ## Manual tests for Phase 5a: the background service
@@ -109,7 +109,8 @@ input unless a step says so.
 
 ### Part C: daily actions from the tray and the pages (15 minutes, takes over input)
 
-Starts only when the owner agrees; the emergency hotkey works throughout.
+Starts only when the person at the machines agrees; the emergency hotkey works
+throughout.
 
 1. PC Settings: turn on "Control other devices from this keyboard and mouse"
    ("Applies after a restart" appears), then Restart the service. Diagnostics:
@@ -189,8 +190,8 @@ The same PC and MacBook, both on `092b1b9`. On the Mac `scripts/check.sh`
 passed (248 tests, 4 ignored) and the release build worked. Only Part A of the
 plan ran, for 15 minutes; its steps 10 (network loss) and 12 (the encoder with
 speed over quality) did not fit, and Parts B and C were not run. The Mac had an
-external 2560x1440 monitor, through the hub, as its main display, which the
-owner could not see at the time; the virtual display was its third screen.
+external 2560x1440 monitor, through the hub, as its main display, which was
+not in view at the time; the virtual display was its third screen.
 So "nothing visible" below may mean that something showed on that monitor: the
 volume overlay, Spotlight, the lock screen's password field. Numbers are in
 [PERFORMANCE.md](PERFORMANCE.md).
@@ -203,7 +204,7 @@ volume overlay, Spotlight, the lock screen's password field. Numbers are in
 | Other arrows, Home, End, Page Up and Down, keypad, Ctrl+Tab | Not reported one by one; "most worked" |
 | `fkeys mac`: F1 and F2 | Brightness down and up |
 | `fkeys mac`: F3 | Nothing visible; Mission Control did not open |
-| F4, F10 and F12, around `keymap <Mac> fkeys plain` | A short sound each, nothing visible. Which mode applied is not known: the change was sent while control was on, the owner was asked to press these keys before leaving the picture, and a volume key makes a sound too |
+| F4, F10 and F12, around `keymap <Mac> fkeys plain` | A short sound each, nothing visible. Which mode applied is not known: the change was sent while control was on, these keys were pressed before leaving the picture, and a volume key makes a sound too |
 | F11 after the change | Showed the desktop, as a plain F11 does: the change applied from the next control |
 | F7 to F9 | Not tried |
 | Typing into a password field of a web page | Letters arrived |
@@ -264,7 +265,7 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
 | Viewer window alone on the PC | Passed: 355 of 360 pictures at 120 Hz on a 60 Hz monitor, focus kept |
 | Discovery, pairing, reconnection after a restart | Worked, on the local address although Tailscale was running |
 | Generated stream, 60 and 165 Hz | No frame dropped in 2 minutes |
-| Mac's virtual display on the PC | Full screen, sharp text, normal colors, smooth, pointer visible, as the owner saw it |
+| Mac's virtual display on the PC | Full screen, sharp text, normal colors, smooth, pointer visible, as seen on the PC |
 | End of the view | The display left the Mac after 62 s |
 | PC controls the Mac | Pointer, clicks, double and right click, dragging, scrolling, letters: good. F keys: nothing |
 | Copy and paste on the Mac | With Windows+C and Windows+V only |
@@ -295,19 +296,19 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
    yet.
 2. **No key map.** Ctrl+C and Ctrl+V do not copy and paste on the Mac. The map
    must be configurable per device; [DECISIONS.md](DECISIONS.md) D21 has the
-   owner's. Changed since: the Mac injector sends Print Screen, Scroll Lock and
+   design. Changed since: the Mac injector sends Print Screen, Scroll Lock and
    Pause as F13, F14 and F15, as macOS does with a PC keyboard (type-checked
    only). The key map is built: the console command `keymap`, one map per
-   controlled peer on the controlling device, four presets (the owner's is
+   controlled peer on the controlling device, four presets (the test Mac uses
    `ctrl-is-command`) and `fkeys mac` for the Mac's top-row functions. The map
    is unit-tested and runs in a loopback test; the Mac's functions are
    type-checked only. Second session: `ctrl-is-command` from the PC to the Mac
    worked (copy, paste, undo, Control+C in Terminal, Control+Up), and a change
    of `fkeys` applied from the next control. Not tried: a map on the Mac for
    the PC.
-3. **No shared clipboard.** Planned in Phase 2, not started. The owner expected
-   it. Changed since: plain text is shared between two devices that both
-   allow it (`allow <peer> clipboard`), with marks of private content
+3. **No shared clipboard.** Planned in Phase 2, not started; the session had
+   expected it. Changed since: plain text is shared between two devices that
+   both allow it (`allow <peer> clipboard`), with marks of private content
    respected. The core runs in loopback tests; the Windows adapter is compiled
    and never ran against a real clipboard; the macOS adapter is type-checked
    only; Linux has none. See "Phase 2 clipboard status" below. Not tried on
@@ -352,8 +353,8 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
    with Control+Command+Q through the picture; Touch ID unlocked it. Control
    started and ended a few times around the lock; none was active from 16:33:22
    to 16:33:58 local time. Two explanations, neither checked: the password
-   field was on the Mac's main display, the external monitor the owner could
-   not see; or Control and Command stayed down in the Mac's event state because
+   field was on the Mac's main display, the external monitor that was not
+   in view; or Control and Command stayed down in the Mac's event state because
    `wsf` posts with the HID system state and its releases did not reach the
    locked screen. The probe saw posted events take flags from that state.
 8. **The Windows decoder test `after_damaged_frames_the_next_keyframe_decodes`
@@ -385,8 +386,9 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
 
 The PC and the MacBook, both on the same commit of `development`, with the hub
 unplugged from the Mac. What the second session left open. Each part is
-optional, and every part that takes over input starts when the owner agrees and
-ends by a time limit: the console gets `stop` and `quit`, then `wsf` is ended.
+optional, and every part that takes over input starts when the person at the
+machines agrees and ends by a time limit: the console gets `stop` and `quit`,
+then `wsf` is ended.
 The emergency hotkey works throughout.
 
 #### Part A: the PC controls the Mac through the picture (10 minutes)
@@ -765,7 +767,7 @@ properties that it refuses are only logged. Record numbers in
 | Parameter sets and slice headers | Done in simulation | `h264` unit tests; on Windows `MfDecoder` decodes pictures behind them in three profiles, also of 318x242 |
 | Encoding (VA-API, H.264) | Compiled, never run on a GPU | Struct sizes, offsets and bit fields pinned to those of the C headers. The calls ran once through the real libva into a stand-in driver that checked and printed what it got (not in the repository). The test `gpu_encodes_h264` is ignored and gated by `WSF_LIVE_GPU_TESTS=1` |
 | Encoding (NVENC, H.264) | Done in simulation | `gpu_nvenc_encodes`, gated by `WSF_LIVE_GPU_TESTS=1`, ran under WSL2 on a GeForce RTX 3080 (driver 610.57 on the Linux side): 60 generated pictures each at 1278x720 and 1920x1080, encoded on another thread than the one that opened the encoder. Keyframes only at the start and at the refresh, both with parameter sets, smaller frames after the bitrate cut. On Windows `nvenc_streams_decode` decoded these streams with Microsoft's CPU decoder: full range (it reports BT.709 whether or not a stream says so, so the matrix is not checked), worst picture 39.9 and 40.1 dB luma, 48.3 and 47.1 dB chroma, the picture before it 7.8 dB. Struct sizes, offsets and versions pinned to the C header. The choice between NVENC and VA-API is unit-tested on every OS. WSL2 is no Linux desktop: nothing was captured |
-| Encoding (NVENC, HEVC) | Encodes, not offered | The same test encodes HEVC, but its refresh keyframe comes out coarse: 24.7 and 23.8 dB. Presets, two-pass, the keyframe scale and adaptive quantization do not change that; a cap on the intra quantizer does, with keyframes 3.5 times the size of H.264's, and HEVC's P frames were no better. Kept off by the owner's decision. See [DECISIONS.md](DECISIONS.md) D34 and [PERFORMANCE.md](PERFORMANCE.md) |
+| Encoding (NVENC, HEVC) | Encodes, not offered | The same test encodes HEVC, but its refresh keyframe comes out coarse: 24.7 and 23.8 dB. Presets, two-pass, the keyframe scale and adaptive quantization do not change that; a cap on the intra quantizer does, with keyframes 3.5 times the size of H.264's, and HEVC's P frames were no better. Kept off by decision. See [DECISIONS.md](DECISIONS.md) D34 and [PERFORMANCE.md](PERFORMANCE.md) |
 | ScreenCast portal, tokens, refusals | Compiled, never run on a desktop | Ran once against a stand-in portal on a private bus (not in the repository): session, restored token, refusal, the end by the portal, the fd to the PipeWire client |
 | Virtual displays and existing screens | Compiled, never run | `live_virtual_display` in `linux/host.rs`, ignored and gated by `WSF_LIVE_DISPLAY_TESTS=1`. Matching a stream with a pointer region is unit-tested |
 | DMA-BUF, HEVC, choice of references, X11 | Not started | [DECISIONS.md](DECISIONS.md) D34 |
@@ -1143,7 +1145,7 @@ batch as Phase 2a (see "Remaining before Phase 1 counts as validated").
 
 | # | Criterion | Status | Evidence |
 |---|---|---|---|
-| 1 | Private repo, `main` and `development`, release-only CI | Done, CI untested | Repo private; licensed MIT OR Apache-2.0 since 2026-12-17, public once the first release reaches `main` (D39). GitHub default branch `main` (owner's choice, 2026-12-17); all work targets `development` (see AGENTS.md). The release workflow has never run: it triggers only on a push to `main` |
+| 1 | Private repo, `main` and `development`, release-only CI | Done, CI untested | Repo private; licensed MIT OR Apache-2.0 since 2026-12-17, public once the first release reaches `main` (D39). GitHub default branch `main` (chosen 2026-12-17); all work targets `development` (see AGENTS.md). The release workflow has never run: it triggers only on a push to `main` |
 | 2 | Local gate passes | Done on Windows and Linux | `scripts/check.sh` on Windows 11; fmt, clippy, all tests including ignored, release build on Ubuntu 26.04 (WSL2) |
 | 3 | mDNS discovery between machines | Done for Windows and macOS | First hardware session above. Linux: two processes on one host discover each other |
 | 4 | Pairing code comparison | Done on hardware | Integration tests; console demos on Windows and Linux |

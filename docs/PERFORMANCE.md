@@ -306,8 +306,8 @@ use.
 ## Second hardware session (2026-12-17)
 
 The same machines and network, release builds of `092b1b9`. The Mac's virtual
-display, 2560x1440 at 60 Hz, HEVC, was shown on the PC for 15 minutes while the
-owner tried keys through it; mostly text editing and an idle desktop, no video.
+display, 2560x1440 at 60 Hz, HEVC, was shown on the PC for 15 minutes while keys
+were tried through it; mostly text editing and an idle desktop, no video.
 
 The stream ended once, at the Mac's lock screen, and the viewer opened it again
 1.1 s later. The counters of the second stream, about 7 minutes, read on the PC

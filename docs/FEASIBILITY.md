@@ -15,7 +15,7 @@ verified, inferred or unverified. Nothing below was tested on hardware.
 ## Verdict
 
 The product is feasible on all three platforms, with two hard
-dependencies outside our control:
+dependencies outside the project's control:
 
 1. macOS virtual displays rely on a private API.
 2. Windows drivers need Microsoft signing: the virtual display driver
@@ -97,9 +97,9 @@ and the AV1 Sisvel pool, need patent counsel before commercial release.
 
 | OS | System capture | Virtual microphone |
 |---|---|---|
-| Windows 11 | WASAPI per-process loopback, excluding our own process | Kernel driver required (SysVAD or ACX sample, MS-PL), signing risk above. Interim: VB-CABLE under written license terms |
+| Windows 11 | WASAPI per-process loopback, excluding its own process | Kernel driver required (SysVAD or ACX sample, MS-PL), signing risk above. Interim: VB-CABLE under written license terms |
 | macOS | Core Audio process taps (14.2+); ScreenCaptureKit fallback | Input-only HAL plug-in built on libASPL (MIT), signed and notarized `.pkg`, admin install |
-| Linux | PipeWire sink monitor; per-app by linking to app nodes | PipeWire `Audio/Source` node from our process; no install |
+| Linux | PipeWire sink monitor; per-app by linking to app nodes | PipeWire `Audio/Source` node from its own process; no install |
 
 For the primary use case (headset on Windows, meeting on macOS) only macOS
 needs a virtual microphone, so no Windows driver is required. Audio design:
@@ -107,7 +107,7 @@ Opus at 48 kHz in 10 ms frames (or PCM on wired LAN), adaptive jitter
 buffer, per-stream resampling for clock drift. Estimated one-way latency
 35–60 ms on wired LAN, not measured.
 
-Risks: IPC from the sandboxed `coreaudiod` plug-in to our app; process-tap
+Risks: IPC from the sandboxed `coreaudiod` plug-in to the app; process-tap
 stalls reported on a macOS 26.5 beta; classic Bluetooth headsets drop to
 low-quality mono when their microphone is active; a denied macOS
 system-audio permission yields silence with no error. BlackHole is GPL-3.0

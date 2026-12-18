@@ -35,8 +35,8 @@ allow = [
 confidence-threshold = 0.8
 # The list is policy, not inventory: keep entries no current crate uses.
 unused-allowed-license = "allow"
-# Per-crate exceptions the owner approved with the app (D11). MPL-2.0 covers
-# only the files of those crates, which we do not change.
+# Per-crate exceptions approved with the app (D11). MPL-2.0 covers only the
+# files of those crates, which this project does not change.
 exceptions = [
   # The Linux tray (StatusNotifierItem) of the app.
   { crate = "ksni", allow = ["Unlicense"] },
@@ -45,7 +45,7 @@ exceptions = [
   { crate = "option-ext", allow = ["MPL-2.0"] },
   # Build script of the macOS platform crate of GPUI only; not shipped.
   { crate = "cbindgen", allow = ["MPL-2.0"] },
-  # Listed by cargo-deny in the graph, built for no target we ship.
+  # Listed by cargo-deny in the graph, built for no target this project ships.
   { crate = "dwrote", allow = ["MPL-2.0"] },
 ]
 

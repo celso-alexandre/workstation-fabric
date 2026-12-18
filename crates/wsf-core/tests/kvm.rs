@@ -227,9 +227,9 @@ async fn the_key_map_of_the_controller_applies_per_episode() {
     use wsf_core::keymap::{self, KeyMap};
     let (a, b, recorder) = pair(true).await;
     let mut capture = FakeCapture::attach(&a);
-    let owner = KeyMap::presets(&["ctrl-is-command"]).unwrap();
-    a.set_keymap(b.id(), Some(owner.clone())).unwrap();
-    assert_eq!(a.keymap(b.id()), Some(owner));
+    let ctrl_is_command = KeyMap::presets(&["ctrl-is-command"]).unwrap();
+    a.set_keymap(b.id(), Some(ctrl_is_command.clone())).unwrap();
+    assert_eq!(a.keymap(b.id()), Some(ctrl_is_command));
     assert!(b.keymap(a.id()).is_none(), "each direction has its own");
     take_control(&a, &b).await;
     capture.key(keymap::LEFT_CTRL, true);

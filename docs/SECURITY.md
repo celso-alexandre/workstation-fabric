@@ -283,7 +283,7 @@ On Windows, text from a peer is written as an ordinary copy, without the marks
 that keep content out of clipboard history and the cloud clipboard. So it
 shows in Win+V, and if the user turned on Windows' cloud clipboard, Windows
 uploads it to Microsoft and the user's other Windows devices like anything
-copied on the PC. The owner chose this on 2026-12-17.
+copied on the PC. Decided on 2026-12-17.
 
 ### Visible on both ends
 
@@ -576,6 +576,6 @@ or the pipe's integrity rules; neither has been tried.
 
 ## Reporting
 
-Report security problems to the owner privately, never in a public issue.
+Report security problems privately, never in a public issue.
 The repository is private until its first release; once it is public, use
 GitHub's private vulnerability reporting if it is enabled for it.

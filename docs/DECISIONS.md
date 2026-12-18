@@ -86,21 +86,21 @@ as a gap in [SECURITY.md](SECURITY.md#key-storage).
 ## D11. GUI framework: GPUI on trial, egui as fallback (2026-12-16, decided 2026-12-17: GPUI)
 
 Decided after the trial below: GPUI 0.3.0, pinned exactly with `gpui_platform`,
-without `gpui-component`. The owner chose it over egui knowing the costs listed
-under "Costs accepted". The original record follows the trial.
+without `gpui-component`, chosen over egui with the costs listed under "Costs
+accepted". The original record follows the trial.
 
 ### Trial (2026-12-17)
 
 Two small apps with the same scope, one per toolkit: a tray icon with Open and
 Quit, two windows of 520x360 placed on the second monitor without taking focus,
 a heading, a button and a switch with accessible names. Built with Rust 1.100.1.
-Run on the owner's Windows 11 PC (i7-12700K, RTX 3080, two 2560x1440 monitors at
-100 %), with the owner's permission, for about two minutes each.
+Run on the Windows 11 test PC (i7-12700K, RTX 3080, two 2560x1440 monitors at
+100 %) for about two minutes each.
 
 | Criterion | GPUI 0.3.0 | egui/eframe 0.38.1 |
 |---|---|---|
 | Windows build | Release build, 11.0 MB | Release build, 13.9 MB |
-| Tray menu into the app (Windows) | `tray-icon` 0.28 on GPUI's message loop; the owner clicked Open (a window opened) and Quit (the app quit) | Same, through `request_repaint` |
+| Tray menu into the app (Windows) | `tray-icon` 0.28 on GPUI's message loop; a click on Open (a window opened) and Quit (the app quit) | Same, through `request_repaint` |
 | Windows on a chosen monitor | `WindowOptions::display_id` from `cx.displays()`: both windows on monitor 2 | `ViewportBuilder::with_position` in desktop coordinates: both on monitor 2; no monitor list of its own |
 | Focus | `focus: false` kept the user's window in front | Not determined: the launcher's console window took the foreground |
 | Accessibility (UI Automation tree read with `UIAutomationClient`; no screen reader was run) | Both windows: Pane, Text, Button with Invoke, the switch as Button with Toggle | Main window: Text, Button with Invoke, CheckBox with Toggle; the second window exposed no elements |
@@ -119,12 +119,13 @@ macros and 0BSD crates (1905 lines). The app draws its few controls itself.
 ### Costs accepted
 
 - With the app, `deny.toml` checks the six desktop targets only and gets
-  per-crate exceptions. The owner approved the two that ship: `option-ext`
+  per-crate exceptions. Approved for the two that ship: `option-ext`
   (MPL-2.0, linked on Linux and macOS) and `ksni` (Unlicense, the Linux tray).
-  `cbindgen` (a macOS build script) and `dwrote` (built for no target we ship)
-  are not shipped; they have exceptions only because cargo-deny lists them.
-  MPL-2.0 obliges us to publish changes to those crates' files, which we do not
-  make; it never covers our own code.
+  `cbindgen` (a macOS build script) and `dwrote` (built for no target the
+  project ships) are not shipped; they have exceptions only because
+  cargo-deny lists them. MPL-2.0 requires publishing changes to those crates'
+  files, which the project does not make; it never covers the project's own
+  code.
 - macOS type-checks from Windows need the stand-in metallib, which
   `scripts/macos-typecheck/run.sh` writes once the app is in the workspace. A
   real Mac build needs Xcode's Metal toolchain, or
@@ -287,7 +288,7 @@ Alt as Option, and the reverse. Without a key map that stays so, and Mac users
 controlling a Mac from a Windows keyboard copy with Windows+C
 ([research](research/input.md#62-recommendation-i)).
 
-After the first hardware session the owner asked for a key map that each user
+After the first hardware session the project needed a key map that each user
 configures. Decided:
 
 - The controlling device applies the map, one per controlled peer. So each
@@ -297,7 +298,7 @@ configures. Decided:
 - The map works on captured keys, after the capture filter. The emergency
   hotkey and the filter's held-key tracking stay on the physical keys. On a Mac
   these are the keys as a remapper such as Karabiner-Elements delivers them,
-  because the event tap sees its output. A listen-only tap on the owner's Mac
+  because the event tap sees its output. A listen-only tap on the test Mac
   saw Karabiner-Elements' output (2026-12-17); `wsf`'s own tap has not run.
 - One key to one key, modifiers included. No combinations, no disabling a key.
   Two keys may send the same key; it is released when both are up.
@@ -328,7 +329,7 @@ configures. Decided:
   hand. A name the program does not know is skipped with a warning when the file
   loads; it never stops the node.
 
-The owner's own map is the preset `ctrl-is-command`. It is what
+The test Mac's own map is the preset `ctrl-is-command`. It is what
 Karabiner-Elements does for the keyboards of the Mac, in every app, here with
 the names of a PC keyboard:
 
@@ -343,14 +344,14 @@ So Ctrl+C copies, Ctrl+Tab switches apps, Alt+Tab switches tabs, and Alt+C stops
 a program in a terminal.
 
 The other direction is open. The Mac's event tap sees the keys after
-Karabiner-Elements has changed them, so a Mac with the owner's setup that
+Karabiner-Elements has changed them, so a Mac with that setup that
 controls the PC could use `swap-ctrl-command`. A probe confirmed that the tap
 sees the changed keys; the map on a Mac as the controller has not run.
 
 ## D22. Linux receiver first, through the portal and EI or XTest (2026-12-17)
 
 Phase 2c makes a Linux machine controllable; controlling peers from Linux
-(capture) comes after it, because the owner's keyboard and mouse sit on the
+(capture) comes after it, because the test setup's keyboard and mouse sit on the
 Windows PC. The adapter picks a path by session type at runtime
 (`XDG_SESSION_TYPE`, else `WAYLAND_DISPLAY`, else `DISPLAY`):
 
@@ -443,16 +444,16 @@ packets in bursts, which one parity packet cannot repair.
 
 ## D26. Remote displays are drawn by a native presenter per OS (2026-12-17)
 
-The owner chose this over the two options first considered (a GPUI trial, or
+Chosen over the two options first considered (a GPUI trial, or
 wgpu with winit). On Windows it is a plain Win32 window with Direct3D 11 and a
 flip-model DXGI swapchain, from the `windows` crate already in the tree:
 
-- Windows' decoders hand out NV12 textures on our own D3D11 device, and D3D11
-  draws those directly. wgpu's DX12 backend would need a copy into a shared
-  texture, a D3D12 open, fence synchronization and unsafe `hal` calls whose
-  signatures changed in versions 30 and 31.
+- Windows' decoders hand out NV12 textures on the app's own D3D11 device, and
+  D3D11 draws those directly. wgpu's DX12 backend would need a copy into a
+  shared texture, a D3D12 open, fence synchronization and unsafe `hal` calls
+  whose signatures changed in versions 30 and 31.
 - A decoder on wgpu's own D3D12 device (D3D12 video) does not parse
-  bitstreams; we would fill the DXVA picture parameters ourselves or ship
+  bitstreams; the project would fill the DXVA picture parameters itself or ship
   FFmpeg.
 - No new crates, direct control of the swapchain (waitable object, tearing),
   and the WARP software device lets tests render on the CPU.
@@ -616,7 +617,7 @@ real hardware ask for it.
     quantizer of intra frames fixes it: 37 dB with 36 as the cap, but the
     keyframe at 1080p and 12 Mbit/s then has 113 KB, against 32 KB for an
     H.264 keyframe at 40 dB. HEVC's P frames were within 0.3 dB of H.264's at
-    the same bitrate, and worse after the refresh. The owner decided to keep
+    the same bitrate, and worse after the refresh. Decided: keep
     H.264 as the only codec of NVENC on Linux. HEVC returns if real desktop
     content shows a gain; the cap is the setting to start from.
 - X11 sessions are `Unsupported`: there are no virtual displays to extend onto.
@@ -658,15 +659,15 @@ real hardware ask for it.
   checking counts as private.
 - Text from a peer is written as an ordinary copy, without such marks. On
   Windows it can reach clipboard history and, if enabled, the cloud clipboard.
-  The owner chose this over keeping it out of either.
+  Chosen over keeping it out of either.
 - Linux later: Wayland needs the Clipboard interface of the RemoteDesktop
   portal inside a remote desktop session, or the data-control protocol of the
   compositor; X11 needs selection ownership with its own window.
 
 ## D36. Interface and release before the rest of Phase 3 (2026-12-17)
 
-The owner moved the interface (Phase 5) and a release that people can install
-ahead of the rest of Phase 3. Testing through `wsf run` with a console fed by
+The interface (Phase 5) and a release that people can install moved ahead of
+the rest of Phase 3. Testing through `wsf run` with a console fed by
 hand proved slow and tiring in the second hardware session. An app makes every
 later test "open it and try", and a release on `main` gives one build that
 everyone tests.
@@ -677,7 +678,7 @@ everyone tests.
   sources and the display driver are not dropped, only later.
 - The installers come forward from Phase 7. Signing and notarization stay in
   Phase 7 unless an app cannot run without them.
-- The first promotion of `development` to `main` still needs the owner's
+- The first promotion of `development` to `main` still needs an explicit
   approval of that specific release ([RELEASING.md](RELEASING.md)).
 
 ## D37. One background service per computer, local control channel (2026-12-17)
@@ -755,7 +756,7 @@ without the service.
 
 ## D39. Open source under MIT OR Apache-2.0, public with the first release (2026-12-17)
 
-The owner chose to open the project under MIT OR Apache-2.0 at the user's
+The project is open source under MIT OR Apache-2.0 at the user's
 option, the usual pair in the Rust ecosystem (`LICENSE-MIT`, `LICENSE-APACHE`,
 `license` in `Cargo.toml`). Contributions are taken under the same terms unless
 stated otherwise. The repository stays private until the first release reaches
@@ -764,8 +765,8 @@ commit, whose README still says proprietary and has no license file.
 
 - Every dependency's license allows this, including the approved exceptions
   (`option-ext` under MPL-2.0, `ksni` under the Unlicense, D11). The policy in
-  `deny.toml` stays: permissive licenses only, GPL, LGPL and AGPL only with the
-  owner's written approval, so the whole product stays usable under either
+  `deny.toml` stays: permissive licenses only, GPL, LGPL and AGPL only with a
+  written approval recorded here, so the whole product stays usable under either
   license.
 - The history was checked on 2026-12-17: 46 commits by one author, no key,
   certificate, token, node home, capture or log file ever committed, and none
@@ -780,5 +781,5 @@ commit, whose README still says proprietary and has no license file.
   license findings still hold: what a closed-source product could not link, a
   product that stays MIT OR Apache-2.0 should not link either.
 
-Would change: a dependency under a copyleft license the owner wants, or a
+Would change: a dependency under a copyleft license that is wanted, or a
 reason to relicense.
