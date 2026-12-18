@@ -13,12 +13,14 @@ The phases below keep their content, but the work goes in this order:
    the main window, as in the [mockups](mockups/interface.html). The toolkit
    trial of [DECISIONS.md](DECISIONS.md) D11 chose GPUI. Built on 2026-12-17
    (D37, D38); its manual tests on real machines are in [PROGRESS.md](PROGRESS.md).
-2. **Build and release:** the release workflow on `main` produces an app that
-   installs and runs on each OS, not only bare binaries. Then `development` is
-   promoted to `main` for the first time, with an explicit approval of
-   that release ([RELEASING.md](RELEASING.md)). This pulls the installers
-   forward from Phase 7; signing and notarization stay there unless an app
-   cannot run without them.
+2. **Build, release and update:** the release workflow on `main` produces an
+   app that installs and runs on each OS, not only bare binaries, and then an
+   app that updates itself with signed files. Milestones R1 and R2 under
+   "Release pipeline and updater" below. The first promotion of `development`
+   to `main` still needs an explicit approval of that release
+   ([RELEASING.md](RELEASING.md)). This pulls the installers and secure
+   updates forward from Phase 7; OS code signing and notarization stay there
+   unless an app cannot run without them.
 3. **Phase 3, where it stopped:** the next hardware session in
    [PROGRESS.md](PROGRESS.md), viewers on macOS and Linux, the PC and Linux as
    sources, the display driver.
@@ -26,6 +28,69 @@ The phases below keep their content, but the work goes in this order:
 
 This departs from the rule above that every phase lands on all three systems
 before the next: Phase 3 stays open meanwhile. See D36.
+
+## Release pipeline and updater (next, before Phase 3)
+
+Decided on 2026-12-18 (D40): priority 2 follows the release pipeline and
+updater of the steward project, which published its first releases with that
+pipeline on 2026-12-18. Its principles carry over unchanged: one release path (a
+fast-forward push of `development` to `main`), a published version is never
+replaced, tests run inside each OS's build job, every package is unpacked and
+checked before upload, the job that holds the write token runs only the
+project's own code besides git and gh, every tool is pinned, nothing paid, and
+a missing signing key fails closed.
+
+| # | Milestone | Status |
+|---|---|---|
+| R1 | Release pipeline: a release tool without third-party dependencies (`crates/xtask`: version, notes, plan, package, installers, check-assets), each rule unit-tested and broken once on purpose; the workflow as plan, build and test per OS, release; installers per OS with an install-kind marker per format, each unpacked and checked on the runner; pinned packaging tools that refuse downloads; Linux built on `ubuntu-24.04` | not started |
+| R2 | Updater: minisign signatures made by a `sign` job, `latest.json` on each release, a `verify` job that checks every file with the updater's own code, the install step of each kind, `wsf update` and an Updates card in the app | not started; ships with the second release (see below) |
+
+What differs from steward and is part of this work:
+
+- **The service.** On Windows a running `wsf.exe` blocks replacing the file,
+  and the installers close only the app. Installing over a running copy, an
+  uninstall and an update must stop `wsf service` first; the app starts it
+  again (D38). Needed in R1, not only R2.
+- **Start when I sign in.** The Settings switch of the mockups, a per-user
+  autostart entry without administrator rights, ships with R1.
+- **Package contents.** Every package carries `wsf-app` and `wsf` side by
+  side, `LICENSE-MIT`, `LICENSE-APACHE` and `THIRD_PARTY_NOTICES.md`; both
+  programs answer `--version`. The `.deb`'s dependencies are derived from the
+  libraries the app opens at run time (D34), not only from what it links.
+- **The display driver** stays out of the installers and the updater: it
+  needs an administrator and a signature Windows accepts, and `wsf` never
+  installs it ([SECURITY.md](SECURITY.md)).
+- **R2 needs a public repository.** The signing key lives in a GitHub
+  environment that only `main` may use, and GitHub Free offers environments
+  only to public repositories. The repository goes public with the first
+  release (D39), so the first release ships R1 alone and the second ships the
+  updater.
+- **macOS grants.** Ad-hoc signed builds lose their permission grants when
+  rebuilt ([SECURITY.md](SECURITY.md)). Whether each update loses Screen
+  Recording, Accessibility and Input Monitoring is unverified; decide before
+  R2 ships.
+- **Windows signing.** SignPath Foundation signs Windows programs of
+  open-source projects for free, but only for a public repository. Decide
+  once the repository is public.
+- **R2's network rule.** The updater is the first connection outside the
+  local network: the privacy line of [SECURITY.md](SECURITY.md) changes in
+  the same commit, and its HTTPS client uses `ring` like the rest (D12).
+
+Order of work, each step ending with `scripts/check.sh` green:
+
+1. Release tool: version, notes, plan, package, check-assets; the workflow's
+   inline checks move into it.
+2. Installers per OS with markers, the check by unpacking, pinned tools, the
+   service stop, Start when I sign in.
+3. Rehearsal: the plan against the repository (reads only), packages on
+   Windows and in WSL, the tag step in a throwaway clone, actionlint. R1 ends
+   here, ready for a release on request.
+4. The first release, on an explicit approval that names the version, with
+   the repository made public just before it (D39).
+5. R2's decisions, then R2 in three passes as steward built it: trust core
+   and reporting; signing, `latest.json` and the verify job; install steps
+   and the app. A review with fresh eyes of everything that signs, downloads
+   or replaces files, before the release that ships it.
 
 ## Phase 1: repository and network foundation
 

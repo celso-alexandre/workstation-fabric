@@ -783,3 +783,32 @@ commit, whose README still says proprietary and has no license file.
 
 Would change: a dependency under a copyleft license that is wanted, or a
 reason to relicense.
+
+## D40. Release pipeline and updater modeled on steward (2026-12-18)
+
+Priority 2 of [ROADMAP.md](ROADMAP.md) follows the release pipeline and
+updater of the steward project, which published its first releases with them
+on 2026-12-18: a release tool without third-party dependencies
+(`crates/xtask`), plan, build, sign, verify and release jobs, installers
+checked by unpacking, pinned packaging tools, and an updater that installs
+only files its release key signed. Steward's choices are taken as they are
+unless this project differs; the milestones and the differences are in
+[ROADMAP.md](ROADMAP.md), "Release pipeline and updater".
+
+Decided on 2026-12-18:
+
+- No Intel Mac build. It could not be run before a release: GitHub's Intel Mac
+  runners bill extra, no Intel Mac is available for tests, and current macOS
+  no longer runs on Intel Macs. Built today by cross-compiling, never run.
+- Linux on ARM gets the command-line tool only, built and tested on GitHub's
+  native ARM runner. No installers and no app there: the app has never been
+  opened on ARM Linux.
+- The first public release ships with the identity key still in a file
+  ([SECURITY.md](SECURITY.md), "Key storage"); moving it into the OS
+  credential stores stays in Phase 7.
+- The first release ships R1 alone; the updater ships with the second. The
+  signing key belongs in a GitHub environment that only `main` may use, and
+  GitHub Free offers environments only to public repositories (D39).
+
+Would change: an Intel Mac or ARM Linux machine to test on, or a reason to
+keep the repository private past the first release.

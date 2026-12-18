@@ -543,8 +543,9 @@ or the pipe's integrity rules; neither has been tried.
   SYSTEM and Administrators. It is not encrypted at rest.
 - Gap: the OS credential stores (Windows DPAPI or Credential Manager, macOS
   Keychain, Linux Secret Service) are not used yet. Moving the key there is
-  planned before the first public release. Until then, anyone who can read
-  the user's profile can copy the identity.
+  planned for Phase 7; the first public release ships without it (decided on
+  2026-12-18, D40). Until then, anyone who can read the user's profile can
+  copy the identity and pose as this device to its paired peers.
 
 ## Privacy
 
