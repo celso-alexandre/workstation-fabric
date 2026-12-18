@@ -234,6 +234,14 @@ A `wsf` still running after 10 s (a `wsf run` in a terminal, for one) makes
 the copy fail with NSIS's Retry and Cancel. The app starts the service again
 when it starts (D38).
 
+For an update, the updater starts the setup detached with `/P /NS`, plus `/R`
+when the app asked: passive (a progress bar, no questions; the template closes
+a running `wsf-app.exe` without asking and skips the old uninstaller), no
+shortcut the user removed comes back (`/NS`), and `/R` starts
+`$INSTDIR\wsf-app.exe` again after a passive install. Read in cargo-packager
+0.11.8's `installer.nsi`; not yet run as an update. `wsf update` and the app
+stop the service before they start the setup, so the stop above finds none.
+
 The code is NSIS that cargo-packager puts before its install section
 (`preinstallSection`), as two sections, `-StopService` and
 `un.StopService`, which run before the template's `Install` and `Uninstall`
@@ -261,8 +269,10 @@ delete that file.
 
 Each package carries a one-line file `install-kind` that says how the copy was
 installed. The updater (`crates/wsf-update`, R2 in [ROADMAP.md](ROADMAP.md)) reads it
-to choose which asset replaces a copy, and a copy without one, a
-development build for one, never updates itself. From the folder D of the
+to choose which asset replaces a copy and how it installs it (the setup, the
+AppImage file, the app bundle or the archive folder; [SECURITY.md](SECURITY.md),
+"Installing"), and a copy without one, a development build for one, never
+updates itself. From the folder D of the
 running program it looks, first match wins, in `D/install-kind`,
 `D/../lib/wsf-app/install-kind` and `D/../Resources/install-kind`; the release
 tool requires that both `wsf` and `wsf-app` find their package's marker that

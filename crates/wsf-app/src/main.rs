@@ -8,9 +8,7 @@
 mod tray;
 
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -18,7 +16,7 @@ use gpui::{App, AppContext, Entity, QuitMode};
 use gpui_platform::application;
 use wsf_app::bridge::{self, Bridge, FromService, ServiceState, ToService};
 use wsf_app::model::{self, ServiceView, TrayAction};
-use wsf_app::ui::{self, Store, open_main_window};
+use wsf_app::ui::{self, Notice, Store, open_main_window};
 
 use crate::tray::Tray;
 
@@ -57,21 +55,6 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> 
     Ok(parsed)
 }
 
-/// The app's single-instance lock; `None` if another app holds it.
-fn take_app_lock(home: &Path) -> io::Result<Option<File>> {
-    fs::create_dir_all(home)?;
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(home.join("app.lock"))?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(e)) => Err(e),
-    }
-}
-
 fn main() -> ExitCode {
     // Before any lock or window: the release checks run it on every package.
     if std::env::args_os()
@@ -92,7 +75,7 @@ fn main() -> ExitCode {
         eprintln!("cannot find a data directory; pass --home or set WSF_HOME");
         return ExitCode::FAILURE;
     };
-    let _lock = match take_app_lock(&home) {
+    let app_lock = match wsf_core::lock_app(&home) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
             // Another app runs for this home: bring its window up instead.
@@ -106,7 +89,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (bridge, from_service) = match Bridge::start(home) {
+    let (bridge, from_service) = match Bridge::start(home.clone()) {
         Ok(started) => started,
         Err(e) => {
             eprintln!("cannot start the service client: {e}");
@@ -120,6 +103,7 @@ fn main() -> ExitCode {
             let store = cx.new(|_| {
                 let mut store = Store::new(bridge, args.display, !args.no_focus);
                 store.check_start_at_sign_in();
+                store.updater(home, app_lock);
                 store
             });
             let (actions, tray_actions) = async_channel::unbounded();
@@ -166,6 +150,13 @@ fn service_event(
     show: bool,
     cx: &mut App,
 ) -> bool {
+    if let FromService::StoppedForUpdate(result) = msg {
+        store.update(cx, |s, cx| {
+            s.stopped_for_update(result, cx);
+            cx.notify();
+        });
+        return false;
+    }
     let open = match &msg {
         FromService::Quit => return true,
         FromService::Raise => true,
@@ -209,6 +200,17 @@ fn tray_action(store: &Entity<Store>, action: TrayAction, cx: &mut App) {
     match action {
         TrayAction::Open => open_main_window(store, cx),
         TrayAction::Run(command) => store.read(cx).bridge.run(&command),
+        // Stopping midway could leave a half-replaced copy.
+        TrayAction::Quit if store.read(cx).updates.installing => {
+            store.update(cx, |s, cx| {
+                s.notice = Some(Notice {
+                    error: true,
+                    text: model::QUIT_WHILE_INSTALLING.into(),
+                });
+                cx.notify();
+            });
+            open_main_window(store, cx);
+        }
         TrayAction::Quit => {
             store.read(cx).bridge.send(ToService::Quit);
             // The bridge answers with `Quit`; quit anyway if it cannot.

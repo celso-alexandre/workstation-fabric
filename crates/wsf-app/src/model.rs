@@ -700,6 +700,119 @@ pub fn start_row(state: &StartAtSignIn) -> StartRow {
     }
 }
 
+/// What the Updates card knows: how this copy was installed, the last check and an install under
+/// way. Nothing checks by itself; the user's click does.
+#[derive(Debug, Clone, Default)]
+pub struct Updates {
+    /// This copy's install kind, or why it cannot update itself; `None` until read.
+    pub kind: Option<Result<wsf_update::Kind, String>>,
+    /// The last check.
+    pub report: Option<wsf_update::Report>,
+    pub checking: bool,
+    pub installing: bool,
+    /// Why the last check or install failed, as a sentence.
+    pub error: Option<String>,
+}
+
+/// Shown above the Install button.
+pub const INSTALL_WARNING: &str = "Installing stops the background service: connections, \
+     control and display streams end until the new version starts.";
+
+/// What the tray's Quit says while an update is being installed.
+pub const QUIT_WHILE_INSTALLING: &str =
+    "An update is being installed. Workstation Fabric quits and starts again when it is done.";
+
+/// The Updates card as the Settings page shows it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct UpdateCard {
+    /// `Workstation Fabric 0.1.0`.
+    pub title: String,
+    /// How this copy was installed, or why it cannot update itself.
+    pub detail: String,
+    /// Whether Check for updates can be clicked.
+    pub check: bool,
+    /// What the last check found, or what is happening.
+    pub lines: Vec<String>,
+    /// The newer release's notes, plain text, one entry per line.
+    pub notes: Vec<String>,
+    /// The Install button's label and whether it can be clicked; only for a release this copy
+    /// can install itself.
+    pub install: Option<(String, bool)>,
+}
+
+pub fn update_card(u: &Updates) -> UpdateCard {
+    use wsf_update::{Asset, Latest};
+    let busy = u.checking || u.installing;
+    let detail = match &u.kind {
+        Some(Ok(kind)) => format!("Installed as {}", kind.title()),
+        Some(Err(why)) => capitalized(why),
+        None => String::new(),
+    };
+    let mut lines = Vec::new();
+    let mut notes = Vec::new();
+    if u.checking {
+        lines.push("Checking for updates.".to_string());
+    }
+    if let Some(r) = u.report.as_ref().filter(|_| !u.checking) {
+        match &r.latest {
+            Latest::NoInformation => lines
+                .push("No update information yet: the latest release does not publish it.".into()),
+            Latest::UpToDate { .. } => {
+                lines.push("Up to date: this is the latest release.".into());
+            }
+            Latest::NothingNewer { version } => lines.push(format!(
+                "The latest release, {version}, is not newer: nothing to update."
+            )),
+            Latest::Newer(feed) => {
+                let day = feed
+                    .day
+                    .as_ref()
+                    .map(|d| format!(", published {d}"))
+                    .unwrap_or_default();
+                lines.push(format!(
+                    "Workstation Fabric {} is available{day}.",
+                    feed.version
+                ));
+                notes = feed.notes.lines().map(String::from).collect();
+                match (&r.asset, &r.unavailable) {
+                    (Some(Asset::Notice { name, url, command }), _) => lines.push(format!(
+                        "apt manages this copy: download {name} from {url}, install it with \
+                         `{command}`, then quit Workstation Fabric from its menu and open it \
+                         again."
+                    )),
+                    (_, Some(why)) => lines.push(format!("It cannot be installed here: {why}.")),
+                    _ => {}
+                }
+            }
+            Latest::Failed { why } => lines.push(format!("The check failed: {why}.")),
+        }
+    }
+    let installable = u
+        .report
+        .as_ref()
+        .and_then(wsf_update::Report::installable)
+        .filter(|_| !u.checking)
+        .map(|(feed, _)| feed.version.as_str());
+    if u.installing
+        && let Some(version) = installable
+    {
+        lines.push(format!(
+            "Installing Workstation Fabric {version}. The app quits and starts again when it is \
+             done."
+        ));
+    }
+    lines.extend(u.error.clone());
+    let install = installable.map(|v| (format!("Install Workstation Fabric {v}"), !busy));
+    UpdateCard {
+        title: format!("Workstation Fabric {}", wsf_update::INSTALLED),
+        detail,
+        check: !busy,
+        lines,
+        notes,
+        install,
+    }
+}
+
 /// `2560×1440`.
 pub fn size_label(width: u32, height: u32) -> String {
     format!("{width}×{height}")
@@ -1616,6 +1729,167 @@ mod tests {
     use wsf_core::protocol::ScreenInfo;
     use wsf_core::video::{DisplayMode, DisplayTarget};
 
+    fn newer(version: &str, notes: &str) -> wsf_update::Latest {
+        wsf_update::Latest::Newer(wsf_update::Feed {
+            version: version.into(),
+            day: Some("2026-12-20".into()),
+            notes: notes.into(),
+            signatures: Default::default(),
+        })
+    }
+
+    #[test]
+    fn the_updates_card_says_what_a_check_found_and_offers_only_what_can_be_installed() {
+        use wsf_update::{Asset, Kind, Latest, Report};
+        let setup = Some(Ok(Kind::Nsis));
+        let before = update_card(&Updates {
+            kind: setup.clone(),
+            ..Updates::default()
+        });
+        assert_eq!(
+            before,
+            UpdateCard {
+                title: format!("Workstation Fabric {}", wsf_update::INSTALLED),
+                detail: "Installed as Windows setup".into(),
+                check: true,
+                lines: Vec::new(),
+                notes: Vec::new(),
+                install: None,
+            }
+        );
+        let dev = update_card(&Updates {
+            kind: Some(Err(wsf_update::NOT_FROM_A_RELEASE.into())),
+            ..Updates::default()
+        });
+        assert_eq!(
+            dev.detail,
+            "Not installed from a release; updates are unavailable"
+        );
+
+        let checking = update_card(&Updates {
+            checking: true,
+            ..Updates::default()
+        });
+        assert!(!checking.check);
+        assert_eq!(checking.lines, ["Checking for updates."]);
+
+        let report = |latest, asset, unavailable: Option<&str>| Report {
+            installed: wsf_update::INSTALLED,
+            kind: Some(Kind::Nsis),
+            latest,
+            asset,
+            unavailable: unavailable.map(String::from),
+        };
+        let checked = |r: Report| Updates {
+            kind: setup.clone(),
+            report: Some(r),
+            ..Updates::default()
+        };
+        let none = update_card(&checked(report(Latest::NoInformation, None, None)));
+        assert_eq!(
+            none.lines,
+            ["No update information yet: the latest release does not publish it."]
+        );
+        assert_eq!(none.install, None);
+        let same = update_card(&checked(report(
+            Latest::UpToDate {
+                version: "0.1.0".into(),
+            },
+            None,
+            None,
+        )));
+        assert_eq!(same.lines, ["Up to date: this is the latest release."]);
+
+        let file = Some(Asset::Download {
+            name: "workstation-fabric_99.0.0_x64-setup.exe".into(),
+        });
+        let mut installable = checked(report(
+            newer("99.0.0", "Added\n- Faster pairing."),
+            file.clone(),
+            None,
+        ));
+        let card = update_card(&installable);
+        assert_eq!(
+            card.lines,
+            ["Workstation Fabric 99.0.0 is available, published 2026-12-20."]
+        );
+        assert_eq!(card.notes, ["Added", "- Faster pairing."]);
+        assert_eq!(
+            card.install,
+            Some(("Install Workstation Fabric 99.0.0".into(), true))
+        );
+        // While installing nothing else can start.
+        installable.installing = true;
+        let card = update_card(&installable);
+        assert!(!card.check);
+        assert_eq!(
+            card.install,
+            Some(("Install Workstation Fabric 99.0.0".into(), false))
+        );
+        assert!(
+            card.lines.contains(
+                &"Installing Workstation Fabric 99.0.0. The app quits and starts again when it is \
+              done."
+                    .to_string()
+            )
+        );
+        installable.installing = false;
+        installable.error = Some("The update failed: the background service did not stop.".into());
+        let card = update_card(&installable);
+        assert_eq!(
+            card.lines.last().map(String::as_str),
+            Some("The update failed: the background service did not stop.")
+        );
+        assert_eq!(
+            card.install.map(|i| i.1),
+            Some(true),
+            "it can be tried again"
+        );
+
+        // Without the key, nothing to install, and why.
+        let no_key = update_card(&checked(report(
+            newer("99.0.0", ""),
+            file,
+            Some(wsf_update::NO_KEY),
+        )));
+        assert_eq!(no_key.install, None);
+        assert_eq!(
+            no_key.lines[1],
+            "It cannot be installed here: no signing key is built into this copy."
+        );
+
+        // apt owns the `.deb`: the address, the command, and the app's restart.
+        let deb = Report {
+            kind: Some(Kind::Deb),
+            ..report(
+                newer("99.0.0", ""),
+                Some(Asset::Notice {
+                    name: "workstation-fabric_99.0.0_amd64.deb".into(),
+                    url: "https://github.com/gabaeba/workstation-fabric/releases/download/v99.0.0/workstation-fabric_99.0.0_amd64.deb".into(),
+                    command: "sudo apt install ./workstation-fabric_99.0.0_amd64.deb".into(),
+                }),
+                None,
+            )
+        };
+        let card = update_card(&checked(deb));
+        assert_eq!(card.install, None);
+        assert_eq!(
+            card.lines[1],
+            "apt manages this copy: download workstation-fabric_99.0.0_amd64.deb from \
+             https://github.com/gabaeba/workstation-fabric/releases/download/v99.0.0/workstation-fabric_99.0.0_amd64.deb, \
+             install it with `sudo apt install ./workstation-fabric_99.0.0_amd64.deb`, then quit \
+             Workstation Fabric from its menu and open it again."
+        );
+
+        let failed = update_card(&checked(report(
+            Latest::Failed {
+                why: "HTTP 503".into(),
+            },
+            None,
+            None,
+        )));
+        assert_eq!(failed.lines, ["The check failed: HTTP 503."]);
+    }
     #[test]
     fn start_at_sign_in_shows_the_os_entry_and_why_it_failed() {
         let row = |on, error: Option<&str>| {

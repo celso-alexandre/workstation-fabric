@@ -1,26 +1,167 @@
-//! `wsf update`: whether a newer release exists and which of its files would replace this
-//! copy. It reads GitHub only, and only when run. Installing comes later.
+//! `wsf update`: whether a newer release exists, which of its files replaces this copy, and,
+//! with consent, installing it. It reads GitHub only, and only when run.
 
 use std::fmt::Write;
+use std::fs::File;
+use std::io::{BufRead, IsTerminal};
+use std::path::Path;
+use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
-use wsf_update::{Asset, Https, Latest, Report};
+use anyhow::{Context, Result, anyhow, bail};
+use tokio::time::{Instant, sleep};
+use wsf_update::install::{self, Installed};
+use wsf_update::{Asset, Feed, Https, Kind, Latest, Report};
 
-/// Prints the report, as text or as JSON. Fails only when the latest release could not be
-/// read.
-pub fn run(json: bool) -> Result<()> {
+/// How long the background service may take to stop.
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+const RETRY: Duration = Duration::from_millis(100);
+
+/// Whether `wsf update` may install.
+#[derive(Debug, PartialEq, Eq)]
+enum Consent {
+    Given,
+    Ask,
+    Refused,
+}
+
+/// `--yes` installs; without it only a question on a terminal can, and `--json` never asks.
+fn consent(yes: bool, json: bool, terminal: bool) -> Consent {
+    match (yes, json, terminal) {
+        (true, _, _) => Consent::Given,
+        (false, false, true) => Consent::Ask,
+        _ => Consent::Refused,
+    }
+}
+
+/// Asks `question` on the terminal. Only a clear yes counts.
+fn confirmed(
+    question: &str,
+    input: &mut impl BufRead,
+    out: &mut impl std::io::Write,
+) -> Result<bool> {
+    write!(out, "{question} [y/N] ")?;
+    out.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
+/// Prints the report, as text or as JSON, and installs a newer release this copy can install,
+/// unless `check`. Fails when the check failed or an install was refused or failed; nothing to
+/// install is not a failure.
+pub async fn run(home: &Path, check: bool, yes: bool, json: bool) -> Result<()> {
     let https = Https::new().map_err(anyhow::Error::msg)?;
     let exe = wsf_update::running_exe().context("cannot find the running wsf")?;
-    let report = wsf_update::report(&https, &exe, wsf_update::PUBLIC_KEY);
-    if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
-    } else {
+    let (https, report) = tokio::task::spawn_blocking(move || {
+        let report = wsf_update::report(&https, &exe, wsf_update::PUBLIC_KEY);
+        (https, report)
+    })
+    .await?;
+    if !json {
         print!("{}", text(&report));
     }
-    if let Latest::Failed { why } = &report.latest {
-        bail!("could not read the latest release: {why}");
+    let installed = match (&report.latest, report.installable().filter(|_| !check)) {
+        (Latest::Failed { why }, _) => Err(anyhow!("could not read the latest release: {why}")),
+        (_, Some((feed, kind))) => install(home, https, feed.clone(), kind, yes, json)
+            .await
+            .map(Some),
+        _ => Ok(None),
+    };
+    if json {
+        let mut value = serde_json::to_value(&report)?;
+        value["installed"] = serde_json::json!(installed.as_ref().ok().and_then(Option::as_deref));
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else if let Ok(Some(text)) = &installed {
+        println!("{text}");
     }
-    Ok(())
+    installed.map(drop)
+}
+
+/// Installs release `feed` over this copy of `kind`, after consent, with the app closed and the
+/// background service stopped; returns what happened, for people.
+async fn install(
+    home: &Path,
+    https: Https,
+    feed: Feed,
+    kind: Kind,
+    yes: bool,
+    json: bool,
+) -> Result<String> {
+    let version = feed.version.clone();
+    let Some(app_lock) = wsf_core::lock_app(home)? else {
+        bail!(
+            "The app is open: install from its Settings page, or quit it first. Nothing was \
+             installed."
+        );
+    };
+    match consent(yes, json, std::io::stdin().is_terminal()) {
+        Consent::Given => {}
+        Consent::Refused => bail!("nothing was installed; pass --yes to install"),
+        Consent::Ask => {
+            let question = format!(
+                "Install Workstation Fabric {version} now? This stops the background service."
+            );
+            if !confirmed(
+                &question,
+                &mut std::io::stdin().lock(),
+                &mut std::io::stderr(),
+            )? {
+                return Ok("Nothing was installed.".into());
+            }
+        }
+    }
+    let failed = |why: String| anyhow!("could not install Workstation Fabric {version}: {why}");
+    let this = Installed::this(kind, home).context("cannot find the running wsf")?;
+    let ready = tokio::task::spawn_blocking(move || {
+        install::prepare(&https, &feed, &this, wsf_update::PUBLIC_KEY)
+    })
+    .await?
+    .map_err(failed)?;
+    // Both locks are held until the files are replaced: no app and no service starts meanwhile.
+    let (home_lock, was_running) = stop_service(home).await?;
+    let done = tokio::task::spawn_blocking(move || install::apply(ready, false)).await?;
+    drop(home_lock);
+    drop(app_lock);
+    let mut text = done.map_err(failed)?.text;
+    if was_running {
+        text.push_str(
+            "\nThe background service stays stopped: open the app, or run `wsf service`, to \
+             start the new version.",
+        );
+    }
+    Ok(text)
+}
+/// Stops the background service of `home`, if one runs, and returns the home lock, held until
+/// the files are replaced, and whether a service was running.
+async fn stop_service(home: &Path) -> Result<(File, bool)> {
+    match wsf_core::lock_home(home) {
+        Ok(lock) => return Ok((lock, false)),
+        Err(wsf_core::Error::AlreadyRunning(_)) => {}
+        Err(e) => return Err(e.into()),
+    }
+    // Whatever the channel answers, the lock decides.
+    if let Ok(stream) = wsf_platform::ipc::connect(home).await
+        && let Ok(mut client) = wsf_core::control::Client::connect(stream).await
+    {
+        let _ = client.shutdown().await;
+    }
+    let deadline = Instant::now() + STOP_TIMEOUT;
+    loop {
+        match wsf_core::lock_home(home) {
+            Ok(lock) => return Ok((lock, true)),
+            Err(wsf_core::Error::AlreadyRunning(_)) if Instant::now() < deadline => {
+                sleep(RETRY).await;
+            }
+            Err(wsf_core::Error::AlreadyRunning(_)) => bail!(
+                "the background service did not stop within 10 s (is `wsf run` running in a \
+                 terminal?); nothing was replaced"
+            ),
+            Err(e) => return Err(e.into()),
+        }
+    }
 }
 
 /// The report for people.
@@ -65,7 +206,7 @@ fn text(r: &Report) -> String {
     };
     let _ = match &r.asset {
         Some(Asset::Download { name }) => {
-            writeln!(out, "The release file that would replace this copy: {name}")
+            writeln!(out, "The release file that replaces this copy: {name}")
         }
         Some(Asset::Notice { name, url, command }) => writeln!(
             out,
@@ -131,7 +272,7 @@ mod tests {
             text(&setup),
             "Installed: Workstation Fabric 0.1.0 (Windows setup)\n\
              Workstation Fabric 0.2.0 is available, published 2026-12-20.\n\
-             The release file that would replace this copy: workstation-fabric_0.2.0_x64-setup.exe\n\
+             The release file that replaces this copy: workstation-fabric_0.2.0_x64-setup.exe\n\
              Cannot update: no signing key is built into this copy.\n"
         );
 
@@ -148,5 +289,39 @@ mod tests {
              No update information yet: the latest release does not publish it.\n\
              Cannot update: not installed from a release; updates are unavailable.\n"
         );
+    }
+
+    /// Only `--yes` or a yes typed on a terminal installs; `--json` and a run without a
+    /// terminal never ask.
+    #[test]
+    fn only_a_clear_yes_installs() {
+        for (yes, json, terminal, want) in [
+            (true, false, false, Consent::Given),
+            (true, true, true, Consent::Given),
+            (false, false, true, Consent::Ask),
+            (false, true, true, Consent::Refused),
+            (false, false, false, Consent::Refused),
+            (false, true, false, Consent::Refused),
+        ] {
+            assert_eq!(
+                consent(yes, json, terminal),
+                want,
+                "{yes} {json} {terminal}"
+            );
+        }
+        for (answer, want) in [
+            ("y\n", true),
+            ("YES\r\n", true),
+            (" yes \n", true),
+            ("\n", false),
+            ("n\n", false),
+            ("yep\n", false),
+            ("", false),
+        ] {
+            let mut out = Vec::new();
+            let got = confirmed("Install?", &mut answer.as_bytes(), &mut out).unwrap();
+            assert_eq!(got, want, "{answer:?}");
+            assert_eq!(out, b"Install? [y/N] ");
+        }
     }
 }

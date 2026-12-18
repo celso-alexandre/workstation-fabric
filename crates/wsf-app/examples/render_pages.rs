@@ -23,6 +23,7 @@ mod linux {
 
     use gpui::{AppContext, HeadlessAppContext, px, size};
     use wsf_app::bridge::{Bridge, FromService, ServiceState};
+    use wsf_app::model::Updates;
     use wsf_app::ui::{MainWindow, Page, Store};
     use wsf_core::control::{
         DeviceInfo, DisplayInfo, EventLine, KeyMapInfo, LineKind, OwnershipInfo, PairingInfo,
@@ -32,6 +33,7 @@ mod linux {
     use wsf_core::protocol::ScreenInfo;
     use wsf_core::video::{DisplayMode, DisplayTarget};
     use wsf_core::{DeviceId, DiscoveredPeer, DisplayRole, PairedPeer};
+    use wsf_update::{Asset, Feed, Kind, Latest, Report};
 
     fn screen(x: i32) -> ScreenInfo {
         ScreenInfo {
@@ -181,6 +183,53 @@ mod linux {
         }
     }
 
+    /// The Updates card after a check: a newer release this copy can install, the `.deb`'s
+    /// notice, and a release without update information.
+    fn update_states() -> [(&'static str, Updates); 3] {
+        let newer = Latest::Newer(Feed {
+            version: "0.2.0".into(),
+            day: Some("2027-01-15".into()),
+            notes: "Added\n- Updates from the app and with `wsf update`.\nFixed\n- A stream's first frame is no longer lost.".into(),
+            signatures: Default::default(),
+        });
+        let report = |kind, latest, asset| Report {
+            installed: wsf_update::INSTALLED,
+            kind: Some(kind),
+            latest,
+            asset,
+            unavailable: None,
+        };
+        let checked = |kind, report| Updates {
+            kind: Some(Ok(kind)),
+            report: Some(report),
+            ..Updates::default()
+        };
+        let setup = Asset::Download {
+            name: "workstation-fabric_0.2.0_x64-setup.exe".into(),
+        };
+        let deb = Asset::Notice {
+            name: "workstation-fabric_0.2.0_amd64.deb".into(),
+            url: "https://github.com/gabaeba/workstation-fabric/releases/download/v0.2.0/workstation-fabric_0.2.0_amd64.deb".into(),
+            command: "sudo apt install ./workstation-fabric_0.2.0_amd64.deb".into(),
+        };
+        [
+            (
+                "installable",
+                checked(Kind::Nsis, report(Kind::Nsis, newer.clone(), Some(setup))),
+            ),
+            (
+                "deb",
+                checked(Kind::Deb, report(Kind::Deb, newer, Some(deb))),
+            ),
+            (
+                "no-information",
+                checked(
+                    Kind::AppImage,
+                    report(Kind::AppImage, Latest::NoInformation, None),
+                ),
+            ),
+        ]
+    }
     /// The counters as the console prints them for a viewer.
     const STATS: &str = "\
 measured:  0.4 of 66.4 Mbit/s, loss 0.0 %, parity 5.0 %, round trip 2.7 ms
@@ -221,6 +270,8 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
         snapshot: Snapshot,
         page: Page,
         dark: bool,
+        updates: Updates,
+        height: f32,
         path: &Path,
     ) {
         let store = cx.update(|cx| {
@@ -228,11 +279,12 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 let mut store = Store::new(Bridge::detached(), None, false);
                 store.apply(FromService::Snapshot(Box::new(snapshot)));
                 store.apply(FromService::State(ServiceState::Connected));
+                store.updates = updates;
                 store
             })
         });
         let window = cx
-            .open_window(size(px(1100.), px(720.)), |window, cx| {
+            .open_window(size(px(1100.), px(height)), |window, cx| {
                 cx.new(|cx| {
                     let mut view = MainWindow::new(store, window, cx);
                     view.show(page, dark);
@@ -264,10 +316,39 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
             let theme = if dark { "dark" } else { "light" };
             for page in Page::ALL {
                 let path = dir.join(format!("{}-{theme}.png", page.slug()));
-                render(&mut cx, fixture(false), page, dark, &path);
+                render(
+                    &mut cx,
+                    fixture(false),
+                    page,
+                    dark,
+                    Updates::default(),
+                    720.,
+                    &path,
+                );
             }
             let path = dir.join(format!("pairing-{theme}.png"));
-            render(&mut cx, fixture(true), Page::Devices, dark, &path);
+            render(
+                &mut cx,
+                fixture(true),
+                Page::Devices,
+                dark,
+                Updates::default(),
+                720.,
+                &path,
+            );
+            for (name, updates) in update_states() {
+                let path = dir.join(format!("settings-updates-{name}-{theme}.png"));
+                render(
+                    &mut cx,
+                    fixture(false),
+                    Page::Settings,
+                    dark,
+                    updates,
+                    // Tall enough to show the Updates card at the end of the page.
+                    1500.,
+                    &path,
+                );
+            }
         }
     }
 }

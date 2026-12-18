@@ -25,7 +25,8 @@ has not been audited by a third party.
 
 1. The local network. Untrusted. Anyone on it can send packets, advertise
    over mDNS, and attempt connections. The only connection beyond it is an
-   update check or download the user asks for (`wsf update`), over HTTPS to
+   update check or download the user asks for (`wsf update`, or Check for
+   updates and Install in the app), over HTTPS to
    GitHub only; what it returns is untrusted text until a file's signature
    verified (see "Updates").
 2. A paired peer. Authenticated, but trusted only for what the user granted.
@@ -516,8 +517,11 @@ or the pipe's integrity rules; neither has been tried.
 
 - `wsf-app` is one more client of the same user, with the same checks as
   `wsf console`: it reaches the service only through the control channel and
-  can do what the console can, no more. It opens no network socket of its
-  own; nothing new is exposed on the network.
+  can do what the console can, no more. It listens on no network socket of
+  its own; nothing new is exposed on the network. Its only outgoing connection
+  is to GitHub, through `wsf-update`, when the user clicks Check for updates
+  or Install on the Settings page ("Updates"); both run on a thread of their
+  own, never at start or in the background.
 - When no service answers, it starts `wsf service` with the same user and
   rights, from the app's own directory, never through a shell or a path
   search. It does so only when no node holds the home lock, so it never
@@ -564,13 +568,12 @@ or the pipe's integrity rules; neither has been tried.
 
 ## Updates
 
-`wsf update` (R2, D41) asks GitHub whether a newer release exists and names
-the file of that release that would replace this copy. It goes online only
-when run: nothing checks at start or in the background. Installing is not
-built yet (it comes in the third pass of R2), so today `wsf update` downloads,
-writes and runs nothing. The rules a release file must pass are already in
-`crates/wsf-update`, the only crate with an HTTP client, each with a unit
-test:
+`wsf update` and the app's Check for updates button (Settings, R2, D41) ask
+GitHub whether a newer release exists and which of its files replaces this
+copy. They go online only when the user runs or clicks them: nothing checks at
+start or in the background. Installing needs the user's yes (below). The rules
+a release file must pass are in `crates/wsf-update`, the only crate with an
+HTTP client, each with a unit test:
 
 - **Version.** Only a plain `x.y.z` (digits, no leading zeros) strictly
   greater than the running version is an update. The same version is "up to
@@ -659,6 +662,94 @@ key"; built on 2026-12-18, not run on GitHub yet):
   Recovery is the key change in RELEASING.md: a release that trusts a new
   key, signed with the old one, and secrets switched; copies that never
   install it keep trusting the leaked key.
+
+### Installing
+
+Built on 2026-12-18 (`wsf_update::install`); no install step has run on a real
+install yet ([PROGRESS.md](PROGRESS.md)). Nothing is written, unpacked or run
+before the download passed the checks above on its complete bytes, and the
+place each kind replaces is found before anything is downloaded.
+
+- **Consent.** `wsf update` installs after a yes to "Install Workstation
+  Fabric X now? This stops the background service. [y/N]" on a terminal, or
+  with `--yes`; `--json` and a run without a terminal never ask, install
+  nothing and exit non-zero. `--check` only reports. In the app, the Install
+  button of the Settings page's Updates card, under the line "Installing stops
+  the background service: connections, control and display streams end until
+  the new version starts."
+- **The app and the CLI never install at once over each other.** `wsf update`
+  refuses while the app is open (it holds `<home>/app.lock`): "install from
+  its Settings page, or quit it first". It holds the app lock until the files
+  are replaced, so no app starts meanwhile. While the app installs, the tray's
+  Quit is refused with a line saying so, its buttons are disabled, a second
+  install cannot start and the stopped-service banner offers no Start button.
+  Two app windows of one home cannot exist (the app lock); a `wsf update` of
+  another home, or with `--home` pointing elsewhere, is not covered: there is
+  no lock between two installs of the same copy (as in steward).
+- **The service.** It is stopped before any file changes: `wsf update` asks it
+  through the control channel to shut down and waits up to 10 s for the home
+  lock, then holds that lock until the files are replaced, so no service
+  starts from half-replaced files; a service that does not stop (for example
+  `wsf run` in a terminal) refuses the install, with nothing replaced. It stays
+  stopped afterwards, with a line saying how to start it. The app asks its
+  bridge to stop the service, which does not reconnect; the app then takes the
+  home lock for the replacement. On success it releases its app lock, starts
+  the new app, which starts the service again, and quits; on a failure it
+  shows why and starts the old service again.
+- **Downloads** go to `<home>/updates/<version>/` (mode 0700 on unix); the
+  version folders of earlier updates are removed first, other files there are
+  kept.
+- **Programs** run by absolute path with argument lists, never through a
+  shell or a path search, without a console window or standard input:
+  `%SystemRoot%\System32\tar.exe`, `/usr/bin/tar` or `/bin/tar`, the saved
+  setup, `/usr/bin/open`. Nothing asks for administrator rights; a folder the
+  user cannot write gets a message saying so, and the user installs by hand.
+- **Windows setup (`nsis`).** The verified setup starts detached with `/P`
+  (passive: a progress bar, no questions; it closes a running `wsf-app.exe`)
+  and `/NS` (no shortcut the user removed comes back), plus `/R` (start the app
+  again) only from the app. The setup's own preinstall step stops the service
+  too and waits until `wsf.exe` can be replaced; the caller exits at once.
+  These flags were read in cargo-packager 0.11.8's template; the setup has not
+  run as an update.
+- **AppImage.** The file `APPIMAGE` names, which must be an existing regular
+  file given by an absolute path. Every program started from an AppImage
+  inherits its `APPIMAGE`, so it counts only when the running program lies
+  under an absolute `APPDIR`, the folder the AppImage's runtime mounted it on;
+  otherwise the install refuses and says to run Workstation Fabric from its own
+  AppImage. The new file is written beside it as a new hidden file (whatever
+  had that name, a link included, is removed first and never followed), gets
+  the old file's permissions and is renamed over it.
+- **macOS app (`app`, from the `.dmg` or the `.app.tar.gz`).** The bundle the
+  program runs from (`<bundle>/Contents/MacOS/<program>`). The `.app.tar.gz`
+  is unpacked with `tar --no-same-owner` into a new hidden folder beside the
+  bundle, which must hold `Workstation Fabric.app/Contents/MacOS/wsf` and
+  `wsf-app`; the new bundle takes the installed bundle's name, the old one is
+  renamed aside, the new one renamed in, the old one deleted. A bundle in a
+  folder the user cannot write (an `/Applications` owned by another
+  administrator) gets the message above, never an administrator prompt.
+  Whether macOS keeps the permission grants of the replaced bundle is not
+  known yet (D41, decision 8).
+- **Archives (`archive`).** The folder holding the archive's marker (the
+  program's folder, or for the app of the macOS archive the folder holding
+  `Workstation Fabric.app`). The archive is unpacked with the system's `tar`
+  and `--no-same-owner`, so the files belong to whoever runs it, into a new
+  hidden folder inside that folder; its top folder
+  `workstation-fabric-<version>-<target>/` must hold the target's programs and
+  markers. Then for each of its entries, sorted: a `<name>.old` left by the
+  last update is removed, the current `<name>` is renamed to `<name>.old`
+  (Windows allows that for a running program) and the new one moved in. Any
+  failure undoes the steps done, in reverse. Files of the user's own in that
+  folder are not touched. Windows cannot remove a `<name>.old` while a copy
+  from before the last update still runs from it; the install then says to
+  close every Workstation Fabric window and command and try again.
+- **`.deb`.** Never installed by Workstation Fabric; apt and dpkg own it. The
+  report and the app show the download address and
+  `sudo apt install ./<file>.deb`, then quitting Workstation Fabric from its
+  menu and opening it again.
+- The hidden unpack folder is removed after the replacement and on every
+  failure. Ending the process midway (Task Manager, `kill`, logging off) can
+  still stop a replacement half done; the swap's `.old` entries then hold the
+  previous version.
 
 ## Key storage
 

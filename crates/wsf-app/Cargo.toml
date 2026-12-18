@@ -30,6 +30,7 @@ jiff = "0.2"
 tokio = { workspace = true, features = ["rt", "time", "macros", "io-util"] }
 wsf-core.workspace = true
 wsf-platform.workspace = true
+wsf-update.workspace = true
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.28", default-features = false }

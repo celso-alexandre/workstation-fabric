@@ -7546,6 +7546,7 @@ dependencies = [
  "tray-icon",
  "wsf-core",
  "wsf-platform",
+ "wsf-update",
 ]
 
 [[package]]

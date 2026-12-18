@@ -200,6 +200,23 @@ pub fn lock_home(home: &Path) -> Result<File> {
     }
 }
 
+/// Takes the app's single-instance lock of a node home (`app.lock`): `None`
+/// while an app holds it. `wsf update` takes it too, so that it never
+/// replaces files under a running app. Held until the file is dropped.
+pub fn lock_app(home: &Path) -> std::io::Result<Option<File>> {
+    fs::create_dir_all(home)?;
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.join("app.lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
 /// Writes a file atomically: temporary file in the same directory, then
 /// rename. `private` files get mode 0600 on Unix.
 pub fn write_atomic(path: &Path, data: &[u8], private: bool) -> Result<()> {
@@ -273,8 +290,13 @@ mod tests {
         let home = temp_dir("lock");
         let first = lock_home(&home).unwrap();
         assert!(matches!(lock_home(&home), Err(Error::AlreadyRunning(_))));
+        // The app's lock is another file: an app and a service run side by side.
+        let app = lock_app(&home).unwrap().unwrap();
+        assert!(lock_app(&home).unwrap().is_none());
         drop(first);
         lock_home(&home).unwrap();
+        drop(app);
+        assert!(lock_app(&home).unwrap().is_some());
         fs::remove_dir_all(home).unwrap();
     }
 

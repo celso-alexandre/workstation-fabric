@@ -137,9 +137,11 @@ lists ready-made ones, `keymap <id-prefix> use ctrl-is-command` makes Ctrl
 copy and paste on a Mac, and `keymap <id-prefix> fkeys mac` turns F1 to F12
 into the Mac's top-row functions. On macOS, `wsf run` lists the permissions it
 still needs (Input Monitoring, Post Event). What works and what does not yet is in
-[docs/PROGRESS.md](docs/PROGRESS.md). `wsf update --check` asks GitHub whether a newer
-release exists and names the file that would replace this copy; it contacts
-GitHub only when run and installs nothing yet. `wsf --help` lists the other
+[docs/PROGRESS.md](docs/PROGRESS.md). `wsf update` asks GitHub whether a newer release
+exists and, after a yes (or with `--yes`), installs it while the app is
+closed; it stops the background service for that. `--check` only reports.
+The app has the same under Settings, Updates. Both contact GitHub only when
+asked; see [docs/SECURITY.md](docs/SECURITY.md), "Updates". `wsf --help` lists the other
 commands (`id`, `discover`, `peers`, `unpair`).
 
 Displays: the connection can be tried with `wsf run --test-display` on both

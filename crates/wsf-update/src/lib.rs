@@ -1,9 +1,11 @@
 //! The updater's trust core: whether a newer release exists, which of its files replaces this
 //! copy, and whether that file is the one the release signed (docs/SECURITY.md, "Updates";
 //! DECISIONS.md D41). It goes online only when the user asks, through a [`Transport`], and
-//! returns a file's bytes only after they passed [`verify`]. Installing comes later.
+//! returns a file's bytes only after they passed [`verify`]; [`install`] replaces this copy
+//! with them.
 
 mod http;
+pub mod install;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

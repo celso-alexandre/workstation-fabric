@@ -74,13 +74,17 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
-    /// Check GitHub for a newer release and say which file would replace
-    /// this copy. Contacts GitHub only, and only when run.
+    /// Check GitHub for a newer release and install it, after a yes on
+    /// the terminal or with --yes. Stops the background service while it
+    /// replaces files; refused while the app is open. Contacts GitHub
+    /// only, and only when run.
     Update {
-        /// Only report. Installing is not built yet, so this is what
-        /// `wsf update` does without it too.
+        /// Only report, install nothing.
         #[arg(long)]
         check: bool,
+        /// Install without asking.
+        #[arg(long)]
+        yes: bool,
         /// Print the report as JSON.
         #[arg(long)]
         json: bool,
@@ -224,9 +228,7 @@ async fn run(cli: Cli) -> Result<()> {
             serve(home, effective(Some(file), &args), args, false).await?;
         }
         Command::Console { command } => console_client(&home, &command.join(" ")).await?,
-        Command::Update { check: _, json } => {
-            tokio::task::spawn_blocking(move || update::run(json)).await??;
-        }
+        Command::Update { check, yes, json } => update::run(&home, check, yes, json).await?,
     }
     Ok(())
 }

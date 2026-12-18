@@ -2,6 +2,8 @@
 //! dialog, drawn from the [`Store`] with GPUI. What it says comes from
 //! [`crate::model`].
 
+use std::fs::File;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -14,6 +16,9 @@ use gpui::{Div, Role};
 use jiff::tz::TimeZone;
 use wsf_core::DeviceId;
 use wsf_core::control::{MAX_LINES, OwnershipInfo, PairingPrompt, PeerInfo, Snapshot};
+
+use wsf_update::install::{self, Done, Installed, Ready};
+use wsf_update::{Https, Report};
 
 use crate::bridge::{Bridge, FromService, ServiceState, ToService};
 use crate::model::{self, Command, DisplayRow, LineFilter, ShowWhat, StartAtSignIn, Status};
@@ -128,6 +133,14 @@ pub struct Store {
     pub start: StartAtSignIn,
     /// Where that entry lives; `None` until checked.
     autostart: Option<wsf_platform::autostart::Entry>,
+    /// The Updates card.
+    pub updates: model::Updates,
+    /// The node home, for installing; `None` in views drawn without one.
+    home: Option<PathBuf>,
+    /// The app's single-instance lock, released just before the new version starts.
+    app_lock: Option<File>,
+    /// A verified release waiting for the service to stop.
+    ready: Option<Ready>,
 }
 
 impl Store {
@@ -144,6 +157,10 @@ impl Store {
             focus,
             start: StartAtSignIn::default(),
             autostart: None,
+            updates: model::Updates::default(),
+            home: None,
+            app_lock: None,
+            ready: None,
         }
     }
 
@@ -192,6 +209,132 @@ impl Store {
         }
     }
 
+    /// Keeps what installing needs: the node home and the app's lock. Reads how this copy was
+    /// installed, from its marker; nothing goes online.
+    pub fn updater(&mut self, home: PathBuf, app_lock: File) {
+        self.home = Some(home);
+        self.app_lock = Some(app_lock);
+        self.updates.kind = Some(
+            wsf_update::running_exe()
+                .map_err(|e| format!("cannot find this program: {e}"))
+                .and_then(|exe| wsf_update::install_kind(&exe)),
+        );
+    }
+
+    /// Check for updates: asks GitHub on a thread of its own.
+    pub fn check_for_updates(&mut self, cx: &mut Context<Store>) {
+        if self.updates.checking || self.updates.installing {
+            return;
+        }
+        self.updates.checking = true;
+        self.updates.error = None;
+        in_background(
+            cx,
+            || {
+                let https = Https::new()?;
+                let exe = wsf_update::running_exe()
+                    .map_err(|e| format!("cannot find this program: {e}"))?;
+                Ok(wsf_update::report(&https, &exe, wsf_update::PUBLIC_KEY))
+            },
+            |s, result: Result<_, String>, _| {
+                s.updates.checking = false;
+                match result {
+                    Ok(report) => s.updates.report = Some(report),
+                    Err(why) => s.updates.error = Some(format!("The check failed: {why}.")),
+                }
+            },
+        );
+    }
+
+    /// Install: downloads and checks the release on a thread of its own, then asks the bridge to
+    /// stop the service ([`Store::stopped_for_update`] goes on).
+    pub fn install_update(&mut self, cx: &mut Context<Store>) {
+        let installable = self.updates.report.as_ref().and_then(Report::installable);
+        let (Some((feed, kind)), Some(home)) = (installable, self.home.clone()) else {
+            return;
+        };
+        if self.updates.checking || self.updates.installing {
+            return;
+        }
+        let feed = feed.clone();
+        self.updates.installing = true;
+        self.updates.error = None;
+        in_background(
+            cx,
+            move || {
+                let https = Https::new()?;
+                let this = Installed::this(kind, &home)
+                    .map_err(|e| format!("cannot find this program: {e}"))?;
+                install::prepare(&https, &feed, &this, wsf_update::PUBLIC_KEY)
+            },
+            |s, result, _| match result {
+                Ok(ready) => {
+                    s.ready = Some(ready);
+                    s.bridge.send(ToService::StopForUpdate);
+                }
+                Err(why) => s.update_failed(why, false),
+            },
+        );
+    }
+
+    /// The bridge stopped the service, or could not: replaces the files on a thread of its own
+    /// while holding the home lock. On success the new version starts and this app quits.
+    pub fn stopped_for_update(&mut self, result: Result<(), String>, cx: &mut Context<Store>) {
+        let (Some(ready), Some(home)) = (self.ready.take(), self.home.clone()) else {
+            return;
+        };
+        if let Err(why) = result {
+            self.update_failed(why, true);
+            return;
+        }
+        in_background(
+            cx,
+            move || {
+                // No service starts while the files change.
+                let _lock = wsf_core::lock_home(&home).map_err(|e| e.to_string())?;
+                install::apply(ready, true)
+            },
+            |s, result, cx| match result {
+                Ok(done) => s.finish_update(done, cx),
+                Err(why) => s.update_failed(why, true),
+            },
+        );
+    }
+
+    /// The files are replaced: releases the app's lock, starts the new app and quits.
+    fn finish_update(&mut self, done: Done, cx: &mut Context<Store>) {
+        self.app_lock = None;
+        if let Some((argv, dir)) = &done.relaunch
+            && let Err(why) = install::start(argv, dir)
+        {
+            // This app stays; the service starts again from the new files.
+            self.app_lock = self
+                .home
+                .as_deref()
+                .and_then(|home| wsf_core::lock_app(home).ok().flatten());
+            self.update_failed(
+                format!(
+                    "{} The new version did not start ({why}): start it yourself",
+                    done.text
+                ),
+                true,
+            );
+            return;
+        }
+        if done.exit {
+            cx.quit();
+        }
+    }
+
+    /// An install that failed; `stopped`: the service was stopped and starts again.
+    fn update_failed(&mut self, why: String, stopped: bool) {
+        self.updates.installing = false;
+        self.updates.error = Some(format!("The update failed: {why}."));
+        if stopped {
+            self.bridge.send(ToService::Reconnect);
+        }
+    }
+
     /// Takes in what the bridge sent; `Raise` and `Quit` are the caller's.
     pub fn apply(&mut self, msg: FromService) {
         match msg {
@@ -230,7 +373,8 @@ impl Store {
                     Err(text) => Some(Notice { error: true, text }),
                 };
             }
-            FromService::Raise | FromService::Quit => {}
+            // `Raise` and `Quit` are the caller's; `StoppedForUpdate` goes to `stopped_for_update`.
+            FromService::Raise | FromService::Quit | FromService::StoppedForUpdate(_) => {}
         }
     }
 
@@ -1109,13 +1253,16 @@ impl MainWindow {
                     Some(reason.clone()),
                     true,
                 )
-                .child(
-                    ui.button("start-service", "Start", Kind::Primary)
-                        .on_click({
-                            let bridge = bridge.clone();
-                            move |_, _, _| bridge.send(ToService::Reconnect)
-                        }),
-                )
+                // Not while an update replaces the files the service runs from.
+                .when(!store.updates.installing, |d| {
+                    d.child(
+                        ui.button("start-service", "Start", Kind::Primary)
+                            .on_click({
+                                let bridge = bridge.clone();
+                                move |_, _, _| bridge.send(ToService::Reconnect)
+                            }),
+                    )
+                })
                 .into_any_element(),
             ),
             ServiceState::Mismatch(text) => banners.push(
@@ -1574,6 +1721,7 @@ impl MainWindow {
         let start_setting = ui
             .setting(waiting, start.title, start.detail, start_switch)
             .into_any_element();
+        let updates = self.updates(ui, cx);
         let store = self.store.read(cx);
         let title = ui.heading("page-title", "Settings", 1);
         let os = std::env::consts::OS;
@@ -1589,7 +1737,9 @@ impl MainWindow {
                         .text_color(ui.t.muted),
                 )
                 .child(ui.label("this-pc-label", format!("This {kind}")))
-                .child(ui.card().child(start_setting));
+                .child(ui.card().child(start_setting))
+                .child(ui.label("updates-label", "Updates"))
+                .child(updates);
         };
         let live = store.state == ServiceState::Connected;
         let bridge = store.bridge.clone();
@@ -1733,6 +1883,62 @@ impl MainWindow {
             .child(safety)
             .child(ui.label("network-label", "Network"))
             .child(network)
+            .child(ui.label("updates-label", "Updates"))
+            .child(updates)
+    }
+
+    /// The Updates card: works without the service, goes online only on a click.
+    fn updates(&self, ui: &Ui, cx: &mut Context<Self>) -> Div {
+        let t = ui.t;
+        let card = model::update_card(&self.store.read(cx).updates);
+        let check = ui
+            .button("check-updates", "Check for updates", Kind::Normal)
+            .when(!card.check, |b| b.opacity(0.55))
+            .when(card.check, |b| {
+                b.on_click(cx.listener(|this, _, _, cx| {
+                    this.store.update(cx, |s, cx| {
+                        s.check_for_updates(cx);
+                        cx.notify();
+                    });
+                }))
+            });
+        let mut body = div().flex().flex_col().gap(px(6.)).px(px(16.)).pb(px(12.));
+        for (i, line) in card.lines.iter().enumerate() {
+            body = body.child(ui.text(eid(format!("update-line-{i}")), line.clone()));
+        }
+        if !card.notes.is_empty() {
+            body = body.child(
+                ui.muted("update-notes", card.notes.join("\n"))
+                    .whitespace_normal()
+                    .pl(px(10.))
+                    .border_l_2()
+                    .border_color(t.line),
+            );
+        }
+        if let Some((label, enabled)) = card.install {
+            body = body
+                .child(
+                    ui.text("update-warning", model::INSTALL_WARNING)
+                        .text_color(t.warn),
+                )
+                .child(
+                    div().flex().child(
+                        ui.button("install-update", label, Kind::Primary)
+                            .when(!enabled, |b| b.opacity(0.55))
+                            .when(enabled, |b| {
+                                b.on_click(cx.listener(|this, _, _, cx| {
+                                    this.store.update(cx, |s, cx| {
+                                        s.install_update(cx);
+                                        cx.notify();
+                                    });
+                                }))
+                            }),
+                    ),
+                );
+        }
+        ui.card()
+            .child(ui.setting(true, card.title, card.detail, check))
+            .child(body)
     }
 
     fn dialog(&self, ui: &Ui, prompt: &PairingPrompt, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2765,4 +2971,26 @@ fn display_card(ui: &Ui, key: &str, row: DisplayRow, bridge: &Bridge, live: bool
             ui.muted(eid(format!("{key}-stat-{i}")), line.trim().to_string())
                 .when(indent, |d| d.pl(px(72.)))
         }))
+}
+
+/// Runs `work` on a thread of its own, never on GPUI's, then `then` with its result on the
+/// store.
+fn in_background<T: Send + 'static>(
+    cx: &mut Context<Store>,
+    work: impl FnOnce() -> T + Send + 'static,
+    then: impl FnOnce(&mut Store, T, &mut Context<Store>) + 'static,
+) {
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let _ = tx.send_blocking(work());
+    });
+    cx.spawn(async move |this, cx| {
+        if let Ok(result) = rx.recv().await {
+            let _ = this.update(cx, |s, cx| {
+                then(s, result, cx);
+                cx.notify();
+            });
+        }
+    })
+    .detach();
 }

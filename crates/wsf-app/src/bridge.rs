@@ -35,6 +35,9 @@ pub enum ToService {
     Restart,
     /// Stop the service; then the app quits.
     Quit,
+    /// Stop the service for an update and do not start it again; answered by
+    /// [`FromService::StoppedForUpdate`]. A [`ToService::Reconnect`] starts it again.
+    StopForUpdate,
     /// Fetch a snapshot every second (`true`), or only after `changed`. The
     /// counters of running displays change without a `changed` event.
     Poll(bool),
@@ -67,6 +70,9 @@ pub enum FromService {
     },
     /// The service was asked to stop: quit now.
     Quit,
+    /// The answer to [`ToService::StopForUpdate`]: the service stopped and released the home,
+    /// or why not.
+    StoppedForUpdate(Result<(), String>),
 }
 
 /// GPUI's end of the bridge. Sends never block; with no bridge thread behind
@@ -115,6 +121,8 @@ enum ConnectError {
 enum Ended {
     Lost(String),
     Restart,
+    /// Stopped for an update.
+    Update,
     Quit,
     /// GPUI is gone.
     Gone,
@@ -145,6 +153,12 @@ async fn run(
                         }
                         Ended::Gone => return,
                         Ended::Restart => continue,
+                        Ended::Update => {
+                            send(FromService::StoppedForUpdate(stopped(&home).await));
+                            send(FromService::State(ServiceState::Stopped(
+                                "stopped for an update".into(),
+                            )));
+                        }
                         Ended::Lost(reason) => {
                             send(FromService::State(ServiceState::Stopped(reason)))
                         }
@@ -180,6 +194,13 @@ async fn run(
                 }
                 wait_unlocked(&home).await;
                 connect = true;
+            }
+            ToService::StopForUpdate => {
+                // Not connected: a service of another version may still hold the home.
+                if let Some(text) = mismatch.take() {
+                    let _ = stop_other_version(&home, &text).await;
+                }
+                send(FromService::StoppedForUpdate(stopped(&home).await));
             }
             ToService::Run(line) => send(FromService::Reply {
                 line,
@@ -260,7 +281,7 @@ async fn serve(
                     let _ = client.shutdown().await;
                     return Ended::Quit;
                 }
-                Ok(ToService::Restart) => {
+                Ok(command @ (ToService::Restart | ToService::StopForUpdate)) => {
                     let _ = client.shutdown().await;
                     // The connection closes when the service stops serving.
                     let _ = timeout(START_TIMEOUT, async {
@@ -268,6 +289,9 @@ async fn serve(
                     })
                     .await;
                     drop(client);
+                    if command == ToService::StopForUpdate {
+                        return Ended::Update;
+                    }
                     wait_unlocked(home).await;
                     return Ended::Restart;
                 }
@@ -348,6 +372,20 @@ async fn wait_unlocked(home: &Path) {
     let deadline = Instant::now() + START_TIMEOUT;
     while home_locked(home) && Instant::now() < deadline {
         sleep(RETRY).await;
+    }
+}
+
+/// Waits for the service of `home` to release the home: `Ok` once it did,
+/// the reason if it still holds it after [`START_TIMEOUT`].
+async fn stopped(home: &Path) -> Result<(), String> {
+    wait_unlocked(home).await;
+    if home_locked(home) {
+        Err(
+            "the background service did not stop within 10 s; is `wsf run` running in a terminal?"
+                .into(),
+        )
+    } else {
+        Ok(())
     }
 }
 

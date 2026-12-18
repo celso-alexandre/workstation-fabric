@@ -3,30 +3,30 @@ use std::sync::Mutex;
 
 use super::*;
 
-const PACKAGE: &[u8] = include_bytes!("../tests/fixtures/package.bin");
-const ASSET: &str = "workstation-fabric_0.2.0_x64-setup.exe";
-const GOOD: &str = include_str!("../tests/fixtures/good.minisig");
+pub(crate) const PACKAGE: &[u8] = include_bytes!("../tests/fixtures/package.bin");
+pub(crate) const ASSET: &str = "workstation-fabric_0.2.0_x64-setup.exe";
+pub(crate) const GOOD: &str = include_str!("../tests/fixtures/good.minisig");
 const TAGGED: &str =
     "https://github.com/gabaeba/workstation-fabric/releases/download/v0.2.0/latest.json";
 const ASSETS: &str =
     "https://release-assets.githubusercontent.com/github-production-release-asset/1?sp=r";
 
 /// The throwaway test key of the fixtures (tests/fixtures/README.md).
-fn key() -> &'static str {
+pub(crate) fn key() -> &'static str {
     include_str!("../tests/fixtures/test.pub")
         .lines()
         .nth(1)
         .unwrap()
 }
 
-fn fixture(name: &str) -> String {
+pub(crate) fn fixture(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(name);
     std::fs::read_to_string(path).unwrap()
 }
 
-fn temp_dir(tag: &str) -> PathBuf {
+pub(crate) fn temp_dir(tag: &str) -> PathBuf {
     use std::sync::atomic::{AtomicU32, Ordering};
     static N: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(
@@ -41,20 +41,20 @@ fn temp_dir(tag: &str) -> PathBuf {
 
 /// Gives its answers in order, the last one again when they run out, and keeps what was
 /// asked. No network, no time.
-struct Script {
+pub(crate) struct Script {
     answers: Mutex<VecDeque<Result<Response, String>>>,
     sent: Mutex<Vec<(String, Cap)>>,
 }
 
 impl Script {
-    fn new<const N: usize>(answers: [Result<Response, String>; N]) -> Self {
+    pub(crate) fn new<const N: usize>(answers: [Result<Response, String>; N]) -> Self {
         Self {
             answers: Mutex::new(answers.into()),
             sent: Mutex::default(),
         }
     }
 
-    fn urls(&self) -> Vec<String> {
+    pub(crate) fn urls(&self) -> Vec<String> {
         self.sent
             .lock()
             .unwrap()
@@ -76,7 +76,7 @@ impl Transport for Script {
     }
 }
 
-fn ok(body: &[u8]) -> Result<Response, String> {
+pub(crate) fn ok(body: &[u8]) -> Result<Response, String> {
     Ok(Response {
         status: 200,
         body: body.to_vec(),
@@ -99,7 +99,7 @@ fn to(location: &str) -> Result<Response, String> {
     })
 }
 
-fn feed_of(version: &str, signatures: &[(&str, &str)]) -> Feed {
+pub(crate) fn feed_of(version: &str, signatures: &[(&str, &str)]) -> Feed {
     Feed {
         version: version.into(),
         day: None,
