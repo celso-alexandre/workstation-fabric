@@ -716,8 +716,10 @@ place each kind replaces is found before anything is downloaded.
   stopped afterwards, with a line saying how to start it. The app asks its
   bridge to stop the service, which does not reconnect; the app then takes the
   home lock for the replacement. On success it releases its app lock, starts
-  the new app with the arguments it was started with (`--home`,
-  `--display`, ...), which starts the service again, and quits; on a failure
+  the new app with the arguments it was started with (`--display`, ...), its
+  home given as an absolute `--home` when it was not the default (the new app
+  starts in another folder, and one that macOS's `open` starts does not inherit
+  `WSF_HOME`), which starts the service again, and quits; on a failure
   it shows why and starts the old service again. A new app that does not
   start leaves the old app running with the new service, which the app
   reports as another version with its Restart button (known limit).
@@ -775,14 +777,14 @@ place each kind replaces is found before anything is downloaded.
   markers. Then for each of its entries, sorted: a `<name>.old` left by the
   last update is removed, the current `<name>` is renamed to `<name>.old`
   (Windows allows that for a running program) and the new one moved in. Any
-  failure undoes the steps done, in reverse. A folder that holds anything else
-  (a name the new release does not have, other than its `.old`, the hidden
-  unpack folders of updates and Finder's `.DS_Store`) is refused before the
-  service stops and again before the swap: "move Workstation Fabric into a
-  folder of its own to update it"; unpacked into a shared folder such as
-  Downloads, the update would otherwise take over files of the same names. A
-  file that a later release drops counts as such a name, so that release must
-  say how to remove it. Windows cannot remove a `<name>.old` while a copy
+  failure undoes the steps done, in reverse. Only the archive's own folder is
+  updated: its name must still be the archive's top folder,
+  `workstation-fabric-<version>-<target>` of any version, checked before
+  anything is downloaded and again before the swap. Files moved into a folder
+  of another name, a shared one such as Downloads or `~/bin` for all the
+  updater knows, are refused ("not the archive's own folder"), since an update
+  would take over files of the same names there. Files a later release no
+  longer ships stay in the folder. Windows cannot remove a `<name>.old` while a copy
   from before the last update still runs from it; the install then says to
   close every Workstation Fabric window and command and try again.
 - **`.deb`.** Never installed by Workstation Fabric; apt and dpkg own it. The

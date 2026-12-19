@@ -215,9 +215,12 @@ impl Store {
     /// Keeps what installing needs: the node home and the app's lock. Reads how this copy was
     /// installed, from its marker; nothing goes online.
     pub fn updater(&mut self, home: PathBuf, app_lock: File) {
+        let absolute = std::path::absolute(&home).unwrap_or_else(|_| home.clone());
+        let from_env = std::env::var_os("WSF_HOME").is_some_and(|v| !v.is_empty());
+        let args: Vec<_> = std::env::args_os().skip(1).collect();
+        self.app_args = model::relaunch_args(&args, &absolute, from_env);
         self.home = Some(home);
         self.app_lock = Some(app_lock);
-        self.app_args = std::env::args_os().skip(1).collect();
         self.updates.kind = Some(
             wsf_update::running_exe()
                 .map_err(|e| format!("cannot find this program: {e}"))

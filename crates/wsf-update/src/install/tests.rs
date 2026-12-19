@@ -504,7 +504,8 @@ fn nothing_is_asked_before_the_place_is_found() {
     let dir = temp_dir("place");
     let downloads = dir.join("updates");
     // A plain folder: no marker, no bundle, no AppImage variables.
-    let exe = dir.join("bin").join("wsf");
+    let bin = dir.join(format!("workstation-fabric-0.1.0-{WINDOWS}"));
+    let exe = bin.join("wsf");
     let feed = signed_everything();
     // Each kind on a target that publishes its file, whatever this machine is.
     let refused = |kind, target, this: &Installed, feed: &Feed, key: &str| {
@@ -537,8 +538,8 @@ fn nothing_is_asked_before_the_place_is_found() {
     assert!(e.contains("does not run from the mounted AppImage"), "{e}");
 
     // With the place found, no key and no signature still ask nothing.
-    std::fs::create_dir_all(dir.join("bin")).unwrap();
-    std::fs::write(dir.join("bin/install-kind"), "archive\n").unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("install-kind"), "archive\n").unwrap();
     for kind in [Kind::Archive, Kind::Nsis] {
         assert_eq!(
             refused(kind, WINDOWS, &plain, &feed, ""),
@@ -549,6 +550,19 @@ fn nothing_is_asked_before_the_place_is_found() {
         let e = refused(kind, WINDOWS, &plain, &unsigned, key());
         assert!(e.starts_with("the release does not sign"), "{e}");
     }
+    // An archive's files moved into a folder of another name, a shared one for all it knows:
+    // refused before anything is asked.
+    let shared = dir.join("Downloads");
+    fill(
+        &shared,
+        &[("install-kind", "archive\n"), ("notes.txt", "mine")],
+    );
+    let moved = installed(Kind::Archive, &shared.join("wsf"), &downloads);
+    let e = refused(Kind::Archive, WINDOWS, &moved, &feed, key());
+    assert!(
+        e.contains("is not the archive's own folder (workstation-fabric-<version>-"),
+        "{e}"
+    );
     assert!(!downloads.exists(), "nothing was written");
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -556,7 +570,8 @@ fn nothing_is_asked_before_the_place_is_found() {
 #[test]
 fn nothing_is_written_when_the_download_fails_its_check() {
     let dir = temp_dir("unverified");
-    let (root, downloads) = (dir.join("root"), dir.join("updates"));
+    let root = dir.join(format!("workstation-fabric-0.1.0-{TARGET}"));
+    let downloads = dir.join("updates");
     fill(&root, &[("install-kind", "archive\n"), ("wsf", "old")]);
     let exe = root.join("wsf");
     let Ok(Asset::Download { name }) = crate::asset(Kind::Archive, TARGET, "0.2.0") else {
@@ -629,59 +644,62 @@ fn an_archive_is_unpacked_by_the_system_tar_into_a_hidden_folder() {
 }
 
 #[test]
-fn applying_an_archive_swaps_its_entries_only_in_a_folder_of_its_own() {
+fn applying_an_archive_swaps_its_entries_only_in_its_own_folder() {
     let dir = temp_dir("apply-archive");
-    let root = dir.join("root");
+    let root = dir.join(format!("workstation-fabric-0.1.0-{TARGET}"));
     let programs = archive_files(TARGET);
     let old: Vec<(&str, &str)> = programs.iter().map(|p| (*p, "old")).collect();
     fill(&root, &old);
-    let unpacked = root.join(".workstation-fabric-update-0.2.0");
-    let top = top_folder(&unpacked, "0.2.0", TARGET);
+    // A file an earlier release shipped and the new one does not: it stays, and is no reason
+    // to refuse.
+    fill(&root, &[("DROPPED.md", "old"), ("DROPPED.md.old", "older")]);
     let app_args = [OsString::from("--home"), OsString::from("/nodeB")];
-    let make = |from_app: bool| {
+    let make = |root: &Path, from_app: bool| {
+        let unpacked = root.join(".workstation-fabric-update-0.2.0");
         fill(
-            &top,
+            &top_folder(&unpacked, "0.2.0", TARGET),
             &programs.iter().map(|p| (*p, "new")).collect::<Vec<_>>(),
         );
         let ready = Ready {
             kind: Kind::Archive,
             version: "0.2.0".into(),
             place: Place::Root {
-                root: root.clone(),
-                unpacked: unpacked.clone(),
+                root: root.to_path_buf(),
+                unpacked,
             },
         };
         apply(ready, from_app, &app_args)
     };
 
-    // A file of something else in the folder: the update would take the folder over.
-    std::fs::write(root.join("notes.txt"), "the user's").unwrap();
-    let before = contents(&root);
-    let e = make(false).unwrap_err();
-    assert_eq!(
-        e,
-        format!(
-            "{} holds other files (notes.txt): move Workstation Fabric into a folder of its own \
-             to update it; nothing was replaced",
-            root.display()
-        )
+    // The archive's files moved into a folder of another name: an update would take over
+    // files of the same names there.
+    let shared = dir.join("Downloads");
+    fill(&shared, &old);
+    fill(&shared, &[("README.md", "the user's")]);
+    let before = contents(&shared);
+    let e = make(&shared, false).unwrap_err();
+    assert!(
+        e.starts_with(&format!(
+            "{} is not the archive's own folder (workstation-fabric-<version>-{TARGET})",
+            shared.display()
+        )),
+        "{e}"
     );
-    // Only the unpacked folder, which the refused update leaves to its caller, is new.
-    let after: Vec<_> = contents(&root)
-        .into_iter()
-        .filter(|(n, _)| !n.starts_with(".workstation-fabric-update-"))
-        .collect();
-    assert_eq!(after, before);
-    std::fs::remove_file(root.join("notes.txt")).unwrap();
+    assert!(e.ends_with("nothing was replaced"), "{e}");
+    assert_eq!(
+        contents(&shared),
+        before,
+        "nothing changed, the unpacked folder is gone"
+    );
 
-    let done = make(false).unwrap();
+    let done = make(&root, false).unwrap();
     assert!(
         done.text.ends_with("Run wsf again to use it."),
         "{}",
         done.text
     );
     assert!(!done.exit && done.relaunch.is_none());
-    assert!(!unpacked.exists(), "the unpacked folder is removed");
+    assert!(!root.join(".workstation-fabric-update-0.2.0").exists());
     let after = contents(&root);
     for p in programs {
         if !p.contains('/') {
@@ -689,8 +707,9 @@ fn applying_an_archive_swaps_its_entries_only_in_a_folder_of_its_own() {
             assert!(after.contains(&s(&format!("{p}.old"), "old")), "{p}");
         }
     }
+    assert!(after.contains(&s("DROPPED.md", "old")));
     // A second update: the `.old` entries of the first are its own.
-    let done = make(true).unwrap();
+    let done = make(&root, true).unwrap();
     assert!(done.exit);
     assert_eq!(
         done.relaunch,
@@ -700,42 +719,27 @@ fn applying_an_archive_swaps_its_entries_only_in_a_folder_of_its_own() {
 }
 
 #[test]
-fn only_the_releases_own_names_may_be_in_its_folder() {
-    let ours: Vec<OsString> = ["wsf", "wsf-app", "install-kind", "README.md"]
-        .map(OsString::from)
-        .into();
-    let entries: Vec<OsString> = [
-        "wsf",
-        "wsf.old",
-        "README.md.old",
-        ".workstation-fabric-update-0.2.0",
-        // Left by an update that was killed while it unpacked.
-        ".workstation-fabric-update-0.1.9",
-        // Finder writes one into every folder it shows.
-        ".DS_Store",
-        "notes.txt",
-        "wsf.old.old",
-        "Other.app",
-        ".DS_Store.old",
-        "a",
-        "b",
-        "c",
-    ]
-    .map(OsString::from)
-    .into();
-    assert_eq!(
-        foreign_entries(&entries, &ours),
-        [
-            ".DS_Store.old",
-            "Other.app",
-            "a",
-            "b",
-            "c",
-            "notes.txt",
-            "wsf.old.old"
-        ]
-    );
-    assert!(foreign_entries(&entries[..6], &ours).is_empty());
+fn only_the_archives_own_folder_name_counts() {
+    let t = "x86_64-pc-windows-msvc";
+    for name in [
+        "workstation-fabric-0.1.0-x86_64-pc-windows-msvc",
+        "workstation-fabric-12.0.3-x86_64-pc-windows-msvc",
+    ] {
+        assert!(archive_folder_name(name, t), "{name}");
+    }
+    for name in [
+        "Downloads",
+        "bin",
+        "workstation-fabric",
+        "workstation-fabric-0.1.0-x86_64-unknown-linux-gnu",
+        "workstation-fabric-0.1-x86_64-pc-windows-msvc",
+        "workstation-fabric-v0.1.0-x86_64-pc-windows-msvc",
+        "workstation-fabric-0.1.0x86_64-pc-windows-msvc",
+        "workstation-fabric-0.1.0-x86_64-pc-windows-msvc-copy",
+        "workstation-fabric-0.1.0-x86_64-pc-windows-msvc.old",
+    ] {
+        assert!(!archive_folder_name(name, t), "{name}");
+    }
 }
 
 /// GNU tar runs `gzip` through `PATH`: the user's `PATH` must not choose it.

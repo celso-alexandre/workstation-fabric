@@ -162,7 +162,11 @@ fn prepare_for<T: Transport + ?Sized>(
             &this.exe,
         )?),
         Kind::App => Found::Bundle(app_bundle(&this.exe)?),
-        Kind::Archive => Found::Root(archive_root(&this.exe)?),
+        Kind::Archive => {
+            let root = archive_root(&this.exe)?;
+            own_folder(&root, target)?;
+            Found::Root(root)
+        }
         Kind::Deb => return Err(format!("there is no {} to install", kind.title())),
     };
     let bytes = crate::download(transport, feed, &name, public_key)?;
@@ -189,11 +193,11 @@ fn prepare_for<T: Transport + ?Sized>(
     // A failure here drops `ready`, which removes the unpacked folder.
     match &ready.place {
         Place::Bundle { unpacked, .. } => require(&unpacked.join(BUNDLE), &APP_FILES)?,
-        Place::Root { root, unpacked } => {
-            let top = top_folder(unpacked, version, target);
-            require(&top, archive_files(target))?;
-            // Before the caller stops the service; `apply` checks again.
-            own_folder(root, &top)?;
+        Place::Root { unpacked, .. } => {
+            require(
+                &top_folder(unpacked, version, target),
+                archive_files(target),
+            )?;
         }
         Place::Setup(_) | Place::AppImage { .. } => {}
     }
@@ -255,7 +259,7 @@ pub fn apply(ready: Ready, from_app: bool, app_args: &[OsString]) -> Result<Done
         }
         Place::Root { root, unpacked } => {
             let top = top_folder(unpacked, &version, TARGET);
-            own_folder(root, &top)?;
+            own_folder(root, TARGET)?;
             let mut names = names(&top)?;
             names.sort();
             swap(root, &top, &names)?;
@@ -337,27 +341,6 @@ pub fn relaunch_command(
     }
 }
 
-/// The entries of an archive's folder that an update must not take over: anything but the
-/// names of the new release's top folder `ours`, those names with `.old`, the hidden folders
-/// updates unpack into (one may be left by an update that was killed), and the `.DS_Store`
-/// Finder writes into every folder it shows.
-fn foreign_entries(entries: &[OsString], ours: &[OsString]) -> Vec<String> {
-    let mut foreign: Vec<String> = entries
-        .iter()
-        .filter(|entry| {
-            let own = entry
-                .to_str()
-                .is_some_and(|name| name.starts_with(UPDATE_FOLDER) || name == ".DS_Store");
-            !own && !ours
-                .iter()
-                .any(|name| *entry == name || **entry == aside(name))
-        })
-        .map(|entry| entry.to_string_lossy().into_owned())
-        .collect();
-    foreign.sort();
-    foreign
-}
-
 /// The names in `dir`.
 fn names(dir: &Path) -> Result<Vec<OsString>, String> {
     std::fs::read_dir(dir)
@@ -365,20 +348,30 @@ fn names(dir: &Path) -> Result<Vec<OsString>, String> {
         .map_err(|e: std::io::Error| format!("{}: {e}", dir.display()))
 }
 
-/// Fails unless `root`, an archive's folder, holds only what the update of `version` from the
-/// top folder `top` replaces: an update swaps every name of the new release, so other files
-/// would mean a folder shared with something else.
-fn own_folder(root: &Path, top: &Path) -> Result<(), String> {
-    let foreign = foreign_entries(&names(root)?, &names(top)?);
-    if foreign.is_empty() {
+/// Whether `name` is the top folder of a release archive for `target`,
+/// `workstation-fabric-<version>-<target>`, of any plain version: it keeps that name after
+/// updates.
+fn archive_folder_name(name: &str, target: &str) -> bool {
+    name.strip_prefix("workstation-fabric-")
+        .and_then(|rest| rest.strip_suffix(target))
+        .and_then(|rest| rest.strip_suffix('-'))
+        .is_some_and(|version| crate::plain_version(version).is_some())
+}
+
+/// Fails unless `root`, an archive's folder, is still the archive's own top folder: an update
+/// swaps in every name of the new release, which in a shared folder (the archive's contents
+/// moved into Downloads or `~/bin`) would take over files of the same names.
+fn own_folder(root: &Path, target: &str) -> Result<(), String> {
+    let name = root.file_name().and_then(OsStr::to_str).unwrap_or_default();
+    if archive_folder_name(name, target) {
         return Ok(());
     }
-    let shown: Vec<&str> = foreign.iter().take(5).map(String::as_str).collect();
     Err(format!(
-        "{} holds other files ({}): move Workstation Fabric into a folder of its own to update \
-         it; nothing was replaced",
-        root.display(),
-        shown.join(", ")
+        "{} is not the archive's own folder (workstation-fabric-<version>-{target}): updates \
+         replace files only there, so that files of the same names elsewhere are never taken \
+         over. Keep the folder the archive unpacked into, or install the new version yourself; \
+         nothing was replaced",
+        root.display()
     ))
 }
 

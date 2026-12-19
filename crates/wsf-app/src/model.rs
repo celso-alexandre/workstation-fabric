@@ -722,6 +722,32 @@ pub const INSTALL_WARNING: &str = "Installing stops the background service: conn
 pub const QUIT_WHILE_INSTALLING: &str =
     "An update is being installed. Workstation Fabric quits and starts again when it is done.";
 
+/// The arguments the new app starts with after an update: this app's `args`, with `--home`
+/// given as `home`, the absolute home this app uses, since the new app starts in another
+/// folder. `--home` is added too when the home came from `WSF_HOME` (`from_env`): an app that
+/// macOS's `open` starts does not inherit the caller's environment.
+pub fn relaunch_args(
+    args: &[std::ffi::OsString],
+    home: &std::path::Path,
+    from_env: bool,
+) -> Vec<std::ffi::OsString> {
+    let mut out = Vec::new();
+    let mut named = from_env;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if arg == "--home" {
+            rest.next();
+            named = true;
+        } else {
+            out.push(arg.clone());
+        }
+    }
+    if named {
+        out.extend(["--home".into(), home.as_os_str().to_owned()]);
+    }
+    out
+}
+
 /// The Updates card as the Settings page shows it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct UpdateCard {
@@ -1736,6 +1762,28 @@ mod tests {
             notes: notes.into(),
             signatures: Default::default(),
         })
+    }
+
+    /// The new app starts in its install folder, and an app that macOS's `open` starts does not
+    /// inherit `WSF_HOME`: it gets the old app's home as an absolute `--home`.
+    #[test]
+    fn the_new_app_gets_the_same_home_and_options() {
+        let os = |a: &[&str]| -> Vec<std::ffi::OsString> { a.iter().map(Into::into).collect() };
+        let home = std::path::Path::new("/abs/nodeB");
+        assert_eq!(
+            relaunch_args(
+                &os(&["--home", "nodeB", "--display", "2", "--no-focus"]),
+                home,
+                false
+            ),
+            os(&["--display", "2", "--no-focus", "--home", "/abs/nodeB"])
+        );
+        assert_eq!(
+            relaunch_args(&os(&["--no-focus"]), home, true),
+            os(&["--no-focus", "--home", "/abs/nodeB"])
+        );
+        // The default home: nothing to add, so the Windows setup can start the app itself.
+        assert!(relaunch_args(&[], home, false).is_empty());
     }
 
     #[test]
