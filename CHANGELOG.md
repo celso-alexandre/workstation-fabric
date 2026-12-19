@@ -6,6 +6,11 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-19
+
+The first version that updates itself. Install it by hand once; later
+versions install from the app's Settings page or with `wsf update`.
+
 ### Added
 
 - Updates: `wsf update` and Check for updates on the app's Settings page say
