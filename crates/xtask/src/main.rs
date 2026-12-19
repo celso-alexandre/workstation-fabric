@@ -30,13 +30,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use xtask::{
-    DEB_DEPENDS, DEB_RECOMMENDS, FEED, Facts, Installer, MAC_CERTIFICATE, MARKER, NAME, Plan,
-    Result, Target, archive_files, archive_name, asset_names, bump_version, check_assets,
-    check_marker, check_owners, check_requirement, codesign_args, current_version, dmg_attach_args,
-    dmg_create_args, downloads, feed_json, find_file, find_marker, icns, ico, installer_name,
-    list_files, mac_assets, mac_sign_targets, mac_tar_args, missing_files, package_name,
-    packager_config, parse_releases, plan_notes, png_size, release_notes, release_plan, remote_tag,
-    sign_args, stage, target, utc_day, utc_time, version_line,
+    DEB_DEPENDS, DEB_RECOMMENDS, DMG_SYSTEM_ENTRIES, FEED, Facts, Installer, MAC_CERTIFICATE,
+    MARKER, NAME, Plan, Result, Target, archive_files, archive_name, asset_names, bump_version,
+    check_assets, check_marker, check_no_apple_double, check_owners, check_requirement,
+    check_same_contents, codesign_args, current_version, dmg_attach_args, dmg_create_args,
+    downloads, feed_json, find_file, find_marker, icns, ico, installer_name, list_files,
+    mac_assets, mac_sign_targets, mac_tar_args, missing_files, package_name, packager_config,
+    parse_releases, plan_notes, png_size, release_notes, release_plan, remote_tag, sign_args,
+    stage, target, utc_day, utc_time, version_line,
 };
 
 fn main() -> ExitCode {
@@ -629,7 +630,8 @@ fn check_program(
 /// unpacking it as root does not give its files to the build machine's user: bsdtar's spelling
 /// on macOS, GNU tar's on Linux.
 const OWNED_BY_ROOT: &[&str] = if cfg!(target_os = "macos") {
-    &["--uid", "0", "--gid", "0"]
+    // Without the `._` entries macOS's tar writes for extended attributes.
+    &["--uid", "0", "--gid", "0", "--no-mac-metadata"]
 } else {
     &["--owner=0", "--group=0", "--numeric-owner"]
 };
@@ -761,7 +763,9 @@ fn mac_files(root: &Path, dir: &Path) -> Result<(String, Vec<PathBuf>)> {
 
 /// Signs the three macOS assets of the version in `dir` again with the project certificate in
 /// `keychain`: unpacks each into a work folder, signs inside out, and packs it again under the
-/// same name. Runs only Apple's tools and `tar`, never a program from the packages.
+/// same name, then requires that it holds exactly what it held before (hidden files and links
+/// included; a disk image may gain only `DMG_SYSTEM_ENTRIES`). Runs only Apple's tools and
+/// `tar`, never a program from the packages.
 fn mac_sign(root: &Path, dir: &Path, keychain: &Path) -> Result<()> {
     if MAC_CERTIFICATE.is_empty() {
         return Err("MAC_CERTIFICATE is empty: no certificate to sign with.".into());
@@ -810,20 +814,32 @@ fn mac_sign(root: &Path, dir: &Path, keychain: &Path) -> Result<()> {
         output(tar, &args, from).map(drop)
     };
 
+    // Packed again, `file` must hold exactly what it held before: `before`, as `list_files`
+    // listed it unpacked.
+    let same = |file: &Path, before: &[String], into: &Path| -> Result<()> {
+        unpack(file, into)?;
+        check_same_contents(before, &list_files(into)?, &[])
+            .map_err(|error| format!("{}: {error}", file.display()))
+    };
+
     // The archive: the bundle and the CLI beside it, in the top folder.
     let target = target("aarch64-apple-darwin")?;
     let name = package_name(&version, target);
     let unpacked = work.join("archive");
     unpack(archive, &unpacked)?;
+    let before = list_files(&unpacked)?;
     sign(&unpacked.join(&name), true)?;
     pack(archive, &unpacked, &name)?;
+    same(archive, &before, &work.join("archive-again"))?;
     println!("{}", archive.display());
 
     // The `.app.tar.gz`: the bundle alone.
     let unpacked = work.join("app");
     unpack(app, &unpacked)?;
+    let before = list_files(&unpacked)?;
     sign(&unpacked, false)?;
     pack(app, &unpacked, xtask::APP_BUNDLE)?;
+    same(app, &before, &work.join("app-again"))?;
     println!("{}", app.display());
 
     // The `.dmg`: its whole volume copied out, signed and made into a new image.
@@ -834,26 +850,39 @@ fn mac_sign(root: &Path, dir: &Path, keychain: &Path) -> Result<()> {
     let args = dmg_attach_args(dmg, &mounted);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     output(hdiutil, &args, &work)?;
-    let copied = output(
-        Path::new("/usr/bin/ditto"),
-        &[&mounted.to_string_lossy(), &volume.to_string_lossy()],
-        &work,
-    );
+    let copied = list_volume(&mounted).and_then(|before| {
+        output(
+            Path::new("/usr/bin/ditto"),
+            &[&mounted.to_string_lossy(), &volume.to_string_lossy()],
+            &work,
+        )
+        .map(|_| before)
+    });
     output(hdiutil, &["detach", &mounted.to_string_lossy()], &work)?;
-    copied?;
+    let before = copied?;
     sign(&volume, false)?;
     let made = work.join("signed.dmg");
     let args = dmg_create_args(&volume, &made);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     output(hdiutil, &args, &work)?;
+    let again = work.join("mounted-again");
+    fresh(&again)?;
+    let args = dmg_attach_args(&made, &again);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    output(hdiutil, &args, &work)?;
+    let after = list_volume(&again);
+    output(hdiutil, &["detach", &again.to_string_lossy()], &work)?;
+    check_same_contents(&before, &after?, &DMG_SYSTEM_ENTRIES)
+        .map_err(|error| format!("{}: {error}", dmg.display()))?;
     fs::rename(&made, dmg).map_err(|error| format!("{}: {error}", dmg.display()))?;
     println!("{}", dmg.display());
     fs::remove_dir_all(&work).map_err(|error| format!("{}: {error}", work.display()))
 }
 
 /// Checks the three macOS assets of the version in `dir` after `mac-sign`: everything `package`
-/// and `installers` check, every signed program and bundle's designated requirement names the
-/// project certificate, and every entry of both `.tar.gz` files is owned by 0.
+/// and `installers` check, every signed program and bundle's designated requirement is exactly
+/// its identifier and the project certificate, and every entry of both `.tar.gz` files is owned
+/// by 0, none an AppleDouble `._` entry.
 fn mac_check(root: &Path, dir: &Path) -> Result<()> {
     let (version, files) = mac_files(root, dir)?;
     let [archive, app, dmg] = &files[..] else {
@@ -875,9 +904,15 @@ fn mac_check(root: &Path, dir: &Path) -> Result<()> {
             &work,
         )?;
         check_owners(&listing).map_err(|error| format!("{}: {error}", file.display()))?;
+        let names = output(
+            Path::new("/usr/bin/tar"),
+            &["-tzf", &file.to_string_lossy()],
+            &work,
+        )?;
+        check_no_apple_double(&names).map_err(|error| format!("{}: {error}", file.display()))?;
     }
     let requirements = |dir: &Path, cli_beside: bool| -> Result<()> {
-        for (path, _) in mac_sign_targets(dir, cli_beside) {
+        for (path, identifier) in mac_sign_targets(dir, cli_beside) {
             output(
                 Path::new("/usr/bin/codesign"),
                 &["--verify", "--strict", &path.to_string_lossy()],
@@ -888,8 +923,13 @@ fn mac_check(root: &Path, dir: &Path) -> Result<()> {
                 &["-d", "-r-", &path.to_string_lossy()],
                 dir,
             )?;
-            check_requirement(&said, MAC_CERTIFICATE)
-                .map_err(|error| format!("{}: {error}", path.display()))?;
+            // The bundle takes its identifier from Info.plist.
+            check_requirement(
+                &said,
+                identifier.unwrap_or(xtask::IDENTIFIER),
+                MAC_CERTIFICATE,
+            )
+            .map_err(|error| format!("{}: {error}", path.display()))?;
             println!("{}: signed with the project certificate", path.display());
         }
         Ok(())
@@ -959,4 +999,29 @@ fn output_all(program: &Path, args: &[&str], dir: &Path) -> Result<String> {
         ));
     }
     Ok(said)
+}
+
+/// Every file of a disk image's volume mounted at `mount`, as `list_files` lists a folder,
+/// hidden files and links included; the entries the system may add at its top
+/// (`DMG_SYSTEM_ENTRIES`) are listed by name only, never read.
+fn list_volume(mount: &Path) -> Result<Vec<String>> {
+    let mut files = Vec::new();
+    let entries =
+        fs::read_dir(mount).map_err(|error| format!("Cannot list {}: {error}", mount.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("Cannot list {}: {error}", mount.display()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if folder && !DMG_SYSTEM_ENTRIES.contains(&name.as_str()) {
+            files.extend(
+                list_files(&entry.path())?
+                    .into_iter()
+                    .map(|file| format!("{name}/{file}")),
+            );
+        } else {
+            files.push(name);
+        }
+    }
+    files.sort();
+    Ok(files)
 }

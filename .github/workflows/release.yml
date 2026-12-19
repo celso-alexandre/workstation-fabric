@@ -284,6 +284,8 @@ jobs:
             exit 1
           fi
       - name: Import the certificate into a temporary keychain
+        # Only Apple's tools by absolute path run while the secrets are here: macos-latest puts
+        # Homebrew first in PATH.
         env:
           WSF_MAC_CERTIFICATE: ${{ secrets.WSF_MAC_CERTIFICATE }}
           WSF_MAC_CERTIFICATE_PASSWORD: ${{ secrets.WSF_MAC_CERTIFICATE_PASSWORD }}
@@ -291,18 +293,18 @@ jobs:
           umask 077
           p12="$RUNNER_TEMP/signing.p12"
           keychain="$RUNNER_TEMP/signing.keychain-db"
-          printf '%s' "$WSF_MAC_CERTIFICATE" | base64 --decode > "$p12"
-          keychain_password="$(openssl rand -hex 32)"
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 1200 "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$p12" -k "$keychain" -P "$WSF_MAC_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+          printf '%s' "$WSF_MAC_CERTIFICATE" | /usr/bin/base64 --decode > "$p12"
+          keychain_password="$(/usr/bin/openssl rand -hex 32)"
+          /usr/bin/security create-keychain -p "$keychain_password" "$keychain"
+          /usr/bin/security set-keychain-settings -lut 1200 "$keychain"
+          /usr/bin/security unlock-keychain -p "$keychain_password" "$keychain"
+          /usr/bin/security import "$p12" -k "$keychain" -P "$WSF_MAC_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          /usr/bin/security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
           # First in the user's search list, so that codesign finds the certificate's chain.
           # shellcheck disable=SC2046 # one keychain path per word
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          /usr/bin/security list-keychains -d user -s "$keychain" $(/usr/bin/security list-keychains -d user | /usr/bin/tr -d '"')
           rm -f "$p12"
-          security find-identity -p codesigning "$keychain"
+          /usr/bin/security find-identity -p codesigning "$keychain"
       - name: Sign the macOS files
         # No secret in this step: the key stays in the keychain.
         run: target/debug/xtask mac-sign --dir mac --keychain "$RUNNER_TEMP/signing.keychain-db"
@@ -311,12 +313,17 @@ jobs:
         run: |
           keychain="$RUNNER_TEMP/signing.keychain-db"
           kept=()
-          for k in $(security list-keychains -d user | tr -d '"'); do
+          for k in $(/usr/bin/security list-keychains -d user | /usr/bin/tr -d '"'); do
             [ "$k" = "$keychain" ] || [ "$k" = "/private$keychain" ] || kept+=("$k")
           done
-          security list-keychains -d user -s "${kept[@]}"
-          security delete-keychain "$keychain" 2> /dev/null || true
+          /usr/bin/security list-keychains -d user -s "${kept[@]}"
+          /usr/bin/security delete-keychain "$keychain" 2> /dev/null || true
           rm -f "$keychain" "$RUNNER_TEMP/signing.p12"
+          # The next step runs programs from the packages: the key must be gone by then.
+          if [ -e "$keychain" ] || /usr/bin/security list-keychains -d user | /usr/bin/grep -qF "$keychain"; then
+            echo "::error::The signing keychain is still there or still in the search list."
+            exit 1
+          fi
       - name: Check the signed files
         # After the keychain is gone: the signatures stand on their own.
         run: target/debug/xtask mac-check --dir mac
@@ -440,7 +447,11 @@ jobs:
       - name: Check every file with the updater's code
         env:
           WSF_RELEASE_DIR: ${{ github.workspace }}/release
-        run: cargo test -p wsf-update --locked --test release_assets -- --ignored --nocapture
+        # A filter that matches nothing would pass without checking anything: the test must have
+        # run and passed.
+        run: |
+          cargo test -p wsf-update --locked --test release_assets -- --include-ignored --exact every_release_file_passes_the_updaters_checks --nocapture | tee "$RUNNER_TEMP/verify.log"
+          grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/verify.log"
 
   release:
     name: Release

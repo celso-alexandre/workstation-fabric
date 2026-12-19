@@ -9,14 +9,15 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use xtask::{
-    FEED, Facts, MAC_CERTIFICATE, Plan, Release, RemoteTag, TARGETS, archive_files, archive_name,
-    asset_names, bump_version, check_assets, check_marker, check_owners, check_requirement,
-    codesign_args, current_version, dmg_attach_args, dmg_create_args, downloads, feed_json,
-    find_file, find_marker, icns, ico, info_plist, list_files, mac_assets, mac_sign_targets,
-    mac_tar_args, marker_places, missing_files, next_version, packager_config, parse_releases,
-    parse_version, plan_notes, png_size, release_changelog, release_files, release_notes,
-    release_plan, release_version, remote_tag, set_version, sign_args, stage, target, utc_day,
-    utc_time, version_line,
+    DMG_SYSTEM_ENTRIES, FEED, Facts, MAC_CERTIFICATE, Plan, Release, RemoteTag, TARGETS,
+    archive_files, archive_name, asset_names, bump_version, check_assets, check_marker,
+    check_no_apple_double, check_owners, check_requirement, check_same_contents, codesign_args,
+    current_version, dmg_attach_args, dmg_create_args, downloads, feed_json, find_file,
+    find_marker, icns, ico, info_plist, list_files, mac_assets, mac_sign_targets, mac_tar_args,
+    marker_places, missing_files, next_version, packager_config, parse_releases, parse_version,
+    plan_notes, png_size, release_changelog, release_files, release_notes, release_plan,
+    release_version, remote_tag, set_version, sign_args, stage, target, utc_day, utc_time,
+    version_line,
 };
 
 /// A fresh directory, removed when dropped.
@@ -1440,6 +1441,7 @@ fn the_mac_release_files_are_signed_inside_out_with_the_project_certificate() {
             "0".into(),
             "--gid".into(),
             "0".into(),
+            "--no-mac-metadata".into(),
             "-czf".into(),
             path(archive),
             "-C".into(),
@@ -1479,27 +1481,112 @@ fn the_mac_release_files_are_signed_inside_out_with_the_project_certificate() {
 }
 
 #[test]
-fn a_signature_counts_only_when_its_requirement_names_the_certificate() {
+fn a_signature_counts_only_with_the_exact_requirement_codesign_derives() {
     let sha1 = "772947B9FDB77C8E20A691A7D133128DC1052D44";
-    for good in [
-        "Executable=/x/wsf\ndesignated => identifier \"wsf\" and certificate root = H\"772947b9fdb77c8e20a691a7d133128dc1052d44\"\n",
-        "designated => identifier \"workstation-fabric.app\" and certificate leaf = H\"772947B9FDB77C8E20A691A7D133128DC1052D44\"",
-        "designated => certificate leaf=H\"772947b9fdb77c8e20a691a7d133128dc1052d44\"",
+    let ours = "772947b9fdb77c8e20a691a7d133128dc1052d44";
+    let other = "0000000000000000000000000000000000000000";
+    for (identifier, good) in [
+        (
+            "wsf",
+            format!(
+                "Executable=/x/wsf\ndesignated => identifier \"wsf\" and certificate root = H\"{ours}\"\n"
+            ),
+        ),
+        (
+            "workstation-fabric.app",
+            format!(
+                "designated => identifier \"workstation-fabric.app\" and certificate leaf = H\"{}\"",
+                ours.to_uppercase()
+            ),
+        ),
     ] {
-        assert_eq!(check_requirement(good, sha1), Ok(()), "{good}");
+        assert_eq!(check_requirement(&good, identifier, sha1), Ok(()), "{good}");
     }
     for bad in [
         // Ad hoc: the hash of this one build.
-        "designated => cdhash H\"0123456789abcdef0123456789abcdef01234567\"",
-        // The certificate, or any build with this hash: still ad hoc.
-        "designated => (identifier \"wsf\" and certificate root = H\"772947b9fdb77c8e20a691a7d133128dc1052d44\") or cdhash H\"0123456789abcdef0123456789abcdef01234567\"",
-        "designated => identifier \"wsf\" and certificate root = H\"0000000000000000000000000000000000000000\"",
-        "designated => identifier \"wsf\" and (certificate root = H\"772947b9fdb77c8e20a691a7d133128dc1052d44\" or certificate root = H\"0000000000000000000000000000000000000000\")",
-        "designated => identifier \"wsf\" and certificate leaf[subject.CN] = \"Workstation Fabric\"",
-        "designated => anchor apple generic",
-        "",
+        "designated => cdhash H\"0123456789abcdef0123456789abcdef01234567\"".to_string(),
+        format!("designated => identifier \"wsf\" and certificate root = H\"{ours}\" or cdhash H\"0123456789abcdef0123456789abcdef01234567\""),
+        format!("designated => identifier \"wsf\" and certificate root = H\"{ours}\" or identifier \"y\""),
+        format!("designated => identifier \"wsf\" and certificate root = H\"{ours}\" or anchor apple"),
+        format!("designated => identifier \"wsf\" and certificate root = H\"{ours}\" and info [x] = \"y\""),
+        format!("designated => identifier \"wsf-app\" and certificate root = H\"{ours}\""),
+        format!("designated => identifier \"wsf\" and certificate root = H\"{other}\""),
+        format!("designated => certificate leaf = H\"{ours}\""),
+        "designated => identifier \"wsf\" and certificate leaf[subject.CN] = \"Workstation Fabric\"".to_string(),
+        "designated => anchor apple generic".to_string(),
+        format!("identifier \"wsf\" and certificate root = H\"{ours}\""),
+        String::new(),
     ] {
-        assert!(check_requirement(bad, sha1).is_err(), "{bad}");
+        assert!(check_requirement(&bad, "wsf", sha1).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn signing_again_keeps_exactly_the_contents() {
+    let files = |list: &[&str]| -> Vec<String> { list.iter().map(|f| f.to_string()).collect() };
+    let volume = files(&[
+        ".DS_Store",
+        ".VolumeIcon.icns",
+        ".background/background.png",
+        "Applications",
+        "Workstation Fabric.app/Contents/MacOS/wsf",
+    ]);
+    // The system may add these at a volume's top.
+    let mut attached = volume.clone();
+    attached.extend(files(&[
+        ".fseventsd/fseventsd-uuid",
+        ".Trashes",
+        ".Spotlight-V100/Store-V2/x",
+    ]));
+    assert_eq!(
+        check_same_contents(&volume, &attached, &DMG_SYSTEM_ENTRIES),
+        Ok(())
+    );
+    for (before, after, allowed) in [
+        // The `Applications` link lost.
+        (
+            volume.clone(),
+            volume[..3]
+                .iter()
+                .chain(&volume[4..])
+                .cloned()
+                .collect::<Vec<_>>(),
+            &DMG_SYSTEM_ENTRIES[..],
+        ),
+        // Something gained.
+        (
+            volume.clone(),
+            [volume.clone(), files(&["extra"])].concat(),
+            &DMG_SYSTEM_ENTRIES[..],
+        ),
+        // In an archive nothing may be added.
+        (volume.clone(), attached.clone(), &[][..]),
+        // Only at the top.
+        (
+            volume.clone(),
+            [volume.clone(), files(&["Workstation Fabric.app/.Trashes"])].concat(),
+            &DMG_SYSTEM_ENTRIES[..],
+        ),
+    ] {
+        assert!(
+            check_same_contents(&before, &after, allowed).is_err(),
+            "{after:?}"
+        );
+    }
+}
+
+#[test]
+fn a_mac_archive_has_no_apple_double_entries() {
+    assert_eq!(
+        check_no_apple_double("top/\ntop/wsf\ntop/Workstation Fabric.app/Contents/Info.plist\n"),
+        Ok(())
+    );
+    for bad in [
+        "top/._wsf\n",
+        "._top\n",
+        "top/Workstation Fabric.app/._Contents/\n",
+    ] {
+        assert!(check_no_apple_double(bad).is_err(), "{bad}");
     }
 }
 

@@ -71,14 +71,18 @@ release.
   secret is read and downloads the unsigned macOS files. A step that sees only
   whether each secret is empty fails, naming `WSF_MAC_CERTIFICATE`,
   `WSF_MAC_CERTIFICATE_PASSWORD` and this document, when either is. The next
-  step alone sees both: under `umask 077` it decodes the certificate into
+  step alone sees both and runs only Apple's tools by absolute path
+  (`/usr/bin/security`, `/usr/bin/openssl`, `/usr/bin/base64`, `/usr/bin/tr`;
+  the runner puts Homebrew first in `PATH`): under `umask 077` it decodes the certificate into
   `$RUNNER_TEMP`, creates `signing.keychain-db` there with a random password
   (`openssl rand -hex 32`), locks it after 20 minutes, imports the
   certificate for `/usr/bin/codesign` only, sets the key's partition list,
   puts the keychain first in the user's search list, deletes the `.p12` and
   prints the identity. `xtask mac-sign` then signs in a step without secrets;
   a step that always runs removes the keychain from the search list and
-  deletes it; `xtask mac-check` checks the files after the keychain is gone;
+  deletes it, and fails if the keychain file or its search-list entry is
+  still there; `xtask mac-check`, which runs the packaged programs'
+  `--version`, checks the files only after that;
   the job uploads them as `workstation-fabric-aarch64-apple-darwin-<commit>`,
   where the other jobs find them.
 - **sign** (`ubuntu-24.04`, 15 min, `contents: read`, environment `release`),
@@ -97,8 +101,11 @@ release.
 - **verify** (`ubuntu-24.04`, 30 min, `contents: read`, no secrets and no
   environment), after sign: downloads the build artifacts and the signatures
   into one folder and runs
-  `cargo test -p wsf-update --locked --test release_assets -- --ignored --nocapture`
-  with `WSF_RELEASE_DIR` naming it ("The updater's signing key").
+  `cargo test -p wsf-update --locked --test release_assets -- --include-ignored --exact every_release_file_passes_the_updaters_checks --nocapture`
+  with `WSF_RELEASE_DIR` naming it ("The updater's signing key"), its output
+  kept in a file; the job fails unless that output says
+  `test result: ok. 1 passed`, so a filter that matches no test cannot pass
+  it.
 - **release** (`ubuntu-24.04`, 20 min, `contents: write`, one at a time), only
   when the plan said publish and the build, sign-macos, sign and verify jobs
   each succeeded (its condition names all four results): plans again, since
@@ -161,8 +168,8 @@ section at the bump, before the release commit.
 | `installers --target <triple> --out <dir>` | Makes the target's installers with cargo-packager from the release build, one run per format with that format's `install-kind` marker as a resource, fails if cargo-packager's `-v` log shows a download ("Tools downloaded during the build"), names them as published, and checks each without installing it: unpacks it (`7z` for the setup, `dpkg-deb -x` plus its `Package`, `Depends` and `Recommends` for the `.deb`, `--appimage-extract` for the AppImage, `hdiutil attach` read-only for the `.dmg`, `tar` for the `.app.tar.gz`), requires its files, requires that `wsf` and `wsf-app` each find the marker with the format's word, runs both programs' `--version` when the target is the machine's own, and on macOS verifies the app's signature. |
 | `sign --dir <dir> --key <file>` | Signs each of the version's 9 assets in `<dir>` with `minisign -S -s <key> -m <asset> -t file:<asset> -x <asset>.minisig`, writing the password from `WSF_SIGNING_KEY_PASSWORD` to minisign's standard input. Signs nothing unless the password is set, every asset is there and the key file exists; stops at the first failure with minisign's message. |
 | `feed --dir <dir>` | Writes `<dir>/latest.json`: `version`, `pub_date` (UTC, `YYYY-MM-DDTHH:MM:SSZ`), `notes` (the release notes) and `signatures`, each asset's name with the text of its `.minisig`. Fails, writing nothing, when a signature file is missing. |
-| `mac-sign --dir <dir> --keychain <file>` | macOS only. Requires the version's three macOS assets in `<dir>` and refuses while `MAC_CERTIFICATE` is empty. Signs each again with the project certificate from the keychain `<file>`: `codesign --force --sign <MAC_CERTIFICATE> --keychain <file> --timestamp=none`, inside out (the bundle's `Contents/MacOS/wsf` with `--identifier wsf`, then the bundle, whose identifier `workstation-fabric.app` comes from `Info.plist`, and in the archive also the `wsf` beside it with `--identifier wsf`). The `.tar.gz` files are unpacked into a work folder, signed and packed again with every entry owned by 0; the `.dmg` is attached read-only, its volume copied out with `ditto`, the app signed there and a new image made with `hdiutil create -volname "Workstation Fabric" -format UDZO`. Runs only Apple's tools and `tar`, never a program from the packages. |
-| `mac-check --dir <dir>` | On the three signed macOS files: the checks of `package` and `installers` (file lists, markers, both programs' `--version`, `codesign --verify --strict`), plus `codesign --verify --strict` of every signed program, a designated requirement (`codesign -d -r-`) that names the project certificate (`certificate leaf` or `certificate root`) and never a `cdhash`, and every entry of both `.tar.gz` files owned by 0 (`tar --numeric-owner -tvzf`). |
+| `mac-sign --dir <dir> --keychain <file>` | macOS only. Requires the version's three macOS assets in `<dir>` and refuses while `MAC_CERTIFICATE` is empty. Signs each again with the project certificate from the keychain `<file>`: `codesign --force --sign <MAC_CERTIFICATE> --keychain <file> --timestamp=none`, inside out (the bundle's `Contents/MacOS/wsf` with `--identifier wsf`, then the bundle, whose identifier `workstation-fabric.app` comes from `Info.plist`, and in the archive also the `wsf` beside it with `--identifier wsf`). The `.tar.gz` files are unpacked into a work folder, signed and packed again with every entry owned by 0 and no AppleDouble `._` entries (`--no-mac-metadata`); the `.dmg` is attached read-only, its volume copied out with `ditto`, the app signed there and a new image made with `hdiutil create -volname "Workstation Fabric" -format UDZO`. Each new file must hold exactly what the old one held, hidden files and links included (listed unpacked, the images as attached read-only); a disk image may only gain `.fseventsd`, `.Trashes` and `.Spotlight-V100` at the top of its volume. Runs only Apple's tools and `tar`, never a program from the packages. |
+| `mac-check --dir <dir>` | On the three signed macOS files: the checks of `package` and `installers` (file lists, markers, both programs' `--version`, `codesign --verify --strict`), plus `codesign --verify --strict` of every signed program, a designated requirement (`codesign -d -r-`) that is exactly `identifier "<id>" and certificate root = H"<sha1>"` (or `certificate leaf`), with `wsf` for both CLIs and `workstation-fabric.app` for the bundle, every entry of both `.tar.gz` files owned by 0 (`tar --numeric-owner -tvzf`) and none an AppleDouble `._` entry (`tar -tzf`). |
 | `check-assets --dir <dir>` | Requires exactly the version's 19 files in `<dir>`: the 9 assets, a `.minisig` for each and `latest.json`. |
 | `icons --dir <dir>` | Packs the icon PNGs into `workstation-fabric.ico` and `workstation-fabric.icns` ([crates/wsf-app/icons/README.md](../crates/wsf-app/icons/README.md)). |
 
@@ -257,7 +264,7 @@ the copy fail with NSIS's Retry and Cancel. The app starts the service again
 when it starts (D38).
 
 For an update, the updater starts the setup detached with `/P /NS`, plus `/R`
-when the app asked: passive (a progress bar, no questions; the template closes
+when the app asked and was started without arguments, which `/R` cannot pass: passive (a progress bar, no questions; the template closes
 a running `wsf-app.exe` without asking and skips the old uninstaller), no
 shortcut the user removed comes back (`/NS`), and `/R` starts
 `$INSTDIR\wsf-app.exe` again after a passive install. Read in cargo-packager
@@ -437,6 +444,10 @@ repository.
   to Workstation Fabric. Replace it then.
 - **Empty `MAC_CERTIFICATE`:** `mac-sign` refuses, so the release fails closed
   instead of shipping ad hoc files.
+- **Exact contents:** `mac-sign` requires that each re-signed file holds
+  exactly what the unsigned one held, hidden files and links included, and
+  `mac-check` that every requirement is exactly the identifier and the
+  certificate.
 
 Nothing of this has run yet: the job first runs on GitHub with the next
 release, and only the first update between two releases shows whether macOS

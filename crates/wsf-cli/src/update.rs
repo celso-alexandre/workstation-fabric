@@ -122,7 +122,7 @@ async fn install(
     .map_err(failed)?;
     // Both locks are held until the files are replaced: no app and no service starts meanwhile.
     let (home_lock, was_running) = stop_service(home).await?;
-    let done = tokio::task::spawn_blocking(move || install::apply(ready, false)).await?;
+    let done = tokio::task::spawn_blocking(move || install::apply(ready, false, &[])).await?;
     drop(home_lock);
     drop(app_lock);
     let mut text = done.map_err(failed)?.text;

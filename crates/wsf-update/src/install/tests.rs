@@ -58,10 +58,17 @@ fn each_program_is_run_by_its_absolute_path_with_fixed_arguments() {
     // Only the app asks the setup to start it again; `/NS`: a passive setup would otherwise
     // put back a shortcut the user removed.
     let setup = file("workstation-fabric_0.2.0_x64-setup.exe");
-    let cli = setup_command(&setup, false);
+    let cli = setup_command(&setup, false, &[]);
     assert_eq!(cli.0, setup);
     assert_eq!(args(&cli), ["/P", "/NS"]);
-    assert_eq!(args(&setup_command(&setup, true)), ["/P", "/NS", "/R"]);
+    assert_eq!(args(&setup_command(&setup, true, &[])), ["/P", "/NS", "/R"]);
+    // `/R` cannot pass the app's arguments: an app started with `--home` must not come back on
+    // the default home.
+    let started_with = [OsString::from("--home"), OsString::from("D:\\nodeB")];
+    assert_eq!(
+        args(&setup_command(&setup, true, &started_with)),
+        ["/P", "/NS"]
+    );
 
     let archive = file("workstation-fabric-0.2.0-x86_64-pc-windows-msvc.zip");
     let (tar_program, a) = tar_command(&tar(), &archive, &file("into"));
@@ -124,12 +131,55 @@ fn each_program_is_run_by_its_absolute_path_with_fixed_arguments() {
         (Kind::Nsis, WINDOWS, root.clone(), None),
         (Kind::Deb, LINUX, root.clone(), None),
     ] {
-        let got = relaunch_command(kind, target, &path);
+        let got = relaunch_command(kind, target, &path, &[]);
         if let Some((program, _)) = &got {
             // `/usr/bin/open` has no drive, so Windows calls it relative; macOS does not.
             assert!(program.has_root(), "{kind:?}");
         }
         assert_eq!(got, want, "{kind:?} on {target}");
+    }
+    // The new app gets the arguments the old one was started with.
+    let with: Vec<OsString> = ["--home", "/nodeB", "--no-focus"]
+        .map(OsString::from)
+        .into();
+    let open_with = |bundle: PathBuf| {
+        let mut a = vec![OsString::from("-n"), bundle.into()];
+        a.push("--args".into());
+        a.extend(with.iter().cloned());
+        Some((PathBuf::from("/usr/bin/open"), a))
+    };
+    for (kind, target, path, want) in [
+        (
+            Kind::AppImage,
+            LINUX,
+            image.clone(),
+            Some((image.clone(), with.clone())),
+        ),
+        (Kind::App, MAC, bundle.clone(), open_with(bundle.clone())),
+        (
+            Kind::Archive,
+            MAC,
+            root.clone(),
+            open_with(root.join("Workstation Fabric.app")),
+        ),
+        (
+            Kind::Archive,
+            WINDOWS,
+            root.clone(),
+            Some((root.join("wsf-app.exe"), with.clone())),
+        ),
+        (
+            Kind::Archive,
+            LINUX,
+            root.clone(),
+            Some((root.join("wsf-app"), with.clone())),
+        ),
+    ] {
+        assert_eq!(
+            relaunch_command(kind, target, &path, &with),
+            want,
+            "{kind:?} on {target}"
+        );
     }
 
     // A program found through PATH is never run. Names that no system has, so a broken guard
@@ -579,18 +629,15 @@ fn an_archive_is_unpacked_by_the_system_tar_into_a_hidden_folder() {
 }
 
 #[test]
-fn applying_an_archive_swaps_its_entries_and_keeps_the_users_files() {
+fn applying_an_archive_swaps_its_entries_only_in_a_folder_of_its_own() {
     let dir = temp_dir("apply-archive");
     let root = dir.join("root");
     let programs = archive_files(TARGET);
-    let old: Vec<(&str, &str)> = programs
-        .iter()
-        .map(|p| (*p, "old"))
-        .chain([("notes.txt", "the user's")])
-        .collect();
+    let old: Vec<(&str, &str)> = programs.iter().map(|p| (*p, "old")).collect();
     fill(&root, &old);
     let unpacked = root.join(".workstation-fabric-update-0.2.0");
     let top = top_folder(&unpacked, "0.2.0", TARGET);
+    let app_args = [OsString::from("--home"), OsString::from("/nodeB")];
     let make = |from_app: bool| {
         fill(
             &top,
@@ -604,9 +651,30 @@ fn applying_an_archive_swaps_its_entries_and_keeps_the_users_files() {
                 unpacked: unpacked.clone(),
             },
         };
-        apply(ready, from_app).unwrap()
+        apply(ready, from_app, &app_args)
     };
-    let done = make(false);
+
+    // A file of something else in the folder: the update would take the folder over.
+    std::fs::write(root.join("notes.txt"), "the user's").unwrap();
+    let before = contents(&root);
+    let e = make(false).unwrap_err();
+    assert_eq!(
+        e,
+        format!(
+            "{} holds other files (notes.txt): move Workstation Fabric into a folder of its own \
+             to update it; nothing was replaced",
+            root.display()
+        )
+    );
+    // Only the unpacked folder, which the refused update leaves to its caller, is new.
+    let after: Vec<_> = contents(&root)
+        .into_iter()
+        .filter(|(n, _)| !n.starts_with(".workstation-fabric-update-"))
+        .collect();
+    assert_eq!(after, before);
+    std::fs::remove_file(root.join("notes.txt")).unwrap();
+
+    let done = make(false).unwrap();
     assert!(
         done.text.ends_with("Run wsf again to use it."),
         "{}",
@@ -615,19 +683,92 @@ fn applying_an_archive_swaps_its_entries_and_keeps_the_users_files() {
     assert!(!done.exit && done.relaunch.is_none());
     assert!(!unpacked.exists(), "the unpacked folder is removed");
     let after = contents(&root);
-    assert!(after.contains(&s("notes.txt", "the user's")));
     for p in programs {
         if !p.contains('/') {
             assert!(after.contains(&s(p, "new")), "{p}");
             assert!(after.contains(&s(&format!("{p}.old"), "old")), "{p}");
         }
     }
-    let done = make(true);
+    // A second update: the `.old` entries of the first are its own.
+    let done = make(true).unwrap();
     assert!(done.exit);
     assert_eq!(
         done.relaunch,
-        relaunch_command(Kind::Archive, TARGET, &root).map(|argv| (argv, root.clone()))
+        relaunch_command(Kind::Archive, TARGET, &root, &app_args).map(|argv| (argv, root.clone()))
     );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn only_the_releases_own_names_may_be_in_its_folder() {
+    let ours: Vec<OsString> = ["wsf", "wsf-app", "install-kind", "README.md"]
+        .map(OsString::from)
+        .into();
+    let entries: Vec<OsString> = [
+        "wsf",
+        "wsf.old",
+        "README.md.old",
+        ".workstation-fabric-update-0.2.0",
+        // Left by an update that was killed while it unpacked.
+        ".workstation-fabric-update-0.1.9",
+        // Finder writes one into every folder it shows.
+        ".DS_Store",
+        "notes.txt",
+        "wsf.old.old",
+        "Other.app",
+        ".DS_Store.old",
+        "a",
+        "b",
+        "c",
+    ]
+    .map(OsString::from)
+    .into();
+    assert_eq!(
+        foreign_entries(&entries, &ours),
+        [
+            ".DS_Store.old",
+            "Other.app",
+            "a",
+            "b",
+            "c",
+            "notes.txt",
+            "wsf.old.old"
+        ]
+    );
+    assert!(foreign_entries(&entries[..6], &ours).is_empty());
+}
+
+/// GNU tar runs `gzip` through `PATH`: the user's `PATH` must not choose it.
+#[test]
+fn tar_runs_with_the_systems_path() {
+    let command = command(&(PathBuf::from("/usr/bin/tar"), Vec::new()));
+    let path = command
+        .get_envs()
+        .find(|(name, _)| *name == "PATH")
+        .and_then(|(_, value)| value);
+    if cfg!(unix) {
+        assert_eq!(path, Some(OsStr::new("/usr/bin:/bin")));
+    } else {
+        assert_eq!(path, None, "Windows keeps its own");
+    }
+}
+
+/// A folder or a link planted where a download or an unpacked release goes is refused, never
+/// followed.
+#[test]
+fn private_folders_are_made_new() {
+    let dir = temp_dir("private");
+    let fresh = dir.join("updates").join("0.2.0");
+    create_private(&fresh).unwrap();
+    assert!(create_private(&fresh).is_err(), "it exists now");
+    #[cfg(unix)]
+    {
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let link = dir.join("updates").join("0.2.1");
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        assert!(create_private(&link).is_err());
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -659,7 +800,7 @@ fn applying_an_app_swaps_the_bundle_under_its_installed_name() {
             unpacked: unpacked.clone(),
         },
     };
-    let done = apply(ready, true).unwrap();
+    let done = apply(ready, true, &[]).unwrap();
     assert_eq!(
         contents(&parent),
         [

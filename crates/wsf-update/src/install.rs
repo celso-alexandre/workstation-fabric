@@ -20,6 +20,8 @@ const MARKER: &str = "install-kind";
 const BUNDLE: &str = "Workstation Fabric.app";
 /// The programs a release's app bundle must hold.
 const APP_FILES: [&str; 2] = ["Contents/MacOS/wsf", "Contents/MacOS/wsf-app"];
+/// How the hidden folder an update unpacks into begins; the version follows.
+const UPDATE_FOLDER: &str = ".workstation-fabric-update-";
 
 /// This copy, as an update replaces it.
 #[derive(Debug, Clone)]
@@ -187,11 +189,11 @@ fn prepare_for<T: Transport + ?Sized>(
     // A failure here drops `ready`, which removes the unpacked folder.
     match &ready.place {
         Place::Bundle { unpacked, .. } => require(&unpacked.join(BUNDLE), &APP_FILES)?,
-        Place::Root { unpacked, .. } => {
-            require(
-                &top_folder(unpacked, version, target),
-                archive_files(target),
-            )?;
+        Place::Root { root, unpacked } => {
+            let top = top_folder(unpacked, version, target);
+            require(&top, archive_files(target))?;
+            // Before the caller stops the service; `apply` checks again.
+            own_folder(root, &top)?;
         }
         Place::Setup(_) | Place::AppImage { .. } => {}
     }
@@ -203,19 +205,23 @@ fn top_folder(unpacked: &Path, version: &str, target: &str) -> PathBuf {
     unpacked.join(format!("workstation-fabric-{version}-{target}"))
 }
 
-/// Replaces this copy with what `ready` holds. `from_app` is true when the app asked: the setup
-/// then starts the app again itself (`/R`), and for the other kinds [`Done::relaunch`] says what
-/// starts the new app.
-pub fn apply(ready: Ready, from_app: bool) -> Result<Done, String> {
+/// Replaces this copy with what `ready` holds. `from_app` is true when the app asked, and
+/// `app_args` are the arguments the app was started with (none from the CLI): the setup then
+/// starts the app again itself (`/R`) when there are none, and for the other kinds
+/// [`Done::relaunch`] says what starts the new app with them.
+pub fn apply(ready: Ready, from_app: bool, app_args: &[OsString]) -> Result<Done, String> {
     let version = ready.version.clone();
     let (replaced, relaunch_path, folder) = match &ready.place {
         Place::Setup(setup) => {
             let dir = setup.parent().unwrap_or(setup);
-            start(&setup_command(setup, from_app), dir)?;
-            let then = if from_app {
-                "then starts the app again"
-            } else {
-                "then run wsf again"
+            start(&setup_command(setup, from_app, app_args), dir)?;
+            let then = match (from_app, app_args.is_empty()) {
+                (true, true) => "then starts the app again",
+                // `/R` cannot pass the app's arguments.
+                (true, false) => {
+                    "it does not start the app again: start it again with the same options"
+                }
+                (false, _) => "then run wsf again",
             };
             return Ok(Done {
                 text: format!(
@@ -249,9 +255,8 @@ pub fn apply(ready: Ready, from_app: bool) -> Result<Done, String> {
         }
         Place::Root { root, unpacked } => {
             let top = top_folder(unpacked, &version, TARGET);
-            let mut names: Vec<OsString> = std::fs::read_dir(&top)
-                .and_then(|d| d.map(|e| e.map(|e| e.file_name())).collect())
-                .map_err(|e: std::io::Error| format!("{}: {e}", top.display()))?;
+            own_folder(root, &top)?;
+            let mut names = names(&top)?;
             names.sort();
             swap(root, &top, &names)?;
             (root.clone(), root.clone(), root.clone())
@@ -274,16 +279,17 @@ pub fn apply(ready: Ready, from_app: bool) -> Result<Done, String> {
     Ok(Done {
         text,
         exit: true,
-        relaunch: relaunch_command(kind, TARGET, &relaunch_path).map(|argv| (argv, folder)),
+        relaunch: relaunch_command(kind, TARGET, &relaunch_path, app_args)
+            .map(|argv| (argv, folder)),
     })
 }
 
 /// The NSIS setup, passive (a progress bar, no questions; it closes a running app), with `/NS`,
 /// so that it does not create a shortcut the user removed, and with `/R`, which starts the app
-/// again, only when the app asked.
-pub fn setup_command(setup: &Path, from_app: bool) -> Argv {
+/// again, only when the app asked and was started without arguments: `/R` cannot pass them.
+pub fn setup_command(setup: &Path, from_app: bool, app_args: &[OsString]) -> Argv {
     let mut args = vec![OsString::from("/P"), "/NS".into()];
-    if from_app {
+    if from_app && app_args.is_empty() {
         args.push("/R".into());
     }
     (setup.to_path_buf(), args)
@@ -302,22 +308,78 @@ pub fn tar_command(tar: &Path, archive: &Path, into: &Path) -> Argv {
     (tar.to_path_buf(), args.into())
 }
 
-/// What starts the new app of a copy of `kind` after its files were replaced in `path`: the
-/// AppImage file, the app bundle through `open`, or the archive's app in `path`, its folder.
-/// The ARM Linux archive has no app.
-pub fn relaunch_command(kind: Kind, target: &str, path: &Path) -> Option<Argv> {
+/// What starts the new app of a copy of `kind` after its files were replaced in `path`, with
+/// `app_args`, the arguments the running app was started with (`--home`, `--display`, ...): the
+/// AppImage file, the app bundle through `open` (`--args` only when there are any), or the
+/// archive's app in `path`, its folder. The ARM Linux archive has no app.
+pub fn relaunch_command(
+    kind: Kind,
+    target: &str,
+    path: &Path,
+    app_args: &[OsString],
+) -> Option<Argv> {
     let open = |bundle: PathBuf| {
-        let args = vec!["-n".into(), bundle.into_os_string()];
+        let mut args = vec!["-n".into(), bundle.into_os_string()];
+        if !app_args.is_empty() {
+            args.push("--args".into());
+            args.extend_from_slice(app_args);
+        }
         (PathBuf::from("/usr/bin/open"), args)
     };
+    let direct = |program: PathBuf| (program, app_args.to_vec());
     match (kind, target) {
-        (Kind::AppImage, _) => Some((path.to_path_buf(), Vec::new())),
+        (Kind::AppImage, _) => Some(direct(path.to_path_buf())),
         (Kind::App, _) => Some(open(path.to_path_buf())),
         (Kind::Archive, MAC) => Some(open(path.join(BUNDLE))),
-        (Kind::Archive, WINDOWS) => Some((path.join("wsf-app.exe"), Vec::new())),
-        (Kind::Archive, LINUX) => Some((path.join("wsf-app"), Vec::new())),
+        (Kind::Archive, WINDOWS) => Some(direct(path.join("wsf-app.exe"))),
+        (Kind::Archive, LINUX) => Some(direct(path.join("wsf-app"))),
         _ => None,
     }
+}
+
+/// The entries of an archive's folder that an update must not take over: anything but the
+/// names of the new release's top folder `ours`, those names with `.old`, the hidden folders
+/// updates unpack into (one may be left by an update that was killed), and the `.DS_Store`
+/// Finder writes into every folder it shows.
+fn foreign_entries(entries: &[OsString], ours: &[OsString]) -> Vec<String> {
+    let mut foreign: Vec<String> = entries
+        .iter()
+        .filter(|entry| {
+            let own = entry
+                .to_str()
+                .is_some_and(|name| name.starts_with(UPDATE_FOLDER) || name == ".DS_Store");
+            !own && !ours
+                .iter()
+                .any(|name| *entry == name || **entry == aside(name))
+        })
+        .map(|entry| entry.to_string_lossy().into_owned())
+        .collect();
+    foreign.sort();
+    foreign
+}
+
+/// The names in `dir`.
+fn names(dir: &Path) -> Result<Vec<OsString>, String> {
+    std::fs::read_dir(dir)
+        .and_then(|d| d.map(|e| e.map(|e| e.file_name())).collect())
+        .map_err(|e: std::io::Error| format!("{}: {e}", dir.display()))
+}
+
+/// Fails unless `root`, an archive's folder, holds only what the update of `version` from the
+/// top folder `top` replaces: an update swaps every name of the new release, so other files
+/// would mean a folder shared with something else.
+fn own_folder(root: &Path, top: &Path) -> Result<(), String> {
+    let foreign = foreign_entries(&names(root)?, &names(top)?);
+    if foreign.is_empty() {
+        return Ok(());
+    }
+    let shown: Vec<&str> = foreign.iter().take(5).map(String::as_str).collect();
+    Err(format!(
+        "{} holds other files ({}): move Workstation Fabric into a folder of its own to update \
+         it; nothing was replaced",
+        root.display(),
+        shown.join(", ")
+    ))
 }
 
 /// `%SystemRoot%\System32`, absolute so that `PATH` cannot redirect a program.
@@ -439,13 +501,23 @@ fn remove(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Creates `dir`, mode 0700 on unix. A folder the user cannot write says so.
+/// Creates `dir` as a new folder, mode 0700 on unix, after its parents. Whatever already has
+/// its name, a folder or a link planted there, is an error, never followed. A folder the user
+/// cannot write says so.
 fn create_private(dir: &Path) -> Result<(), String> {
     let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir).map_err(|e| written(dir, &e))
+    if let Some(parent) = dir.parent() {
+        builder
+            .recursive(true)
+            .create(parent)
+            .map_err(|e| written(parent, &e))?;
+    }
+    builder
+        .recursive(false)
+        .create(dir)
+        .map_err(|e| written(dir, &e))
 }
 
 fn written(path: &Path, e: &std::io::Error) -> String {
@@ -545,7 +617,9 @@ pub fn replace_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
         .open(&new)
         .and_then(|mut f| {
             f.write_all(bytes)?;
-            f.set_permissions(permissions)
+            f.set_permissions(permissions)?;
+            // On disk before it takes the old file's name.
+            f.sync_all()
         })
         .and_then(|()| std::fs::rename(&new, target))
         .map_err(|e| written(&new, &e));
@@ -555,17 +629,27 @@ pub fn replace_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
     result
 }
 
+/// The command `run` runs: `argv` without standard input or a console window. On unix its
+/// `PATH` is `/usr/bin:/bin`, so that GNU tar finds the system's `gzip`, not one earlier in the
+/// user's `PATH`.
+fn command(argv: &Argv) -> Command {
+    let (program, args) = argv;
+    let mut command = Command::new(program);
+    command.args(args).stdin(Stdio::null());
+    #[cfg(unix)]
+    command.env("PATH", "/usr/bin:/bin");
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
+    command
+}
+
 /// Runs `argv` to its end, without a shell, a console window or standard input.
 fn run(argv: &Argv) -> Result<(), String> {
-    let (program, args) = argv;
+    let program = &argv.0;
     if !program.is_absolute() {
         return Err(format!("{} is not an absolute path", program.display()));
     }
-    let mut command = Command::new(program);
-    command.args(args).stdin(Stdio::null());
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
-    let out = command
+    let out = command(argv)
         .output()
         .map_err(|e| format!("could not run {}: {e}", program.display()))?;
     if out.status.success() {
@@ -621,14 +705,19 @@ fn save(downloads: &Path, version: &str, name: &str, bytes: &[u8]) -> Result<Pat
     let dir = downloads.join(version);
     create_private(&dir)?;
     let file = dir.join(name);
-    std::fs::write(&file, bytes).map_err(|e| written(&file, &e))?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&file)
+        .and_then(|mut f| f.write_all(bytes))
+        .map_err(|e| written(&file, &e))?;
     Ok(file)
 }
 
 /// Unpacks the release file `file` with the system's `tar` into a new hidden folder in
 /// `beside`, which it returns.
 fn unpack(file: &Path, version: &str, beside: &Path) -> Result<PathBuf, String> {
-    let into = beside.join(format!(".workstation-fabric-update-{version}"));
+    let into = beside.join(format!("{UPDATE_FOLDER}{version}"));
     remove(&into).map_err(|e| written(&into, &e))?;
     create_private(&into)?;
     let unpacked = run(&tar_command(&tar(), file, &into));

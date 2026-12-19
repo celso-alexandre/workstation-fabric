@@ -139,6 +139,8 @@ pub struct Store {
     home: Option<PathBuf>,
     /// The app's single-instance lock, released just before the new version starts.
     app_lock: Option<File>,
+    /// The arguments this app was started with, which the new version gets too.
+    app_args: Vec<std::ffi::OsString>,
     /// A verified release waiting for the service to stop.
     ready: Option<Ready>,
 }
@@ -160,6 +162,7 @@ impl Store {
             updates: model::Updates::default(),
             home: None,
             app_lock: None,
+            app_args: Vec::new(),
             ready: None,
         }
     }
@@ -214,6 +217,7 @@ impl Store {
     pub fn updater(&mut self, home: PathBuf, app_lock: File) {
         self.home = Some(home);
         self.app_lock = Some(app_lock);
+        self.app_args = std::env::args_os().skip(1).collect();
         self.updates.kind = Some(
             wsf_update::running_exe()
                 .map_err(|e| format!("cannot find this program: {e}"))
@@ -287,12 +291,13 @@ impl Store {
             self.update_failed(why, true);
             return;
         }
+        let args = self.app_args.clone();
         in_background(
             cx,
             move || {
                 // No service starts while the files change.
                 let _lock = wsf_core::lock_home(&home).map_err(|e| e.to_string())?;
-                install::apply(ready, true)
+                install::apply(ready, true, &args)
             },
             |s, result, cx| match result {
                 Ok(done) => s.finish_update(done, cx),

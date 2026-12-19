@@ -866,13 +866,14 @@ pub fn codesign_args(path: &Path, keychain: &Path, identifier: Option<&str>) -> 
 }
 
 /// macOS `tar` (bsdtar) writing `archive` from `name` in `dir`, every entry owned by user and
-/// group 0.
+/// group 0, without the `._` entries it would write for extended attributes.
 pub fn mac_tar_args(archive: &Path, dir: &Path, name: &str) -> Vec<String> {
     [
         "--uid",
         "0",
         "--gid",
         "0",
+        "--no-mac-metadata",
         "-czf",
         &archive.to_string_lossy(),
         "-C",
@@ -916,45 +917,82 @@ pub fn dmg_create_args(folder: &Path, dmg: &Path) -> Vec<String> {
     .to_vec()
 }
 
-/// Fails unless `text`, what `codesign -d -r-` printed, gives a designated requirement that
-/// names the certificate `sha1` (as `certificate leaf` or `certificate root`, in either case)
-/// and no other certificate, and never a `cdhash`, which an ad hoc signature has and which
-/// changes with every build.
-pub fn check_requirement(text: &str, sha1: &str) -> Result<()> {
-    let lower = text.to_ascii_lowercase();
-    let sha1 = sha1.to_ascii_lowercase();
-    if lower.contains("cdhash") {
-        return Err(format!(
-            "The designated requirement names a cdhash, not the certificate: {text:?}."
-        ));
-    }
-    // Every `H"..."` hash after `certificate leaf =` or `certificate root =`.
-    let mut named = Vec::new();
-    for (index, _) in lower.match_indices("certificate ") {
-        let rest = &lower[index + "certificate ".len()..];
-        let Some(rest) = ["leaf", "root"]
-            .iter()
-            .find_map(|which| rest.strip_prefix(which))
-        else {
-            continue;
-        };
-        let Some(hash) = rest
-            .trim_start()
-            .strip_prefix('=')
-            .map(str::trim_start)
-            .and_then(|rest| rest.strip_prefix("h\""))
-            .and_then(|rest| rest.split('"').next())
-        else {
-            continue;
-        };
-        named.push(hash.to_string());
-    }
-    if named.is_empty() || named.iter().any(|hash| *hash != sha1) {
-        return Err(format!(
-            "The designated requirement does not name only the certificate {sha1}: {text:?}."
-        ));
+/// Fails unless `text`, what `codesign -d -r-` printed, has the designated requirement codesign
+/// derives for the project certificate, exactly: `identifier "<identifier>" and certificate
+/// root = H"<sha1>"`, or the same with `certificate leaf`, the hash in either case. Anything
+/// more (an `or` or `and` clause, another identifier or hash, a `cdhash`, which an ad hoc
+/// signature has) is refused.
+pub fn check_requirement(text: &str, identifier: &str, sha1: &str) -> Result<()> {
+    let refused = || {
+        format!(
+            "The designated requirement is not `identifier \"{identifier}\" and certificate root \
+             = H\"{sha1}\"`: {text:?}."
+        )
+    };
+    let designated = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("designated => "))
+        .ok_or_else(refused)?;
+    let hash = designated
+        .strip_prefix(&format!("identifier \"{identifier}\" and certificate "))
+        .and_then(|rest| {
+            rest.strip_prefix("root")
+                .or_else(|| rest.strip_prefix("leaf"))
+        })
+        .and_then(|rest| rest.strip_prefix(" = H\""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .ok_or_else(refused)?;
+    if !hash.eq_ignore_ascii_case(sha1) {
+        return Err(refused());
     }
     Ok(())
+}
+
+/// What the system may add at the top of a disk image's volume when it is attached.
+pub const DMG_SYSTEM_ENTRIES: [&str; 3] = [".fseventsd", ".Trashes", ".Spotlight-V100"];
+
+/// What a macOS asset holds, as `list_files` lists it, before and after `mac-sign` packed it
+/// again: the same entries, but for those under the top-level names in `allowed`
+/// ([`DMG_SYSTEM_ENTRIES`] for a disk image's volume, none for an archive).
+pub fn check_same_contents(before: &[String], after: &[String], allowed: &[&str]) -> Result<()> {
+    let kept = |files: &[String]| -> Vec<String> {
+        let mut kept: Vec<String> = files
+            .iter()
+            .filter(|file| !allowed.contains(&file.split('/').next().unwrap_or(file)))
+            .cloned()
+            .collect();
+        kept.sort();
+        kept
+    };
+    let (before, after) = (kept(before), kept(after));
+    let lost: Vec<&String> = before.iter().filter(|f| !after.contains(f)).collect();
+    let gained: Vec<&String> = after.iter().filter(|f| !before.contains(f)).collect();
+    if lost.is_empty() && gained.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "Signing again changed the contents: lost {lost:?}, gained {gained:?}."
+    ))
+}
+
+/// Fails when `listing`, what `tar -tzf` listed, holds an AppleDouble entry (a last path
+/// component starting with `._`), which macOS's tar writes for extended attributes.
+pub fn check_no_apple_double(listing: &str) -> Result<()> {
+    let found: Vec<&str> = listing
+        .lines()
+        .map(|line| line.trim().trim_end_matches('/'))
+        .filter(|entry| {
+            entry
+                .rsplit('/')
+                .next()
+                .is_some_and(|last| last.starts_with("._"))
+        })
+        .collect();
+    if found.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("The archive holds AppleDouble entries: {found:?}."))
+    }
 }
 
 /// Fails unless every entry `tar --numeric-owner -tvzf` listed in `listing` is owned by user

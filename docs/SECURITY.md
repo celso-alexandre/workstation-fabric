@@ -654,9 +654,12 @@ key"; built on 2026-12-18, not run on GitHub yet):
   the one step that sees `WSF_MAC_CERTIFICATE` and its password, signs the
   three macOS files again with Apple's `codesign` (no timestamp, never
   online) in a step without secrets, deletes the keychain in a step that
-  always runs, and then checks every signature, that each designated
-  requirement names the certificate and no `cdhash`, and that every archive
-  entry is owned by 0. The first release with it is the first time it runs.
+  always runs and must leave no trace of it, and then checks every
+  signature, that each designated requirement is exactly the program's
+  identifier and the certificate, that each file holds exactly what it held
+  before, and that every archive entry is owned by 0 with no AppleDouble
+  entry. Only Apple's tools, by absolute path, run while the secrets are
+  present. The first release with it is the first time it runs.
 - **The sign job** and `sign-macos` are the only jobs that name the GitHub
   environment `release`, which only `main` may use; each reads only its own
   secrets. The sign job reads the password-protected secret key and its
@@ -698,7 +701,8 @@ place each kind replaces is found before anything is downloaded.
 - **The app and the CLI never install at once over each other.** `wsf update`
   refuses while the app is open (it holds `<home>/app.lock`): "install from
   its Settings page, or quit it first". It holds the app lock until the files
-  are replaced, so no app starts meanwhile. While the app installs, the tray's
+  are replaced, so no app starts meanwhile; for the setup, until the setup has
+  started (see below). While the app installs, the tray's
   Quit is refused with a line saying so, its buttons are disabled, a second
   install cannot start and the stopped-service banner offers no Start button.
   Two app windows of one home cannot exist (the app lock); a `wsf update` of
@@ -712,21 +716,34 @@ place each kind replaces is found before anything is downloaded.
   stopped afterwards, with a line saying how to start it. The app asks its
   bridge to stop the service, which does not reconnect; the app then takes the
   home lock for the replacement. On success it releases its app lock, starts
-  the new app, which starts the service again, and quits; on a failure it
-  shows why and starts the old service again.
+  the new app with the arguments it was started with (`--home`,
+  `--display`, ...), which starts the service again, and quits; on a failure
+  it shows why and starts the old service again. A new app that does not
+  start leaves the old app running with the new service, which the app
+  reports as another version with its Restart button (known limit).
 - **Downloads** go to `<home>/updates/<version>/` (mode 0700 on unix); the
   version folders of earlier updates are removed first, other files there are
-  kept.
+  kept. The version folder, the unpack folder and the saved file are each
+  created new: an entry already at that name, a planted link included, is an
+  error, never followed.
 - **Programs** run by absolute path with argument lists, never through a
   shell or a path search, without a console window or standard input:
   `%SystemRoot%\System32\tar.exe`, `/usr/bin/tar` or `/bin/tar`, the saved
-  setup, `/usr/bin/open`. Nothing asks for administrator rights; a folder the
+  setup, `/usr/bin/open`. On unix `tar` runs with `PATH` set to
+  `/usr/bin:/bin`, so that GNU tar finds the system's `gzip`. Nothing asks for
+  administrator rights; a folder the
   user cannot write gets a message saying so, and the user installs by hand.
 - **Windows setup (`nsis`).** The verified setup starts detached with `/P`
   (passive: a progress bar, no questions; it closes a running `wsf-app.exe`)
   and `/NS` (no shortcut the user removed comes back), plus `/R` (start the app
-  again) only from the app. The setup's own preinstall step stops the service
-  too and waits until `wsf.exe` can be replaced; the caller exits at once.
+  again) only from an app started without arguments: `/R` cannot pass them,
+  so an app started with `--home` or other options says that it does not come
+  back by itself and to start it again with the same options. The setup runs
+  after `wsf update` or the app has released both locks and exited: the
+  home lock and the app lock do not cover it. Its own preinstall step
+  (`NSIS_PREINSTALL`) stops the service again and waits until `wsf.exe` can
+  be replaced; it does not stop an app or a `wsf service` started by hand
+  while it copies.
   These flags were read in cargo-packager 0.11.8's template; the setup has not
   run as an update.
 - **AppImage.** The file `APPIMAGE` names, which must be an existing regular
@@ -758,8 +775,14 @@ place each kind replaces is found before anything is downloaded.
   markers. Then for each of its entries, sorted: a `<name>.old` left by the
   last update is removed, the current `<name>` is renamed to `<name>.old`
   (Windows allows that for a running program) and the new one moved in. Any
-  failure undoes the steps done, in reverse. Files of the user's own in that
-  folder are not touched. Windows cannot remove a `<name>.old` while a copy
+  failure undoes the steps done, in reverse. A folder that holds anything else
+  (a name the new release does not have, other than its `.old`, the hidden
+  unpack folders of updates and Finder's `.DS_Store`) is refused before the
+  service stops and again before the swap: "move Workstation Fabric into a
+  folder of its own to update it"; unpacked into a shared folder such as
+  Downloads, the update would otherwise take over files of the same names. A
+  file that a later release drops counts as such a name, so that release must
+  say how to remove it. Windows cannot remove a `<name>.old` while a copy
   from before the last update still runs from it; the install then says to
   close every Workstation Fabric window and command and try again.
 - **`.deb`.** Never installed by Workstation Fabric; apt and dpkg own it. The
