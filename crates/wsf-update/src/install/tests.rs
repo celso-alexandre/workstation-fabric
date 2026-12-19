@@ -724,6 +724,8 @@ fn only_the_archives_own_folder_name_counts() {
     for name in [
         "workstation-fabric-0.1.0-x86_64-pc-windows-msvc",
         "workstation-fabric-12.0.3-x86_64-pc-windows-msvc",
+        // Unpacked again beside the first by Finder's Archive Utility.
+        "workstation-fabric-0.1.0-x86_64-pc-windows-msvc 2",
     ] {
         assert!(archive_folder_name(name, t), "{name}");
     }
@@ -737,6 +739,9 @@ fn only_the_archives_own_folder_name_counts() {
         "workstation-fabric-0.1.0x86_64-pc-windows-msvc",
         "workstation-fabric-0.1.0-x86_64-pc-windows-msvc-copy",
         "workstation-fabric-0.1.0-x86_64-pc-windows-msvc.old",
+        "workstation-fabric-0.1.0-x86_64-pc-windows-msvc copy",
+        "workstation-fabric-0.1.0-x86_64-pc-windows-msvc ",
+        "Downloads 2",
     ] {
         assert!(!archive_folder_name(name, t), "{name}");
     }

@@ -216,7 +216,10 @@ impl Store {
     /// installed, from its marker; nothing goes online.
     pub fn updater(&mut self, home: PathBuf, app_lock: File) {
         let absolute = std::path::absolute(&home).unwrap_or_else(|_| home.clone());
-        let from_env = std::env::var_os("WSF_HOME").is_some_and(|v| !v.is_empty());
+        // Only macOS's `open` drops the environment; elsewhere the new app inherits WSF_HOME, and
+        // the Windows setup can then start it itself.
+        let from_env = cfg!(target_os = "macos")
+            && std::env::var_os("WSF_HOME").is_some_and(|v| !v.is_empty());
         let args: Vec<_> = std::env::args_os().skip(1).collect();
         self.app_args = model::relaunch_args(&args, &absolute, from_env);
         self.home = Some(home);

@@ -718,8 +718,9 @@ place each kind replaces is found before anything is downloaded.
   home lock for the replacement. On success it releases its app lock, starts
   the new app with the arguments it was started with (`--display`, ...), its
   home given as an absolute `--home` when it was not the default (the new app
-  starts in another folder, and one that macOS's `open` starts does not inherit
-  `WSF_HOME`), which starts the service again, and quits; on a failure
+  starts in another folder; on macOS also for a home from `WSF_HOME`, which an
+  app that `open` starts does not inherit, while elsewhere it is inherited and
+  the Windows setup can still start the app itself), which starts the service again, and quits; on a failure
   it shows why and starts the old service again. A new app that does not
   start leaves the old app running with the new service, which the app
   reports as another version with its Restart button (known limit).
@@ -779,7 +780,8 @@ place each kind replaces is found before anything is downloaded.
   (Windows allows that for a running program) and the new one moved in. Any
   failure undoes the steps done, in reverse. Only the archive's own folder is
   updated: its name must still be the archive's top folder,
-  `workstation-fabric-<version>-<target>` of any version, checked before
+  `workstation-fabric-<version>-<target>` of any version (with the " 2" Finder
+  adds when it unpacks beside an existing folder), checked before
   anything is downloaded and again before the swap. Files moved into a folder
   of another name, a shared one such as Downloads or `~/bin` for all the
   updater knows, are refused ("not the archive's own folder"), since an update

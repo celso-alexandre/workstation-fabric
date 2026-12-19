@@ -352,6 +352,11 @@ fn names(dir: &Path) -> Result<Vec<OsString>, String> {
 /// `workstation-fabric-<version>-<target>`, of any plain version: it keeps that name after
 /// updates.
 fn archive_folder_name(name: &str, target: &str) -> bool {
+    // Finder's Archive Utility adds " 2", " 3"... when the folder exists already.
+    let name = match name.rsplit_once(' ') {
+        Some((base, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => base,
+        _ => name,
+    };
     name.strip_prefix("workstation-fabric-")
         .and_then(|rest| rest.strip_suffix(target))
         .and_then(|rest| rest.strip_suffix('-'))
