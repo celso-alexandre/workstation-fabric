@@ -6053,7 +6053,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- block-buffer 0.12.2
+- block-buffer 0.12.3
 - block-padding 0.4.2
 
 ````text
@@ -7510,9 +7510,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 Used by:
 
 - zbus 5.19.0
-- zbus 6.6.0
+- zbus 6.7.0
 - zbus_macros 5.19.0
-- zbus_macros 6.6.0
+- zbus_macros 6.7.0
 - zbus_names 4.3.5
 - zbus_utils 6.2.0
 - zbus_xml 5.2.1
@@ -8911,7 +8911,7 @@ SOFTWARE.
 
 Used by:
 
-- mdns-sd 0.23.0
+- mdns-sd 0.23.1
 
 ````text
 MIT License
@@ -9731,7 +9731,7 @@ Used by:
 - async-channel 2.5.0
 - async-executor 1.14.1
 - async-fs 2.3.0
-- async-io 2.6.0
+- async-io 2.7.0
 - async-lock 3.5.0
 - async-net 2.0.0
 - async-process 2.6.0
