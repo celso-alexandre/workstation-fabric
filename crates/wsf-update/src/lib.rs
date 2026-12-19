@@ -16,9 +16,9 @@ use serde::{Deserialize, Serialize};
 
 pub use http::Https;
 
-/// The public key of the release signing key, key id F709B5AD25A81B20: the second line of
-/// minisign's `.pub` file. Made on 2026-12-18; an empty key would refuse every file.
-pub const PUBLIC_KEY: &str = "RWQgG6glrbUJ9x/ZmRCdg7ZUu3mSRHS63gbMREgBsXZgP7CbncGKDUix";
+/// The public key of the release signing key, key id D422220B8C9CB51D: the second line of
+/// minisign's `.pub` file. Made on 2026-12-19; an empty key would refuse every file.
+pub const PUBLIC_KEY: &str = "RWQdtZyMCyIi1AE5I7z77QORDulRghNpW31WWhuGKPGosuXeimWWff9m";
 /// The running version.
 pub const INSTALLED: &str = env!("CARGO_PKG_VERSION");
 /// The target this copy was built for, as release files name it. Empty for a target the

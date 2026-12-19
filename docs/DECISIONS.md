@@ -855,17 +855,15 @@ The updater of milestone R2 ([ROADMAP.md](ROADMAP.md)) follows steward's
 3. **Only when asked:** `wsf update` and the app's Check for updates button.
    Never at start and never in the background. Rejected: a check at start or
    every few hours, which adds network moments the product does not have.
-4. **The signing key:** a minisign Ed25519 key with a password, made in WSL
-   with a random password that a script handed to minisign and wrote to a
-   file only that user can read, never printed; the password then goes into a
-   password manager and the file is deleted. Its secrets, `WSF_SIGNING_KEY` and
-   `WSF_SIGNING_KEY_PASSWORD`, live in the GitHub environment `release`, which
-   only `main` may deploy to. The `sign` job signs with Ubuntu's `minisign`.
-   Both `sign` and the macOS signing job (decision 8) name that environment,
-   and each step sees only the secrets of its own job. Rejected: signing inside
-   each build job, where the key would sit beside every dependency's build
-   scripts; a key without a password, which a leaked backup makes usable at
-   once.
+4. **The signing key:** a minisign Ed25519 key with a password, made by hand in
+   WSL with a password typed at minisign's prompt. Its secrets,
+   `WSF_SIGNING_KEY` and `WSF_SIGNING_KEY_PASSWORD`, live in the GitHub
+   environment `release`, which only `main` may deploy to. The `sign` job
+   signs with Ubuntu's `minisign`. Both `sign` and the macOS signing job
+   (decision 8) name that environment, and each step sees only the secrets of
+   its own job. Rejected: signing inside each build job, where the key would
+   sit beside every dependency's build scripts; a key without a password,
+   which a leaked backup makes usable at once.
 5. **The feed:** a `latest.json` asset on each release, read from
    `https://github.com/gabaeba/workstation-fabric/releases/latest/download/latest.json`,
    a link GitHub documents that never serves a draft or a pre-release. It
