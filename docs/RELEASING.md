@@ -375,8 +375,9 @@ the key.
   the sign job uses: `minisign -G -p workstation-fabric.pub -s
   workstation-fabric.key`, key id F709B5AD25A81B20, in
   `~/wsf-release-keys` outside the repository. Its password is random, was
-  made in WSL and handed to minisign on standard input, and sits in a file
-  only that user can read; it was never printed or typed into a log.
+  made in WSL and handed to minisign on standard input, and was written to a
+  file only that user can read, never printed or typed into a log. That file
+  is deleted once the password is in the password manager.
 - **Backed up:** `workstation-fabric.key` and its password in a password
   manager, never in the repository or a file in it.
 - **Built in:** the second line of `workstation-fabric.pub` is `PUBLIC_KEY` in
@@ -385,8 +386,8 @@ the key.
 - **Two secrets of the GitHub environment `release`,** each added only with an
   explicit approval: `WSF_SIGNING_KEY`, the whole text of
   `workstation-fabric.key`, added on 2026-12-18 from the file through
-  `gh secret set`, and `WSF_SIGNING_KEY_PASSWORD`, its password, set by hand,
-  never by a script. The environment was created on 2026-12-18 with `main` as
+  `gh secret set`, and `WSF_SIGNING_KEY_PASSWORD`, its password, which is set
+  by hand. The environment was created on 2026-12-18 with `main` as
   its only deployment branch and no required reviewer, so a workflow edited
   on another branch cannot read them; plain repository secrets would be
   readable from any branch. The
@@ -425,15 +426,19 @@ permissions across updates (D41, decision 8). Its SHA-1 fingerprint is the
 constant `MAC_CERTIFICATE` in `crates/xtask`; nothing else of it is in the
 repository.
 
-- **Made once, by hand,** on 2026-12-18: common name "Workstation Fabric",
-  RSA 3072, valid until 2046-12-13, fingerprint
+- **Made once,** on 2026-12-18 in WSL with OpenSSL 3.5: common name
+  "Workstation Fabric", RSA 3072, valid until 2046-12-13, fingerprint
   `772947B9FDB77C8E20A691A7D133128DC1052D44`, exported as a PKCS#12 file
   encrypted with PBE-SHA1-3DES and a SHA-1 MAC, the form macOS's
-  `security import` reads.
+  `security import` reads. Its password is random, made in WSL and written to
+  a file only that user can read, never printed; that file is deleted once
+  the password is in the password manager. The private key exists only in
+  the `.p12`.
 - **Backed up:** the `.p12` and its password in a password manager, never in
   the repository.
 - **Two secrets of the environment `release`:** `WSF_MAC_CERTIFICATE`, the
-  base64 of the `.p12`, and `WSF_MAC_CERTIFICATE_PASSWORD`. Only the import
+  base64 of the `.p12`, added on 2026-12-18 through `gh secret set`, and
+  `WSF_MAC_CERTIFICATE_PASSWORD`, which is set by hand. Only the import
   step of `sign-macos` sees them; the certificate lives only in a temporary
   keychain that a step that always runs deletes.
 - **Replacing it** needs `MAC_CERTIFICATE` changed in the same release, and

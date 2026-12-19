@@ -931,7 +931,12 @@ pub fn check_requirement(text: &str, identifier: &str, sha1: &str) -> Result<()>
     };
     let designated = text
         .lines()
-        .find_map(|line| line.trim().strip_prefix("designated => "))
+        // codesign marks a requirement it derived rather than one embedded with `#`.
+        .find_map(|line| {
+            let line = line.trim();
+            line.strip_prefix("designated => ")
+                .or_else(|| line.strip_prefix("# designated => "))
+        })
         .ok_or_else(refused)?;
     let hash = designated
         .strip_prefix(&format!("identifier \"{identifier}\" and certificate "))

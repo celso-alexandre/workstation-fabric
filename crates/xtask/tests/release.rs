@@ -1499,6 +1499,10 @@ fn a_signature_counts_only_with_the_exact_requirement_codesign_derives() {
                 ours.to_uppercase()
             ),
         ),
+        (
+            "wsf",
+            format!("# designated => identifier \"wsf\" and certificate root = H\"{ours}\""),
+        ),
     ] {
         assert_eq!(check_requirement(&good, identifier, sha1), Ok(()), "{good}");
     }

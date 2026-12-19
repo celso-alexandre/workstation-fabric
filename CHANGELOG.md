@@ -11,7 +11,15 @@ publish a version without a section in this file.
 - Updates: `wsf update` and Check for updates on the app's Settings page say
   whether a newer release exists and install it after you agree, checking
   that the release signed the file. They contact GitHub only when asked. A
-  `.deb` install shows the apt command instead.
+  `.deb` install shows the apt command instead. An archive updates itself
+  only in the folder it was unpacked into.
+
+### Changed
+
+- The Mac app is signed with the project's own certificate, so that macOS
+  can keep its Screen Recording, Accessibility and Input Monitoring
+  permissions across later updates. Because the signature changes, allow
+  these permissions once more after installing this version.
 
 ## [0.1.0] - 2026-12-18
 
