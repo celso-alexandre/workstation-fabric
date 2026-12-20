@@ -6,8 +6,10 @@
 //! until then and connects on a later attempt.
 //!
 //! Control episodes (input stream, pointer datagrams) live in `input`,
-//! display streams in `display`, the shared clipboard in `clipboard`.
+//! display streams in `display`, audio streams in `audio`, the shared clipboard
+//! in `clipboard`.
 
+mod audio;
 mod clipboard;
 mod display;
 mod input;
@@ -29,12 +31,13 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 use tracing::{debug, info, warn};
 
+use crate::audio::{AudioConfig, AudioHost, AudioSource};
 use crate::discovery::{self, DiscoveredPeer, Discovery};
 use crate::kvm::{InputInjector, Layout, Lease, Ownership, Side};
 use crate::pairing::{self, Exchange, Local, PendingPairing, format_code};
 use crate::protocol::{
-    ALPN_MEDIA, ALPN_PAIR, ALPN_SESSION, APP_VERSION, Control, DisplayEnd, GoodbyeReason, Hello,
-    PROTOCOL_MINOR, RevokeReason, ScreenInfo, StreamOpen, close, encode_frame, read_frame,
+    ALPN_MEDIA, ALPN_PAIR, ALPN_SESSION, APP_VERSION, AudioEnd, Control, DisplayEnd, GoodbyeReason,
+    Hello, PROTOCOL_MINOR, RevokeReason, ScreenInfo, StreamOpen, close, encode_frame, read_frame,
     sanitize, valid_screens, write_frame,
 };
 use crate::tls::{self, SERVER_NAME, peer_info};
@@ -45,6 +48,7 @@ use crate::{
     DeviceId, Error, Identity, PairedPeer, PlatformInfo, Result, TrustStore, lock_home, read_json,
     write_json,
 };
+pub use audio::{AudioRole, AudioStats, AudioStatus};
 pub use clipboard::Clipboard;
 pub use display::{DisplayRole, DisplayState, DisplayStats, DisplayStatus};
 
@@ -138,6 +142,9 @@ pub struct NodeConfig {
     /// Reads and writes the local clipboard. Without one, the clipboard
     /// permission is kept but nothing is shared.
     pub clipboard: Option<Box<dyn Clipboard>>,
+    /// Captures sounds for peers and plays theirs. Without one, audio
+    /// requests are answered `Unsupported` and nothing is played.
+    pub audio_host: Option<Box<dyn AudioHost>>,
 }
 
 impl NodeConfig {
@@ -153,6 +160,7 @@ impl NodeConfig {
             display_host: None,
             display_viewer: None,
             clipboard: None,
+            audio_host: None,
         }
     }
 }
@@ -221,6 +229,22 @@ pub enum NodeEvent {
     Clipboard {
         id: DeviceId,
         shared: bool,
+    },
+    AudioStarted {
+        id: DeviceId,
+        role: AudioRole,
+        source: AudioSource,
+        stream: u32,
+        config: AudioConfig,
+    },
+    /// Also reported by the listener for a request that was rejected or failed,
+    /// once while the reason stays the same.
+    AudioEnded {
+        id: DeviceId,
+        role: AudioRole,
+        source: AudioSource,
+        stream: u32,
+        reason: String,
     },
 }
 
@@ -309,7 +333,12 @@ struct State {
     /// first, and displays of this device that peers watch.
     views: BTreeMap<u64, display::View>,
     sources: BTreeMap<u64, display::Source>,
-    /// Display streams waiting for their media connection, by peer and stream.
+    /// Sounds of peers that this device plays or wants to play, and sounds of
+    /// this device that peers hear.
+    listens: BTreeMap<u64, audio::Incoming>,
+    speaking: BTreeMap<u64, audio::Outgoing>,
+    /// Display and audio streams waiting for their media connection, by peer
+    /// and stream.
     pending_media: HashMap<(DeviceId, u32), oneshot::Sender<quinn::Connection>>,
     clipboard: clipboard::Sharing,
 }
@@ -367,6 +396,7 @@ struct Inner {
     /// Locked only on blocking threads: the adapter calls into the OS.
     clipboard: Mutex<Option<clipboard::Local>>,
     has_clipboard: bool,
+    audio: audio::Audio,
 }
 
 /// A running node. Call [`shutdown`](Node::shutdown) to stop it gracefully;
@@ -408,6 +438,7 @@ impl Node {
         let media_client = tls::client_config(&identity, ALPN_MEDIA, media)?;
         let peers: Vec<DeviceId> = trust.peers().iter().map(|p| p.id).collect();
         let views = layout.views().to_vec();
+        let listens = layout.listens().to_vec();
         let inner = Arc::new(Inner {
             rt: tokio::runtime::Handle::current(),
             identity,
@@ -440,6 +471,8 @@ impl Node {
                 peer_screens: HashMap::new(),
                 views: BTreeMap::new(),
                 sources: BTreeMap::new(),
+                listens: BTreeMap::new(),
+                speaking: BTreeMap::new(),
                 pending_media: HashMap::new(),
                 clipboard: clipboard::Sharing::default(),
             }),
@@ -460,6 +493,7 @@ impl Node {
             display_ended: Notify::new(),
             has_clipboard: cfg.clipboard.is_some(),
             clipboard: Mutex::new(cfg.clipboard.map(clipboard::Local::new)),
+            audio: audio::Audio::new(cfg.audio_host),
         });
         info!(id = %inner.identity.id(), name = %inner.name, %local_addr, "node started");
         {
@@ -469,6 +503,9 @@ impl Node {
             }
             for view in views {
                 inner.start_view(&mut st, view);
+            }
+            for listen in listens {
+                inner.start_listen(&mut st, listen);
             }
         }
         let accept_task = inner.rt.spawn(accept_loop(inner.clone()));
@@ -713,6 +750,7 @@ impl Node {
             self.inner
                 .end_episode(&mut st, None, "shutdown", RevokeReason::Shutdown);
             st.end_displays(None, "shutdown", DisplayEnd::Shutdown);
+            st.end_audio(None, "shutdown", AudioEnd::Shutdown);
             st.episode.as_mut().and_then(|e| e.done.take())
         };
         if let Some(done) = episode_done {
@@ -763,6 +801,7 @@ impl Node {
         st.closing = true;
         st.clipboard.stop_watching();
         st.end_displays(None, "shutdown", DisplayEnd::Shutdown);
+        st.end_audio(None, "shutdown", AudioEnd::Shutdown);
         for (_, (_, task)) in st.supervisors.drain() {
             task.abort();
         }
@@ -1016,6 +1055,7 @@ impl Inner {
         st.sessions.insert(peer, session.clone());
         st.live.insert(session.sid, (peer, session.conn.clone()));
         st.wake_views(|v| v.peer == peer);
+        st.wake_listens(peer);
         // A peer that still shares says so again on the new session.
         self.forget_clipboard_offer(&mut st, peer);
         if let Err(e) = st
@@ -1498,6 +1538,9 @@ async fn serve_streams(inner: Arc<Inner>, peer: DeviceId, conn: quinn::Connectio
                 }
                 Ok(Ok(StreamOpen::Clipboard)) => {
                     clipboard::receive(inner, peer, send, recv).await;
+                }
+                Ok(Ok(StreamOpen::Audio(request))) => {
+                    audio::serve(inner, peer, request, conn, (send, recv)).await;
                 }
                 Ok(Err(Error::Protocol(e))) => {
                     warn!(peer = %peer.short(), "invalid first frame of a stream: {e}");

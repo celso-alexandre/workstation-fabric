@@ -29,7 +29,10 @@ The phases below keep their content, but the work goes in this order:
    in [PROGRESS.md](PROGRESS.md). VA-API decoding for AMD and Intel viewers
    on Linux is built and offered only with `WSF_VAAPI_DECODE=1` until it runs
    on a GPU (D47). Next: that session.
-4. **Then Phases 4, 6 and 7** in order.
+4. **Then Phases 4, 6 and 7** in order. Phase 4 started on 2026-12-20, while
+   Phase 3 waits for its hardware session: the audio core, streams between
+   nodes, the console and the app (D48, D49), tested in simulation. Next: the
+   adapters that capture and play on each OS, then a mixer page in the app.
 
 This departs from the rule above that every phase lands on all three systems
 before the next: Phase 3 stays open meanwhile. See D36.
@@ -170,6 +173,11 @@ NVDEC, the cursor drawn by the viewer, measurements on real hardware.
 - System audio capture, Opus streaming, jitter buffer and drift
   compensation, mixing with per-source volume and mute.
 - Microphone forwarding and virtual microphone devices where feasible.
+
+Started on 2026-12-20 (D48, D49): Opus through `opus-pure`, an adaptive jitter
+buffer, drift compensation by resampling, a mixer with volume and mute per
+sound, two permissions (`audio`, `microphone`), the console and the app's
+switches; synthetic adapters only. Virtual microphones are not built (D49).
 
 ## Phase 5: native interface
 

@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
+use crate::audio::{AudioConfig, AudioSource};
 use crate::platform::PlatformInfo;
 use crate::video::{CodecCaps, DisplayTarget, SourceStats, StreamConfig};
 use crate::{Error, Result};
@@ -10,7 +11,9 @@ use crate::{Error, Result};
 pub const ALPN_SESSION: &[u8] = b"wsf/1";
 pub const ALPN_PAIR: &[u8] = b"wsf-pair/1";
 pub const ALPN_MEDIA: &[u8] = b"wsf-media/1";
-pub const PROTOCOL_MINOR: u16 = 0;
+pub const PROTOCOL_MINOR: u16 = 1;
+/// The minor version that added audio streams (`StreamOpen::Audio`).
+pub const AUDIO_MINOR: u16 = 1;
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Largest accepted frame payload.
@@ -182,6 +185,85 @@ pub enum StreamOpen {
     /// The sender's clipboard text follows as raw UTF-8 bytes until the end
     /// of the stream, at most [`MAX_CLIPBOARD`].
     Clipboard,
+    /// Minor version 1: sent only to a peer for which [`audio_supported`]
+    /// holds.
+    Audio(AudioRequest),
+}
+
+/// Whether a peer that announced `peer_minor` in its `Hello` understands
+/// `StreamOpen::Audio`. An older peer closes the whole session on a variant it
+/// does not know.
+pub fn audio_supported(peer_minor: u16) -> bool {
+    peer_minor.min(PROTOCOL_MINOR) >= AUDIO_MINOR
+}
+
+/// Listener to source. The listener ends the stream by finishing or
+/// resetting its side; it sends nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioRequest {
+    /// Chosen by the listener, different for every request, and never the
+    /// number of a display stream it waits for. Names the media connection.
+    pub stream: u32,
+    pub source: AudioSource,
+}
+
+/// Source to listener on the request stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AudioReply {
+    Accepted {
+        config: AudioConfig,
+    },
+    Rejected {
+        reason: AudioReject,
+    },
+    /// The last frame.
+    Ended {
+        reason: AudioEnd,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AudioReject {
+    /// The peer lacks the permission for that source.
+    NotAllowed,
+    /// This device cannot capture that source.
+    Unsupported,
+    TooMany,
+    Failed,
+}
+
+/// Why the source ended an audio stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AudioEnd {
+    /// The listener ended it.
+    Stopped,
+    PermissionWithdrawn,
+    Unpaired,
+    Shutdown,
+    Failed,
+}
+
+impl std::fmt::Display for AudioReject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            AudioReject::NotAllowed => "not allowed",
+            AudioReject::Unsupported => "unsupported",
+            AudioReject::TooMany => "too many streams",
+            AudioReject::Failed => "failed",
+        })
+    }
+}
+
+impl std::fmt::Display for AudioEnd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            AudioEnd::Stopped => "stopped by the listener",
+            AudioEnd::PermissionWithdrawn => "permission withdrawn",
+            AudioEnd::Unpaired => "unpaired",
+            AudioEnd::Shutdown => "shutdown",
+            AudioEnd::Failed => "failed",
+        })
+    }
 }
 
 /// Viewer to source. The viewer ends the stream by finishing or resetting
@@ -678,6 +760,19 @@ mod tests {
                 .unwrap(),
             open
         );
+        // Audio came last: an older peer knows the first three by their tags.
+        let audio = StreamOpen::Audio(AudioRequest {
+            stream: 8,
+            source: AudioSource::Microphone,
+        });
+        let bytes = encode_frame(&audio).unwrap();
+        assert_eq!(bytes[4], 3);
+        assert_eq!(
+            read_frame::<StreamOpen, _>(&mut bytes.as_slice())
+                .await
+                .unwrap(),
+            audio
+        );
         // No other input frame passes for a stream's first one.
         for frame in [
             InputFrame::Key {
@@ -734,6 +829,13 @@ mod tests {
                 reply
             );
         }
+    }
+
+    #[test]
+    fn audio_is_asked_only_of_peers_that_know_it() {
+        assert!(!audio_supported(0));
+        assert!(audio_supported(1));
+        assert!(audio_supported(7));
     }
 
     #[test]

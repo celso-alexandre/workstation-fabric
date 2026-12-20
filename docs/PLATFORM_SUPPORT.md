@@ -105,6 +105,20 @@ can be chosen only while the remote desktop session runs, because the list of
 screens comes from it: not with `--no-inject`. Virtual displays work without
 it, as a picture only.
 
+## Phase 4: unified audio
+
+Started 2026-12-20 with the core, the node, the console and the app; the
+adapters that capture and play on each OS come next. D48 and D49 in
+[DECISIONS.md](DECISIONS.md).
+
+| Capability | Windows | macOS | Linux | Evidence and notes |
+|---|---|---|---|---|
+| Audio core (Opus through `opus-pure`, datagrams, jitter buffer, drift compensation, resampler, mixer) | 5 | 3 | 5 | Platform-independent code in `wsf-core::audio`. Unit tests (TOC check, 3000 seeded damaged packets, the resampler's SNR, stopband and ratio jumps, the mixer's channels, volume and clamp) and a simulated minute in virtual time with the source's clock 200 ppm fast and slow, jitter and 2 % loss (`audio/sim.rs`). Run on Windows and in WSL2 (Ubuntu 26.04) on 2026-12-20. macOS: type-checked only |
+| Streams between nodes (request, protocol minor 1 and the gate for older peers, permissions, retries, volume and mute, stored listens, teardown) | 5 | 3 | 5 | Loopback integration tests with the synthetic host (`tests/audio.rs`), raw peers of minor 0 and 1; a console test with two `wsf run --test-audio` processes. Run on Windows and in WSL2 (Ubuntu 26.04) on 2026-12-20. Never between two machines |
+| App: two permission rows, tray checks, "Play its sound here" | 5 | 3 | 4 | Model unit tests on Windows; the window with the new switch was not opened |
+| System audio capture, microphone capture, output | 2 | 2 | 2 | Researched ([research/audio.md](research/audio.md)); the adapter trait exists, the adapters do not. Only the synthetic host, which opens no device, runs |
+| Virtual microphone | 2 | 2 | 2 | Not built (D49): Windows needs a kernel driver, macOS a HAL plug-in; Linux could use a PipeWire source node later |
+
 ## Phase 5: background service and interface
 
 | Capability | Windows | macOS | Linux | Evidence and notes |

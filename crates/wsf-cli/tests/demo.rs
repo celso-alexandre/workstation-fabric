@@ -220,6 +220,71 @@ fn a_test_display_is_streamed_between_two_nodes() {
     let _ = std::fs::remove_dir_all(home_b);
 }
 
+/// The listener asks `audio` until it counts received frames: there is no
+/// event for a frame.
+fn expect_sound(listener: &mut Wsf) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        listener.send("audio");
+        let counters = listener.expect("  received ");
+        if !counters.starts_with("  received 0,") {
+            return;
+        }
+        assert!(Instant::now() < deadline, "nothing received: {counters}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Works without a sound device: `--test-audio` sends tones and only counts
+/// what it plays.
+#[test]
+fn a_test_tone_is_heard_between_two_nodes() {
+    let (home_a, home_b) = (temp_home("hear-a"), temp_home("hear-b"));
+    let mut listener = Wsf::start_with("alpha", &home_a, "127.0.0.1:0", &["--test-audio"]);
+    let mut source = Wsf::start_with("beta", &home_b, "127.0.0.1:0", &["--test-audio"]);
+    let (_, _, listener_id) = listener.startup();
+    let (addr, _, source_id) = source.startup();
+    pair(
+        (&mut listener, &listener_id),
+        (&mut source, &source_id),
+        &addr,
+    );
+
+    listener.send(&format!("listen {source_id}"));
+    listener.expect(&format!(
+        "not playing the sound of {source_id} beta: refused: not allowed"
+    ));
+    source.send(&format!("allow {listener_id} audio"));
+    source.expect(&format!(
+        "{listener_id} alpha is listening to the sound of this device (Opus stereo 128 kbit/s)"
+    ));
+    listener.expect(&format!(
+        "playing the sound of {source_id} beta (Opus stereo 128 kbit/s)"
+    ));
+    expect_sound(&mut listener);
+    listener.send(&format!("mute {source_id}"));
+    listener.send("audio");
+    listener.expect(&format!(
+        "sound of {source_id} beta played here: running, Opus stereo 128 kbit/s, volume 100, muted"
+    ));
+    source.send("audio");
+    source.expect(&format!(
+        "sound of this device heard by {listener_id} alpha: running"
+    ));
+
+    source.send(&format!("deny {listener_id} audio"));
+    source.expect(&format!(
+        "{listener_id} alpha stopped listening to the sound of this device: permission withdrawn"
+    ));
+    listener.expect(&format!(
+        "not playing the sound of {source_id} beta: ended by peer: permission withdrawn"
+    ));
+    listener.quit();
+    source.quit();
+    let _ = std::fs::remove_dir_all(home_a);
+    let _ = std::fs::remove_dir_all(home_b);
+}
+
 /// `wsf console` in the given home; returns success, stdout and stderr.
 fn console(home: &Path, words: &[&str]) -> (bool, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_wsf"))

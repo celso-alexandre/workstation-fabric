@@ -27,3 +27,6 @@ strip = "symbols"
 # Parity dominates the time of the simulated link tests in debug builds.
 [profile.dev.package.reed-solomon-simd]
 opt-level = 3
+# The audio simulation encodes and decodes a minute of Opus in debug builds.
+[profile.dev.package.opus-pure]
+opt-level = 3

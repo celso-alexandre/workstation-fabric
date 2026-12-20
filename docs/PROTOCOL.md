@@ -1,13 +1,14 @@
 # Wire protocol
 
-Protocol major version 1, minor version 0. This document describes what is
+Protocol major version 1, minor version 1. This document describes what is
 implemented; change it in the same commit as the code.
 
 Until the first release (0.1.0) the protocol stays at 1.0 even when it
 changes: there are no deployed peers to stay compatible with. Phase 2a added
 `Control::Screens`, the input stream and pointer datagrams, Phase 3b display
 requests and media connections, without bumping the minor version. From the
-first release on, the minor version rules below apply.
+first release on, the minor version rules below apply: minor version 1 added
+audio streams.
 
 ## Transport
 
@@ -130,6 +131,7 @@ enum StreamOpen {
     Input { episode: u32 },        // the same bytes as InputFrame::Open
     Display(DisplayRequest),       // see "Display streams"
     Clipboard,                     // see "Clipboard"
+    Audio(AudioRequest),           // minor 1, see "Audio streams"
 }
 ```
 
@@ -143,12 +145,17 @@ in minor version N is sent only when the effective minor version is at least
 N. Variants are only ever appended, never reordered or removed within a major
 version. Receiving an unknown variant is a `PROTOCOL_ERROR`.
 
-The minor version is still 0: nothing is released, and the variants added
-since were not gated. `Control::Clipboard` is the exception that matters
-between builds in use: a build without it closes the session when it arrives.
-So a node sends it only to a peer that its user allowed to share the clipboard
-(see "Clipboard"). A peer on an older build keeps its session unless the user
-turns the feature on for it.
+The minor version is 1. Minor version 1 added `StreamOpen::Audio`; a node
+opens such a stream only on a session whose peer announced at least 1 in its
+`Hello`, and otherwise reports that the peer's version cannot stream audio.
+A 0.1.1 build (minor 0) would close the whole session on it.
+
+The variants added while the minor version was 0 were not gated: nothing was
+released then. `Control::Clipboard` is the exception that matters between
+builds in use: a build without it closes the session when it arrives. So a
+node sends it only to a peer that its user allowed to share the clipboard (see
+"Clipboard"). A peer on an older build keeps its session unless the user turns
+the feature on for it.
 
 ### Duplicate connections
 
@@ -513,8 +520,8 @@ The source dials the address that the session comes from, with ALPN
 struct MediaOpen { stream: u32 }
 ```
 
-The viewer takes the connection only if it waits for that stream from that
-peer, and only once. Otherwise it closes with `NO_SUCH_STREAM`. Everything
+The viewer, or the listener of an audio stream, takes the connection only if
+it waits for that stream from that peer, and only once. Otherwise it closes with `NO_SUCH_STREAM`. Everything
 after it is datagrams: pictures from the source, feedback from the viewer.
 
 The source uses a congestion window above `u32::MAX` on it, which never limits
@@ -704,6 +711,115 @@ for that.
 Line ends go as the sender's adapter gives them. The Windows adapter sends LF
 and writes CRLF.
 
+## Audio streams
+
+One device (the *source*) sends one of its sounds to another (the
+*listener*): its system audio, which leaves out what `wsf` plays, or its
+microphone. Only the listener starts a stream. Added in minor version 1.
+Implemented in `wsf-core` (`node/audio.rs`; frames, jitter buffer, drift
+compensation, resampler and mixer in `audio`). Decisions D48 and D49 in
+[DECISIONS.md](DECISIONS.md).
+
+### Audio request
+
+For each stream the listener opens a bidirectional stream on the session
+connection, only to a peer whose `Hello` says minor version 1 or later (see
+"Minor versions"). Its first frame is `StreamOpen::Audio`.
+
+```rust
+struct AudioRequest {
+    stream: u32,            // random; no display or audio stream of this
+                            // peer waits for that number
+    source: AudioSource,
+}
+enum AudioSource { System, Microphone }
+
+// Source to listener on the same stream.
+enum AudioReply {
+    Accepted { config: AudioConfig },
+    Rejected { reason: AudioReject },
+    Ended { reason: AudioEnd },        // the last frame
+}
+struct AudioConfig { codec: AudioCodec, channels: u8, bitrate_kbps: u32, frame_ms: u8 }
+enum AudioCodec { Opus }
+enum AudioReject { NotAllowed, Unsupported, TooMany, Failed }
+enum AudioEnd { Stopped, PermissionWithdrawn, Unpaired, Shutdown, Failed }
+```
+
+1. The source checks, in this order: it can capture that source
+   (`Unsupported`); the peer has the `audio` permission for `System`, the
+   `microphone` permission for `Microphone` (`NotAllowed`, see
+   [SECURITY.md](SECURITY.md)); at most 8 audio streams in total (`TooMany`).
+   A request for a source of which this peer still has a stream replaces that
+   stream: the listener may know of an end that has not reached the source.
+   Then it opens the capture, which may take a while or a dialog (`Failed`).
+2. It answers `Accepted`: Opus, 2 channels, 128 kbit/s, 10 ms for system
+   audio; Opus, 1 channel, 64 kbit/s, 10 ms for the microphone. Then it dials
+   the media connection, as for a display ("Media connection"). The listener
+   takes only Opus, 1 or 2 channels, 6 to 510 kbit/s and 10 ms frames.
+3. The listener ends the stream by finishing or resetting its side of the
+   request stream; it sends nothing else on it. The source ends it with
+   `Ended` as its last frame, or with the session. Both close the media
+   connection with `DONE`.
+
+What a listener plays is stored there (`layout.json`, with volume and mute)
+and asked for whenever the peer is connected, with the retries of display
+assignments ("Assignments and retries"). The timers of display streams apply
+("Display timeouts"): the answer within 30 s, the media connection within 5 s
+of `Accepted`, and the listener ends a stream when no datagram arrives for
+3 s. A peer whose `Hello` says minor version 0 is not asked; the listener
+reports once that the peer's version cannot stream audio and waits for another
+session.
+
+### Audio datagrams
+
+Everything on the media connection after `MediaOpen` is a datagram, `postcard`
+encoded, the variant index its 1-byte tag, at most 2568 bytes:
+
+```rust
+enum AudioDatagram {
+    // Source to listener: the Opus packet of frame `seq` and, when it exists
+    // and the datagram has room, the one of frame `seq - 1`.
+    Frames { seq: u32, current: [u8], previous: Option<[u8]> },
+    // Listener to source, every 100 ms.
+    Feedback(AudioFeedback),
+}
+struct AudioFeedback {
+    highest: Option<u32>,   // the newest frame received
+    concealed: u32,         // frames concealed since the stream started
+    delay_us: u32,          // the buffer delay, below
+}
+```
+
+- Frame `seq` holds samples `seq × 480` to `seq × 480 + 479` at 48 kHz on the
+  source's clock; the numbers start at 0 and wrap. They count on while the
+  source does not send, so they follow the source's clock.
+- A packet has 1 to 1276 bytes. Before it decodes one, the listener checks the
+  TOC byte: one frame (code 0) of a 10 ms configuration (0, 4, 8, 12, 14, 18,
+  22, 26 or 30). Any other packet counts as lost. Decoded samples are bounded
+  to ±2, non-finite ones become 0.
+- A datagram that does not decode, has bytes after the message, carries a
+  packet of 0 or more than 1276 bytes, or comes the wrong way is dropped; it
+  does not end the stream.
+- The source sends only while reports arrive: it stops when none came for
+  500 ms (2 s before the first) and starts again with the next one.
+
+### Playing
+
+- The listener holds at most 2 s of frames per stream; frames that are already
+  played and copies it has are dropped.
+- A frame's lateness is its arrival minus `seq × 10 ms`, minus the smallest
+  such difference of the last 2 s. The target delay is the 95th percentile of
+  the lateness of the last 2 s plus 10 ms, within 20 to 200 ms.
+- The buffer delay is how long a frame of lateness 0 waits until the output
+  needs it (its next buffer and the resampler's look-ahead included). Playing
+  starts when the first frame held reaches the target. A missing frame is
+  concealed when it is due; a frame that arrives later counts as late. Above
+  the target by more than 100 ms, whole frames are dropped back to it.
+- Each stream is resampled from 48 kHz to the output's rate, played 0.5 % at
+  most faster or slower so that the delay stays at its target (D49), scaled by
+  its volume and mute, and added to the output, which is clamped to ±1.
+
 ## Pairing (`wsf-pair/1`)
 
 Pairing is a numeric comparison with a commit-reveal step, bound to the TLS
@@ -824,7 +940,7 @@ Service to client:
 
 Events: `changed` (state changed: fetch a snapshot), `line {time_ms, kind,
 text}` with `kind` one of `network`, `pairing`, `control`, `displays`,
-`clipboard`, `other` (the lines the console prints), `pairing {prompt}` (a
+`clipboard`, `audio`, `other` (the lines the console prints), `pairing {prompt}` (a
 prompt appeared, or `null`: it is gone) and `raise`. At most one prompt is
 pending; a newer one rejects the older, and each gets a new id. A prompt
 nobody answers within 120 s is rejected and removed (`pairing {prompt: null}`,
@@ -834,15 +950,19 @@ code appears only in prompts.
 A snapshot holds: `device` (id, short id, name, platform, listen address, app
 version, protocol), `settings` in effect (`kvm`, `inject`, `discovery`),
 `saved` (the same three as `service.json` holds now, which the next start
-uses; the defaults if the file is missing or unreadable), `running` (capture, inject, display host, display viewer, clipboard,
-discovery), `permissions` (the OS report read when the service started),
+uses; the defaults if the file is missing or unreadable), `running` (capture,
+inject, display host, display viewer, clipboard, discovery, audio),
+`permissions` (the OS report read when the service started),
 `peers` (the paired peer as in `peers.json`, `clipboard_shared`,
 `placement`, `session`: address, `rtt_ms`, `since`, `dialed_by_self`,
 platform text, OS), `discovered`, `ownership` (`local`, `controlling` or
 `controlled_by` a peer), `displays` (role, peer, target, screen, state text,
 configuration text, the counters as text lines), `local_screens`,
 `peer_screens`, `keymaps` (per peer: entries as names, `fkeys`, the presets
-the map fully contains), `pairing` (window open, seconds left, the prompt) and
+the map fully contains), `audio` (role, peer, source, state text,
+configuration text, volume, muted, the counters as text lines),
+`audio_capture` (the sources this device captures for peers), `pairing`
+(window open, seconds left, the prompt) and
 `lines` (the last 200 event lines). Fields are only added within a version.
 
 ## Untrusted strings
@@ -870,4 +990,4 @@ result becomes `unnamed`.
 | 0x20 | `PAIRING_CLOSED` | No pairing window open |
 | 0x21 | `PAIRING_REJECTED` | A user rejected the code |
 | 0x22 | `PAIRING_FAILED` | Commitment mismatch or timeout |
-| 0x30 | `NO_SUCH_STREAM` | No display stream waits for this media connection |
+| 0x30 | `NO_SUCH_STREAM` | No display or audio stream waits for this media connection |

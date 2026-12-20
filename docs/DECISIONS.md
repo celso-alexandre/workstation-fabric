@@ -1201,3 +1201,144 @@ alignment bits.
 Would change: a run on an AMD or Intel GPU, which offers it by default; a
 driver that wants another bit offset or scaling list order; a source that
 sends B slices.
+
+## D48. Opus through `opus-pure` 0.2.6 (2026-12-20)
+
+Decided without review on 2026-12-20.
+
+Audio streams are Opus, encoded and decoded by `opus-pure` 0.2.6: pure Rust,
+no build script, no dependencies, BSD-3-Clause (allowed by `deny.toml`),
+encoder and decoder with SILK, CELT and hybrid. Its README documents
+byte-exact agreement with libopus 1.6.1 for SILK and the integer API, 433 of
+440 stream configurations above 100 dB SNR against libopus, a robustness sweep
+and fuzz targets on the decoder. It uses `unsafe` only in SIMD kernels. Its
+own 400 tests passed on the Windows PC on 2026-12-20. Its source uses no files,
+network, processes or environment outside a test-only SIMD report. Like
+libopus, its license points to the royalty-free patent licenses that
+Xiph.Org, Microsoft and Broadcom declared for Opus at the IETF; they are in
+`THIRD_PARTY_LICENSES.md`.
+
+Settings: 48 kHz, 10 ms frames (480 samples), `Application::RestrictedLowDelay`
+(CELT only, 2.5 ms look-ahead), constant bitrate. System audio in stereo at
+128 kbit/s, the microphone in mono at 64 kbit/s. No DTX: the listener reads the
+source's clock from a steady packet rate. A 1 kHz tone comes back at 43 dB SNR
+at both rates (measured 2026-12-20).
+
+Trust boundary: before a packet from a peer is decoded, its TOC byte must say
+one frame (code 0) of 10 ms at 48 kHz, and the packet must be 1 to 1276 bytes
+(the TOC and a frame of at most 1275). Anything else counts as lost and is
+concealed, in one 10 ms step, as a missing packet is. `opus-pure` fixed a
+panic when concealing frames longer than 20 ms; frames stay at 10 ms. After
+decoding, non-finite samples become 0 and the rest is clamped to ±2 before
+the mixer. A seeded test feeds random bytes, flipped bits, truncations and
+wrong TOCs through that path: no panic, and every sample finite and bounded.
+It also showed that damaged packets can decode to samples beyond ±2.
+
+Rejected:
+
+- `opus` 0.4 and `opusic-sys`: libopus through cmake or a system library. The
+  Linux gate cannot install either, and the macOS type-check's stand-in C
+  compiler would hide whether it builds.
+- `rusty-opus`: the crate `opus-pure` started from, without the fixes it lists.
+- `mousiki`: documents known gaps.
+- Raw PCM only: about 1.5 Mbit/s per stereo stream. It may come later as an
+  option for wired links.
+
+Would change: a defect in `opus-pure` that its maintainer does not fix, or a
+measured CPU cost that matters next to libopus.
+
+## D49. Audio streams (2026-12-20)
+
+Decided without review on 2026-12-20. Words used: the *source* captures a
+sound, the *listener* plays it.
+
+1. **Pull, as D29.** The listener asks; the source dials the media connection;
+   no peer can push sound. Two permissions per peer, both off by default and
+   independent of the others: `audio` (the peer may hear this device's system
+   audio) and `microphone` (the peer may hear its microphone). Withdrawing
+   either ends its streams at once; unpairing ends all. Both ends print a line
+   when a stream starts and ends. Virtual microphones (a received microphone
+   as an input device for other apps) are not built: Windows needs a kernel
+   driver, macOS an installed HAL plug-in; Linux could use a PipeWire source
+   node later. A received microphone plays on the listener's output like any
+   other sound for now.
+2. **Wire: protocol minor version 1.** A 0.1.1 peer (minor 0) closes the whole
+   session on an unknown `StreamOpen` variant, so a node sends
+   `StreamOpen::Audio` only when `min(local, remote) >= 1`, from the peer's
+   `Hello`, and otherwise reports that the peer's version cannot stream
+   audio. Variants are only appended. The request names the stream and the
+   source; the source answers `Accepted` with the codec, channels, bitrate and
+   frame length, `Rejected` with a reason, or `Ended` as its last frame.
+   Stream numbers are random and never one that a display or audio stream of
+   that peer waits for, so the media connections of both kinds share one
+   table.
+3. **Transport.** The same media connection as a display stream (D24: its own
+   QUIC connection, ALPN `wsf-media/1`, `MediaOpen`, constant congestion
+   window), datagrams only. Each datagram from the source carries the Opus
+   packet of frame `seq` and, when it exists and fits, that of `seq - 1`, so
+   a single loss costs nothing. Every 100 ms the listener reports the newest
+   frame, the frames it concealed and its buffer delay. The source stops
+   sending while reports have been silent for 500 ms (2 s before the first)
+   and resumes when they return. Frames count on while it does not send, so
+   frame numbers stay on the source's clock.
+4. **Jitter buffer** per stream on the listener: frames by number, late ones
+   and duplicates dropped, at most 2 s held. A frame's lateness is its arrival
+   minus its send time on the source's clock (frame number × 10 ms), minus
+   the smallest such difference of the last 2 s. The target delay is the 95th
+   percentile of the lateness of the last 2 s plus 10 ms, within 20 to 200 ms.
+   The buffer delay is how long a frame of lateness 0 waits until the output
+   needs it: the output's next buffer and the resampler's look-ahead count as
+   needed, which a first version without them showed (frames turned late in
+   bursts when the output's period and the frames lined up badly). A missing
+   frame is concealed when it is due; more than 100 ms above the target drops
+   whole frames back to it.
+5. **Drift compensation:** a PI controller on the buffer delay minus its
+   target, smoothed over 0.5 s, sets a correction of the playback rate within
+   ±0.5 % (±5000 ppm). Gains 0.6 /s and 0.09 /s² give a critically damped loop
+   that settles in about 5 s in the simulation. Gains, clamp and smoothing are
+   named constants in `audio/drift.rs` for a hardware session to tune. In a
+   simulated minute with the source's clock 200 ppm fast or slow, 0 to 20 ms
+   of jitter and 2 % loss both ways, the delay stays within 1.6 ms of its
+   target from 10 s on, the mean correction within 18 ppm of the drift, no
+   frame is late, and only frames whose two datagrams were both lost are
+   concealed, give or take one. Without the correction the delay drifts 11 ms
+   in the same minute.
+6. **Resampler:** an own windowed-sinc interpolator, no new crate: a table of
+   256 phases of 64 taps (Kaiser window, β 9, cutoff 0.9 of the lower Nyquist
+   frequency), linear interpolation between neighbouring phases, a variable
+   ratio. `rubato` is not in `Cargo.lock` and had five major versions in 2026.
+   Measured: 103 to 109 dB SNR for sines of 1 and 15 kHz, from 48 to 44.1 kHz
+   and to 48 kHz × (1 + 200 ppm), gain within 0.01 dB; 91 dB of attenuation
+   above 22 kHz when going to 44.1 kHz; no click when the ratio jumps. The
+   same resampler, with a fixed ratio, brings a capture to 48 kHz. Its length
+   is fixed, so above 48 kHz the transition band widens (noted in the code).
+7. **Mixer:** one output for all streams, at the output's rate and channels.
+   Each stream has its decoder, jitter buffer, resampler, volume (0 to 100,
+   gain `(volume / 100)²`, default 100) and mute. The sum is clamped to ±1.
+   Mono goes to every channel; stereo to mono is averaged. The output's
+   callback pulls; the mixer sits behind one lock. The output opens with the
+   first stream and closes with the last.
+8. **No loops:** received audio is only played, never sent on. System audio
+   capture must leave out what `wsf` plays; an adapter that cannot does not
+   offer system audio (Linux for now).
+9. **Adapter traits** in `wsf-core::audio`, object safe: an `AudioHost` lists
+   the sources it captures and opens a capture (chunks of interleaved f32 in
+   the device's format, on the adapter's thread) and an output (a callback
+   that fills interleaved f32, on the adapter's thread). Dropping a stream
+   stops it; a stream reports a failure, such as a lost device, so the node
+   ends the stream and its listener retries. A synthetic host (a tone per
+   source, an output that only counts) serves the tests and
+   `wsf run --test-audio`.
+10. **Node:** listens are stored in `layout.json` with their volume and mute,
+    and asked for whenever the peer is connected, with the display
+    assignments' retries (1 s doubling to 15 s, quick again after 10 s of
+    playing). One stream per peer and source each way; at most 16 listens and
+    8 streams sent. The source checks the permission for each request and on
+    every change.
+11. **Console and app:** `listen`, `unlisten`, `volume`, `mute`, `unmute` and
+    `audio`; `allow` and `deny` take `audio` and `microphone`. The app shows
+    two more permission rows and tray checks, and a "Play its sound here"
+    switch per device. A mixer page is next.
+
+Would change: hardware tests that hear clicks, drift the corrections cannot
+follow, or a delay that Wi-Fi needs above 200 ms.

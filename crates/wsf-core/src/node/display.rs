@@ -29,7 +29,7 @@ const MAX_STREAMS: usize = 8;
 const MAX_DECODERS: usize = 32;
 const STATS_INTERVAL: Duration = Duration::from_secs(1);
 /// After a stream that ran this long the next retry is quick again.
-const STEADY: Duration = Duration::from_secs(10);
+pub(super) const STEADY: Duration = Duration::from_secs(10);
 /// Frames waiting for the play thread.
 const PLAY_QUEUE: usize = 32;
 /// Shorter waits sleep: more precise than a condition variable on Windows.
@@ -130,7 +130,7 @@ fn needed(target: &DisplayTarget) -> Capability {
     }
 }
 
-fn tell<T>(cancel: &mut Option<oneshot::Sender<T>>, why: T) {
+pub(super) fn tell<T>(cancel: &mut Option<oneshot::Sender<T>>, why: T) {
     if let Some(cancel) = cancel.take() {
         let _ = cancel.send(why);
     }
@@ -315,7 +315,7 @@ impl Inner {
     }
 
     /// Waits until `done` holds, which is checked whenever a stream ended.
-    async fn once(&self, mut done: impl FnMut(&mut State) -> bool) {
+    pub(super) async fn once(&self, mut done: impl FnMut(&mut State) -> bool) {
         loop {
             let ended = self.display_ended.notified();
             tokio::pin!(ended);
@@ -327,16 +327,20 @@ impl Inner {
         }
     }
 
-    /// Waits for the streams, which were told to end, and drops the adapters
-    /// with the virtual displays they keep.
+    /// Waits for the display and audio streams, which were told to end, and
+    /// drops the adapters with the virtual displays they keep.
     pub(super) async fn close_displays(self: &Arc<Self>) {
-        self.once(|st| st.views.is_empty() && st.sources.is_empty())
-            .await;
+        self.once(|st| {
+            let audio = st.listens.is_empty() && st.speaking.is_empty();
+            audio && st.views.is_empty() && st.sources.is_empty()
+        })
+        .await;
         let inner = self.clone();
         let close = move || {
             let host = lock(&inner.display_host).take();
             let viewer = lock(&inner.display_viewer).take();
             drop((host, viewer));
+            inner.close_audio();
         };
         let _ = self.rt.spawn_blocking(close).await;
     }
@@ -393,7 +397,7 @@ async fn first_error(threads: &mut JoinSet<Result<()>>) -> Option<Error> {
 }
 
 /// Drops an adapter's object where it may block.
-async fn discard<T: Send + 'static>(object: T) {
+pub(super) async fn discard<T: Send + 'static>(object: T) {
     let _ = tokio::task::spawn_blocking(move || drop(object)).await;
 }
 
@@ -552,7 +556,7 @@ async fn supervise_view(
 struct Granted {
     /// Finishing it ends the stream.
     request: quinn::SendStream,
-    replies: Replies,
+    replies: Replies<DisplayReply>,
     config: StreamConfig,
     screen: ScreenInfo,
     media: quinn::Connection,
@@ -560,13 +564,13 @@ struct Granted {
 
 /// Reads the source's replies in a task of its own, because reading a frame
 /// cannot be interrupted. The task is aborted when this is dropped.
-struct Replies {
-    frames: mpsc::Receiver<DisplayReply>,
+pub(super) struct Replies<T> {
+    frames: mpsc::Receiver<T>,
     _task: JoinSet<()>,
 }
 
-impl Replies {
-    fn new(mut recv: quinn::RecvStream) -> Replies {
+impl<T: serde::de::DeserializeOwned + Send + 'static> Replies<T> {
+    pub(super) fn new(mut recv: quinn::RecvStream) -> Replies<T> {
         let (tx, frames) = mpsc::channel(8);
         let mut task = JoinSet::new();
         task.spawn(async move {
@@ -583,7 +587,7 @@ impl Replies {
     }
 
     /// `None` after the last one.
-    async fn next(&mut self) -> Option<DisplayReply> {
+    pub(super) async fn next(&mut self) -> Option<T> {
         self.frames.recv().await
     }
 }
@@ -661,7 +665,7 @@ async fn request(
     })
 }
 
-const NO_REPLY: &str = "the request stream was closed";
+pub(super) const NO_REPLY: &str = "the request stream was closed";
 
 /// Why a shown display ended.
 enum ViewEnd {
@@ -1164,7 +1168,11 @@ pub(super) async fn dial_media(
 }
 
 /// Sends the last frame of a request stream.
-async fn last_reply(send: &mut quinn::SendStream, reply: DisplayReply, limit: Duration) {
+pub(super) async fn last_reply<T: Serialize>(
+    send: &mut quinn::SendStream,
+    reply: T,
+    limit: Duration,
+) {
     let _ = send_frame(send, &reply, limit).await;
     let _ = send.finish();
 }

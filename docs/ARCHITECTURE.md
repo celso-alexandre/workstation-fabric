@@ -95,12 +95,13 @@ which `block2` does not.
 | `pairing` | Commit-reveal numeric comparison (both roles), SAS derivation |
 | `discovery` | mDNS / DNS-SD advertisement and browsing |
 | `control` | The local control protocol: requests, replies, events and snapshot types (serde), newline-delimited JSON framing with a 1 MiB line cap, the per-connection server loop over any `AsyncRead + AsyncWrite` that calls a `Handler`, the client, `service.json` (`ServiceSettings`) and the Windows pipe name |
-| `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events; `node/input.rs`: control episodes; `node/display.rs`: display streams and assignments; `node/clipboard.rs`: the shared clipboard and its `Clipboard` adapter trait |
+| `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events; `node/input.rs`: control episodes; `node/display.rs`: display streams and assignments; `node/audio.rs`: audio streams, listens, the mixer's output and captures; `node/clipboard.rs`: the shared clipboard and its `Clipboard` adapter trait |
 | `platform` | `PlatformInfo` detection |
 | `keymap` | USB HID usage to Windows scan code, macOS `kVK` and Linux evdev tables, generated once from Chromium, with W3C key names; the twelve Mac functions as HID usages; `keymap/map.rs`: the key map a controller applies per peer (`KeyMap`, presets, name parsing, the per-episode `Mapping`) |
 | `kvm` | Input types, the `InputInjector` trait, the suppression lease, the capture filter run inside hooks, held-input tracking, the ownership state machine, the persisted layout |
 | `topology` | `KvmController`: edge crossing, entry mapping, pointer conversion between screens and scales, and the pointer on monitors that show a peer (`Projection`) |
 | `video` | Display streaming without I/O: `packet` (datagrams, Reed-Solomon parity), `send` and `receive` (the two state machines), `long_term` (which long-term references of an encoder the viewer has), `rate` (bitrate and parity), `playout` (presentation time), `negotiate` (codec and chroma), `pipeline` (adapter traits, `Pipeline`, `Player`), `pool` (virtual displays), `stats` (counters), `synthetic` (adapters without hardware) |
+| `audio` | Audio streaming without I/O: `codec` (Opus through `opus-pure`, the TOC check, bounded output), `packet` (datagrams), `send` (capture to frames and datagrams, the feedback rule), `jitter` (the jitter buffer, target and delay), `drift` (the PI controller), `resample` (the windowed-sinc resampler), `mixer` (tracks, volume, mute, channels), the `AudioHost` adapter trait, `synthetic` (a host without devices) |
 
 ## Node runtime
 
@@ -127,13 +128,18 @@ which `block2` does not.
   - one supervisor per display assignment, which is also the viewer's end of
     its stream, with a reader task for the replies;
   - one task per display request of a peer, the source's end of the stream;
+  - one supervisor per listen, which is also the listener's end of its stream,
+    with a reader task for the replies, and one task per audio request of a
+    peer, the source's end;
   - one task per clipboard text received, and one per text sent to a peer.
 - Display adapters may block, so they never run on the async threads: opening a
   display or a window and dropping what is left of one run on tokio's blocking
   pool, the rest on three kinds of `std` threads that live as long as a stream
   (see "Display streams"). The clipboard adapter is called from one `std`
   thread that lives while the clipboard is shared, and from the blocking pool
-  for text received (see "Shared clipboard").
+  for text received (see "Shared clipboard"). Audio adapters call back on
+  their own threads; opening and dropping a capture or the output run on the
+  blocking pool (see "Audio streams").
 - Observers subscribe to a broadcast channel of `NodeEvent`s (discovered,
   connected, disconnected, unpaired). The service turns them into event lines
   for its clients and the `wsf run` console; the GUI will
@@ -157,8 +163,8 @@ data directory (`%LOCALAPPDATA%\workstation-fabric`,
 | `identity.key` | Ed25519 private key, PKCS#8 DER. Mode 0600 on Unix |
 | `identity.crt` | Self-signed certificate, DER |
 | `node.json` | Device name (`wsf run --name` changes it) |
-| `peers.json` | Paired peers: id, name, paired time, last addresses, the permissions to control, view, extend and share the clipboard |
-| `layout.json` | Where peers sit relative to this device (left, right, above, below), and what local monitors show: slot, peer, monitor, and a virtual display mode or a screen of the peer; the key map for keys sent to each peer, by key name (`keys`) |
+| `peers.json` | Paired peers: id, name, paired time, last addresses, the permissions to control, view, extend, share the clipboard, hear the sound and hear the microphone |
+| `layout.json` | Where peers sit relative to this device (left, right, above, below), and what local monitors show: slot, peer, monitor, and a virtual display mode or a screen of the peer; the key map for keys sent to each peer, by key name (`keys`); the sounds of peers played here, with volume and mute (`listens`) |
 | `wsf.lock` | Exclusive lock held by the running node (`std::fs::File::try_lock`) |
 | `service.json` | What `wsf service` starts with: `kvm`, `inject`, `discovery` (`settings` changes it). Missing: `kvm` off, the others on. `wsf run` ignores it |
 | `control.sock` | macOS and Linux only: the local control socket of the running node, mode 0600, removed when it stops and replaced when a node starts. On Windows the channel is a named pipe instead (see [SECURITY.md](SECURITY.md#local-control-channel)) |
@@ -202,7 +208,10 @@ every 2 s and announced to peers when it changes, if anything needs it: input
 or displays. `view`, `unview` and `displays` assign what local monitors show
 and print the streams with their counters; `--test-display` replaces the
 display adapters by the synthetic ones, so that the connection between two
-machines can be tested without codecs or windows. On Wayland the injector
+machines can be tested without codecs or windows. `listen`, `unlisten`,
+`volume`, `mute`, `unmute` and `audio` do the same for sounds of peers;
+`--test-audio` replaces the audio host by the synthetic one, which sends tones
+and only counts what it plays. On Wayland the injector
 starts the RemoteDesktop portal session before the node, waiting for the
 permission dialog, because the screens come from that session.
 
@@ -624,6 +633,47 @@ encoder is `NvEncoder` where NVENC can encode the stream, else `VaEncoder`
   since the node keeps it on those; without a remote desktop session control is
   refused anyway.
 
+## Audio streams (Phase 4)
+
+```text
+ source                                     listener
+ AudioHost::capture (adapter thread)        AudioHost::output (adapter thread)
+   | chunks, device format                    ^ fill, device format
+   v                                          |
+ AudioSender: remix, resample to 48 kHz,    Mixer (one lock): per track a
+   10 ms frames, Opus, datagram with          JitterBuffer, Decoder (TOC check),
+   the previous frame   --media-->            Resampler + DriftController,
+   pause without reports <-feedback--         volume, mute; sum, clamp
+```
+
+- The core is in `wsf-core::audio` and takes the time as an argument, like the
+  video core. Times are `Duration`s on a monotonic clock of the local device.
+  `audio/sim.rs` joins an `AudioSender` and a `Mixer` over a simulated link in
+  virtual time, with the source's clock running fast or slow.
+- Source: the request's task checks the permission, creates the sender and
+  opens the capture on the blocking pool. The capture's callback runs on the
+  adapter's thread, pushes each chunk through the `AudioSender` and sends the
+  resulting datagrams on the media connection, once it is there. The task
+  feeds in the reports and waits for whatever ends the stream, then drops the
+  capture on the blocking pool and sends `Ended`.
+- Listener: the listen's supervisor asks for the sound, adds a track to the
+  mixer and opens the output with the first track, both on the blocking pool.
+  Its task puts the arrived frames into the track's jitter buffer and sends a
+  report every 100 ms. The output's callback, on the adapter's thread, fills
+  each buffer from the mixer: each track decodes the frames that buffer needs,
+  resamples them with the current drift correction and adds them. The output
+  closes, on the blocking pool, when the last track is gone. A failing output
+  ends every stream; their supervisors try again.
+- Each stream gets a new track number, so that a track removed late never
+  takes the next stream's.
+- `AudioStarted` and `AudioEnded` come from both ends. A capture's failure
+  ends its stream with `Failed`; the listener asks again.
+- Received audio only goes to the mixer: nothing a listener plays is sent on.
+- The synthetic host makes a 440 Hz tone in stereo at 48 kHz (system audio)
+  and 1 kHz in mono at 44.1 kHz (microphone), and an output at 44.1 kHz that
+  counts samples and audible samples, all paced in real time on their own
+  threads. No device is opened.
+
 ## Shared clipboard
 
 - `node/clipboard.rs` holds the `Clipboard` adapter trait (`changes`, `read`,
@@ -656,7 +706,8 @@ Later phases add, each behind its own module and permission:
 - input capture on Linux (after Phase 2c), the clipboard on Linux, images and
   files on the clipboard;
 - display: VA-API decoding for AMD and Intel GPUs on Linux;
-- audio: capture, Opus streaming, mixing, virtual microphone;
+- audio: the adapters per OS, a mixer page in the app, virtual microphones
+  where feasible;
 - topology: physical and virtual displays and which machine each shows;
 - contexts and automation: typed, inspectable actions with per-machine
   permissions.

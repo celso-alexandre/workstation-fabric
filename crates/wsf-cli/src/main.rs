@@ -14,6 +14,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{ArgAction, Args, Parser, Subcommand};
 use tokio::sync::{broadcast, mpsc};
+use wsf_core::audio::{AudioHost, SyntheticAudioHost};
 use wsf_core::control::{
     Client, Event, LineKind, OsPermission, Request, Running, Server, ServiceSettings,
 };
@@ -119,6 +120,11 @@ struct NodeArgs {
     /// devices that both run with it.
     #[arg(long)]
     test_display: bool,
+    /// Send generated tones and only count what peers send, instead of
+    /// capturing and playing sound. Tests audio between two devices that
+    /// both run with it.
+    #[arg(long)]
+    test_audio: bool,
 }
 
 /// What runs: `file` is service.json for `wsf service`, `None` for `wsf run`.
@@ -269,6 +275,7 @@ async fn serve(
     let clipboard = wsf_platform::clipboard()
         .inspect_err(|e| println!("the clipboard cannot be shared: {e}"))
         .ok();
+    let audio_host = audio_host(args.test_audio);
     let mut running = Running {
         capture: false,
         inject: injector.is_some(),
@@ -276,6 +283,7 @@ async fn serve(
         display_viewer: display_viewer.is_some(),
         clipboard: clipboard.is_some(),
         discovery: settings.discovery,
+        audio: audio_host.is_some(),
     };
     let displays = running.display_host || running.display_viewer;
     let needs_screens = settings.kvm || running.inject || displays;
@@ -288,6 +296,7 @@ async fn serve(
         display_host,
         display_viewer,
         clipboard,
+        audio_host,
         ..NodeConfig::new(home.clone())
     };
     let node = Arc::new(Node::start(cfg).await?);
@@ -486,6 +495,16 @@ async fn console_client(home: &Path, line: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The audio host, or a line saying there is none.
+fn audio_host(test: bool) -> Option<Box<dyn AudioHost>> {
+    if test {
+        println!("test audio: generated tones, nothing is recorded or played");
+        return Some(Box::new(SyntheticAudioHost::default()));
+    }
+    println!("peers cannot hear this device and it cannot play theirs: no audio adapter yet");
+    None
 }
 
 type DisplayAdapters = (Option<Box<dyn DisplayHost>>, Option<Box<dyn DisplayViewer>>);

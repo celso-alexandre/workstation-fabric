@@ -19,10 +19,11 @@ use tokio::io::{
 use tokio::sync::{Semaphore, broadcast, mpsc};
 use tracing::{debug, warn};
 
+use crate::audio::AudioSource;
 use crate::kvm::Side;
 use crate::protocol::ScreenInfo;
 use crate::video::{DisplayMode, DisplayTarget};
-use crate::{DeviceId, DiscoveredPeer, DisplayRole, Error, PairedPeer, Result};
+use crate::{AudioRole, DeviceId, DiscoveredPeer, DisplayRole, Error, PairedPeer, Result};
 
 /// Version of this protocol, exchanged in `Hello`.
 pub const VERSION: u32 = 1;
@@ -115,6 +116,7 @@ pub enum LineKind {
     Displays,
     Clipboard,
     Other,
+    Audio,
 }
 
 /// A pairing waiting for the user's answer. Each prompt gets a new id.
@@ -188,6 +190,12 @@ pub struct Snapshot {
     pub native_modes: Vec<DisplayMode>,
     pub peer_screens: Vec<PeerScreens>,
     pub keymaps: Vec<KeyMapInfo>,
+    /// Sounds of peers played here, then sounds of this device heard by peers.
+    #[serde(default)]
+    pub audio: Vec<AudioInfo>,
+    /// What this device can capture for peers.
+    #[serde(default)]
+    pub audio_capture: Vec<AudioSource>,
     pub pairing: PairingInfo,
     /// The last [`MAX_LINES`] event lines, oldest first.
     pub lines: Vec<EventLine>,
@@ -213,6 +221,10 @@ pub struct Running {
     pub display_viewer: bool,
     pub clipboard: bool,
     pub discovery: bool,
+    /// An audio host: sounds of peers play here, and peers may hear the
+    /// sources in [`Snapshot::audio_capture`].
+    #[serde(default)]
+    pub audio: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -259,6 +271,20 @@ pub struct DisplayInfo {
     pub state: String,
     pub config: Option<String>,
     /// The counters as the console prints them, one line each.
+    pub stats: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioInfo {
+    pub role: AudioRole,
+    pub peer: DeviceId,
+    pub source: AudioSource,
+    pub state: String,
+    pub config: Option<String>,
+    /// Listener: 0 to 100.
+    pub volume: u8,
+    pub muted: bool,
+    /// The counters as the console prints them.
     pub stats: Vec<String>,
 }
 

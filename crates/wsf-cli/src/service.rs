@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::{broadcast, watch};
 use wsf_core::control::{
-    DeviceInfo, DisplayInfo, Event, EventLine, Handler, KeyMapInfo, LineKind, MAX_LINES,
+    AudioInfo, DeviceInfo, DisplayInfo, Event, EventLine, Handler, KeyMapInfo, LineKind, MAX_LINES,
     OsPermission, OwnershipInfo, PairingInfo, PairingPrompt, PeerInfo, PeerScreens, Running,
     ServiceSettings, SessionView, Snapshot,
 };
@@ -21,7 +21,7 @@ use wsf_core::protocol::{ALPN_SESSION, APP_VERSION, PROTOCOL_MINOR, ScreenInfo};
 use wsf_core::video::{DisplayMode, monitor_mode};
 use wsf_core::{Node, NodeEvent, PendingPairing, Timeouts};
 
-use crate::commands::{self, describe_config, describe_event, peer_os};
+use crate::commands::{self, describe_audio_config, describe_config, describe_event, peer_os};
 
 #[derive(Clone)]
 pub struct Service(Arc<Inner>);
@@ -348,6 +348,21 @@ impl Service {
                 .map(|(peer, screens)| PeerScreens { peer, screens })
                 .collect(),
             keymaps,
+            audio: node
+                .audio()
+                .into_iter()
+                .map(|a| AudioInfo {
+                    role: a.role,
+                    peer: a.peer,
+                    source: a.source,
+                    state: a.state.to_string(),
+                    config: a.config.map(|c| describe_audio_config(&c)),
+                    volume: a.volume,
+                    muted: a.muted,
+                    stats: a.stats.map(|s| vec![s.to_string()]).unwrap_or_default(),
+                })
+                .collect(),
+            audio_capture: node.audio_sources().to_vec(),
             pairing: PairingInfo {
                 window_open: secs_left.is_some(),
                 window_secs_left: secs_left.unwrap_or(0),

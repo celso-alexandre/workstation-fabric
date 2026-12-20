@@ -13,7 +13,8 @@ background service, the tray and menu bar and the main window are built, tested
 on the Windows PC with simulated peers and compiled for Linux and macOS (Phase 5
 status below); nothing of it has met a second machine. Releases 0.1.0 and 0.1.1
 followed; since 2026-12-20 the work is Phase 3 again ([ROADMAP.md](ROADMAP.md),
-D36). Criteria are
+D36), and Phase 4 (audio) started the same day with its core, tested in
+simulation only (Phase 4 status below). Criteria are
 from [ROADMAP.md](ROADMAP.md); levels from
 [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md). Where a status table further down
 says "simulation" or "type-checked", a hardware session may have gone further.
@@ -139,6 +140,35 @@ release. 0.1.1 is installed on the test PC.
    `& "$env:LOCALAPPDATA\Workstation Fabric\wsf.exe" --version` prints it.
 4. The paired devices and their permissions are unchanged.
 5. If something failed: `& "$env:LOCALAPPDATA\Workstation Fabric\wsf.exe" update --check --json`.
+
+## Phase 4 status (2026-12-20)
+
+D48 and D49. The core, the node, the console and the app; no adapter that
+captures or plays on an OS yet, so nothing has made or played a sound. The
+tests below ran on Windows and in WSL2 (Ubuntu 26.04) on 2026-12-20; macOS is
+type-checked only.
+
+| Item | Status | Evidence |
+|---|---|---|
+| Opus (`opus-pure` 0.2.6): CELT, 10 ms, constant bitrate | Done in simulation | Unit test: every packet CELT, 10 ms, the same size; a 1 kHz tone comes back at 43 dB SNR at 128 kbit/s stereo and 64 kbit/s mono |
+| TOC check and bounded output for packets from peers | Done in simulation | Unit tests: the TOC table for every configuration and frame count; 3000 seeded damaged packets (random bytes, flipped bits, truncations, wrong TOCs): no panic, every sample finite and within ±2. Without the clamp the test fails: damaged packets decode beyond ±2 |
+| Datagrams and their limits | Done in simulation | Unit test: round trip, empty and oversized packets, unknown tags, truncation, trailing bytes, a claimed length beyond the datagram |
+| Jitter buffer: order, duplicates, late frames, the 2 s bound, trimming, target | Done in simulation | Unit tests; the target is 29 ms at 0 to 20 ms of jitter, 67 ms at 0 to 60 ms, and stays within 20 to 200 ms |
+| Drift controller | Done in simulation | Unit test: settles at ±200 and 1000 ppm with no error left, holds at the ±0.5 % clamp |
+| Resampler | Done in simulation | Unit tests: 103 to 109 dB SNR for 1 and 15 kHz from 48 to 44.1 and 96 kHz, to 48 kHz × (1 + 200 ppm) and × 0.995, and from 44.1 to 48 kHz; gain within 0.01 dB; 91 dB down at 22.5 and 95 dB at 23.5 kHz towards 44.1 kHz; no step beyond the sine's slope when the ratio jumps between its bounds every 10 ms; finite output for any input |
+| Mixer: channels, volume, mute, clamp | Done in simulation | Unit tests through Opus: stereo kept apart, mono to both, stereo to mono averaged, volume 50 a quarter, a muted track silent, the sum clamped |
+| The whole path over a simulated link | Done in simulation | `audio/sim.rs`, 60 s in virtual time, stereo at 128 kbit/s, the source's clock 200 ppm fast or slow, 1 ms plus 0 to 20 ms of delay and 2 % loss each way, the output at 44.1 kHz. From 10 s on (the loop settles in about 5 s): the delay within 1.6 ms of its target of about 29 ms, no late or dropped frame, concealments at most one more than the frames whose two datagrams were both lost, the mean correction within 18 ppm of the drift, a median SNR of 43 dB (Opus alone: 43 dB), and the tone at the source's 1000 Hz × (1 ± 200 ppm) within 0.25 Hz. Measured over six seeds. Without the correction the delay runs 11 ms away from its target in the same minute; a third test checks that |
+| Streams between nodes | Done in simulation | `tests/audio.rs` on loopback with the synthetic host: a tone heard after `listen` until `unlisten`, one output for two streams, each permission on its own and granted while the listener keeps asking, withdrawal ending only its stream, unpairing on either side, mute and volume 0 silent, a stored listen with its volume and mute after a restart, a peer of minor 0 never asked while the same device on minor 1 is, a source that refuses without permission, replaces a repeated request and says `Unsupported` without an audio host, and an output that fails (a pulled headset) ending its stream, which then plays on a new output |
+| Console (`listen`, `unlisten`, `volume`, `mute`, `unmute`, `audio`, `allow` and `deny` with `audio` and `microphone`, `--test-audio`) | Done in simulation | Console test with two `wsf run --test-audio` processes: refused, allowed, playing, counters, muted, withdrawn |
+| App: permission rows, tray checks, "Play its sound here" | Unit-tested | Model tests of the rows, the checks, the locks without a capture or an audio host and the console lines they send; the window was not opened |
+| Adapters per OS: system audio, microphone, output | Not started | Next pass |
+| Mixer page in the app | Not started | Next |
+| Virtual microphone | Not started | Not built (D49) |
+| Two real machines | Not tried | Needs the adapters |
+
+Each test above except the console test was seen to fail with its logic
+broken (a check removed, a sign flipped, a gain or a bound changed) on
+2026-12-20, then put back.
 
 ## Updater (R2) status (2026-12-18)
 

@@ -39,6 +39,8 @@ pub use send::{EncodeRequest, Next, Refresh, Sender};
 pub use stats::{
     Estimated, Measured, PlayStats, ReceiveStats, SourceStats, StreamStats, Summary, Window,
 };
+#[cfg(test)]
+pub(crate) use synthetic::mix;
 pub use synthetic::{
     CountingPresenter, SyntheticCapture, SyntheticDecoder, SyntheticEncoder, SyntheticHost,
     SyntheticViewer,

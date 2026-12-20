@@ -35,6 +35,12 @@ A Mac can show them too
 [docs/ROADMAP.md](docs/ROADMAP.md) and
 [docs/PROGRESS.md](docs/PROGRESS.md).
 
+Phase 4 (sound) has started: the system audio or the microphone of one device
+plays on another, in Opus, with a buffer that follows the network and the two
+clocks kept in step, volume and mute per sound, and a permission for each. Only
+generated tones so far: capturing and playing real sound on each OS comes next.
+Tested in simulation on one Windows PC.
+
 Phase 5a (background service): `wsf service` runs the node without a console,
 and `wsf console` talks to it over a local control channel that only the same
 OS user can open. Tested by automated tests on one Windows PC and on Linux in
@@ -164,6 +170,12 @@ other; the console prints `clipboard shared with` and `clipboard no longer
 shared with`, and `deny <id-prefix> clipboard` on either side stops it at once.
 Content that a password manager marks as private is not sent. It has not been
 tried on hardware yet.
+
+Sound (generated tones only, for now): `wsf run --test-audio` on both devices.
+On the one to be heard `allow <id-prefix> audio` (its sound) or `microphone`;
+on the other `listen <id-prefix>` or `listen <id-prefix> microphone`, then
+`audio` for what arrives, `volume <id-prefix> 50`, `mute <id-prefix>` and
+`unlisten <id-prefix>`. Devices on 0.1.1 are never asked.
 
 ## Documentation
 

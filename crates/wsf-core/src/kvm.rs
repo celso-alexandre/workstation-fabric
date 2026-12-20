@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::audio::AudioSource;
 use crate::keymap::{self, KeyMap};
 use crate::protocol::{Button, RejectReason, ScreenInfo};
 use crate::video::DisplayTarget;
@@ -472,6 +473,22 @@ pub struct ViewAssignment {
     pub target: DisplayTarget,
 }
 
+/// A sound of a peer that this device plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioListen {
+    pub peer: DeviceId,
+    pub source: AudioSource,
+    /// 0 to 100.
+    #[serde(default = "full_volume")]
+    pub volume: u8,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+fn full_volume() -> u8 {
+    100
+}
+
 #[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
 struct LayoutFile {
     peers: Vec<Placement>,
@@ -479,6 +496,8 @@ struct LayoutFile {
     views: Vec<ViewAssignment>,
     #[serde(default)]
     keys: Vec<PeerKeys>,
+    #[serde(default)]
+    listens: Vec<AudioListen>,
 }
 
 /// The key map for keys sent to `peer`.
@@ -490,8 +509,8 @@ struct PeerKeys {
 }
 
 /// Where peers sit relative to this device (at most one per side), which
-/// monitors show them (at most one thing each) and the key maps for keys sent
-/// to them, persisted as `layout.json`.
+/// monitors show them (at most one thing each), the key maps for keys sent to them
+/// and the sounds of theirs that it plays, persisted as `layout.json`.
 pub struct Layout {
     path: PathBuf,
     file: LayoutFile,
@@ -527,6 +546,52 @@ impl Layout {
 
     pub fn views(&self) -> &[ViewAssignment] {
         &self.file.views
+    }
+
+    pub fn listens(&self) -> &[AudioListen] {
+        &self.file.listens
+    }
+
+    /// Plays `source` of `peer` from now on and saves. Returns the entry,
+    /// with the volume and mute it had if it was there already.
+    pub fn listen(&mut self, peer: DeviceId, source: AudioSource) -> Result<AudioListen> {
+        let same = |l: &&AudioListen| (l.peer, l.source) == (peer, source);
+        if let Some(listen) = self.file.listens.iter().find(same) {
+            return Ok(*listen);
+        }
+        let mut file = self.file.clone();
+        let listen = AudioListen {
+            peer,
+            source,
+            volume: full_volume(),
+            muted: false,
+        };
+        file.listens.push(listen);
+        self.set(file)?;
+        Ok(listen)
+    }
+
+    /// Stops playing `source` of `peer` and saves. Returns whether it played.
+    pub fn unlisten(&mut self, peer: DeviceId, source: AudioSource) -> Result<bool> {
+        let mut file = self.file.clone();
+        file.listens
+            .retain(|l| (l.peer, l.source) != (peer, source));
+        let found = file != self.file;
+        self.set(file)?;
+        Ok(found)
+    }
+
+    /// Replaces the volume and mute of a listen and saves. Returns whether
+    /// it is there.
+    pub fn set_listen(&mut self, listen: AudioListen) -> Result<bool> {
+        let mut file = self.file.clone();
+        let same = |l: &&mut AudioListen| (l.peer, l.source) == (listen.peer, listen.source);
+        let Some(entry) = file.listens.iter_mut().find(same) else {
+            return Ok(false);
+        };
+        *entry = listen;
+        self.set(file)?;
+        Ok(true)
     }
 
     pub fn side_of(&self, id: DeviceId) -> Option<Side> {
@@ -599,6 +664,7 @@ impl Layout {
         file.peers.retain(|p| p.id != id);
         file.views.retain(|v| v.peer != id);
         file.keys.retain(|k| k.peer != id);
+        file.listens.retain(|l| l.peer != id);
         self.set(file)
     }
 }
@@ -913,6 +979,7 @@ mod tests {
         let mut layout = Layout::load(&home).unwrap();
         assert_eq!(layout.side_of(a), Some(Side::Left));
         assert!(layout.views().is_empty());
+        assert!(layout.listens().is_empty());
 
         let monitor = |x, scale_milli| ScreenInfo {
             x,

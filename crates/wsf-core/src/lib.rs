@@ -4,6 +4,7 @@
 //! its clients. See `docs/ARCHITECTURE.md`
 //! and `docs/PROTOCOL.md`.
 
+pub mod audio;
 pub mod control;
 pub mod discovery;
 pub mod identity;
@@ -26,8 +27,9 @@ use std::path::{Path, PathBuf};
 pub use discovery::DiscoveredPeer;
 pub use identity::{DeviceId, Identity};
 pub use node::{
-    Clipboard, ControlRole, DEFAULT_PORT, DisplayRole, DisplayState, DisplayStats, DisplayStatus,
-    Node, NodeConfig, NodeEvent, PeerStatus, SessionInfo, Timeouts, device_name,
+    AudioRole, AudioStats, AudioStatus, Clipboard, ControlRole, DEFAULT_PORT, DisplayRole,
+    DisplayState, DisplayStats, DisplayStatus, Node, NodeConfig, NodeEvent, PeerStatus,
+    SessionInfo, Timeouts, device_name,
 };
 pub use pairing::PendingPairing;
 pub use platform::PlatformInfo;
@@ -98,6 +100,8 @@ pub enum Error {
     Control(String),
     #[error("video error: {0}")]
     Video(String),
+    #[error("audio error: {0}")]
+    Audio(String),
     /// Never carries clipboard content.
     #[error("clipboard error: {0}")]
     Clipboard(String),

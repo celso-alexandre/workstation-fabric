@@ -365,21 +365,34 @@ pub async fn raw_connect(
         .await
 }
 
-/// Opens a session as `identity` and completes the Hello exchange.
+/// Opens a session as `identity` and completes the Hello exchange, as a
+/// peer of protocol minor version 0 (0.1.1).
 pub async fn raw_session(
     endpoint: &quinn::Endpoint,
     identity: &Identity,
     addr: SocketAddr,
-) -> wsf_core::Result<(
+) -> wsf_core::Result<RawSession> {
+    raw_session_minor(endpoint, identity, addr, 0).await
+}
+
+pub type RawSession = (
     quinn::Connection,
     quinn::SendStream,
     quinn::RecvStream,
     Hello,
-)> {
+);
+
+/// [`raw_session`] announcing protocol minor version `minor`.
+pub async fn raw_session_minor(
+    endpoint: &quinn::Endpoint,
+    identity: &Identity,
+    addr: SocketAddr,
+    minor: u16,
+) -> wsf_core::Result<RawSession> {
     let conn = raw_connect(endpoint, identity, ALPN_SESSION, addr).await?;
     let (mut send, mut recv) = conn.open_bi().await?;
     let hello = Hello {
-        protocol_minor: 0,
+        protocol_minor: minor,
         app_version: "test".into(),
         device_name: "raw".into(),
         platform: PlatformInfo::detect(),

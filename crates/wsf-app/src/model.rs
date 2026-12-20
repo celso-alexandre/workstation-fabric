@@ -4,6 +4,7 @@
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use wsf_core::audio::AudioSource;
 use wsf_core::control::{
     DisplayInfo, EventLine, KeyMapInfo, LineKind, OwnershipInfo, PairingPrompt, PeerInfo,
     ServiceSettings, Snapshot,
@@ -12,7 +13,7 @@ use wsf_core::keymap::{self, PRESETS};
 use wsf_core::kvm::Side;
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{DisplayMode, DisplayTarget};
-use wsf_core::{Capability, DeviceId, DiscoveredPeer, DisplayRole};
+use wsf_core::{AudioRole, Capability, DeviceId, DiscoveredPeer, DisplayRole};
 
 /// The emergency hotkey as people press it on this OS (D16).
 pub fn hotkey(os: &str) -> &'static str {
@@ -103,6 +104,12 @@ pub enum Command {
         what: Capability,
         on: bool,
     },
+    /// Play a sound of the device here, or stop.
+    Listen {
+        peer: DeviceId,
+        source: AudioSource,
+        on: bool,
+    },
     Pair(DeviceId),
     /// Open the pairing window for this many seconds.
     Accept(u64),
@@ -128,6 +135,8 @@ fn capability_word(what: Capability) -> &'static str {
         Capability::View => "view",
         Capability::Extend => "extend",
         Capability::Clipboard => "clipboard",
+        Capability::Audio => "audio",
+        Capability::Microphone => "microphone",
     }
 }
 
@@ -176,6 +185,10 @@ impl Command {
             Command::Allow { peer, what, on } => {
                 let verb = if *on { "allow" } else { "deny" };
                 format!("{verb} {peer} {}", capability_word(*what))
+            }
+            Command::Listen { peer, source, on } => {
+                let verb = if *on { "listen" } else { "unlisten" };
+                format!("{verb} {peer} {}", source.word())
             }
             Command::Pair(id) => format!("pair {id}"),
             Command::Accept(secs) => format!("accept {secs}"),
@@ -335,6 +348,7 @@ pub fn permission_rows(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Vec<Pe
     let kind = device_kind(os);
     let p = &peer.peer;
     let display_host = snapshot.running.display_host;
+    let captures = |source| snapshot.audio_capture.contains(&source);
     vec![
         PermissionRow {
             what: Capability::Control,
@@ -371,7 +385,47 @@ pub fn permission_rows(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Vec<Pe
             on: p.allow_clipboard,
             locked: false,
         },
+        PermissionRow {
+            what: Capability::Audio,
+            title: format!("Hear this {kind}'s sound"),
+            detail: match captures(AudioSource::System) {
+                true => format!("What this {kind} plays, played on {} when it asks", p.name),
+                false => "This device cannot capture its sound".into(),
+            },
+            on: p.allow_audio,
+            locked: !captures(AudioSource::System),
+        },
+        PermissionRow {
+            what: Capability::Microphone,
+            title: format!("Hear this {kind}'s microphone"),
+            detail: match captures(AudioSource::Microphone) {
+                true => format!("Played on {} when it asks", p.name),
+                false => "This device cannot capture its microphone".into(),
+            },
+            on: p.allow_microphone,
+            locked: !captures(AudioSource::Microphone),
+        },
     ]
+}
+
+/// Whether this device plays the sound of `peer` now or wants to.
+pub fn plays_sound(snapshot: &Snapshot, peer: &DeviceId) -> bool {
+    let mut listens = snapshot.audio.iter();
+    listens.any(|a| {
+        a.role == AudioRole::Listener && a.peer == *peer && a.source == AudioSource::System
+    })
+}
+
+/// The device page's "Play its sound here" switch. Locked on a device that
+/// cannot play sound.
+pub fn sound_switch(snapshot: &Snapshot, peer: &PeerInfo) -> (bool, bool, Command) {
+    let on = plays_sound(snapshot, &peer.peer.id);
+    let command = Command::Listen {
+        peer: peer.peer.id,
+        source: AudioSource::System,
+        on: !on,
+    };
+    (on, !snapshot.running.audio, command)
 }
 
 /// What the tray knows about the service.
@@ -465,6 +519,12 @@ fn device_submenu(s: &Snapshot, peer: &PeerInfo, os: &str) -> MenuEntry {
         p.allow_clipboard,
         false,
     ));
+    let (playing, locked, command) = sound_switch(s, peer);
+    entries.push(MenuEntry::Check {
+        label: "Play its sound here".into(),
+        checked: playing,
+        action: (!locked).then_some(TrayAction::Run(command)),
+    });
     entries.push(MenuEntry::Separator);
     let kind = device_kind(os);
     entries.push(check(
@@ -484,6 +544,19 @@ fn device_submenu(s: &Snapshot, peer: &PeerInfo, os: &str) -> MenuEntry {
         Capability::Extend,
         p.allow_extend,
         !s.running.display_host,
+    ));
+    let captures = |source| s.audio_capture.contains(&source);
+    entries.push(check(
+        format!("May hear this {kind}'s sound"),
+        Capability::Audio,
+        p.allow_audio,
+        !captures(AudioSource::System),
+    ));
+    entries.push(check(
+        format!("May hear this {kind}'s microphone"),
+        Capability::Microphone,
+        p.allow_microphone,
+        !captures(AudioSource::Microphone),
     ));
     MenuEntry::Submenu { label, entries }
 }
@@ -1616,6 +1689,15 @@ pub fn ability_rows(snapshot: &Snapshot, os: &str) -> Vec<AbilityRow> {
                 "No clipboard access on this device",
             )
         },
+        if r.audio {
+            row("Play and send sound", Status::Ok, "Running")
+        } else {
+            row(
+                "Play and send sound",
+                Status::Missing,
+                "Not available on this device",
+            )
+        },
         match (r.discovery, set.discovery) {
             (true, _) => row("Find devices", Status::Ok, "mDNS on the local network"),
             (false, true) => row("Find devices", Status::Missing, not_running),
@@ -1697,6 +1779,7 @@ fn kind_word(kind: LineKind) -> &'static str {
         LineKind::Displays => "displays",
         LineKind::Clipboard => "clipboard",
         LineKind::Other => "other",
+        LineKind::Audio => "audio",
     }
 }
 
@@ -1723,12 +1806,13 @@ pub fn report(snapshot: &Snapshot, tz: &TimeZone) -> String {
         format!("settings in effect: {}", settings(s.settings)),
         format!("settings saved: {}", settings(s.saved)),
         format!(
-            "running: capture {}, inject {}, display host {}, display viewer {}, clipboard {}, discovery {}",
+            "running: capture {}, inject {}, display host {}, display viewer {}, clipboard {}, audio {}, discovery {}",
             on(r.capture),
             on(r.inject),
             on(r.display_host),
             on(r.display_viewer),
             on(r.clipboard),
+            on(r.audio),
             on(r.discovery)
         ),
         "permissions:".into(),
@@ -1761,8 +1845,8 @@ mod tests {
     use std::net::SocketAddr;
     use wsf_core::PairedPeer;
     use wsf_core::control::{
-        DeviceInfo, DisplayInfo, KeyMapInfo, OsPermission, PairingInfo, PeerScreens, Running,
-        SessionView,
+        AudioInfo, DeviceInfo, DisplayInfo, KeyMapInfo, OsPermission, PairingInfo, PeerScreens,
+        Running, SessionView,
     };
     use wsf_core::protocol::ScreenInfo;
     use wsf_core::video::{DisplayMode, DisplayTarget};
@@ -2042,6 +2126,8 @@ mod tests {
             native_modes: Vec::new(),
             peer_screens: Vec::new(),
             keymaps: Vec::new(),
+            audio: Vec::new(),
+            audio_capture: Vec::new(),
             pairing: PairingInfo {
                 window_open: false,
                 window_secs_left: 0,
@@ -2112,6 +2198,14 @@ mod tests {
                 },
                 format!("deny {full} extend"),
             ),
+            (
+                Command::Listen {
+                    peer: id,
+                    source: AudioSource::Microphone,
+                    on: false,
+                },
+                format!("unlisten {full} microphone"),
+            ),
             (Command::Pair(id), format!("pair {full}")),
             (Command::Unpair(id), format!("unpair {full}")),
             (Command::Ping(id), format!("ping {full}")),
@@ -2176,6 +2270,52 @@ mod tests {
         assert!(find(entries, "May share the clipboard").is_none());
         let mac_menu = tray_menu(ServiceView::Connected(&s), "macos");
         assert!(find(submenu(&mac_menu, "MacBook"), "May control this Mac").is_some());
+
+        // Its sound plays here; it may hear this microphone, not this sound.
+        let mut heard = s.clone();
+        heard.running.audio = true;
+        heard.audio_capture = vec![AudioSource::System, AudioSource::Microphone];
+        heard.peers[0].peer.allow_microphone = true;
+        heard.audio.push(AudioInfo {
+            role: AudioRole::Listener,
+            peer: DeviceId([MAC; 32]),
+            source: AudioSource::System,
+            state: "running".into(),
+            config: None,
+            volume: 100,
+            muted: false,
+            stats: Vec::new(),
+        });
+        let menu = tray_menu(ServiceView::Connected(&heard), "windows");
+        let entries = submenu(&menu, "MacBook Pro");
+        let lines = [
+            ("May hear this PC's sound", format!("allow {full} audio")),
+            (
+                "May hear this PC's microphone",
+                format!("deny {full} microphone"),
+            ),
+            ("Play its sound here", format!("unlisten {full} audio")),
+        ];
+        for (label, line) in lines {
+            assert_eq!(line_of(find(entries, label)), Some(line), "{label}");
+        }
+        let rows = permission_rows(&heard, &heard.peers[0], "windows");
+        let hear = |what| rows.iter().find(|r| r.what == what).unwrap();
+        assert!(!hear(Capability::Audio).on && hear(Capability::Microphone).on);
+        assert_eq!(hear(Capability::Audio).title, "Hear this PC's sound");
+        assert_eq!(
+            hear(Capability::Microphone)
+                .toggle(DeviceId([MAC; 32]))
+                .line(),
+            format!("deny {full} microphone")
+        );
+        let (on, locked, command) = sound_switch(&heard, &heard.peers[0]);
+        assert!(on && !locked);
+        assert_eq!(command.line(), format!("unlisten {full} audio"));
+        heard.audio.clear();
+        let (on, _, command) = sound_switch(&heard, &heard.peers[0]);
+        assert!(!on);
+        assert_eq!(command.line(), format!("listen {full} audio"));
 
         // Control needs local capture; Stop does not.
         assert_eq!(
@@ -2413,6 +2553,26 @@ mod tests {
         let menu = tray_menu(ServiceView::Connected(&s), "windows");
         let entry = find(submenu(&menu, "Mac ·"), "May add virtual displays");
         assert!(matches!(entry, Some(MenuEntry::Check { action: None, .. })));
+        // So is hearing a sound this device cannot capture, and playing one
+        // without an audio host.
+        let microphone = rows.iter().find(|r| r.what == Capability::Microphone);
+        let microphone = microphone.unwrap();
+        assert!(microphone.locked);
+        assert_eq!(
+            microphone.detail,
+            "This device cannot capture its microphone"
+        );
+        for label in [
+            "May hear this PC's sound",
+            "May hear this PC's microphone",
+            "Play its sound here",
+        ] {
+            let entry = find(submenu(&menu, "Mac ·"), label);
+            assert!(
+                matches!(entry, Some(MenuEntry::Check { action: None, .. })),
+                "{label}"
+            );
+        }
     }
 
     #[test]

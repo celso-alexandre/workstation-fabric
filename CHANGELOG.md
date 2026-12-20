@@ -17,9 +17,21 @@ publish a version without a section in this file.
   header parsing agreed with NVIDIA's on NVENC's streams.
 - macOS: a Mac shows displays of peers in a panel per monitor that takes no
   focus, decoded by VideoToolbox. Never run on a Mac yet.
+- Sound between devices, so far with generated tones only: `listen <device>`
+  plays a device's sound or, with `microphone`, its microphone here whenever
+  it is connected, `unlisten` stops, `volume` and `mute` set how it plays, and
+  `audio` lists what plays with its counters. The device being heard decides
+  with two new permissions, `allow <device> audio` and
+  `allow <device> microphone`, both off. The app has the matching switches
+  and tray checks, and "Play its sound here" per device. Opus, a buffer of
+  20 to 200 ms that follows the network's jitter, and the two clocks kept in
+  step. Capturing and playing real sound on Windows, macOS and Linux comes
+  next; `wsf run --test-audio` tries the connection between two devices now.
 
 ### Changed
 
+- The protocol's minor version is 1. Devices on 0.1.1 keep working with this
+  one; they are never asked for sound, which they cannot send.
 - Showing a peer on a monitor without naming a size now asks for a virtual
   display of the monitor's size in pixels, so a scaled monitor on Linux or a
   Retina display shows it one to one.

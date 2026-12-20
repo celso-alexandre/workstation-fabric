@@ -1615,6 +1615,17 @@ impl MainWindow {
             ui.setting(i == 0, row.title.clone(), row.detail.clone(), switch)
         }));
 
+        let (playing, locked, command) = model::sound_switch(s, peer);
+        let title = "Play its sound here";
+        let detail = match locked {
+            false => format!("Whenever {} is connected and allows it", p.name),
+            true => format!("This {kind} cannot play sound"),
+        };
+        let switch = ui
+            .switch("play-sound", title, detail.clone(), playing, locked)
+            .when(live && !locked, |d| d.on_click(run(command)));
+        let here = ui.card().child(ui.setting(true, title, detail, switch));
+
         let session = peer.session.as_ref();
         let address = session
             .map(|s| s.addr.to_string())
@@ -1705,6 +1716,8 @@ impl MainWindow {
                 format!("What {} may do on this {kind}", p.name),
             ))
             .child(permissions)
+            .child(ui.label("here-label", format!("On this {kind}")))
+            .child(here)
             .child(ui.label("connection-label", "Connection"))
             .child(connection)
     }

@@ -7,12 +7,15 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use wsf_core::audio::{AudioConfig, AudioSource};
 use wsf_core::control::{LineKind, PairingPrompt, ServiceSettings};
 use wsf_core::keymap::{FKeys, KeyMap, PRESETS, key_name, parse_key};
 use wsf_core::kvm::{Ownership, Side};
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{DisplayMode, DisplayTarget, StreamConfig};
-use wsf_core::{Capability, DeviceId, DiscoveredPeer, DisplayRole, Node, NodeEvent, PairedPeer};
+use wsf_core::{
+    AudioRole, Capability, DeviceId, DiscoveredPeer, DisplayRole, Node, NodeEvent, PairedPeer,
+};
 
 use crate::service::Service;
 
@@ -75,11 +78,13 @@ fn describe_ownership(node: &Node) -> String {
 fn describe_permissions(peer: &PairedPeer) -> String {
     let word = |allowed| if allowed { "allowed" } else { "denied" };
     format!(
-        "control {} view {} extend {} clipboard {}",
+        "control {} view {} extend {} clipboard {} audio {} microphone {}",
         word(peer.allow_control),
         word(peer.allow_view),
         word(peer.allow_extend),
-        word(peer.allow_clipboard)
+        word(peer.allow_clipboard),
+        word(peer.allow_audio),
+        word(peer.allow_microphone)
     )
 }
 
@@ -99,6 +104,18 @@ pub fn describe_config(config: &StreamConfig) -> String {
         f64::from(m.refresh_mhz) / 1000.0,
         config.codec,
         config.chroma
+    )
+}
+
+/// `Opus stereo 128 kbit/s`.
+pub fn describe_audio_config(config: &AudioConfig) -> String {
+    let channels = match config.channels {
+        1 => "mono",
+        _ => "stereo",
+    };
+    format!(
+        "{:?} {channels} {} kbit/s",
+        config.codec, config.bitrate_kbps
     )
 }
 
@@ -202,6 +219,38 @@ pub fn describe_event(node: &Node, event: &NodeEvent) -> (LineKind, String) {
                 format!("clipboard no longer shared with {peer}")
             };
             (Clipboard, text)
+        }
+        NodeEvent::AudioStarted {
+            id,
+            role,
+            source,
+            config,
+            ..
+        } => {
+            let (peer, config) = (describe_peer(node, *id), describe_audio_config(config));
+            let text = match role {
+                AudioRole::Source => {
+                    format!("{peer} is listening to the {source} of this device ({config})")
+                }
+                AudioRole::Listener => format!("playing the {source} of {peer} ({config})"),
+            };
+            (Audio, text)
+        }
+        NodeEvent::AudioEnded {
+            id,
+            role,
+            source,
+            reason,
+            ..
+        } => {
+            let peer = describe_peer(node, *id);
+            let text = match role {
+                AudioRole::Source => {
+                    format!("{peer} stopped listening to the {source} of this device: {reason}")
+                }
+                AudioRole::Listener => format!("not playing the {source} of {peer}: {reason}"),
+            };
+            (Audio, text)
         }
     }
 }
@@ -353,6 +402,47 @@ fn print_displays(out: &mut String, node: &Node) {
     }
 }
 
+/// `<id-prefix> [audio|microphone]`, then the rest of the arguments.
+fn sound<'a>(node: &Node, args: &'a [&'a str]) -> Result<(DeviceId, AudioSource, &'a [&'a str])> {
+    let [prefix, rest @ ..] = args else {
+        bail!("name a device");
+    };
+    let peer = node.resolve(prefix)?;
+    Ok(match rest {
+        [word, rest @ ..] if word.parse::<AudioSource>().is_ok() => (peer, word.parse()?, rest),
+        rest => (peer, AudioSource::System, rest),
+    })
+}
+
+fn print_audio(out: &mut String, node: &Node) {
+    let sounds = node.audio();
+    if sounds.is_empty() {
+        say!(out, "no sounds");
+    }
+    for s in sounds {
+        let peer = describe_peer(node, s.peer);
+        let config = s.config.map(|c| format!(", {}", describe_audio_config(&c)));
+        let state = format!("{}{}", s.state, config.unwrap_or_default());
+        match s.role {
+            AudioRole::Listener => {
+                let muted = if s.muted { ", muted" } else { "" };
+                let volume = s.volume;
+                say!(
+                    out,
+                    "{} of {peer} played here: {state}, volume {volume}{muted}",
+                    s.source
+                );
+            }
+            AudioRole::Source => {
+                say!(out, "{} of this device heard by {peer}: {state}", s.source);
+            }
+        }
+        if let Some(stats) = s.stats {
+            say!(out, "  {stats}");
+        }
+    }
+}
+
 fn print_peers(out: &mut String, node: &Node) {
     let peers = node.peers();
     if peers.is_empty() {
@@ -428,13 +518,14 @@ pub const HELP: &str = "commands:
   accept [secs]             open the pairing window (default 120 s)
   unpair <id-prefix>        remove a paired device
   ping <id-prefix> [count]  measure round-trip time
-  allow <id-prefix> [control|view|extend|clipboard]  let the device control
-                            this keyboard and mouse (default), view the
-                            screens, add virtual displays and view those, or
-                            share the clipboard (plain text, both ways, only
-                            while the device allows this one too)
-  deny <id-prefix> [control|view|extend|clipboard]  withdraw that (takes effect
-                            at once)
+  allow <id-prefix> [control|view|extend|clipboard|audio|microphone]  let the
+                            device control this keyboard and mouse (default),
+                            view the screens, add virtual displays and view
+                            those, share the clipboard (plain text, both ways,
+                            only while the device allows this one too), hear
+                            this device's sound or its microphone
+  deny <id-prefix> [control|view|extend|clipboard|audio|microphone]  withdraw
+                            that (takes effect at once)
   place <id-prefix> left|right|above|below  where the device sits
   unplace <id-prefix>       remove the placement
   keymap                    devices with a key map for the keys sent to them
@@ -458,6 +549,14 @@ pub const HELP: &str = "commands:
   view <id-prefix> on <n> screen <k>  show its screen k (needs `view`)
   unview <n>                show nothing on local screen n any more
   displays                  displays shown here and viewed by peers
+  listen <id-prefix> [audio|microphone]  play the device's sound (default) or
+                            microphone here whenever it is connected (needs its
+                            `audio` or `microphone` permission there)
+  unlisten <id-prefix> [audio|microphone]  stop playing it
+  volume <id-prefix> [audio|microphone] <0-100>  how loud it plays here
+  mute <id-prefix> [audio|microphone]  silence it, keeping the volume
+  unmute <id-prefix> [audio|microphone]  play it again
+  audio                     sounds played here and heard by peers
   screens                   local and peers' screens
   settings                  what `wsf service` starts with (service.json) and
                             what is in effect now
@@ -559,6 +658,20 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
                     "this device has no clipboard adapter: nothing is shared"
                 );
             }
+            let source = match what {
+                Capability::Audio => Some(AudioSource::System),
+                Capability::Microphone => Some(AudioSource::Microphone),
+                _ => None,
+            };
+            if let Some(source) = source
+                && cmd == "allow"
+                && !node.audio_sources().contains(&source)
+            {
+                say!(
+                    out,
+                    "this device cannot capture its {source}: nothing is sent"
+                );
+            }
         }
         ("place", [prefix, side]) => {
             let side = side.parse::<Side>()?;
@@ -572,6 +685,33 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
         ("view", [prefix, "on", number, what @ ..]) => view(svc, prefix, number, what)?,
         ("unview", [number]) => node.unview(&screen_number(&node.screens().0, number)?)?,
         ("displays", []) => print_displays(&mut out, node),
+        ("listen" | "unlisten", [_, ..]) => {
+            let (peer, source, rest) = sound(node, &args)?;
+            if !rest.is_empty() {
+                bail!("usage: {cmd} <id-prefix> [audio|microphone]");
+            }
+            match cmd {
+                "listen" => node.listen(peer, source)?,
+                _ => node.unlisten(peer, source)?,
+            }
+        }
+        ("volume", [_, ..]) => {
+            let (peer, source, rest) = sound(node, &args)?;
+            let volume = match rest {
+                [volume] => volume.parse::<u8>().ok().filter(|v| *v <= 100),
+                _ => None,
+            };
+            let volume = volume.context("usage: volume <id-prefix> [audio|microphone] <0-100>")?;
+            node.set_volume(peer, source, volume)?;
+        }
+        ("mute" | "unmute", [_, ..]) => {
+            let (peer, source, rest) = sound(node, &args)?;
+            if !rest.is_empty() {
+                bail!("usage: {cmd} <id-prefix> [audio|microphone]");
+            }
+            node.set_muted(peer, source, cmd == "mute")?;
+        }
+        ("audio", []) => print_audio(&mut out, node),
         ("screens", []) => {
             let (local, peers) = node.screens();
             say!(out, "local {}", describe_screens(&local));

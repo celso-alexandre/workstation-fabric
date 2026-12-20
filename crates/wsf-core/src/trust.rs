@@ -33,6 +33,12 @@ pub struct PairedPeer {
     /// allows this device too.
     #[serde(default)]
     pub allow_clipboard: bool,
+    /// This peer may hear this device's system audio.
+    #[serde(default)]
+    pub allow_audio: bool,
+    /// This peer may hear this device's microphone.
+    #[serde(default)]
+    pub allow_microphone: bool,
 }
 
 impl PairedPeer {
@@ -47,6 +53,8 @@ impl PairedPeer {
             allow_view: false,
             allow_extend: false,
             allow_clipboard: false,
+            allow_audio: false,
+            allow_microphone: false,
         }
     }
 
@@ -56,6 +64,8 @@ impl PairedPeer {
             Capability::View => self.allow_view,
             Capability::Extend => self.allow_extend,
             Capability::Clipboard => self.allow_clipboard,
+            Capability::Audio => self.allow_audio,
+            Capability::Microphone => self.allow_microphone,
         }
     }
 }
@@ -67,6 +77,10 @@ pub enum Capability {
     View,
     Extend,
     Clipboard,
+    /// Hear this device's system audio.
+    Audio,
+    /// Hear this device's microphone.
+    Microphone,
 }
 
 impl std::str::FromStr for Capability {
@@ -78,8 +92,10 @@ impl std::str::FromStr for Capability {
             "view" => Ok(Capability::View),
             "extend" => Ok(Capability::Extend),
             "clipboard" => Ok(Capability::Clipboard),
+            "audio" => Ok(Capability::Audio),
+            "microphone" => Ok(Capability::Microphone),
             _ => Err(Error::Config(format!(
-                "unknown permission {s:?}; use control, view, extend or clipboard"
+                "unknown permission {s:?}; use control, view, extend, clipboard, audio or microphone"
             ))),
         }
     }
@@ -173,6 +189,8 @@ impl TrustStore {
             Capability::View => &mut peer.allow_view,
             Capability::Extend => &mut peer.allow_extend,
             Capability::Clipboard => &mut peer.allow_clipboard,
+            Capability::Audio => &mut peer.allow_audio,
+            Capability::Microphone => &mut peer.allow_microphone,
         };
         if *flag != allow {
             *flag = allow;
@@ -252,14 +270,15 @@ mod tests {
 
     #[test]
     fn permissions_persist_and_default_off() {
-        use Capability::{Clipboard, Control, Extend, View};
+        use Capability::{Audio, Clipboard, Control, Extend, Microphone, View};
         let allowed = |home: &Path| {
             let store = TrustStore::load(home).unwrap();
             let peer = store.get(DeviceId([1; 32])).unwrap();
-            [Control, View, Extend, Clipboard].map(|what| peer.allows(what))
+            [Control, View, Extend, Clipboard, Audio, Microphone].map(|what| peer.allows(what))
         };
         let home = crate::temp_dir("trust-allow");
-        // A Phase 1 file without the fields loads with everything denied.
+        // A Phase 1 file without the fields loads with everything denied, and
+        // a file of 0.1.1 (before audio) with both audio permissions off.
         std::fs::write(
             home.join("peers.json"),
             format!(
@@ -268,26 +287,46 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(allowed(&home), [false; 4]);
+        assert_eq!(allowed(&home), [false; 6]);
+        std::fs::write(
+            home.join("peers.json"),
+            format!(
+                r#"{{"peers":[{{"id":"{}","name":"old","paired_at":1,"allow_control":true,
+                "allow_view":true,"allow_extend":true,"allow_clipboard":true}}]}}"#,
+                DeviceId([1; 32])
+            ),
+        )
+        .unwrap();
+        assert_eq!(allowed(&home), [true, true, true, true, false, false]);
         let mut store = TrustStore::load(&home).unwrap();
         let id = DeviceId([1; 32]);
+        for what in [Control, View, Extend, Clipboard] {
+            store.set_allow(id, what, false).unwrap();
+        }
         assert!(!store.set_allow(DeviceId([2; 32]), Control, true).unwrap());
         // Each is granted and withdrawn on its own.
         assert!(store.set_allow(id, Control, true).unwrap());
-        assert_eq!(allowed(&home), [true, false, false, false]);
+        assert_eq!(allowed(&home), [true, false, false, false, false, false]);
         assert!(store.set_allow(id, View, true).unwrap());
-        assert_eq!(allowed(&home), [true, true, false, false]);
+        assert_eq!(allowed(&home), [true, true, false, false, false, false]);
         assert!(store.set_allow(id, Extend, true).unwrap());
         assert!(store.set_allow(id, View, false).unwrap());
-        assert_eq!(allowed(&home), [true, false, true, false]);
+        assert_eq!(allowed(&home), [true, false, true, false, false, false]);
         assert!(store.set_allow(id, Clipboard, true).unwrap());
         assert!(store.set_allow(id, Control, false).unwrap());
-        assert_eq!(allowed(&home), [false, false, true, true]);
+        assert_eq!(allowed(&home), [false, false, true, true, false, false]);
+        assert!(store.set_allow(id, Microphone, true).unwrap());
+        assert_eq!(allowed(&home), [false, false, true, true, false, true]);
+        assert!(store.set_allow(id, Audio, true).unwrap());
+        assert!(store.set_allow(id, Microphone, false).unwrap());
+        assert_eq!(allowed(&home), [false, false, true, true, true, false]);
         assert_eq!("clipboard".parse::<Capability>().unwrap(), Clipboard);
+        assert_eq!("audio".parse::<Capability>().unwrap(), Audio);
+        assert_eq!("microphone".parse::<Capability>().unwrap(), Microphone);
         // Unpair removes the permissions with the peer.
         store.remove(id).unwrap();
         store.insert(peer(1)).unwrap();
-        assert_eq!(allowed(&home), [false; 4]);
+        assert_eq!(allowed(&home), [false; 6]);
         std::fs::remove_dir_all(home).unwrap();
     }
 

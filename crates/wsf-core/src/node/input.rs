@@ -130,6 +130,7 @@ impl Node {
             st.end_sources(DisplayEnd::PermissionWithdrawn, |s| {
                 s.peer == id && s.needs() == what
             });
+            st.audio_withdrawn(id, what);
             let controlled =
                 matches!(st.ownership, Ownership::ControlledBy { peer, .. } if peer == id);
             if what == Capability::Control && controlled {
@@ -248,11 +249,12 @@ impl Inner {
         }
     }
 
-    /// A peer was unpaired: end its episode and display streams, drop its
-    /// placement, assignments and screens.
+    /// A peer was unpaired: end its episode, display and audio streams, drop
+    /// its placement, assignments, listens and screens.
     pub(super) fn forget_peer(self: &Arc<Self>, st: &mut State, peer: DeviceId) {
         self.end_episode(st, Some(peer), "unpaired", RevokeReason::Unpaired);
         st.end_displays(Some(peer), "unpaired", DisplayEnd::Unpaired);
+        st.end_audio(Some(peer), "unpaired", AudioEnd::Unpaired);
         self.forget_clipboard_offer(st, peer);
         if let Err(e) = st.layout.forget(peer) {
             warn!("cannot save layout.json: {e}");

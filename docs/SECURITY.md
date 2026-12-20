@@ -6,7 +6,7 @@ surveillance or remote control. Security is a product requirement, not a
 feature.
 
 This document covers what is implemented in Phase 1, Phase 2 (software KVM: 2a
-core and Windows, 2b macOS, 2c Linux receiver, and the shared clipboard), Phase 3 (display streams) and the update check (R2), and the model later phases must follow. The pairing protocol
+core and Windows, 2b macOS, 2c Linux receiver, and the shared clipboard), Phase 3 (display streams), the Phase 4 core (audio streams with synthetic adapters) and the update check (R2), and the model later phases must follow. The pairing protocol
 has not been audited by a third party.
 
 ## Assets
@@ -14,7 +14,7 @@ has not been audited by a third party.
 - Device identity keys (whoever holds one can impersonate the device).
 - Trust relationships (which devices may connect).
 - Live input (Phase 2a), pictures of the screen (Phase 3b), clipboard text
-  (shared clipboard), audio and microphone streams (later phases).
+  (shared clipboard), sound and microphone streams (Phase 4).
 - The ability to inject input (Phase 2a) or run actions on a peer (later
   phases).
 - The Linux RemoteDesktop portal restore token (Phase 2c), which lets this
@@ -32,7 +32,8 @@ has not been audited by a third party.
 2. A paired peer. Authenticated, but trusted only for what the user granted.
    Pairing establishes identity, not permission. Permissions are per peer:
    control of this device's input (Phase 2a), viewing its screens and extending
-   it with virtual displays (Phase 3b), sharing the clipboard.
+   it with virtual displays (Phase 3b), sharing the clipboard, hearing its
+   sound and hearing its microphone (Phase 4).
 3. Other local users and processes on the same computer. Protected by OS
    file permissions on the node home directory, and for the running node by
    the local control channel, which only the same OS user can open (see
@@ -63,6 +64,10 @@ has not been audited by a third party.
 | A paired peer reading what is copied here | The clipboard goes to a peer only while this device allows it (`allow_clipboard`, off by default, never granted by pairing) and the peer announced that it allows this device too. Content that an app marks as private is never sent |
 | A paired peer pushing text into the clipboard | The receiver writes only text from a peer it allows at that moment. Text over 1 MiB and text that is not UTF-8 are dropped |
 | Clipboard text relayed between devices | Text written here from a peer is never sent on, neither back nor to a third device: a hash of the last text received or sent is compared |
+| A paired peer listening to this device | Hearing its system audio needs the per-peer `allow_audio` permission, its microphone `allow_microphone`. Both are off by default, never granted by pairing and independent of each other and of the rest. Requests without them are rejected `NotAllowed` |
+| A device pushing sound onto a speaker | Only the listener starts a stream; a media connection is taken only for a stream number it waits for, from the peer it asked, once |
+| Hostile audio datagrams from a paired peer | Datagrams of at most 2568 bytes, nothing after the message, packets of 1 to 1276 bytes; a packet is decoded only after its TOC byte says one 10 ms frame, and the output is bounded (see "Audio streams") |
+| Sound relayed or looping between devices | Received audio is only played, never sent on; system audio capture must leave out what `wsf` plays, and a device that cannot does not offer it |
 | Malformed or hostile input from a controlling peer | Key usages outside the table and the twelve Mac functions are ignored; a Mac function does nothing on Windows and Linux; key releases only apply to keys the receiver pressed; clicks and pointer positions are clamped to local screens; scroll is capped; datagrams from another episode, stale sequence numbers and undecodable datagrams are dropped; malformed stream frames close the connection |
 | Another local user driving the node | The local control channel admits only the OS user running the service: a 0600 socket with peer uid checks, or a pipe whose DACL grants that user's SID only, with token checks on both ends. See "Local control channel" |
 
@@ -440,6 +445,71 @@ that Windows accepts; `wsf` never installs it. Not loaded on any machine yet.
   comes up. Protected content is left out by the OS.
 - `wsf run --test-display` streams generated pictures instead of the screen. It
   still needs the permissions.
+
+## Audio streams (Phase 4)
+
+The core, the node, the console and the app exist; the adapters that capture
+and play on each OS come next. Until then only the synthetic host of
+`--test-audio` runs, which makes tones and opens no device. Decisions D48 and
+D49 in [DECISIONS.md](DECISIONS.md).
+
+### Permissions and consent
+
+Two flags on a paired peer, independent of each other and of the others:
+
+- `allow_audio`: the peer may hear this device's system audio, everything it
+  plays except `wsf`'s own sound.
+- `allow_microphone`: the peer may hear this device's microphone.
+
+`allow` and `deny` with `audio` or `microphone` change them, as do the
+permission rows of the app's Devices page and the tray. Withdrawing one ends
+that peer's streams of that source at once: the capture stops first, then the
+listener is told. Unpairing, revocation by the peer and shutdown end all
+streams with the peer.
+
+Only the listener starts a stream, and only one it asked for plays: no peer
+can push sound onto this device's speakers. A listener decides itself what it
+plays (`listen`, or "Play its sound here" in the app) and keeps that in
+`layout.json`; the source decides who may hear what. A compromised listener
+can record what it was sent; nothing here prevents that.
+
+### Visible on both ends
+
+`wsf run` prints a line when a stream starts and ends on either device, naming
+the peer and the source (`<peer> is listening to the microphone of this
+device`, `playing the sound of <peer>`). `audio` lists what runs, with
+counters. There is no indicator outside the console and the app's lists yet.
+The OS may show its own microphone indicator (the orange dot on macOS) while
+a capture adapter records; nothing here relies on it.
+
+### Decoding audio from peers
+
+Frames from a source count as untrusted. The Opus decoder (`opus-pure`, D48)
+is pure Rust and runs in the `wsf` process.
+
+- A datagram is at most 2568 bytes and holds at most two packets of 1 to
+  1276 bytes; anything after the message, or a datagram that does not decode,
+  is dropped without ending the stream. The parser borrows the packets from
+  the datagram, so a claimed length allocates nothing.
+- A packet reaches the decoder only if its TOC byte says one frame (code 0) of
+  10 ms at 48 kHz; any other packet is concealed like a lost one, in a 10 ms
+  step.
+- Decoded samples that are not finite become 0, the rest is clamped to ±2
+  before the mixer; the resampler clips its input to ±2 as well, and the mix
+  is clamped to ±1. A seeded test sends random bytes, flipped bits,
+  truncations and wrong TOCs through that path: no panic, every sample finite
+  and bounded. Damaged packets did decode to samples beyond ±2 in that test.
+- The jitter buffer holds at most 2 s (200 frames) per stream; frames far
+  beyond it push out the oldest. A listener plays at most 16 sounds; a source
+  sends at most 8 streams, one per peer and source.
+
+### No loops
+
+Received audio goes only to the mixer and the output; it is never captured
+from inside `wsf` and never sent on. The adapter for system audio must leave
+out what `wsf` itself plays (process loopback excluding its own process on
+Windows, a process tap excluding it on macOS). Where it cannot, as with a
+PipeWire sink monitor on Linux today, the adapter does not offer system audio.
 
 ## Decoding video from peers (Phase 3c)
 
@@ -885,10 +955,11 @@ place each kind replaces is found before anything is downloaded.
   except an update check or download that you ask for: it goes to GitHub
   only, which sees your internet address and the installed version.
 - No storage of keystrokes, screen content, audio, microphone data or
-  clipboard history.
-- Logs contain device IDs, names and addresses, display modes and stream
-  statistics, never pictures, clipboard text, key material, pairing nonces or
-  codes.
+  clipboard history. Audio frames live in memory for at most 2 s, in the
+  listener's jitter buffer, and are never written anywhere.
+- Logs contain device IDs, names and addresses, display modes, audio
+  configurations and stream statistics, never pictures, sound, clipboard
+  text, key material, pairing nonces or codes.
 
 ## Rules for later phases
 

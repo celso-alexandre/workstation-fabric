@@ -86,6 +86,7 @@ mod linux {
                 display_viewer: true,
                 clipboard: true,
                 discovery: true,
+                audio: false,
             },
             permissions: Vec::new(),
             peers: vec![
@@ -168,6 +169,8 @@ mod linux {
                 fkeys: "mac".into(),
                 presets: vec!["ctrl-is-command".into(), "mac-functions".into()],
             }],
+            audio: Vec::new(),
+            audio_capture: Vec::new(),
             pairing: PairingInfo {
                 window_open: prompt,
                 window_secs_left: if prompt { 102 } else { 0 },
