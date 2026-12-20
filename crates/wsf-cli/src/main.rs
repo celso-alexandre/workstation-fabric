@@ -14,7 +14,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{ArgAction, Args, Parser, Subcommand};
 use tokio::sync::{broadcast, mpsc};
-use wsf_core::audio::{AudioHost, SyntheticAudioHost};
+use wsf_core::audio::{AudioHost, AudioSource, SyntheticAudioHost};
 use wsf_core::control::{
     Client, Event, LineKind, OsPermission, Request, Running, Server, ServiceSettings,
 };
@@ -497,14 +497,29 @@ async fn console_client(home: &Path, line: &str) -> Result<()> {
     Ok(())
 }
 
-/// The audio host, or a line saying there is none.
+/// Why this OS offers no system audio where it does not (D50).
+const NO_SYSTEM_AUDIO: &str = if cfg!(windows) {
+    "it needs Windows build 20348 or later, such as Windows 11"
+} else if cfg!(target_os = "macos") {
+    "it needs macOS 14.2 or later"
+} else {
+    "a monitor of the output would also capture what wsf plays"
+};
+
+/// The audio host, with a line for what it cannot do. Nothing is opened yet:
+/// devices open when a stream starts.
 fn audio_host(test: bool) -> Option<Box<dyn AudioHost>> {
     if test {
         println!("test audio: generated tones, nothing is recorded or played");
         return Some(Box::new(SyntheticAudioHost::default()));
     }
-    println!("peers cannot hear this device and it cannot play theirs: no audio adapter yet");
-    None
+    let host = wsf_platform::audio_host()
+        .inspect_err(|e| println!("peers cannot hear this device and it cannot play theirs: {e}"))
+        .ok()?;
+    if !host.sources().contains(&AudioSource::System) {
+        println!("peers cannot hear this device's sound: {NO_SYSTEM_AUDIO}");
+    }
+    Some(host)
 }
 
 type DisplayAdapters = (Option<Box<dyn DisplayHost>>, Option<Box<dyn DisplayViewer>>);

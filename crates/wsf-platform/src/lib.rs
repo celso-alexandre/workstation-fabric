@@ -44,16 +44,16 @@ pub mod ipc;
 mod windows;
 #[cfg(windows)]
 pub use windows::{
-    Capture, KeepAwake, clipboard, display_host, display_viewer, injector, keep_awake, screens,
-    warp_cursor,
+    Capture, KeepAwake, audio_host, clipboard, display_host, display_viewer, injector, keep_awake,
+    screens, warp_cursor,
 };
 
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{
-    Capture, KeepAwake, clipboard, display_host, display_viewer, injector, keep_awake, permissions,
-    screens, warp_cursor, with_app,
+    Capture, KeepAwake, audio_host, clipboard, display_host, display_viewer, injector, keep_awake,
+    permissions, screens, warp_cursor, with_app,
 };
 // For `tests/macos_window.rs`, which needs the main thread.
 #[cfg(target_os = "macos")]
@@ -64,10 +64,12 @@ pub use macos::show_test_pictures;
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{
-    KeepAwake, display_host, display_viewer, injector, keep_awake, permissions, screens,
+    KeepAwake, audio_host, display_host, display_viewer, injector, keep_awake, permissions, screens,
 };
 
 mod unsupported;
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub use unsupported::audio_host;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use unsupported::clipboard;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -105,6 +107,11 @@ mod displays;
 // uses its size limit and `fit`).
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 mod picture;
+
+// Keeps audio captures continuous on Linux and macOS; plain `std`, tested on
+// every OS.
+#[cfg_attr(windows, allow(dead_code))]
+mod steady;
 
 // Pure helpers of the Linux adapter, compiled everywhere for the same reason.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]

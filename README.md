@@ -37,9 +37,13 @@ A Mac can show them too
 
 Phase 4 (sound) has started: the system audio or the microphone of one device
 plays on another, in Opus, with a buffer that follows the network and the two
-clocks kept in step, volume and mute per sound, and a permission for each. Only
-generated tones so far: capturing and playing real sound on each OS comes next.
-Tested in simulation on one Windows PC.
+clocks kept in step, volume and mute per sound, and a permission for each.
+Tested in simulation on one Windows PC. Each OS has an adapter that captures
+and plays real sound: Windows 11 (compiled) and macOS 14.2 or later
+(type-checked) send what they play without `wsf`'s own sound, and their
+microphones; Linux (run against a private PipeWire without devices) plays
+sound and sends its microphone, not what it plays. None of them has made a
+sound on a real machine yet.
 
 Phase 5a (background service): `wsf service` runs the node without a console,
 and `wsf console` talks to it over a local control channel that only the same
@@ -171,8 +175,10 @@ shared with`, and `deny <id-prefix> clipboard` on either side stops it at once.
 Content that a password manager marks as private is not sent. It has not been
 tried on hardware yet.
 
-Sound (generated tones only, for now): `wsf run --test-audio` on both devices.
-On the one to be heard `allow <id-prefix> audio` (its sound) or `microphone`;
+Sound: `wsf run` on both devices (`wsf run --test-audio` sends generated
+tones instead of real sound and plays nothing; a Mac should ask for its
+permissions the first time it records). On the one to be heard
+`allow <id-prefix> audio` (its sound) or `microphone`;
 on the other `listen <id-prefix>` or `listen <id-prefix> microphone`, then
 `audio` for what arrives, `volume <id-prefix> 50`, `mute <id-prefix>` and
 `unlisten <id-prefix>`. Devices on 0.1.1 are never asked.

@@ -6,7 +6,7 @@ surveillance or remote control. Security is a product requirement, not a
 feature.
 
 This document covers what is implemented in Phase 1, Phase 2 (software KVM: 2a
-core and Windows, 2b macOS, 2c Linux receiver, and the shared clipboard), Phase 3 (display streams), the Phase 4 core (audio streams with synthetic adapters) and the update check (R2), and the model later phases must follow. The pairing protocol
+core and Windows, 2b macOS, 2c Linux receiver, and the shared clipboard), Phase 3 (display streams), Phase 4 (audio streams, with adapters per OS that no real machine has run) and the update check (R2), and the model later phases must follow. The pairing protocol
 has not been audited by a third party.
 
 ## Assets
@@ -448,10 +448,11 @@ that Windows accepts; `wsf` never installs it. Not loaded on any machine yet.
 
 ## Audio streams (Phase 4)
 
-The core, the node, the console and the app exist; the adapters that capture
-and play on each OS come next. Until then only the synthetic host of
-`--test-audio` runs, which makes tones and opens no device. Decisions D48 and
-D49 in [DECISIONS.md](DECISIONS.md).
+The core, the node, the console, the app and an adapter per OS exist. The
+adapters have not played or recorded a sound on a real machine: Windows is
+compiled, macOS type-checked, Linux ran against a private PipeWire daemon
+without devices. `--test-audio` makes tones and opens no device. Decisions
+D48, D49 and D50 in [DECISIONS.md](DECISIONS.md).
 
 ### Permissions and consent
 
@@ -481,6 +482,37 @@ device`, `playing the sound of <peer>`). `audio` lists what runs, with
 counters. There is no indicator outside the console and the app's lists yet.
 The OS may show its own microphone indicator (the orange dot on macOS) while
 a capture adapter records; nothing here relies on it.
+
+### Capture and playback on each OS
+
+No device opens until a stream needs it: the output with the first sound
+played here, a capture with the first peer that hears it. Each ends with its
+last stream.
+
+- **Windows.** System audio is process loopback of everything except the
+  process tree of `wsf` (build 20348 or later; older builds offer none).
+  Windows asks for no permission and is not known to show anything while it
+  runs, so the `allow_audio` permission is the only gate. The microphone
+  follows the privacy setting "Let desktop apps access your microphone";
+  whether Windows then refuses the capture or gives silence has not been
+  observed. Windows 11 shows its microphone icon in the taskbar while a
+  desktop app records.
+- **macOS.** System audio is a process tap (14.2 or later; older versions
+  offer none) that leaves out `wsf`'s process. The tap and its aggregate
+  device are private to `wsf`'s process. macOS is expected to ask for
+  System Audio Recording, with the text of `NSAudioCaptureUsageDescription`,
+  and the microphone prompt shows `NSMicrophoneUsageDescription`; both texts
+  say that only peers the user allows can hear, and only while they listen.
+  No prompt has been seen yet. Started from a terminal, macOS asks for the
+  terminal app instead. A denied permission gives silence, not an error:
+  macOS has no call that tells whether system audio may be recorded, and
+  `wsf` does not read the microphone's status (D50). The peer then hears
+  silence while the stream runs. Which indicator macOS shows for a tap has
+  not been observed; the microphone gets its orange dot.
+- **Linux.** No system audio: a monitor of the output would also capture
+  what `wsf` plays. The microphone is the default source through PipeWire,
+  which asks nothing of a program running as the user outside a sandbox;
+  desktops such as GNOME may show their own microphone indicator.
 
 ### Decoding audio from peers
 

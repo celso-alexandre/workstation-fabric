@@ -22,12 +22,12 @@ const FORMAT: Duration = Duration::from_secs(10);
 /// A time stamp further from now than this is not one of this clock.
 const CLOSE: u64 = 1_000_000;
 
-enum ThreadLoop {}
-enum MainLoop {}
-enum Context {}
-enum Core {}
-enum PwStream {}
-enum Properties {}
+pub(super) enum ThreadLoop {}
+pub(super) enum MainLoop {}
+pub(super) enum Context {}
+pub(super) enum Core {}
+pub(super) enum PwStream {}
+pub(super) enum Properties {}
 
 // Declarations from pipewire/{thread-loop,context,core,stream}.h and
 // spa/{buffer/buffer.h,buffer/meta.h,utils/hook.h}.
@@ -55,53 +55,58 @@ library! {
     }
 }
 
-const DIRECTION_INPUT: c_int = 0;
-const ID_ANY: u32 = u32::MAX;
-const FLAG_AUTOCONNECT: u32 = 1 << 0;
-const FLAG_MAP_BUFFERS: u32 = 1 << 2;
-const STATE_ERROR: c_int = -1;
-const STATE_UNCONNECTED: c_int = 0;
+pub(super) const DIRECTION_INPUT: c_int = 0;
+pub(super) const ID_ANY: u32 = u32::MAX;
+pub(super) const FLAG_AUTOCONNECT: u32 = 1 << 0;
+pub(super) const FLAG_MAP_BUFFERS: u32 = 1 << 2;
+pub(super) const STATE_ERROR: c_int = -1;
+pub(super) const STATE_UNCONNECTED: c_int = 0;
 
 /// `struct spa_hook`: PipeWire's own.
 #[repr(C)]
-struct Hook([*mut c_void; 6]);
+pub(super) struct Hook(pub(super) [*mut c_void; 6]);
 
-type Unused = Option<unsafe extern "C" fn()>;
+pub(super) type Unused = Option<unsafe extern "C" fn()>;
 
 /// `struct pw_stream_events`, version 2.
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct StreamEvents {
-    version: u32,
-    destroy: Unused,
-    state_changed: Option<unsafe extern "C" fn(*mut c_void, c_int, c_int, *const c_char)>,
-    control_info: Unused,
-    io_changed: Unused,
-    param_changed: Option<unsafe extern "C" fn(*mut c_void, u32, *const u32)>,
-    add_buffer: Unused,
-    remove_buffer: Unused,
-    process: Option<unsafe extern "C" fn(*mut c_void)>,
-    drained: Unused,
-    command: Unused,
-    trigger_done: Unused,
+pub(super) struct StreamEvents {
+    pub(super) version: u32,
+    pub(super) destroy: Unused,
+    pub(super) state_changed:
+        Option<unsafe extern "C" fn(*mut c_void, c_int, c_int, *const c_char)>,
+    pub(super) control_info: Unused,
+    pub(super) io_changed: Unused,
+    pub(super) param_changed: Option<unsafe extern "C" fn(*mut c_void, u32, *const u32)>,
+    pub(super) add_buffer: Unused,
+    pub(super) remove_buffer: Unused,
+    pub(super) process: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub(super) drained: Unused,
+    pub(super) command: Unused,
+    pub(super) trigger_done: Unused,
 }
 
-/// The start of `struct pw_buffer`, which PipeWire allocates.
+/// The start of `struct pw_buffer`, which PipeWire allocates. `requested`,
+/// the frames an output should give, came in PipeWire 0.3.49.
 #[repr(C)]
-struct PwBuffer {
-    buffer: *mut SpaBuffer,
-}
-
-#[repr(C)]
-struct SpaBuffer {
-    n_metas: u32,
-    n_datas: u32,
-    metas: *mut SpaMeta,
-    datas: *mut SpaData,
+pub(super) struct PwBuffer {
+    pub(super) buffer: *mut SpaBuffer,
+    pub(super) user_data: *mut c_void,
+    pub(super) size: u64,
+    pub(super) requested: u64,
 }
 
 #[repr(C)]
-struct SpaMeta {
+pub(super) struct SpaBuffer {
+    pub(super) n_metas: u32,
+    pub(super) n_datas: u32,
+    pub(super) metas: *mut SpaMeta,
+    pub(super) datas: *mut SpaData,
+}
+
+#[repr(C)]
+pub(super) struct SpaMeta {
     kind: u32,
     size: u32,
     data: *mut c_void,
@@ -121,14 +126,14 @@ struct MetaHeader {
 const HEADER_CORRUPTED: u32 = 1 << 1;
 
 #[repr(C)]
-struct SpaData {
-    kind: u32,
-    flags: u32,
-    fd: i64,
-    mapoffset: u32,
-    maxsize: u32,
-    data: *mut c_void,
-    chunk: *mut Chunk,
+pub(super) struct SpaData {
+    pub(super) kind: u32,
+    pub(super) flags: u32,
+    pub(super) fd: i64,
+    pub(super) mapoffset: u32,
+    pub(super) maxsize: u32,
+    pub(super) data: *mut c_void,
+    pub(super) chunk: *mut Chunk,
 }
 
 fn failed(what: &str) -> Error {
@@ -224,7 +229,7 @@ unsafe extern "C" fn state_changed(
 
 /// # Safety
 /// `text` must be null or a C string.
-unsafe fn text(text: *const c_char) -> String {
+pub(super) unsafe fn text(text: *const c_char) -> String {
     match text.is_null() {
         true => "unknown error".into(),
         // SAFETY: the caller says so.

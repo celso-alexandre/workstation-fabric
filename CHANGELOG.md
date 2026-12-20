@@ -17,16 +17,21 @@ publish a version without a section in this file.
   header parsing agreed with NVIDIA's on NVENC's streams.
 - macOS: a Mac shows displays of peers in a panel per monitor that takes no
   focus, decoded by VideoToolbox. Never run on a Mac yet.
-- Sound between devices, so far with generated tones only: `listen <device>`
-  plays a device's sound or, with `microphone`, its microphone here whenever
-  it is connected, `unlisten` stops, `volume` and `mute` set how it plays, and
-  `audio` lists what plays with its counters. The device being heard decides
-  with two new permissions, `allow <device> audio` and
-  `allow <device> microphone`, both off. The app has the matching switches
-  and tray checks, and "Play its sound here" per device. Opus, a buffer of
-  20 to 200 ms that follows the network's jitter, and the two clocks kept in
-  step. Capturing and playing real sound on Windows, macOS and Linux comes
-  next; `wsf run --test-audio` tries the connection between two devices now.
+- Sound between devices: `listen <device>` plays a device's sound or, with
+  `microphone`, its microphone here whenever it is connected, `unlisten`
+  stops, `volume` and `mute` set how it plays, and `audio` lists what plays
+  with its counters. The device being heard decides with two new
+  permissions, `allow <device> audio` and `allow <device> microphone`, both
+  off. The app has the matching switches and tray checks, and "Play its
+  sound here" per device. Opus, a buffer of 20 to 200 ms that follows the
+  network's jitter, and the two clocks kept in step. `wsf run --test-audio`
+  sends generated tones instead.
+- Windows, macOS and Linux capture and play real sound: Windows sends what
+  it plays except `wsf`'s own sound (Windows 11), macOS the same from 14.2
+  on, and both their microphones; Linux plays sound and sends its
+  microphone, but not what it plays. The macOS app explains why it asks for
+  the microphone and for recording system audio. Not yet tried on a real
+  machine; Linux ran against a private PipeWire without devices.
 
 ### Changed
 

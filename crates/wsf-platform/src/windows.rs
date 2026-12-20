@@ -60,6 +60,7 @@ use wsf_core::{Error, Result};
 
 use crate::CAPTURE_QUEUE;
 
+mod audio;
 mod clipboard;
 mod convert;
 mod decode;
@@ -76,6 +77,7 @@ mod video_tests;
 mod viewer;
 mod virtual_display;
 
+pub use audio::audio_host;
 pub use clipboard::clipboard;
 pub use host::display_host;
 pub use viewer::display_viewer;

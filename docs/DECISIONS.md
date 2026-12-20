@@ -1352,3 +1352,90 @@ sound, the *listener* plays it.
 
 Would change: hardware tests that hear clicks, drift the corrections cannot
 follow, or a delay that Wi-Fi needs above 200 ms.
+
+## D50. Audio adapters per OS (2026-12-20)
+
+Decided without review on 2026-12-20. Nothing here has played or recorded a
+sound on Windows or macOS; the Linux streams ran against a private PipeWire
+daemon in WSL2 with no devices. `wsf_platform::audio_host()` gives each OS's
+adapter; `wsf run` and `wsf service` take it at start and print what it
+cannot do, and no device opens until a stream needs it. `--test-audio` keeps
+the synthetic host.
+
+1. **A capture never pauses.** The source numbers frames by the samples it
+   captured (D49), so a capture that pauses makes every later frame late at
+   the listener, and only the drift correction's 0.5 % closes the distance,
+   which takes minutes. WASAPI loopback gives no packets while nothing plays,
+   so on Windows that is the normal case. When a device gives nothing for
+   longer than 20 ms, or than two of its packets if they are longer, the
+   adapter delivers silence for the time that passed on its own monotonic
+   clock, at most 2 s at a time, and from then on at every check until the
+   device delivers again; a packet marked silent is silence of its length,
+   and frames the device reports as skipped are silence too. `audio::Gaps`
+   in `wsf-core` does the arithmetic in whole nanoseconds and carries the
+   remainder, so a minute of 20 ms steps gives exactly a minute of frames.
+   The two packets matter: PipeWire's default quantum of 1024 frames comes
+   every 21.3 ms, and a first version that waited a fixed 20 ms made up 3.8 s
+   of silence a minute for such a device in a unit test. On Linux and macOS
+   a watch thread (`wsf-platform/src/steady.rs`) checks every 20 ms, because
+   their callbacks do not run at all while a device stalls. A device that
+   later hands over what it held back adds that on top of the silence; the
+   listener drops what lies more than 100 ms above its target (D49).
+2. **Windows: WASAPI, shared mode, event driven.** System audio is process
+   loopback (`ActivateAudioInterfaceAsync` on the process loopback device)
+   of everything except the process tree of `wsf` itself, so what `wsf`
+   plays is never sent back (D49, point 8). It exists from build 20348
+   (Windows Server 2022, every Windows 11); before that `wsf` offers no
+   system audio, because loopback of a whole device would capture what `wsf`
+   plays. The microphone is the default capture endpoint, the output the
+   default render endpoint, both of the console role, taken when the stream
+   opens. Every client asks for 48 kHz float (stereo for system audio and
+   output, mono for the microphone) and lets Windows convert from the
+   device's own format (`AUTOCONVERTPCM` with `SRC_DEFAULT_QUALITY`). A
+   20 ms buffer; one thread per stream in COM's multithreaded apartment and
+   in the MMCSS task "Pro Audio". A device that disappears
+   (`AUDCLNT_E_DEVICE_INVALIDATED`) ends the stream, and the listener's
+   retry opens the new default. A stream does not follow a change of the
+   default device while its own stays.
+3. **macOS: Core Audio.** System audio is a process tap (macOS 14.2): a
+   private stereo tap of all processes except `wsf`'s own process object,
+   unmuted, in a private aggregate device that holds only the tap, read with
+   an IOProc. Before 14.2 `wsf` offers no system audio. ScreenCaptureKit's
+   audio (macOS 13) was not used: it needs the Screen Recording permission
+   and a display stream to carry the sound. The microphone and the output
+   are the default input and output devices, each through an IOProc, in the
+   device's own format; anything but 32-bit float linear PCM is refused, and
+   the core resamples (D49, point 6). A device that stops being alive ends
+   the stream. A denied permission gives silence, not an error: macOS has no
+   call that tells a process whether it may record system audio, and the
+   microphone's status would need `objc2-av-foundation`, which is not in the
+   tree. The bundle's `Info.plist` carries `NSAudioCaptureUsageDescription`
+   and `NSMicrophoneUsageDescription`; the `.dmg` gets them through
+   cargo-packager's `infoPlistPath`.
+4. **Linux: PipeWire, opened at run time (D34).** The output is a stream of
+   48 kHz stereo float with a latency of 480 frames and its callback on
+   PipeWire's real-time thread; the microphone a stream of 48 kHz mono float
+   from the default source. The session manager links both, and PipeWire
+   converts. System audio is not offered: a monitor of the output would also
+   capture what `wsf` plays, and leaving it out would need `wsf`'s own sink
+   and links of every other stream. The structs and the format's POD words
+   are pinned against what gcc printed for PipeWire 1.6.2's headers.
+
+Checked: the pure parts (the build rule, the wave format, samples from
+unaligned bytes, the version rule and interleaving of macOS, the
+arithmetic of point 1, the watch thread, the audio format's POD words, which
+bytes of a PipeWire buffer are read) by unit tests on Windows and in WSL2.
+In WSL2, a private PipeWire 1.6.2 daemon with only a dummy driver and a null
+sink (`scripts/linux-pipewire-test.sh`): a 1 kHz tone through the output
+came back from the sink's monitor with its amplitude, frequency and channel
+order; a microphone stream with no source delivered silence at 48 kHz; 20
+outputs opened and closed left no file or thread behind. A Windows test
+that plays a quiet tone and records each source for a second is gated by
+`WSF_LIVE_AUDIO_TESTS=1` and has not run.
+
+Would change: a hardware session that hears clicks or gaps; a tap-only
+aggregate device that never runs its IOProc (Apple's sample adds the output
+device as the main subdevice); a device position under process loopback in
+other units than frames, which would make the skipped frames of point 1
+wrong; users with Windows 10 or macOS before 14.2 who need system audio; a
+Linux design that keeps `wsf`'s own sound out of a monitor.

@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
+use wsf_core::audio::AudioHost;
 use wsf_core::kvm::{Captured, InputInjector, Lease};
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{DisplayHost, DisplayViewer};
@@ -34,6 +35,11 @@ pub fn display_host(_home: &Path) -> Result<Box<dyn DisplayHost>> {
 /// Shows displays of peers.
 pub fn display_viewer() -> Result<Box<dyn DisplayViewer>> {
     Err(unsupported("showing a remote display"))
+}
+
+/// Captures and plays sound.
+pub fn audio_host() -> Result<Box<dyn AudioHost>> {
+    Err(unsupported("audio"))
 }
 
 /// Linux needs the Clipboard interface of the portal inside a remote desktop

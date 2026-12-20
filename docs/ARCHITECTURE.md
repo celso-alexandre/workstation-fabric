@@ -36,7 +36,7 @@ describes what exists today and the boundaries later phases build on.
 | Crate | Kind | Responsibility |
 |---|---|---|
 | `crates/wsf-core` | library | Identity, trust store, protocol, TLS, pairing, discovery, node and connection lifecycle, platform detection, KVM and display streaming logic (no I/O) |
-| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays, the clipboard, the transport of the local control channel (`ipc`), the per-user sign-in entry of the app (`autostart`). The only crate with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb` on Linux; `libc` on macOS and Linux) |
+| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays, capturing and playing audio, the clipboard, the transport of the local control channel (`ipc`), the per-user sign-in entry of the app (`autostart`). The only crate with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb` on Linux; `libc` on macOS and Linux) |
 | `crates/wsf-cli` | binary `wsf` | Command-line front end: the background service (`wsf service`), its client (`wsf console`), the console grammar both share, the interactive test console (`wsf run`) and the update check (`wsf update`) |
 | `crates/wsf-app` | binary `wsf-app` and a library | The app: a client of the service with a tray icon or menu bar item and a main window (GPUI, `tray-icon` on Windows and macOS, `ksni` on Linux). Uses `wsf-platform` only for the control channel |
 | `crates/wsf-update` | library | The updater's trust core and its HTTPS client, the only HTTP client in the workspace (ureq with rustls and `ring`, the OS's root certificates through rustls-native-certs, `minisign-verify` for signatures): the feed, the version decision, the install kind from the package's marker, the release file for this copy, redirects limited to GitHub, size and time caps, signature checks and the download that returns only checked bytes ([SECURITY.md](SECURITY.md), "Updates"), and `install`: `prepare` (place, download, save, unpack) and `apply` (setup, AppImage file, bundle swap, archive swap with rollback) for the CLI and the app. Does not depend on `wsf-core` |
@@ -101,7 +101,7 @@ which `block2` does not.
 | `kvm` | Input types, the `InputInjector` trait, the suppression lease, the capture filter run inside hooks, held-input tracking, the ownership state machine, the persisted layout |
 | `topology` | `KvmController`: edge crossing, entry mapping, pointer conversion between screens and scales, and the pointer on monitors that show a peer (`Projection`) |
 | `video` | Display streaming without I/O: `packet` (datagrams, Reed-Solomon parity), `send` and `receive` (the two state machines), `long_term` (which long-term references of an encoder the viewer has), `rate` (bitrate and parity), `playout` (presentation time), `negotiate` (codec and chroma), `pipeline` (adapter traits, `Pipeline`, `Player`), `pool` (virtual displays), `stats` (counters), `synthetic` (adapters without hardware) |
-| `audio` | Audio streaming without I/O: `codec` (Opus through `opus-pure`, the TOC check, bounded output), `packet` (datagrams), `send` (capture to frames and datagrams, the feedback rule), `jitter` (the jitter buffer, target and delay), `drift` (the PI controller), `resample` (the windowed-sinc resampler), `mixer` (tracks, volume, mute, channels), the `AudioHost` adapter trait, `synthetic` (a host without devices) |
+| `audio` | Audio streaming without I/O: `codec` (Opus through `opus-pure`, the TOC check, bounded output), `packet` (datagrams), `send` (capture to frames and datagrams, the feedback rule), `jitter` (the jitter buffer, target and delay), `drift` (the PI controller), `resample` (the windowed-sinc resampler), `mixer` (tracks, volume, mute, channels), `gaps` (silence for a capture that gives nothing), the `AudioHost` adapter trait, `synthetic` (a host without devices) |
 
 ## Node runtime
 
@@ -673,6 +673,22 @@ encoder is `NvEncoder` where NVENC can encode the stream, else `VaEncoder`
   and 1 kHz in mono at 44.1 kHz (microphone), and an output at 44.1 kHz that
   counts samples and audible samples, all paced in real time on their own
   threads. No device is opened.
+- Adapters (D50), from `wsf_platform::audio_host()`:
+  `src/windows/audio.rs` (WASAPI: process loopback for system audio, the
+  default capture and render endpoints; one thread per stream in COM's
+  multithreaded apartment and MMCSS's "Pro Audio" task, woken by the
+  client's event), `src/macos/audio.rs` (Core Audio: a process tap in a
+  private aggregate device, the default input and output devices, each read
+  or filled by an IOProc on Core Audio's thread) and `src/linux/audio.rs`
+  (PipeWire streams on a thread loop; the output's callback on PipeWire's
+  real-time thread). Pure helpers sit in `src/macos_state.rs` and
+  `src/spa.rs`, tested on every OS. Elsewhere `audio_host()` says
+  `Unsupported`.
+- A capture never pauses: when its device gives nothing for longer than a
+  period, it delivers silence for the time that passed (`audio::Gaps`). The
+  Windows thread does that itself when its event wait times out; on macOS and
+  Linux a watch thread per capture (`src/steady.rs`) checks every 20 ms and
+  shares a lock with the device's callback, so the two never deliver at once.
 
 ## Shared clipboard
 
@@ -706,8 +722,8 @@ Later phases add, each behind its own module and permission:
 - input capture on Linux (after Phase 2c), the clipboard on Linux, images and
   files on the clipboard;
 - display: VA-API decoding for AMD and Intel GPUs on Linux;
-- audio: the adapters per OS, a mixer page in the app, virtual microphones
-  where feasible;
+- audio: a mixer page in the app, system audio on Linux, virtual
+  microphones where feasible;
 - topology: physical and virtual displays and which machine each shows;
 - contexts and automation: typed, inspectable actions with per-machine
   permissions.

@@ -49,10 +49,13 @@ with `gpu_`) are ignored too and need `WSF_LIVE_GPU_TESTS=1`; they take no
 input and no focus, but ask whoever uses the machine first. Tests that capture
 a real display or add a virtual one need `WSF_LIVE_DISPLAY_TESTS=1`: they
 record what is on the screen and rearrange the desktop, so run them only on a
-machine nobody is using.
+machine nobody is using. Tests that play or record sound through real devices
+need `WSF_LIVE_AUDIO_TESTS=1`: they play a quiet tone and record what the
+machine plays and its microphone, so ask whoever uses the machine first.
 
-On Linux, `scripts/linux-pipewire-test.sh` runs the PipeWire test against a
-private daemon with generated pictures. It sets `WSF_PIPEWIRE_TESTS=1` itself and
+On Linux, `scripts/linux-pipewire-test.sh` runs the PipeWire tests against
+private daemons: one with generated pictures, one for sound with only a null
+sink and no devices. It sets `WSF_PIPEWIRE_TESTS=1` itself and
 touches neither the desktop nor its PipeWire. `WSF_PIPEWIRE_PREFIX` names a folder
 with unpacked packages (`pipewire`, `wireplumber` and their libraries) if they are
 not installed.

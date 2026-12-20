@@ -1,5 +1,5 @@
 //! The PODs of PipeWire's stream negotiation: the few that a video client
-//! builds, and the format that it reads back. A POD is a size and a type,
+//! builds, the format that it reads back, and the format of an audio stream. A POD is a size and a type,
 //! both 32 bits, then a body in native byte order, padded to 8 bytes.
 
 use std::ops::Range;
@@ -10,6 +10,7 @@ const TYPE_ID: u32 = 3;
 const TYPE_INT: u32 = 4;
 const TYPE_RECTANGLE: u32 = 10;
 const TYPE_FRACTION: u32 = 11;
+const TYPE_ARRAY: u32 = 13;
 const TYPE_OBJECT: u32 = 15;
 const TYPE_CHOICE: u32 = 19;
 
@@ -33,12 +34,23 @@ const VIDEO_SIZE: u32 = 0x20003;
 const VIDEO_FRAMERATE: u32 = 0x20004;
 const VIDEO_MAX_FRAMERATE: u32 = 0x20005;
 
+const AUDIO_FORMAT: u32 = 0x10001;
+const AUDIO_RATE: u32 = 0x10003;
+const AUDIO_CHANNELS: u32 = 0x10004;
+const AUDIO_POSITION: u32 = 0x10005;
+
+const AUDIO: u32 = 1;
 const VIDEO: u32 = 2;
 const RAW: u32 = 1;
 const RGBX: u32 = 7;
 const BGRX: u32 = 8;
 const RGBA: u32 = 11;
 const BGRA: u32 = 12;
+/// `SPA_AUDIO_FORMAT_F32`, native byte order (little endian on every target).
+const F32: u32 = 0x11b;
+const MONO: u32 = 2;
+const FRONT_LEFT: u32 = 3;
+const FRONT_RIGHT: u32 = 4;
 
 pub const DATA_MEM_PTR: u32 = 1;
 pub const DATA_MEM_FD: u32 = 2;
@@ -135,6 +147,27 @@ pub fn format_offer(size: Option<(u32, u32)>, refresh_mhz: u32) -> Vec<u64> {
                 CHOICE_RANGE,
                 &[&[refresh_mhz, 1000], &[1, 1], &[refresh_mhz, 1000]],
             ),
+        ],
+    )
+}
+
+/// Audio of 32-bit floats, interleaved, at `rate`: mono, or front left and right.
+/// One value each, so PipeWire converts to whatever the device takes.
+pub fn audio_offer(rate: u32, channels: u32) -> Vec<u64> {
+    let positions: &[u32] = match channels {
+        1 => &[4, TYPE_ID, MONO],
+        _ => &[4, TYPE_ID, FRONT_LEFT, FRONT_RIGHT],
+    };
+    object(
+        OBJECT_FORMAT,
+        PARAM_ENUM_FORMAT,
+        &[
+            one(MEDIA_TYPE, TYPE_ID, &[&[AUDIO]]),
+            one(MEDIA_SUBTYPE, TYPE_ID, &[&[RAW]]),
+            one(AUDIO_FORMAT, TYPE_ID, &[&[F32]]),
+            one(AUDIO_RATE, TYPE_INT, &[&[rate]]),
+            one(AUDIO_CHANNELS, TYPE_INT, &[&[channels]]),
+            one(AUDIO_POSITION, TYPE_ARRAY, &[positions]),
         ],
     )
 }
@@ -338,6 +371,22 @@ mod tests {
         ]);
         let meta = [0x38, 15, 0x40005, 6, 1, 0, 4, 3, 1, 0, 2, 0, 4, 4, 32, 0];
         assert_eq!(words(&header_meta()), meta);
+    }
+
+    /// `spa_format_audio_raw_build` of the same headers, for F32 at 48 kHz.
+    #[test]
+    fn audio_offers_are_those_of_the_c_builder() {
+        let start = [
+            0xa0, 15, 0x40003, 3, 1, 0, 4, 3, 1, 0, 2, 0, 4, 3, 1, 0, 0x10001, 0, 4, 3, 0x11b, 0,
+            0x10003, 0, 4, 4, 48_000, 0, 0x10004, 0, 4, 4,
+        ];
+        let stereo = [2, 0, 0x10005, 0, 0x10, 13, 4, 3, 3, 4];
+        assert_eq!(
+            words(&audio_offer(48_000, 2)),
+            [&start[..], &stereo].concat()
+        );
+        let mono = [1, 0, 0x10005, 0, 0xc, 13, 4, 3, 2, 0];
+        assert_eq!(words(&audio_offer(48_000, 1)), [&start[..], &mono].concat());
     }
 
     #[test]

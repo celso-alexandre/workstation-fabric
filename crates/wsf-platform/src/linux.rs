@@ -20,6 +20,7 @@
 //! docs/PROGRESS.md for the manual test steps. Pure logic lives in
 //! `linux_state`, `spa`, `convert` and `h264` and is tested on every OS.
 
+mod audio;
 mod cuda;
 mod host;
 mod library;
@@ -33,6 +34,7 @@ mod video_tests;
 mod viewer;
 mod wayland;
 
+pub use audio::audio_host;
 pub use host::display_host;
 pub use viewer::display_viewer;
 

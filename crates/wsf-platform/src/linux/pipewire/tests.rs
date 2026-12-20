@@ -11,6 +11,8 @@ use std::thread::JoinHandle;
 fn structs_are_laid_out_as_in_c() {
     assert_eq!(size_of::<Hook>(), 48);
     assert_eq!(offset_of!(PwBuffer, buffer), 0);
+    assert_eq!(offset_of!(PwBuffer, size), 16);
+    assert_eq!(offset_of!(PwBuffer, requested), 24);
     assert_eq!(size_of::<SpaBuffer>(), 24);
     assert_eq!(offset_of!(SpaBuffer, n_datas), 4);
     assert_eq!(offset_of!(SpaBuffer, metas), 8);

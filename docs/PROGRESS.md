@@ -13,8 +13,9 @@ background service, the tray and menu bar and the main window are built, tested
 on the Windows PC with simulated peers and compiled for Linux and macOS (Phase 5
 status below); nothing of it has met a second machine. Releases 0.1.0 and 0.1.1
 followed; since 2026-12-20 the work is Phase 3 again ([ROADMAP.md](ROADMAP.md),
-D36), and Phase 4 (audio) started the same day with its core, tested in
-simulation only (Phase 4 status below). Criteria are
+D36), and Phase 4 (audio) started the same day: its core tested in
+simulation, an adapter per OS that no real machine has run (Phase 4 status
+below). Criteria are
 from [ROADMAP.md](ROADMAP.md); levels from
 [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md). Where a status table further down
 says "simulation" or "type-checked", a hardware session may have gone further.
@@ -141,12 +142,80 @@ release. 0.1.1 is installed on the test PC.
 4. The paired devices and their permissions are unchanged.
 5. If something failed: `& "$env:LOCALAPPDATA\Workstation Fabric\wsf.exe" update --check --json`.
 
+### Part 6: sound between the Mac and the test PC (about 30 minutes)
+
+Phase 4 (D50). The Mac (macOS 14.2 or later for its sound; any version for
+its microphone) and the test PC (Windows 11), paired, both built with
+`cargo build --release` from the same commit. Nothing of it has played a
+sound before. Keep the volume low for the first sound; wear headphones on
+the PC if the Mac's speakers are close.
+
+1. On the test PC, with whoever uses it present (it plays a quiet 440 Hz
+   tone for one second and records a second of each source):
+   `$env:WSF_LIVE_AUDIO_TESTS = '1'; cargo test -p wsf-platform --lib -- --ignored --nocapture live_audio_endpoints; Remove-Item Env:WSF_LIVE_AUDIO_TESTS`.
+   Expect the tone, then `System: ... frames in about 1 s` and
+   `Microphone: ... frames in about 1 s`, each about 48000, and a pass.
+   Write down whether the System line came while nothing else played.
+2. On the PC `.\target\release\wsf.exe run`; on the Mac
+   `RUST_LOG=info target/release/wsf run` from Terminal. Expect neither to
+   print a line starting with "peers cannot hear".
+3. The Mac's sound on the PC. On the Mac `allow <PC> audio`; on the PC
+   `listen <Mac>`. Play music on the Mac. Expect within a few seconds
+   "playing the sound of <Mac>" on the PC and "<PC> is listening to the
+   sound of this device" on the Mac. The first time, macOS should ask
+   whether Terminal may record system audio: write down the prompt's
+   title and text and the Privacy & Security section it names, then allow.
+   Expect the music on the PC within half a second of the Mac, left and
+   right in their places, without clicks or dropouts for a minute. `audio`
+   on the PC: write down the counters.
+4. Silence and resume: pause the music for 30 s, then play again. Expect
+   the music back on the PC at once and no later than before the pause:
+   `audio` on the PC shows "late" and "dropped" about as before the pause,
+   and the buffer near its target.
+5. Volume and mute, on the PC: `volume <Mac> 50` (clearly quieter, about a
+   quarter of the power), `mute <Mac>` (silent, `audio` says muted),
+   `unmute <Mac>` (back at volume 50), `volume <Mac> 100`.
+6. The PC's sound on the Mac. On the PC `allow <Mac> audio`; on the Mac
+   `listen <PC>`. Play a video on the PC. Expect it on the Mac as in step 3;
+   Windows asks nothing.
+7. The loop check, with both listens of steps 3 and 6 running: play a
+   short, distinct sound on the Mac (a system alert in Sound settings), then
+   one on the PC. Expect each heard once on the other machine and no echo
+   coming back a moment later, no howl that grows. Write down any repeat.
+8. The PC's microphone on the Mac. On the PC `allow <Mac> microphone`; on
+   the Mac `listen <PC> microphone`. Speak into the PC's microphone. Expect
+   the voice on the Mac in both ears, after a short delay. Windows shows
+   its microphone icon in the taskbar; write down what it names. Then
+   Windows Settings, Privacy & security, Microphone, turn off "Let desktop
+   apps access your microphone" for 10 s and back on: write down whether
+   the Mac hears silence, whether the stream ends (`audio` on the Mac) and
+   whether it returns by itself.
+9. Permission withdrawn in `wsf`, mid-stream: on the Mac `deny <PC> audio`.
+   Expect the PC to print "not playing the sound of <Mac>: ..." within a
+   second and to stop playing; `allow <PC> audio` brings it back within
+   about 15 s.
+10. Permission withdrawn in macOS, mid-stream: with the Mac's sound playing
+    on the PC, System Settings, Privacy & Security, Screen & System Audio
+    Recording, turn Terminal off under system audio recording. Write down
+    whether macOS asks to quit Terminal, whether the PC hears silence or the
+    stream ends, and what the Mac's `wsf run` prints. Turn it on again.
+11. The Mac's microphone on the PC: on the Mac `allow <PC> microphone`; on
+    the PC `listen <Mac> microphone`. Write down the macOS prompt (title,
+    text), the orange dot in the menu bar, and whether the voice comes.
+12. With the Mac's sound playing on the PC (step 3), unplug the PC's
+    headphones or disable its output device. Expect the PC to print that the
+    stream ended, and to play again on the new default device within about
+    15 s.
+
 ## Phase 4 status (2026-12-20)
 
-D48 and D49. The core, the node, the console and the app; no adapter that
-captures or plays on an OS yet, so nothing has made or played a sound. The
-tests below ran on Windows and in WSL2 (Ubuntu 26.04) on 2026-12-20; macOS is
-type-checked only.
+D48, D49 and D50. The core, the node, the console, the app and an adapter per
+OS. Nothing has played or recorded a sound on a real machine: the Windows
+adapter is compiled, the macOS one type-checked, and the Linux one ran
+against a private PipeWire daemon without devices. The tests below ran on
+Windows and in WSL2 (Ubuntu 26.04) on 2026-12-20; macOS is type-checked only.
+Part 6 of the batched hardware session above is the first test on real
+machines.
 
 | Item | Status | Evidence |
 |---|---|---|
@@ -161,14 +230,25 @@ type-checked only.
 | Streams between nodes | Done in simulation | `tests/audio.rs` on loopback with the synthetic host: a tone heard after `listen` until `unlisten`, one output for two streams, each permission on its own and granted while the listener keeps asking, withdrawal ending only its stream, unpairing on either side, mute and volume 0 silent, a stored listen with its volume and mute after a restart, a peer of minor 0 never asked while the same device on minor 1 is, a source that refuses without permission, replaces a repeated request and says `Unsupported` without an audio host, and an output that fails (a pulled headset) ending its stream, which then plays on a new output |
 | Console (`listen`, `unlisten`, `volume`, `mute`, `unmute`, `audio`, `allow` and `deny` with `audio` and `microphone`, `--test-audio`) | Done in simulation | Console test with two `wsf run --test-audio` processes: refused, allowed, playing, counters, muted, withdrawn |
 | App: permission rows, tray checks, "Play its sound here" | Unit-tested | Model tests of the rows, the checks, the locks without a capture or an audio host and the console lines they send; the window was not opened |
-| Adapters per OS: system audio, microphone, output | Not started | Next pass |
+| A capture that gives nothing turns into silence (`audio::Gaps`, the watch thread of Linux and macOS) | Done in simulation | Unit tests: silence at the device's rate once it gives nothing for longer than 20 ms or two of its packets, then at every check; a minute of 20 ms steps is exactly a minute of frames, also at 44.1 kHz; frames a device reports as skipped filled once, less what was made up; none made up for packets every 21.3 ms with 5 ms of jitter (a first version made up 3.8 s a minute there); the watch thread passes samples through and fills a quiet device |
+| Windows adapter: process loopback without `wsf`'s own sound, microphone, output (WASAPI) | Compiled | Unit tests of the build rule (20348), the wave format and samples from unaligned bytes. The test that plays and records (`live_audio_endpoints`, `WSF_LIVE_AUDIO_TESTS=1`) has not run |
+| macOS adapter: process tap without `wsf`'s process, microphone, output (Core Audio); the bundle's usage texts | Type-checked | Unit tests of the version rule (14.2) and of interleaving buffer lists, on every OS; xtask tests that the bundle's `Info.plist` and the `.dmg`'s extra plist carry `NSAudioCaptureUsageDescription` and `NSMicrophoneUsageDescription` |
+| Linux adapter: output and microphone through PipeWire; no system audio | Done in simulation | WSL2, a private PipeWire 1.6.2 daemon with only a dummy driver and a null sink, no route to a device or to WSLg's sound (`scripts/linux-pipewire-test.sh`): a 1 kHz tone played into the sink came back from its monitor at amplitude 0.25 with the right channel order; a microphone stream without a source delivered silence at 48 kHz; 20 outputs opened and closed left no file or thread behind. Unit tests of the format's POD words (pinned against gcc) and of which bytes of a buffer are read |
 | Mixer page in the app | Not started | Next |
 | Virtual microphone | Not started | Not built (D49) |
-| Two real machines | Not tried | Needs the adapters |
+| Two real machines | Not tried | Part 6 of the batched hardware session |
 
 Each test above except the console test was seen to fail with its logic
 broken (a check removed, a sign flipped, a gain or a bound changed) on
-2026-12-20, then put back.
+2026-12-20, then put back. For the adapters: the silence rule waiting one
+packet instead of two or not filling at every check, the watch thread
+silent, the Windows build rule at 19041, the wave format's block size, silent
+packets not zeroed, the macOS version rule at 14.0, its channels swapped
+when spreading, a plist key renamed, the audio format's positions swapped,
+and on Linux a capture read beyond its mapping, an output written beyond
+its buffer and the output's channels swapped (the private-daemon test).
+Swapping the positions of the format offer alone passes that test, as the
+monitor reads with the same offer.
 
 ## Updater (R2) status (2026-12-18)
 

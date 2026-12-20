@@ -37,7 +37,7 @@ use xtask::{
     downloads, feed_json, find_file, find_marker, icns, ico, installer_name, list_files,
     mac_assets, mac_sign_targets, mac_tar_args, missing_files, package_name, packager_config,
     parse_releases, plan_notes, png_size, release_notes, release_plan, remote_tag, sign_args,
-    stage, target, utc_day, utc_time, version_line,
+    stage, target, usage_plist, utc_day, utc_time, version_line,
 };
 
 fn main() -> ExitCode {
@@ -429,6 +429,9 @@ fn installers(root: &Path, triple: &str, out: &Path) -> Result<()> {
     fresh(&work)?;
     let binaries = root.join("target").join(triple).join("release");
     let icons = root.join("crates").join("wsf-app").join("icons");
+    // What the app bundle's Info.plist gets on macOS (microphone, system audio).
+    let usage = work.join("usage.plist");
+    fs::write(&usage, usage_plist()).map_err(|error| format!("{}: {error}", usage.display()))?;
     // One run per format, each with its own install-kind marker.
     for installer in target.installers {
         let format = installer.format;
@@ -441,7 +444,7 @@ fn installers(root: &Path, triple: &str, out: &Path) -> Result<()> {
         fs::write(
             &config,
             packager_config(
-                target, installer, &version, root, &binaries, &made, &icons, &marker,
+                target, installer, &version, root, &binaries, &made, &icons, &marker, &usage,
             ),
         )
         .map_err(|error| format!("{}: {error}", config.display()))?;

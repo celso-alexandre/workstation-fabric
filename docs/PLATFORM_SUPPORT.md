@@ -107,16 +107,22 @@ it, as a picture only.
 
 ## Phase 4: unified audio
 
-Started 2026-12-20 with the core, the node, the console and the app; the
-adapters that capture and play on each OS come next. D48 and D49 in
-[DECISIONS.md](DECISIONS.md).
+Started 2026-12-20 with the core, the node, the console and the app, then the
+adapters that capture and play on each OS the same day. None of them has
+played or recorded a sound on a real machine. D48, D49 and D50 in
+[DECISIONS.md](DECISIONS.md). System audio needs Windows build 20348 or later
+(Windows 11) or macOS 14.2 or later; a Linux device plays sound and sends its
+microphone, not its system audio.
 
 | Capability | Windows | macOS | Linux | Evidence and notes |
 |---|---|---|---|---|
 | Audio core (Opus through `opus-pure`, datagrams, jitter buffer, drift compensation, resampler, mixer) | 5 | 3 | 5 | Platform-independent code in `wsf-core::audio`. Unit tests (TOC check, 3000 seeded damaged packets, the resampler's SNR, stopband and ratio jumps, the mixer's channels, volume and clamp) and a simulated minute in virtual time with the source's clock 200 ppm fast and slow, jitter and 2 % loss (`audio/sim.rs`). Run on Windows and in WSL2 (Ubuntu 26.04) on 2026-12-20. macOS: type-checked only |
 | Streams between nodes (request, protocol minor 1 and the gate for older peers, permissions, retries, volume and mute, stored listens, teardown) | 5 | 3 | 5 | Loopback integration tests with the synthetic host (`tests/audio.rs`), raw peers of minor 0 and 1; a console test with two `wsf run --test-audio` processes. Run on Windows and in WSL2 (Ubuntu 26.04) on 2026-12-20. Never between two machines |
 | App: two permission rows, tray checks, "Play its sound here" | 5 | 3 | 4 | Model unit tests on Windows; the window with the new switch was not opened |
-| System audio capture, microphone capture, output | 2 | 2 | 2 | Researched ([research/audio.md](research/audio.md)); the adapter trait exists, the adapters do not. Only the synthetic host, which opens no device, runs |
+| System audio capture | 4 | 3 | 2 | D50. Windows: WASAPI process loopback of everything except `wsf`'s own process tree, build 20348 or later (Windows 11, Windows Server 2022), converted by Windows to 48 kHz stereo float. Compiled, never run; a gated test (`live_audio_endpoints`, needs `WSF_LIVE_AUDIO_TESTS=1`) is written and has not run. macOS: a Core Audio process tap (14.2 or later) that leaves out `wsf`'s process, in a private aggregate device; type-checked only. Linux: not offered, as a monitor of the output would also capture what `wsf` plays |
+| Microphone capture | 4 | 3 | 5 | D50. Windows: the default capture endpoint, shared and event driven, converted by Windows to 48 kHz mono float; compiled, never run (the same gated test). macOS: the default input device through a HAL IOProc, in the device's own format; type-checked only. Linux: the default source through a PipeWire stream, 48 kHz mono float. In WSL2 on 2026-12-20, against a private PipeWire 1.6.2 daemon with no devices (`scripts/linux-pipewire-test.sh`): the same capture code read a 1 kHz tone back from a null sink's monitor, and a microphone stream with no source to connect to delivered silence at 48 kHz. No microphone was recorded |
+| Output | 4 | 3 | 5 | D50. Windows: the default render endpoint, 48 kHz stereo float converted by Windows; compiled, never run (the same gated test). macOS: the default output device through a HAL IOProc, in the device's format; type-checked only. Linux: a PipeWire stream, 48 kHz stereo float. In the private daemon a tone played into the null sink came back at its amplitude, frequency and channel order, and 20 outputs opened and closed left no file or thread behind. Nothing was heard |
+| Silence while a capture gives nothing | 5 | 3 | 5 | D50. The arithmetic (`audio::Gaps`) and the watch thread of Linux and macOS are unit-tested on Windows and in WSL2: silence at the device's rate for the time that passed, nothing lost or added over a minute, skipped frames filled once, none made up for a device whose packets come every 21.3 ms with 5 ms of jitter. On Linux the microphone stream above got its silence from the watch. Never seen with a real device that stops |
 | Virtual microphone | 2 | 2 | 2 | Not built (D49): Windows needs a kernel driver, macOS a HAL plug-in; Linux could use a PipeWire source node later |
 
 ## Phase 5: background service and interface
@@ -145,7 +151,7 @@ All at level 2 (researched). Details and sources in
 | Hardware encode | NVENC, AMF, oneVPL, D3D12 | VideoToolbox | VA-API, NVENC |
 | Hardware decode | D3D12 video, NVDEC | VideoToolbox | VA-API, NVDEC |
 | 4:4:4 text-clear encode | NVIDIA only | Undocumented profiles | NVIDIA only |
-| System audio capture | WASAPI per-process loopback | Core Audio process taps (14.2+) | PipeWire monitor |
+| System audio capture | Phase 4 above | Phase 4 above | Not offered: a PipeWire monitor would include what `wsf` plays (D50) |
 | Virtual microphone | Kernel driver, signing risk | HAL plug-in (libASPL), admin install | PipeWire source node, no install |
 | DDC/CI monitor switching | Monitor Configuration API | IOAVService (private) | i2c-dev |
 

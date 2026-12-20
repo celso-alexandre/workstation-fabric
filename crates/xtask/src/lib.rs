@@ -1327,7 +1327,8 @@ pub const DEB_RECOMMENDS: &str =
 /// cargo-packager's configuration for one installer of `target`: the app as the main binary
 /// with the CLI beside it, from `binaries` (the release folder), into `out`, with the icons in
 /// `icons` (`crates/wsf-app/icons`), the licenses from `root`, and the file `marker` as the
-/// package's `install-kind` resource. The setup stops the user's service before it replaces or
+/// package's `install-kind` resource. On macOS the app bundle's `Info.plist` gets the keys of
+/// the file `usage` (`usage_plist`). The setup stops the user's service before it replaces or
 /// deletes files, and adds the install folder to the user's `PATH` (`NSIS_PREINSTALL`).
 #[allow(clippy::too_many_arguments)]
 pub fn packager_config(
@@ -1339,6 +1340,7 @@ pub fn packager_config(
     out: &Path,
     icons: &Path,
     marker: &Path,
+    usage: &Path,
 ) -> String {
     let path = |p: &Path| json(&p.to_string_lossy());
     let mut pngs: Vec<String> = [32, 64, 128, 256, 512]
@@ -1376,7 +1378,7 @@ pub fn packager_config(
     "depends": [{depends}]
   }},
   "nsis": {{ "installerIcon": {ico}, "preinstallSection": {nsis} }},
-  "macos": {{ "minimumSystemVersion": "11.0", "signingIdentity": "-" }}
+  "macos": {{ "minimumSystemVersion": "11.0", "signingIdentity": "-", "infoPlistPath": {usage} }}
 }}
 "#,
         name = json(NAME),
@@ -1400,6 +1402,7 @@ pub fn packager_config(
         icons = pngs.join(", "),
         resources = resources.join(", "),
         ico = path(&icons.join(format!("{NAME}.ico"))),
+        usage = path(usage),
     )
 }
 
@@ -1423,6 +1426,34 @@ pub fn check_assets(names: &[String], version: &str) -> Result<()> {
     ))
 }
 
+/// Why the app asks for the microphone (`NSMicrophoneUsageDescription`): macOS shows it
+/// in its question the first time a peer listens to this Mac's microphone.
+pub const MICROPHONE_USAGE: &str =
+    "Peers that you allow can hear this Mac's microphone, while they listen to it.";
+
+/// Why the app asks to record what the Mac plays (`NSAudioCaptureUsageDescription`), for the
+/// process tap of system audio (macOS 14.2 and later).
+pub const AUDIO_CAPTURE_USAGE: &str =
+    "Peers that you allow can hear what this Mac plays, while they listen to it.";
+
+/// The keys that cargo-packager merges into the `Info.plist` of the `.dmg`'s app bundle
+/// (`infoPlistPath`), and that `info_plist` carries for the archive.
+pub fn usage_plist() -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>{AUDIO_CAPTURE_USAGE}</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>{MICROPHONE_USAGE}</string>
+</dict>
+</plist>
+"#
+    )
+}
+
 /// `Info.plist` of the minimal app bundle that holds the app in the macOS archive.
 pub fn info_plist(version: &str) -> String {
     format!(
@@ -1444,8 +1475,12 @@ pub fn info_plist(version: &str) -> String {
 	<string>{version}</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>11.0</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>{AUDIO_CAPTURE_USAGE}</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>{MICROPHONE_USAGE}</string>
 </dict>
 </plist>
 "#

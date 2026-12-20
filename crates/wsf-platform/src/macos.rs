@@ -14,6 +14,7 @@
 //! This file has screens, permissions and input. Streaming a display is in
 //! [`host`] and the modules it joins, showing displays of peers in [`viewer`].
 
+mod audio;
 mod capture;
 mod clipboard;
 mod decode;
@@ -65,6 +66,7 @@ use crate::macos_state::{
 };
 use crate::{CAPTURE_QUEUE, Permission};
 
+pub use audio::audio_host;
 pub use clipboard::clipboard;
 pub use host::display_host;
 pub use present::{show_test_pictures, with_app};

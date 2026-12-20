@@ -10,6 +10,7 @@
 
 mod codec;
 mod drift;
+mod gaps;
 mod jitter;
 mod mixer;
 mod packet;
@@ -25,6 +26,7 @@ use serde::{Deserialize, Serialize};
 
 pub use codec::{Decoder, Encoder, MAX_PACKET, toc_ok};
 pub use drift::{DriftController, KI, KP, MAX_CORRECTION, SMOOTHING};
+pub use gaps::Gaps;
 pub use jitter::{JitterBuffer, JitterStats, Playout};
 pub use mixer::{Mixer, TrackStats, gain};
 pub use packet::{AudioDatagram, AudioFeedback, FEEDBACK_INTERVAL, MAX_DATAGRAM};
@@ -156,6 +158,15 @@ pub trait AudioHost: Send + Sync {
     /// `wsf` plays is not offered (no loops).
     fn sources(&self) -> Vec<AudioSource>;
     /// Starts capturing `source` in the device's format.
+    ///
+    /// A capture delivers continuously at its device's rate, because the
+    /// source numbers its frames by the samples it captured: a gap that is
+    /// not filled makes every later frame late at the listener. When the
+    /// device gives nothing for longer than one period (WASAPI loopback while
+    /// nothing plays, a stalled tap), the capture delivers silence for the
+    /// time that passed on its own clock, as the device would have; a packet
+    /// marked silent is silence of its length, and frames the device reports
+    /// as skipped are silence too. [`Gaps`] does the arithmetic.
     fn capture(
         &self,
         source: AudioSource,

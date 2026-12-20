@@ -9,15 +9,15 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use xtask::{
-    DMG_SYSTEM_ENTRIES, FEED, Facts, MAC_CERTIFICATE, Plan, Release, RemoteTag, TARGETS,
-    archive_files, archive_name, asset_names, bump_version, check_assets, check_marker,
-    check_no_apple_double, check_owners, check_requirement, check_same_contents, codesign_args,
-    current_version, dmg_attach_args, dmg_create_args, downloads, feed_json, find_file,
-    find_marker, icns, ico, info_plist, list_files, mac_assets, mac_sign_targets, mac_tar_args,
-    marker_places, missing_files, next_version, packager_config, parse_releases, parse_version,
-    plan_notes, png_size, release_changelog, release_files, release_notes, release_plan,
-    release_version, remote_tag, set_version, sign_args, stage, target, utc_day, utc_time,
-    version_line,
+    AUDIO_CAPTURE_USAGE, DMG_SYSTEM_ENTRIES, FEED, Facts, MAC_CERTIFICATE, MICROPHONE_USAGE, Plan,
+    Release, RemoteTag, TARGETS, archive_files, archive_name, asset_names, bump_version,
+    check_assets, check_marker, check_no_apple_double, check_owners, check_requirement,
+    check_same_contents, codesign_args, current_version, dmg_attach_args, dmg_create_args,
+    downloads, feed_json, find_file, find_marker, icns, ico, info_plist, list_files, mac_assets,
+    mac_sign_targets, mac_tar_args, marker_places, missing_files, next_version, packager_config,
+    parse_releases, parse_version, plan_notes, png_size, release_changelog, release_files,
+    release_notes, release_plan, release_version, remote_tag, set_version, sign_args, stage,
+    target, usage_plist, utc_day, utc_time, version_line,
 };
 
 /// A fresh directory, removed when dropped.
@@ -1070,6 +1070,7 @@ fn cargo_packager_gets_the_app_as_main_binary_the_cli_licenses_and_icons() {
         Path::new("/o\"x"),
         Path::new("/i"),
         Path::new("/m/install-kind"),
+        Path::new("/u/usage.plist"),
     );
     let quoted = |path: &Path| format!("\"{}\"", path.to_string_lossy().replace('\\', "\\\\"));
     for expected in [
@@ -1093,6 +1094,8 @@ fn cargo_packager_gets_the_app_as_main_binary_the_cli_licenses_and_icons() {
         r#""priority": "optional\u000aRecommends: mesa-vulkan-drivers, libpipewire-0.3-0t64, libva2, libva-drm2, libwayland-client0""#,
         r#""signingIdentity": "-""#,
         r#""minimumSystemVersion": "11.0""#,
+        // The keys macOS needs to ask for the microphone and for system audio.
+        r#""infoPlistPath": "/u/usage.plist""#,
     ] {
         assert!(config.contains(expected), "{expected} in {config}");
     }
@@ -1140,6 +1143,7 @@ fn cargo_packager_gets_the_app_as_main_binary_the_cli_licenses_and_icons() {
         Path::new("o"),
         icons,
         Path::new("m"),
+        Path::new("u"),
     );
     assert!(config.contains(r#""formats": ["nsis"]"#), "{config}");
     for expected in [
@@ -1189,6 +1193,20 @@ fn the_mac_app_bundle_names_the_app_and_the_version() {
         assert!(plist.contains(&entry), "{entry}");
     }
     assert!(plist.contains("<key>NSHighResolutionCapable</key>\n\t<true/>"));
+    // macOS asks with these the first time a peer listens to the Mac, in the archive's
+    // bundle and in the one cargo-packager makes for the .dmg.
+    for usage in [info_plist("1.2.3"), usage_plist()] {
+        for (key, text) in [
+            ("NSMicrophoneUsageDescription", MICROPHONE_USAGE),
+            ("NSAudioCaptureUsageDescription", AUDIO_CAPTURE_USAGE),
+        ] {
+            let entry = format!("<key>{key}</key>\n\t<string>{text}</string>");
+            assert!(usage.contains(&entry), "{entry} in {usage}");
+        }
+        assert!(usage.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"));
+        assert!(usage.trim_end().ends_with("</dict>\n</plist>"));
+    }
+    assert!(MICROPHONE_USAGE.contains("microphone") && AUDIO_CAPTURE_USAGE.contains("plays"));
     assert!(plist.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"));
     assert!(plist.trim_end().ends_with("</plist>"));
 }
