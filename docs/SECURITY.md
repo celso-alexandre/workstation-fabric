@@ -485,9 +485,17 @@ a capture adapter records; nothing here relies on it.
 
 ### Capture and playback on each OS
 
-No device opens until a stream needs it: the output with the first sound
-played here, a capture with the first peer that hears it. Each ends with its
-last stream.
+No device opens until a stream needs it. Each stream a peer hears opens a
+capture of its own, which closes with that stream; the output opens with the
+first sound played here and closes with the last.
+
+The microphone is whatever the OS has as its default input. A default input
+that is itself a loopback (Stereo Mix on Windows, a loopback driver such as
+BlackHole on macOS, a monitor source on Linux) records what the device plays,
+`wsf`'s own sound included, and `wsf` cannot tell. A peer allowed the
+microphone then hears that too, and two devices that each play the other's
+microphone that way, or through a speaker next to the microphone, echo.
+Nothing prevents that loop yet.
 
 - **Windows.** System audio is process loopback of everything except the
   process tree of `wsf` (build 20348 or later; older builds offer none).
@@ -523,17 +531,28 @@ is pure Rust and runs in the `wsf` process.
   1276 bytes; anything after the message, or a datagram that does not decode,
   is dropped without ending the stream. The parser borrows the packets from
   the datagram, so a claimed length allocates nothing.
-- A packet reaches the decoder only if its TOC byte says one frame (code 0) of
-  10 ms at 48 kHz; any other packet is concealed like a lost one, in a 10 ms
-  step.
+- A packet reaches the decoder only if its TOC byte says one CELT frame
+  (code 0) of 10 ms at 48 kHz, as a source sends; SILK, hybrid and any other
+  packet is concealed like a lost one, in a 10 ms step.
 - Decoded samples that are not finite become 0, the rest is clamped to ±2
   before the mixer; the resampler clips its input to ±2 as well, and the mix
-  is clamped to ±1. A seeded test sends random bytes, flipped bits,
-  truncations and wrong TOCs through that path: no panic, every sample finite
-  and bounded. Damaged packets did decode to samples beyond ±2 in that test.
-- The jitter buffer holds at most 2 s (200 frames) per stream; frames far
-  beyond it push out the oldest. A listener plays at most 16 sounds; a source
-  sends at most 8 streams, one per peer and source.
+  is clamped to ±1. A seeded test sends random bytes behind each accepted
+  configuration, flipped bits, truncations and wrong TOCs through that path:
+  no panic, every sample finite and bounded. Damaged packets did decode to
+  samples beyond ±2 in that test.
+- A panic in the codec is caught on the output's thread: that frame is
+  silence and the track gets a new decoder. Panics in the adapters' callbacks
+  are caught too and end their stream, so none crosses into C code, where it
+  would end the process.
+- A listener lets through at most 200 datagrams a second of a stream, 100 at
+  once after a stall, before it takes the mixer's lock: a peer that floods
+  loses the rest, and the other sounds keep playing. The target delay is
+  computed at most every 100 ms, so the datagrams that pass cost little.
+- The jitter buffer holds at most 2 s (200 frames) per stream. A single frame
+  far ahead of the others is dropped; only 30 frames out of line in a row
+  make the buffer start again from them. A listener plays at most 16 sounds
+  (also when `layout.json` was edited by hand); a source sends at most 8
+  streams, one per peer and source, also for requests that arrive at once.
 
 ### No loops
 

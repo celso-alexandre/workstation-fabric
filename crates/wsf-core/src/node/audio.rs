@@ -14,16 +14,14 @@ use super::display::{NO_REPLY, Replies, STEADY, dial_media, discard, last_reply,
 use super::input::send_frame;
 use super::*;
 use crate::audio::{
-    AudioConfig, AudioDatagram, AudioHost, AudioSender, AudioSource, AudioStream,
+    ArrivalLimit, AudioConfig, AudioDatagram, AudioHost, AudioSender, AudioSource, AudioStream,
     FEEDBACK_INTERVAL, FailedFn, MAX_DATAGRAM, Mixer, OutputFn, SenderStats, TrackStats,
 };
-use crate::kvm::AudioListen;
+use crate::kvm::{AudioListen, MAX_LISTENS};
 use crate::protocol::{AudioEnd, AudioReject, AudioReply, AudioRequest, audio_supported};
 
 /// Streams this device sends, in total. One per peer and source.
 const MAX_OUTGOING: usize = 8;
-/// Sounds of peers this device plays, in total. One per peer and source.
-const MAX_LISTENS: usize = 16;
 /// Why a peer on 0.1.1 or older is not asked.
 pub(super) const OLD_PEER: &str = "the peer's version cannot stream audio";
 
@@ -390,9 +388,11 @@ impl Inner {
     }
 
     /// Adds `track` of the listen `entry` to the mixer, at the volume and mute
-    /// of the listen now, and opens the output for the first track. Blocks:
-    /// call it from a blocking thread.
-    fn play(&self, entry: u64, track: u64, config: &AudioConfig) -> Result<()> {
+    /// of the listen now, and opens the output for the first track. Returns
+    /// how many outputs had failed when the one it plays on opened: one more
+    /// means that output failed too, also before anyone listened for it.
+    /// Blocks: call it from a blocking thread.
+    fn play(&self, entry: u64, track: u64, config: &AudioConfig) -> Result<u64> {
         let _one = lock(&self.audio.opening);
         {
             // Under the node's lock: a change of the volume either comes first
@@ -409,11 +409,12 @@ impl Inner {
         let current = lock(&self.audio.output).take_if(|(_, seen)| *seen != failures);
         drop(current);
         if lock(&self.audio.output).is_some() {
-            return Ok(());
+            return Ok(failures);
         }
         let mixer = self.audio.mixer.clone();
         let clock = self.audio.clock;
         let fill: OutputFn = Box::new(move |format, out| {
+            Mixer::prepare(format);
             lock(&mixer).fill(clock.elapsed(), format, out);
         });
         let (failed, count) = (self.audio.failed.clone(), self.audio.failures.clone());
@@ -425,7 +426,7 @@ impl Inner {
         match self.audio.host().and_then(|host| host.output(fill, failed)) {
             Ok(output) => {
                 *lock(&self.audio.output) = Some((output, failures));
-                Ok(())
+                Ok(failures)
             }
             Err(e) => {
                 lock(&self.audio.mixer).remove(track);
@@ -674,12 +675,17 @@ async fn play_once(
     let opened = inner
         .rt
         .spawn_blocking(move || adapter.play(id, track, &config));
-    match opened.await {
-        Ok(Ok(())) => guard.playing = true,
+    let failures = match opened.await {
+        Ok(Ok(failures)) => failures,
         Ok(Err(e)) => return failed(format!("cannot play: {e}")),
         Err(e) => return failed(format!("cannot play: {e}")),
-    }
+    };
+    guard.playing = true;
     let mut output_failed = inner.audio.failed.subscribe();
+    // A failure before this subscription counts too.
+    if inner.audio.failures.load(Ordering::SeqCst) != failures {
+        output_failed.mark_changed();
+    }
     inner.update_listen(id, |l| l.state = DisplayState::Running);
     let start = std::time::Instant::now();
     info!(peer = %peer.short(), stream, ?config, "audio started (listener)");
@@ -694,6 +700,7 @@ async fn play_once(
     let mut feedback = tokio::time::interval(FEEDBACK_INTERVAL);
     feedback.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut last_heard = Instant::now();
+    let mut limit = ArrivalLimit::default();
     let end = loop {
         select! {
             biased;
@@ -715,8 +722,10 @@ async fn play_once(
                     match AudioDatagram::parse(&datagram) {
                         Ok(AudioDatagram::Frames { seq, current, previous }) => {
                             let now = inner.audio.now();
-                            let mut mixer = lock(&inner.audio.mixer);
-                            mixer.arrive(track, now, seq, current, previous);
+                            if limit.allow(now) {
+                                let mut mixer = lock(&inner.audio.mixer);
+                                mixer.arrive(track, now, seq, current, previous);
+                            }
                         }
                         Ok(other) => debug!(peer = %peer.short(), "dropping {other:?}"),
                         Err(e) => debug!(peer = %peer.short(), "dropping audio datagram: {e}"),
@@ -879,14 +888,20 @@ impl Inner {
     ) -> Result<u64, AudioReject> {
         // The listener asks again after an end that this side may not know of.
         let same = |o: &Outgoing| o.peer == peer && o.source == source;
-        let replaced = self.once(|st| {
-            st.end_outgoing(AudioEnd::Stopped, same);
-            !st.speaking.values().any(same)
-        });
-        let replaced = timeout(self.timeouts.display_open, replaced).await;
-        replaced.map_err(|_| AudioReject::Failed)?;
-
-        let mut st = self.lock();
+        let deadline = Instant::now() + self.timeouts.display_open;
+        let mut st = loop {
+            let replaced = self.once(|st| {
+                st.end_outgoing(AudioEnd::Stopped, same);
+                !st.speaking.values().any(same)
+            });
+            let replaced = tokio::time::timeout_at(deadline, replaced).await;
+            replaced.map_err(|_| AudioReject::Failed)?;
+            // Another request of the same may have come in between.
+            let st = self.lock();
+            if !st.speaking.values().any(same) {
+                break st;
+            }
+        };
         if !self.audio.sources.contains(&source) || st.closing {
             return Err(AudioReject::Unsupported);
         }

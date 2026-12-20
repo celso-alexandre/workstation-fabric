@@ -9,6 +9,8 @@
 //! and reads it back from its monitor (`scripts/linux-pipewire-test.sh`).
 
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Mutex, MutexGuard, Once};
@@ -24,7 +26,7 @@ use super::pipewire::{
     Properties, PwBuffer, PwStream, STATE_ERROR, STATE_UNCONNECTED, StreamEvents, ThreadLoop, text,
 };
 use crate::spa::{self, Chunk};
-use crate::steady::{Delivery, Steady};
+use crate::steady::{Delivery, Failure, Steady};
 
 library! {
     Api = c"libpipewire-0.3.so.0" {
@@ -101,7 +103,8 @@ impl AudioHost for Host {
             channels: 2,
         };
         let work = Work::Output(fill);
-        Ok(Box::new(Stream::open(OUTPUT, format, work, failed)?))
+        let failure = Failure::new(failed);
+        Ok(Box::new(Stream::open(OUTPUT, format, work, failure)?))
     }
 }
 
@@ -117,8 +120,9 @@ pub(super) fn capture(
         rate: RATE,
         channels,
     };
-    let (steady, delivery) = Steady::start(format, chunk)?;
-    let stream = Stream::open(wishes, format, Work::Capture(delivery), failed)?;
+    let failure = Failure::new(failed);
+    let (steady, delivery) = Steady::start(format, chunk, failure.clone())?;
+    let stream = Stream::open(wishes, format, Work::Capture(delivery), failure)?;
     Ok(Capture {
         stream: Some(stream),
         _steady: steady,
@@ -156,7 +160,7 @@ struct Client {
     hook: std::cell::UnsafeCell<Hook>,
     format: AudioFormat,
     process: Mutex<Process>,
-    failed: Mutex<Option<FailedFn>>,
+    failure: Failure,
     /// Set before the stream goes: its last states are no failure.
     closing: AtomicBool,
 }
@@ -172,12 +176,16 @@ impl Client {
     }
 
     fn fail(&self, why: &str) {
-        if self.closing.load(Ordering::SeqCst) {
-            return;
+        if !self.closing.load(Ordering::SeqCst) {
+            self.failure.fail(Error::Audio(format!("PipeWire: {why}")));
         }
-        let failed = self.failed.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(failed) = failed {
-            failed(Error::Audio(format!("PipeWire: {why}")));
+    }
+
+    /// Runs a callback's work: a panic must not cross into C, where it would
+    /// end the process. It fails the stream instead.
+    fn guard(&self, work: impl FnOnce()) {
+        if catch_unwind(AssertUnwindSafe(work)).is_err() {
+            self.fail("a panic in a callback");
         }
     }
 }
@@ -206,21 +214,29 @@ unsafe extern "C" fn state_changed(
     // SAFETY: PipeWire calls this with the client of `Stream::open`, which
     // outlives the stream.
     let client = unsafe { &*client.cast::<Client>() };
-    match state {
+    client.guard(|| match state {
         // SAFETY: null or a string that is valid during this call.
         STATE_ERROR => client.fail(&unsafe { text(error) }),
         STATE_UNCONNECTED => client.fail("the connection is gone"),
         state => tracing::debug!("PipeWire audio stream in state {state}"),
-    }
+    });
 }
 
-/// Where the samples of a capture are in a mapping of `mapped` bytes, for
-/// frames of `stride` bytes. `None`: not all inside, or not whole frames.
-fn captured(chunk: &Chunk, mapped: u32, stride: usize) -> Option<std::ops::Range<usize>> {
-    let start = chunk.offset as usize;
+/// `SPA_CHUNK_FLAG_CORRUPTED` and `SPA_CHUNK_FLAG_EMPTY` of
+/// `spa/buffer/buffer.h`.
+const CORRUPTED: i32 = 1 << 0;
+const EMPTY: i32 = 1 << 1;
+
+/// Where the samples of a capture's chunk are in a mapping of `mapped`
+/// bytes, for frames of `stride` bytes, and whether they are silence: a
+/// chunk marked empty holds its length of it, whatever its bytes. The offset
+/// counts modulo the mapping, as SPA says. `None`: corrupted, not all inside,
+/// or not whole frames.
+fn captured(chunk: &Chunk, mapped: u32, stride: usize) -> Option<(Range<usize>, bool)> {
+    let start = chunk.offset.checked_rem(mapped)? as usize;
     let end = start.checked_add(chunk.size as usize)?;
-    let whole = (chunk.size as usize).is_multiple_of(stride) && chunk.flags & 1 == 0;
-    (whole && end <= mapped as usize).then_some(start..end)
+    let whole = (chunk.size as usize).is_multiple_of(stride) && chunk.flags & CORRUPTED == 0;
+    (whole && end <= mapped as usize).then_some((start..end, chunk.flags & EMPTY != 0))
 }
 
 /// How many frames an output gives into a buffer of `mapped` bytes.
@@ -235,6 +251,15 @@ fn frames_to_give(requested: u64, mapped: u32, stride: usize) -> usize {
 unsafe extern "C" fn process(client: *mut c_void) {
     // SAFETY: as in `state_changed`.
     let client = unsafe { &*client.cast::<Client>() };
+    // SAFETY: called by PipeWire as `process` itself.
+    client.guard(|| unsafe { move_samples(client) });
+}
+
+/// The work of `process`.
+///
+/// # Safety
+/// Only from `process`, on the thread PipeWire calls it on.
+unsafe fn move_samples(client: &Client) {
     let (api, stream) = (client.api, client.stream.load(Ordering::SeqCst));
     let channels = usize::from(client.format.channels);
     let stride = 4 * channels;
@@ -278,15 +303,21 @@ unsafe extern "C" fn process(client: *mut c_void) {
                     }
                     Work::Capture(delivery) => {
                         let chunk = data.chunk.read_volatile();
-                        if let Some(range) = captured(&chunk, data.maxsize, stride) {
-                            let bytes =
-                                std::slice::from_raw_parts(base.add(range.start), range.len());
+                        if let Some((range, empty)) = captured(&chunk, data.maxsize, stride) {
                             process.samples.clear();
-                            let floats = bytes.as_chunks::<4>().0.iter();
-                            process
-                                .samples
-                                .extend(floats.map(|b| f32::from_ne_bytes(*b)));
-                            delivery.deliver(client.format, &process.samples);
+                            match empty {
+                                true => process.samples.resize(range.len() / 4, 0.0),
+                                false => {
+                                    let bytes = std::slice::from_raw_parts(
+                                        base.add(range.start),
+                                        range.len(),
+                                    );
+                                    let floats = bytes.as_chunks::<4>().0.iter();
+                                    let floats = floats.map(|b| f32::from_ne_bytes(*b));
+                                    process.samples.extend(floats);
+                                }
+                            }
+                            delivery.deliver(&process.samples);
                         }
                     }
                 }
@@ -312,7 +343,7 @@ struct Stream {
 unsafe impl Send for Stream {}
 
 impl Stream {
-    fn open(wishes: &CStr, format: AudioFormat, work: Work, failed: FailedFn) -> Result<Stream> {
+    fn open(wishes: &CStr, format: AudioFormat, work: Work, failure: Failure) -> Result<Stream> {
         static INIT: Once = Once::new();
         let api = Api::get()?;
         // SAFETY: both arguments may be null.
@@ -327,7 +358,7 @@ impl Stream {
                 work,
                 samples: Vec::new(),
             }),
-            failed: Mutex::new(Some(failed)),
+            failure,
             closing: AtomicBool::new(false),
         };
         let mut stream = Stream {

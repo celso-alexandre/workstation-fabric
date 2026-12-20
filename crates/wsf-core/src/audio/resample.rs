@@ -3,6 +3,8 @@
 //! listener converts 48 kHz to the output's rate times the drift correction,
 //! the source its capture's rate to 48 kHz.
 
+use std::sync::{Arc, Mutex};
+
 /// Zero crossings of the sinc on each side: 64 taps per output sample.
 // ponytail: fixed length, so the transition band widens with the ratio when
 // a device runs above 48 kHz (96 kHz capture lets 24 to 28 kHz alias weakly);
@@ -17,6 +19,14 @@ const ROLLOFF: f64 = 0.9;
 const BETA: f64 = 9.0;
 /// Input is clipped here: full scale with room for the decoder's overshoot.
 pub const MAX_INPUT: f32 = 2.0;
+/// Tables kept for rate pairs, each 128 KiB.
+const MAX_TABLES: usize = 8;
+
+/// A table and the rates it converts between.
+type Table = ((u32, u32), Arc<[f32]>);
+
+/// The tables built so far.
+static TABLES: Mutex<Vec<Table>> = Mutex::new(Vec::new());
 
 pub struct Resampler {
     /// Input samples per output sample without correction.
@@ -24,7 +34,7 @@ pub struct Resampler {
     step: f64,
     /// `PHASES` rows of `TAPS` coefficients, each followed by the
     /// differences to the next phase's row.
-    table: Vec<f32>,
+    table: Arc<[f32]>,
     /// The coefficients of the output sample being computed.
     coefficients: [f32; TAPS],
     /// Input not yet passed, per channel.
@@ -46,37 +56,60 @@ fn bessel_i0(x: f64) -> f64 {
     sum
 }
 
+/// The filter table from `from_rate` to `to_rate`, built once per pair: a
+/// build takes milliseconds, so call this before a callback needs it and
+/// outside any lock the callback shares.
+pub fn table(from_rate: u32, to_rate: u32) -> Arc<[f32]> {
+    let mut tables = TABLES.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (from_rate, to_rate);
+    if let Some((_, table)) = tables.iter().find(|(k, _)| *k == key) {
+        return table.clone();
+    }
+    let table: Arc<[f32]> = build(f64::from(from_rate) / f64::from(to_rate)).into();
+    if tables.len() == MAX_TABLES {
+        tables.remove(0);
+    }
+    tables.push((key, table.clone()));
+    table
+}
+
+fn build(nominal: f64) -> Vec<f32> {
+    let cutoff = ROLLOFF * nominal.recip().min(1.0);
+    let norm = bessel_i0(BETA);
+    let row = |phase: usize| -> Vec<f64> {
+        let fraction = phase as f64 / PHASES as f64;
+        let row: Vec<f64> = (0..TAPS)
+            .map(|k| {
+                let t = fraction + HALF as f64 - 1.0 - k as f64;
+                let x = std::f64::consts::PI * cutoff * t;
+                let sinc = if x == 0.0 { 1.0 } else { x.sin() / x };
+                let edge = (1.0 - (t / HALF as f64).powi(2)).max(0.0);
+                sinc * bessel_i0(BETA * edge.sqrt()) / norm
+            })
+            .collect();
+        // Each phase passes a constant unchanged.
+        let sum: f64 = row.iter().sum();
+        row.iter().map(|c| c / sum).collect()
+    };
+    let mut table = Vec::with_capacity(PHASES * 2 * TAPS);
+    let mut this = row(0);
+    for phase in 0..PHASES {
+        let next = row(phase + 1);
+        table.extend(this.iter().map(|c| *c as f32));
+        table.extend(this.iter().zip(&next).map(|(c, n)| (n - c) as f32));
+        this = next;
+    }
+    table
+}
+
 impl Resampler {
+    /// Takes its table from [`table`].
     pub fn new(channels: usize, from_rate: u32, to_rate: u32) -> Resampler {
         let nominal = f64::from(from_rate) / f64::from(to_rate);
-        let cutoff = ROLLOFF * nominal.recip().min(1.0);
-        let row = |phase: usize| -> Vec<f64> {
-            let fraction = phase as f64 / PHASES as f64;
-            let row: Vec<f64> = (0..TAPS)
-                .map(|k| {
-                    let t = fraction + HALF as f64 - 1.0 - k as f64;
-                    let x = std::f64::consts::PI * cutoff * t;
-                    let sinc = if x == 0.0 { 1.0 } else { x.sin() / x };
-                    let edge = (1.0 - (t / HALF as f64).powi(2)).max(0.0);
-                    sinc * bessel_i0(BETA * edge.sqrt()) / bessel_i0(BETA)
-                })
-                .collect();
-            // Each phase passes a constant unchanged.
-            let sum: f64 = row.iter().sum();
-            row.iter().map(|c| c / sum).collect()
-        };
-        let mut table = Vec::with_capacity(PHASES * 2 * TAPS);
-        let mut this = row(0);
-        for phase in 0..PHASES {
-            let next = row(phase + 1);
-            table.extend(this.iter().map(|c| *c as f32));
-            table.extend(this.iter().zip(&next).map(|(c, n)| (n - c) as f32));
-            this = next;
-        }
         Resampler {
             nominal,
             step: nominal,
-            table,
+            table: table(from_rate, to_rate),
             coefficients: [0.0; TAPS],
             // The first output sample is the first input sample.
             input: vec![vec![0.0; HALF - 1]; channels],
@@ -206,6 +239,8 @@ mod tests {
             (1000.0, 48_000, 96_000, 0.0),
             (1000.0, 44_100, 48_000, 0.0),
         ];
+        // One table per rate pair, built once.
+        assert!(Arc::ptr_eq(&table(48_000, 44_100), &table(48_000, 44_100)));
         for (hz, from, to, correction) in cases {
             let (amplitude, snr) = through(hz, from, to, correction);
             let what = format!("{hz} Hz from {from} to {to} ({correction})");

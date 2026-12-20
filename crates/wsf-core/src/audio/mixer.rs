@@ -3,11 +3,12 @@
 //! output's rate with the drift correction, and its own volume and mute.
 
 use std::collections::BTreeMap;
+use std::panic::AssertUnwindSafe;
 use std::time::Duration;
 
 use super::{
     AudioConfig, AudioFeedback, AudioFormat, Decoder, DriftController, FRAME_SAMPLES, JitterBuffer,
-    JitterStats, Playout, Resampler, SAMPLE_RATE, remix,
+    JitterStats, Playout, Resampler, SAMPLE_RATE, remix, resample,
 };
 use crate::Result;
 
@@ -80,7 +81,16 @@ impl Track {
                     break;
                 }
                 Playout::Frame(packet) => {
-                    self.decoder.decode(packet.as_deref(), &mut self.frame);
+                    let decode = || self.decoder.decode(packet.as_deref(), &mut self.frame);
+                    if std::panic::catch_unwind(AssertUnwindSafe(decode)).is_err() {
+                        // A bug in the codec costs this frame and the
+                        // decoder's state, not the output's thread.
+                        tracing::debug!("the Opus decoder panicked; it starts again");
+                        self.frame.fill(0.0);
+                        if let Ok(decoder) = Decoder::new(self.channels as u8) {
+                            self.decoder = decoder;
+                        }
+                    }
                     resampler.push(&self.frame);
                 }
             }
@@ -176,6 +186,15 @@ impl Mixer {
 
     pub fn stats(&self, id: u64) -> Option<TrackStats> {
         Some(self.tracks.get(&id)?.stats())
+    }
+
+    /// Builds what [`Mixer::fill`] needs for `format` if it is not there yet.
+    /// Call it on the output's thread before taking the lock of the mixer, so
+    /// that nothing is built while the lock is held.
+    pub fn prepare(format: AudioFormat) {
+        if format.is_valid() {
+            resample::table(SAMPLE_RATE, format.rate);
+        }
     }
 
     /// The output's callback: the sum of all tracks at `format`, clamped to
@@ -323,6 +342,32 @@ mod tests {
         assert!(out.iter().all(|s| s.abs() <= 1.0));
         let flat = out.iter().filter(|s| s.abs() == 1.0).count();
         assert!(flat > out.len() / 4, "{flat}");
+    }
+
+    /// A panic in the decoder costs a concealed frame, not the output's
+    /// thread: the track plays on with a new decoder.
+    #[test]
+    fn a_panicking_decoder_is_replaced() {
+        let config = AudioConfig::for_source(AudioSource::Microphone);
+        let mut mixer = Mixer::default();
+        mixer.add(1, &config, 100, false).unwrap();
+        let mut encoder = Encoder::new(&config).unwrap();
+        let w = std::f32::consts::TAU * 1000.0 / 48_000.0;
+        let mut out = vec![0.0; 960];
+        for n in 0..30u32 {
+            let first = n as usize * FRAME_SAMPLES;
+            let pcm: Vec<f32> = (first..first + FRAME_SAMPLES)
+                .map(|i| 0.3 * (w * i as f32).sin())
+                .collect();
+            mixer.arrive(1, FRAME * n, n, &encoder.encode(&pcm).unwrap(), None);
+            if n == 10 {
+                mixer.tracks.get_mut(&1).unwrap().decoder.panic_next = true;
+            }
+            mixer.fill(FRAME * n, OUT, &mut out);
+        }
+        let left = amplitude(&out, 0, 2);
+        assert!((left - 0.3).abs() < 0.02, "{left}");
+        assert!(!mixer.tracks[&1].decoder.panic_next);
     }
 
     #[test]

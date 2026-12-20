@@ -6,8 +6,9 @@
 //!
 //! macOS asks the user the first time a tap or the microphone starts. Refused,
 //! both give silence and no error: there is no way to ask for the state of the
-//! tap's permission. A lost device is reported through its `DeviceIsAlive`
-//! property.
+//! tap's permission. A lost device, or one whose rate or format changes, ends
+//! the stream, which then opens again as the device is now. Only the device's
+//! first stream is used; a stream of more than 32 channels is refused.
 //!
 //! Verification: type-checked only, from Windows. Its pure parts
 //! (`macos_state`) are tested on every OS.
@@ -15,8 +16,8 @@
 use std::ffi::{CStr, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard};
 
 use objc2::AllocAnyThread;
 use objc2_core_audio::{
@@ -28,12 +29,12 @@ use objc2_core_audio::{
     CATapMuteBehavior, kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceIsStackedKey,
     kAudioAggregateDeviceNameKey, kAudioAggregateDeviceTapAutoStartKey,
     kAudioAggregateDeviceTapListKey, kAudioAggregateDeviceUIDKey,
-    kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyStreamFormat,
-    kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice,
-    kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
-    kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject, kAudioSubTapDriftCompensationKey,
-    kAudioSubTapUIDKey,
+    kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyNominalSampleRate,
+    kAudioDevicePropertyStreamFormat, kAudioHardwarePropertyDefaultInputDevice,
+    kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyTranslatePIDToProcessObject,
+    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
+    kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey,
 };
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp,
@@ -46,8 +47,8 @@ use wsf_core::audio::{
 };
 use wsf_core::{Error, Result};
 
-use crate::macos_state::{interleave, process_taps, spread};
-use crate::steady::{Delivery, Steady};
+use crate::macos_state::process_taps;
+use crate::steady::{Delivery, Failure, Steady};
 
 type OSStatus = i32;
 
@@ -144,10 +145,12 @@ impl AudioHost for Host {
                 (device, None)
             }
         };
-        let format = stream_format(device, kAudioObjectPropertyScopeInput)?;
-        let (steady, delivery) = Steady::start(format, chunk)?;
+        let scope = kAudioObjectPropertyScopeInput;
+        let format = stream_format(device, scope)?;
+        let failure = Failure::new(failed);
+        let (steady, delivery) = Steady::start(format, chunk, failure.clone())?;
         let work = Work::Capture(delivery);
-        let running = Running::start(device, format, work, failed)?;
+        let running = Running::start(device, scope, format, work, failure)?;
         Ok(Box::new(Capture {
             running: Some(running),
             tap,
@@ -162,18 +165,16 @@ impl AudioHost for Host {
         );
         // SAFETY: the property is an `AudioObjectID`.
         let device = unsafe { property(kAudioObjectSystemObject as u32, address, None)? };
-        let format = stream_format(device, kAudioObjectPropertyScopeOutput)?;
-        Ok(Box::new(Running::start(
-            device,
-            format,
-            Work::Output(fill),
-            failed,
-        )?))
+        let scope = kAudioObjectPropertyScopeOutput;
+        let format = stream_format(device, scope)?;
+        let work = Work::Output(Mutex::new(fill));
+        let running = Running::start(device, scope, format, work, Failure::new(failed))?;
+        Ok(Box::new(running))
     }
 }
 
 /// The rate and channels of the device's first stream in `scope`, which must
-/// be 32-bit float, as the HAL gives it to IOProcs.
+/// be 32-bit float, as the HAL gives it to IOProcs, of at most 32 channels.
 fn stream_format(device: AudioObjectID, scope: u32) -> Result<AudioFormat> {
     let address = address(kAudioDevicePropertyStreamFormat, scope);
     // SAFETY: the property is an `AudioStreamBasicDescription`.
@@ -183,12 +184,12 @@ fn stream_format(device: AudioObjectID, scope: u32) -> Result<AudioFormat> {
         && asbd.mBitsPerChannel == 32;
     let format = AudioFormat {
         rate: asbd.mSampleRate.round() as u32,
-        channels: asbd.mChannelsPerFrame.clamp(1, 32) as u16,
+        channels: u16::try_from(asbd.mChannelsPerFrame).unwrap_or(u16::MAX),
     };
     match float && format.is_valid() {
         true => Ok(format),
         false => Err(Error::Unsupported(format!(
-            "a device that is not 32-bit float: {asbd:?}"
+            "a device that is not 32-bit float of 1 to 32 channels: {asbd:?}"
         ))),
     }
 }
@@ -215,6 +216,13 @@ impl Tap {
                 Some(&pid.to_ne_bytes()),
             )?
         };
+        // Without its own process object the tap would leave out nobody and
+        // record what `wsf` plays.
+        if process == 0 {
+            return Err(Error::Audio(
+                "Core Audio has no process object for wsf: no tap".into(),
+            ));
+        }
         let excluded = NSArray::from_retained_slice(&[NSNumber::new_u32(process)]);
         // SAFETY: a new description, set up before it is used once.
         let (description, uuid) = unsafe {
@@ -297,59 +305,86 @@ impl Drop for Tap {
 }
 
 enum Work {
+    /// Into the ring of the capture's own thread, without a lock.
     Capture(Delivery),
-    Output(OutputFn),
+    /// Only the IOProc takes the lock.
+    Output(Mutex<OutputFn>),
 }
 
 /// What the IOProc and the listener work with.
 struct Client {
     device: AudioObjectID,
+    /// Input or output.
+    scope: u32,
     format: AudioFormat,
-    work: Mutex<(Work, Vec<f32>)>,
-    failed: Mutex<Option<FailedFn>>,
+    work: Work,
+    failure: Failure,
 }
 
 impl Client {
-    fn lock(&self) -> MutexGuard<'_, (Work, Vec<f32>)> {
-        self.work.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     fn fail(&self, why: &str) {
-        let failed = self.failed.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(failed) = failed {
-            failed(Error::Audio(format!("Core Audio: {why}")));
+        self.failure
+            .fail(Error::Audio(format!("Core Audio: {why}")));
+    }
+}
+
+/// The properties whose change ends a stream: the device's loss, its rate
+/// and the format of its streams. The stream then opens again as it is now.
+fn watched(scope: u32) -> [AudioObjectPropertyAddress; 3] {
+    [
+        address(
+            kAudioDevicePropertyDeviceIsAlive,
+            kAudioObjectPropertyScopeGlobal,
+        ),
+        address(
+            kAudioDevicePropertyNominalSampleRate,
+            kAudioObjectPropertyScopeGlobal,
+        ),
+        address(kAudioDevicePropertyStreamFormat, scope),
+    ]
+}
+
+/// The first buffer of a list: the device's first stream, interleaved. The
+/// others are not used.
+///
+/// # Safety
+/// `list` must be a valid buffer list during `'a`, whose buffers hold
+/// `mDataByteSize` bytes of 32-bit floats at `mData`.
+unsafe fn first<'a>(list: NonNull<AudioBufferList>) -> Option<(usize, &'a mut [f32])> {
+    // SAFETY: the caller says so; the HAL aligns its buffers.
+    unsafe {
+        let list = list.as_ptr();
+        let buffer = &*(&raw const (*list).mBuffers).cast::<AudioBuffer>();
+        if (*list).mNumberBuffers == 0 || buffer.mData.is_null() {
+            return None;
+        }
+        let samples = buffer.mDataByteSize as usize / 4;
+        let samples = std::slice::from_raw_parts_mut(buffer.mData.cast(), samples);
+        Some((buffer.mNumberChannels as usize, samples))
+    }
+}
+
+/// Sets every buffer of a list to silence.
+///
+/// # Safety
+/// As for [`first`].
+unsafe fn silence(list: NonNull<AudioBufferList>) {
+    // SAFETY: the list holds `mNumberBuffers` buffers in a row, the first in
+    // the struct itself, each `mDataByteSize` bytes at `mData`.
+    unsafe {
+        let list = list.as_ptr();
+        let count = (*list).mNumberBuffers as usize;
+        let buffers = (&raw mut (*list).mBuffers).cast::<AudioBuffer>();
+        for buffer in std::slice::from_raw_parts(buffers, count) {
+            if !buffer.mData.is_null() {
+                std::ptr::write_bytes(buffer.mData.cast::<u8>(), 0, buffer.mDataByteSize as usize);
+            }
         }
     }
 }
 
-/// The buffers of a list, with their channels.
-///
-/// # Safety
-/// `list` must be a valid buffer list for the duration of `'a`.
-unsafe fn buffers<'a>(list: NonNull<AudioBufferList>) -> &'a mut [AudioBuffer] {
-    // SAFETY: the list holds `mNumberBuffers` buffers in a row, the first in
-    // the struct itself.
-    unsafe {
-        let list = list.as_ptr();
-        let count = (*list).mNumberBuffers as usize;
-        std::slice::from_raw_parts_mut((&raw mut (*list).mBuffers).cast(), count)
-    }
-}
-
-/// The samples of a buffer.
-///
-/// # Safety
-/// `buffer` must hold `mDataByteSize` bytes of 32-bit floats at `mData`.
-unsafe fn samples<'a>(buffer: &AudioBuffer) -> &'a mut [f32] {
-    match buffer.mData.is_null() {
-        true => &mut [],
-        // SAFETY: the caller says so; the HAL aligns its buffers.
-        false => unsafe {
-            std::slice::from_raw_parts_mut(buffer.mData.cast(), buffer.mDataByteSize as usize / 4)
-        },
-    }
-}
-
+/// Moves one cycle's samples: no lock that another thread holds for long, and
+/// no allocation, on the HAL's real-time thread.
 unsafe extern "C-unwind" fn io_proc(
     _device: AudioObjectID,
     _now: NonNull<AudioTimeStamp>,
@@ -363,55 +398,26 @@ unsafe extern "C-unwind" fn io_proc(
     // lives until the IOProc is destroyed, and with lists that are valid
     // during the call.
     let client = unsafe { &*client.cast::<Client>() };
-    let done = catch_unwind(AssertUnwindSafe(|| {
-        let mut work = client.lock();
-        let (work, scratch) = &mut *work;
-        match work {
-            Work::Capture(delivery) => {
-                // SAFETY: as above.
-                let list = unsafe { buffers(input) };
-                let channels: Vec<(usize, &[f32])> = list
-                    .iter()
-                    // SAFETY: the HAL's float buffers.
-                    .map(|b| (b.mNumberChannels as usize, &*unsafe { samples(b) }))
-                    .collect();
-                let count = channels.iter().map(|(c, _)| c).sum::<usize>();
-                if count > 0 && interleave(&channels, scratch).is_some() {
-                    let format = AudioFormat {
-                        channels: count as u16,
-                        ..client.format
-                    };
-                    delivery.deliver(format, scratch);
+    let channels = usize::from(client.format.channels);
+    let done = catch_unwind(AssertUnwindSafe(|| match &client.work {
+        // SAFETY: as above.
+        Work::Capture(delivery) => match unsafe { first(input) } {
+            Some((count, samples)) if count == channels => delivery.deliver(samples),
+            Some(_) => client.fail("the device's channels changed"),
+            None => {}
+        },
+        Work::Output(fill) => {
+            // SAFETY: as above, and the output list is this IOProc's to write.
+            unsafe { silence(output) };
+            // SAFETY: as above.
+            match unsafe { first(output) } {
+                Some((count, samples)) if count == channels => {
+                    let whole = samples.len() / channels * channels;
+                    let mut fill = fill.lock().unwrap_or_else(|e| e.into_inner());
+                    fill(client.format, &mut samples[..whole]);
                 }
-            }
-            Work::Output(fill) => {
-                // SAFETY: as above.
-                let list = unsafe { buffers(output) };
-                let count = list
-                    .iter()
-                    .map(|b| b.mNumberChannels as usize)
-                    .sum::<usize>();
-                let frames = list.first().map_or(0, |b| {
-                    b.mDataByteSize as usize / 4 / (b.mNumberChannels.max(1) as usize)
-                });
-                if count == 0 || frames == 0 {
-                    return;
-                }
-                scratch.clear();
-                scratch.resize(frames * count, 0.0);
-                let format = AudioFormat {
-                    channels: count as u16,
-                    ..client.format
-                };
-                fill(format, scratch);
-                let mut out: Vec<(usize, &mut [f32])> = list
-                    .iter()
-                    // SAFETY: the HAL's float buffers, each lent once.
-                    .map(|b| (b.mNumberChannels as usize, unsafe { samples(b) }))
-                    .collect();
-                if spread(scratch, &mut out).is_none() {
-                    out.iter_mut().for_each(|(_, o)| o.fill(0.0));
-                }
+                Some(_) => client.fail("the device's channels changed"),
+                None => {}
             }
         }
     }));
@@ -421,61 +427,70 @@ unsafe extern "C-unwind" fn io_proc(
     0
 }
 
-unsafe extern "C-unwind" fn alive_changed(
+/// The device was lost, or its rate or format changed.
+unsafe extern "C-unwind" fn device_changed(
     device: AudioObjectID,
     _count: u32,
     _addresses: NonNull<AudioObjectPropertyAddress>,
     client: *mut c_void,
 ) -> OSStatus {
-    // SAFETY: the client of `Running::start`, which lives until the listener
-    // is removed.
+    // SAFETY: the client of `Running::start`, which lives until the listeners
+    // are removed.
     let client = unsafe { &*client.cast::<Client>() };
-    let address = address(
-        kAudioDevicePropertyDeviceIsAlive,
-        kAudioObjectPropertyScopeGlobal,
-    );
-    // SAFETY: the property is a `u32`.
-    let alive: Result<u32> = unsafe { property(device, address, None) };
-    if !matches!(alive, Ok(alive) if alive != 0) {
-        client.fail("the audio device is gone");
+    let checked = catch_unwind(AssertUnwindSafe(|| {
+        let address = address(
+            kAudioDevicePropertyDeviceIsAlive,
+            kAudioObjectPropertyScopeGlobal,
+        );
+        // SAFETY: the property is a `u32`.
+        let alive: Result<u32> = unsafe { property(device, address, None) };
+        if !matches!(alive, Ok(alive) if alive != 0) {
+            client.fail("the audio device is gone");
+        } else if stream_format(device, client.scope).ok() != Some(client.format) {
+            client.fail("the device's rate or format changed");
+        }
+    }));
+    if checked.is_err() {
+        client.fail("a panic while checking the device");
     }
     0
 }
 
-/// An IOProc running on a device, with a listener for its loss. Both stop
-/// when this is dropped.
+/// An IOProc running on a device, with listeners for its loss and its
+/// changes. All stop when this is dropped.
 struct Running {
     client: *mut Client,
     proc_id: AudioDeviceIOProcID,
+    /// The listeners added so far.
+    listening: usize,
 }
 
 // SAFETY: the HAL's objects are used from any thread; the client is shared
-// with the HAL's thread only through `Sync` fields.
+// with the HAL's threads only through `Sync` fields.
 unsafe impl Send for Running {}
 
 impl Running {
     fn start(
         device: AudioObjectID,
+        scope: u32,
         format: AudioFormat,
         work: Work,
-        failed: FailedFn,
+        failure: Failure,
     ) -> Result<Running> {
         let client = Box::into_raw(Box::new(Client {
             device,
+            scope,
             format,
-            work: Mutex::new((work, Vec::new())),
-            failed: Mutex::new(Some(failed)),
+            work,
+            failure,
         }));
         let mut running = Running {
             client,
             proc_id: None,
+            listening: 0,
         };
-        let alive = address(
-            kAudioDevicePropertyDeviceIsAlive,
-            kAudioObjectPropertyScopeGlobal,
-        );
         // SAFETY: the client lives until `drop`, which stops and destroys
-        // the IOProc and removes the listener before it frees the client.
+        // the IOProc and removes the listeners before it frees the client.
         unsafe {
             let status = AudioDeviceCreateIOProcID(
                 device,
@@ -484,13 +499,16 @@ impl Running {
                 NonNull::from(&mut running.proc_id),
             );
             checked(status, "creating an IOProc")?;
-            let status = AudioObjectAddPropertyListener(
-                device,
-                NonNull::from(&alive),
-                Some(alive_changed),
-                client.cast(),
-            );
-            checked(status, "listening to the device")?;
+            for address in watched(scope) {
+                let status = AudioObjectAddPropertyListener(
+                    device,
+                    NonNull::from(&address),
+                    Some(device_changed),
+                    client.cast(),
+                );
+                checked(status, "listening to the device")?;
+                running.listening += 1;
+            }
             checked(
                 AudioDeviceStart(device, running.proc_id),
                 "starting the device",
@@ -502,30 +520,31 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        let alive = address(
-            kAudioDevicePropertyDeviceIsAlive,
-            kAudioObjectPropertyScopeGlobal,
-        );
         // SAFETY: undoes `start` in reverse. `AudioDeviceStop` waits for an
-        // IOProc that runs; then nothing uses the client any more.
+        // IOProc that runs; then nothing uses the client any more, except a
+        // listener that the HAL already started (an open problem, see
+        // PROGRESS.md).
         unsafe {
-            let device = (*self.client).device;
+            let (device, scope) = ((*self.client).device, (*self.client).scope);
             if self.proc_id.is_some() {
                 AudioDeviceStop(device, self.proc_id);
                 AudioDeviceDestroyIOProcID(device, self.proc_id);
             }
-            AudioObjectRemovePropertyListener(
-                device,
-                NonNull::from(&alive),
-                Some(alive_changed),
-                self.client.cast(),
-            );
+            for address in &watched(scope)[..self.listening] {
+                AudioObjectRemovePropertyListener(
+                    device,
+                    NonNull::from(address),
+                    Some(device_changed),
+                    self.client.cast(),
+                );
+            }
             drop(Box::from_raw(self.client));
         }
     }
 }
 
-/// The IOProc stops before the tap goes, and the thread that fills gaps last.
+/// The IOProc stops before the tap goes, and the thread that hands on the
+/// samples last.
 struct Capture {
     running: Option<Running>,
     tap: Option<Tap>,

@@ -8,7 +8,7 @@ mod support;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use support::*;
@@ -57,11 +57,13 @@ async fn start_with(
 }
 
 /// The synthetic host, but its outputs can be unplugged: they go silent and
-/// report a failure, as a headset that is pulled out.
+/// report a failure, as a headset that is pulled out. With `fail_at_open`
+/// the next output does that before it is even returned.
 #[derive(Clone, Default)]
 struct Unpluggable {
     counters: Arc<AudioCounters>,
     outputs: Arc<Mutex<Vec<Output>>>,
+    fail_at_open: Arc<AtomicBool>,
 }
 
 /// Whether an output is unplugged, and how it reports that.
@@ -100,15 +102,82 @@ impl AudioHost for Unpluggable {
 
     fn output(&self, mut fill: OutputFn, failed: FailedFn) -> wsf_core::Result<AudioStream> {
         let gone = Arc::new(AtomicBool::new(false));
-        self.outputs
-            .lock()
-            .unwrap()
-            .push((gone.clone(), Some(failed)));
+        let mut failed = Some(failed);
+        if self.fail_at_open.swap(false, Ordering::SeqCst) {
+            gone.store(true, Ordering::SeqCst);
+            if let Some(failed) = failed.take() {
+                failed(wsf_core::Error::Audio("gone while it opened".into()));
+            }
+        }
+        self.outputs.lock().unwrap().push((gone.clone(), failed));
         let fill: OutputFn = Box::new(move |format, out| match gone.load(Ordering::SeqCst) {
             true => out.fill(0.0),
             false => fill(format, out),
         });
         self.host().output(fill, Box::new(drop))
+    }
+}
+
+/// The synthetic host, but its captures wait in `capture` until the gate
+/// opens, and count how many wait. Their requests stay counted meanwhile.
+#[derive(Clone, Default)]
+struct Gated {
+    counters: Arc<AudioCounters>,
+    /// Open, and captures waiting.
+    gate: Arc<(Mutex<(bool, usize)>, Condvar)>,
+}
+
+impl Gated {
+    fn waiting(&self) -> usize {
+        self.gate.0.lock().unwrap().1
+    }
+
+    fn open(&self) {
+        self.gate.0.lock().unwrap().0 = true;
+        self.gate.1.notify_all();
+    }
+
+    fn host(&self) -> SyntheticAudioHost {
+        SyntheticAudioHost {
+            counters: self.counters.clone(),
+        }
+    }
+}
+
+/// Opens the gate when dropped, also when a check fails: the runtime waits
+/// for the captures before a failed test ends.
+struct OpenOnDrop(Gated);
+
+impl Drop for OpenOnDrop {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
+impl AudioHost for Gated {
+    fn sources(&self) -> Vec<AudioSource> {
+        self.host().sources()
+    }
+
+    fn capture(
+        &self,
+        source: AudioSource,
+        chunk: CaptureFn,
+        failed: FailedFn,
+    ) -> wsf_core::Result<AudioStream> {
+        let (state, opened) = &*self.gate;
+        let mut state = state.lock().unwrap();
+        state.1 += 1;
+        self.counters.changed.notify_waiters();
+        while !state.0 {
+            state = opened.wait(state).unwrap();
+        }
+        drop(state);
+        self.host().capture(source, chunk, failed)
+    }
+
+    fn output(&self, fill: OutputFn, failed: FailedFn) -> wsf_core::Result<AudioStream> {
+        self.host().output(fill, failed)
     }
 }
 
@@ -488,10 +557,57 @@ async fn the_source_checks_and_bounds_requests() {
     let reply: AudioReply = read_frame(&mut recv).await.unwrap();
     assert_eq!(reply, refused(AudioReject::Unsupported));
     plain.shutdown().await;
+
+    // At most 8 streams in all, one per peer and source: four peers ask for
+    // both sources, whose captures wait, and a fifth peer is refused.
+    let peers: Vec<Identity> = (0..5).map(|_| Identity::generate().unwrap()).collect();
+    let trusted: Vec<DeviceId> = peers.iter().map(Identity::id).collect();
+    let gated = Gated::default();
+    let _open = OpenOnDrop(gated.clone());
+    let (home, _) = new_home("source");
+    let busy = start_with(home, "source", &trusted, &[], Box::new(gated.clone())).await;
+    for id in &trusted {
+        busy.set_allow(*id, Capability::Audio, true).unwrap();
+        busy.set_allow(*id, Capability::Microphone, true).unwrap();
+    }
+    let addr = busy.local_addr();
+    let (mut sessions, mut requests) = (Vec::new(), Vec::new());
+    for peer in &peers {
+        sessions.push(raw_session_minor(&raw, peer, addr, 1).await.unwrap());
+    }
+    for (n, session) in sessions[..4].iter().enumerate() {
+        for (stream, source) in [(2 * n, SYSTEM), (2 * n + 1, MICROPHONE)] {
+            let (mut send, recv) = session.0.open_bi().await.unwrap();
+            let open = StreamOpen::Audio(AudioRequest {
+                stream: stream as u32,
+                source,
+            });
+            write_frame(&mut send, &open).await.unwrap();
+            requests.push((send, recv));
+        }
+    }
+    until(&gated.counters, "eight captures waiting", || {
+        gated.waiting() == 8
+    })
+    .await;
+    let (mut send, mut recv) = sessions[4].0.open_bi().await.unwrap();
+    let open = StreamOpen::Audio(AudioRequest {
+        stream: 9,
+        source: SYSTEM,
+    });
+    write_frame(&mut send, &open).await.unwrap();
+    let reply = timeout(WAIT, read_frame::<AudioReply, _>(&mut recv)).await;
+    assert_eq!(
+        reply.expect("a reply").unwrap(),
+        refused(AudioReject::TooMany)
+    );
+    drop(_open);
+    busy.shutdown().await;
 }
 
 /// A lost output device ends the streams it played; the next streams play on
-/// a new output, not on the dead one.
+/// a new output, not on the dead one. Also when the output fails while it
+/// opens, before the stream that opened it listens for failures.
 #[tokio::test]
 async fn a_lost_output_is_replaced() {
     let (listener_home, listener_id) = new_home("listener");
@@ -523,6 +639,18 @@ async fn a_lost_output_is_replaced() {
         host.counters.outputs() == 1
     })
     .await;
+    host.fail_at_open.store(true, Ordering::SeqCst);
+    host.unplug();
+    assert_eq!(
+        ended(&mut el).await,
+        "the audio output failed: audio error: unplugged"
+    );
+    let reason = ended(&mut el).await;
+    assert_eq!(
+        reason,
+        "the audio output failed: audio error: gone while it opened"
+    );
+    heard(&host.counters, TENTH).await;
     listener.shutdown().await;
     source.shutdown().await;
 }

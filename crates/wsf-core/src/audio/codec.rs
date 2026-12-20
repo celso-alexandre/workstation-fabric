@@ -16,20 +16,16 @@ fn opus_error(e: opus_pure::Error) -> Error {
     Error::Audio(format!("Opus: {e}"))
 }
 
-/// Whether the decoder takes `packet`: one frame (code 0) of 10 ms at 48 kHz,
-/// 1 to [`MAX_PACKET`] bytes. RFC 6716 section 3.1: configurations 0, 4 and 8
-/// (SILK), 12 and 14 (hybrid) and 18, 22, 26 and 30 (CELT) are the 10 ms ones.
+/// Whether the decoder takes `packet`: one frame (code 0) of CELT, 10 ms, as
+/// the source sends (D48), 1 to [`MAX_PACKET`] bytes. RFC 6716 section 3.1:
+/// configurations 18, 22, 26 and 30 are CELT's 10 ms ones; SILK and hybrid
+/// frames are refused, so their decoders are never reached from a peer.
 pub fn toc_ok(packet: &[u8]) -> bool {
     let Some(&toc) = packet.first() else {
         return false;
     };
     let config = toc >> 3;
-    let ten_ms = match config {
-        0..=11 => config % 4 == 0,
-        12..=15 => config % 2 == 0,
-        _ => config % 4 == 2,
-    };
-    ten_ms && toc & 0b11 == 0 && packet.len() <= MAX_PACKET
+    config >= 16 && config % 4 == 2 && toc & 0b11 == 0 && packet.len() <= MAX_PACKET
 }
 
 pub struct Encoder {
@@ -70,13 +66,21 @@ impl Encoder {
 pub struct Decoder {
     opus: OpusDecoder,
     channels: usize,
+    /// Makes the next decode panic, as a bug in the codec would.
+    #[cfg(test)]
+    pub(crate) panic_next: bool,
 }
 
 impl Decoder {
     pub fn new(channels: u8) -> Result<Decoder> {
         let channels = usize::from(channels);
         let opus = OpusDecoder::new(SAMPLE_RATE as i32, channels).map_err(opus_error)?;
-        Ok(Decoder { opus, channels })
+        Ok(Decoder {
+            opus,
+            channels,
+            #[cfg(test)]
+            panic_next: false,
+        })
     }
 
     pub fn channels(&self) -> usize {
@@ -88,6 +92,10 @@ impl Decoder {
     /// [`toc_ok`] or does not decode. Returns whether it was concealed.
     /// Every sample comes out finite and within ±2.
     pub fn decode(&mut self, packet: Option<&[u8]>, out: &mut [f32]) -> bool {
+        #[cfg(test)]
+        if std::mem::take(&mut self.panic_next) {
+            panic!("a bug in the codec");
+        }
         let out = &mut out[..FRAME_SAMPLES * self.channels];
         let usable = packet.filter(|p| toc_ok(p));
         let decoded = usable.and_then(|p| self.opus.decode(p, FRAME_SAMPLES, out).ok());
@@ -121,8 +129,8 @@ mod tests {
     }
 
     #[test]
-    fn toc_allows_only_one_ten_ms_frame() {
-        let ten_ms = [0, 4, 8, 12, 14, 18, 22, 26, 30];
+    fn toc_allows_only_one_ten_ms_celt_frame() {
+        let ten_ms = [18, 22, 26, 30];
         for config in 0..32u8 {
             for code in 0..4u8 {
                 let toc = config << 3 | code;
@@ -188,8 +196,10 @@ mod tests {
                 0 => {
                     let len = 1 + (next() % MAX_PACKET as u64) as usize;
                     packet = (0..len).map(|_| next() as u8).collect();
-                    // Mostly through the TOC check, to reach the decoder.
-                    packet[0] = (30 << 3) | (packet[0] & 0b100);
+                    // Through the TOC check, to reach the decoder behind
+                    // every configuration it takes, mono or stereo.
+                    let config = [18, 22, 26, 30][(next() % 4) as usize];
+                    packet[0] = (config << 3) | (packet[0] & 0b100);
                 }
                 1 => {
                     for _ in 0..1 + next() % 8 {

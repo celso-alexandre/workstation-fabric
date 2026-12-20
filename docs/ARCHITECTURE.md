@@ -658,12 +658,17 @@ encoder is `NvEncoder` where NVENC can encode the stream, else `VaEncoder`
   capture on the blocking pool and sends `Ended`.
 - Listener: the listen's supervisor asks for the sound, adds a track to the
   mixer and opens the output with the first track, both on the blocking pool.
-  Its task puts the arrived frames into the track's jitter buffer and sends a
-  report every 100 ms. The output's callback, on the adapter's thread, fills
+  Its task puts the arrived frames into the track's jitter buffer, at most
+  200 datagrams a second (`ArrivalLimit`, before the mixer's lock), and sends
+  a report every 100 ms. The output's callback, on the adapter's thread, fills
   each buffer from the mixer: each track decodes the frames that buffer needs,
-  resamples them with the current drift correction and adds them. The output
-  closes, on the blocking pool, when the last track is gone. A failing output
-  ends every stream; their supervisors try again.
+  resamples them with the current drift correction and adds them. It asks
+  for its resampler table (`Mixer::prepare`, kept per pair of rates) before it
+  takes the mixer's lock, and a panic in a decoder costs that track one frame
+  and its decoder. The output closes, on the blocking pool, when the last
+  track is gone. A failing output ends every stream, also one that failed
+  before its stream looked (the count of failures when it opened is kept);
+  their supervisors try again.
 - Each stream gets a new track number, so that a track removed late never
   takes the next stream's.
 - `AudioStarted` and `AudioEnded` come from both ends. A capture's failure
@@ -686,9 +691,12 @@ encoder is `NvEncoder` where NVENC can encode the stream, else `VaEncoder`
   `Unsupported`.
 - A capture never pauses: when its device gives nothing for longer than a
   period, it delivers silence for the time that passed (`audio::Gaps`). The
-  Windows thread does that itself when its event wait times out; on macOS and
-  Linux a watch thread per capture (`src/steady.rs`) checks every 20 ms and
-  shares a lock with the device's callback, so the two never deliver at once.
+  Windows thread does that itself when its event wait times out. On macOS and
+  Linux the device's callback only copies its samples into a lock-free ring
+  (`src/steady.rs`); a thread per capture hands them on, encoding with them,
+  or silence when 20 ms pass without any. A panic in a callback or on these
+  threads is caught and fails the stream (`Failure`), as no panic may cross
+  into C.
 
 ## Shared clipboard
 

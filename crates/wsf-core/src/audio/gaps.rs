@@ -90,7 +90,7 @@ impl Gaps {
             _ => 0,
         };
         let silence = skipped.saturating_sub(self.made_up).min(self.most());
-        self.next = position.map(|p| p + frames as u64);
+        self.next = position.map(|p| p.saturating_add(frames as u64));
         self.made_up = 0;
         silence as usize
     }
@@ -171,5 +171,8 @@ mod tests {
         // A position that goes back fills nothing; one far ahead at most 2 s.
         assert_eq!(gaps.packet(ms(100), Some(10), 480, true), 0);
         assert_eq!(gaps.packet(ms(110), Some(u64::MAX / 2), 480, true), 96_000);
+        // A device position at the end of its range does not overflow.
+        assert_eq!(gaps.packet(ms(120), Some(u64::MAX - 10), 480, true), 96_000);
+        assert_eq!(gaps.packet(ms(130), Some(u64::MAX), 480, true), 0);
     }
 }

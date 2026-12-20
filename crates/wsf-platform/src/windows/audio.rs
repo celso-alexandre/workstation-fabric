@@ -8,6 +8,7 @@
 //! opened a device: the live test needs `WSF_LIVE_AUDIO_TESTS=1`.
 
 use std::mem::ManuallyDrop;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
@@ -196,7 +197,7 @@ struct Worker {
 impl Worker {
     /// Opens a stream with `open` on a new thread with COM and MMCSS, then
     /// runs it with `run` until stopped. Returns once it is open, or with the
-    /// error of opening. An error while running goes to `failed`.
+    /// error of opening. An error or a panic while running goes to `failed`.
     fn start<S: 'static>(
         name: &str,
         open: impl FnOnce() -> Result<S> + Send + 'static,
@@ -222,7 +223,10 @@ impl Worker {
                     }
                 };
                 let (_com, stream) = stream;
-                if let Err(e) = run(stream, &stopped)
+                let ran = catch_unwind(AssertUnwindSafe(|| run(stream, &stopped)));
+                let ran =
+                    ran.unwrap_or_else(|_| Err(Error::Audio("a panic on the audio thread".into())));
+                if let Err(e) = ran
                     && !stopped.load(Ordering::SeqCst)
                 {
                     failed(e);
@@ -617,6 +621,21 @@ mod tests {
         let mono = wave_format(1);
         let (block, bytes, extra) = (mono.nBlockAlign, mono.nAvgBytesPerSec, mono.cbSize);
         assert_eq!((block, bytes, extra), (4, 192_000, 0));
+    }
+
+    /// A panic while a stream runs reaches `failed`, so the node replaces the
+    /// stream; before, the thread ended and a dead output stayed. Opens no
+    /// device: COM and MMCSS only.
+    #[test]
+    fn a_panic_while_running_is_a_failure() {
+        let (tx, rx) = mpsc::channel();
+        let failed: FailedFn = Box::new(move |e| {
+            let _ = tx.send(e.to_string());
+        });
+        let run = |(), _: &AtomicBool| -> Result<()> { panic!("a bug") };
+        let _worker = Worker::start("wsf-test", || Ok(()), run, failed).unwrap();
+        let why = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(why, "audio error: a panic on the audio thread");
     }
 
     #[test]

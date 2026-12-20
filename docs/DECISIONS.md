@@ -1235,14 +1235,20 @@ source's clock from a steady packet rate. A 1 kHz tone comes back at 43 dB SNR
 at both rates (measured 2026-12-20).
 
 Trust boundary: before a packet from a peer is decoded, its TOC byte must say
-one frame (code 0) of 10 ms at 48 kHz, and the packet must be 1 to 1276 bytes
-(the TOC and a frame of at most 1275). Anything else counts as lost and is
-concealed, in one 10 ms step, as a missing packet is. `opus-pure` fixed a
-panic when concealing frames longer than 20 ms; frames stay at 10 ms. After
-decoding, non-finite samples become 0 and the rest is clamped to ±2 before
-the mixer. A seeded test feeds random bytes, flipped bits, truncations and
-wrong TOCs through that path: no panic, and every sample finite and bounded.
-It also showed that damaged packets can decode to samples beyond ±2.
+one CELT frame (code 0) of 10 ms at 48 kHz, configuration 18, 22, 26 or 30
+(amended 2026-12-20 after a review: SILK and hybrid configurations of 10 ms
+passed before, though no source sends them, and reached decoders nothing
+else uses), and the packet must be 1 to 1276 bytes (the TOC and a frame of at
+most 1275). Anything else counts as lost and is concealed, in one 10 ms step,
+as a missing packet is. `opus-pure` fixed a panic when concealing frames
+longer than 20 ms; frames stay at 10 ms. After decoding, non-finite samples
+become 0 and the rest is clamped to ±2 before the mixer. A seeded test feeds
+random bytes behind each of the four accepted configurations, flipped bits,
+truncations and wrong TOCs through that path: no panic, and every sample
+finite and bounded. It also showed that damaged packets can decode to
+samples beyond ±2. Should the codec panic all the same, the output's thread
+catches it: the frame is concealed as silence and the track gets a new
+decoder, which costs one frame and the decoder's state, not the output.
 
 Rejected:
 
@@ -1301,7 +1307,23 @@ sound, the *listener* plays it.
    needed, which a first version without them showed (frames turned late in
    bursts when the output's period and the frames lined up badly). A missing
    frame is concealed when it is due; more than 100 ms above the target drops
-   whole frames back to it.
+   whole frames back to it. Added after a review on 2026-12-20: 30 frames out
+   of line one after the other (late, or more than 2 s ahead of the newest)
+   mean that the source's frames no longer line up with what plays, as after
+   a capture that paused 500 ms and numbers on where it stopped, or a jump of
+   the numbering. The buffer then starts again from them: what it held and
+   the timing of earlier arrivals are dropped, the run's arrivals set the new
+   timing, and playing resumes once a frame waited for the target. The run's
+   arrivals do not move the target while it lasts; a shorter run (a jitter
+   spike) is counted afterwards. In the simulation the delay is within a frame
+   of its target 320 to 330 ms after such a pause or jump, and within 3 ms
+   after 3 s; before, the frames of a paused capture stayed late until the
+   drift correction's 0.5 % closed the distance, minutes later, and a single
+   frame far ahead dropped everything held. The target is computed at most
+   every 100 ms, without allocating, and a listener lets through at most 200
+   datagrams a second of a stream, 100 at once after a stall, before it takes
+   the mixer's lock, so a peer that floods cannot hold the mixer for the
+   others.
 5. **Drift compensation:** a PI controller on the buffer delay minus its
    target, smoothed over 0.5 s, sets a correction of the playback rate within
    ±0.5 % (±5000 ppm). Gains 0.6 /s and 0.09 /s² give a critically damped loop
@@ -1344,7 +1366,8 @@ sound, the *listener* plays it.
     assignments' retries (1 s doubling to 15 s, quick again after 10 s of
     playing). One stream per peer and source each way; at most 16 listens and
     8 streams sent. The source checks the permission for each request and on
-    every change.
+    every change. A `layout.json` edited by hand is bounded when it is read:
+    the first listen of each peer and source, at most 16, volumes at most 100.
 11. **Console and app:** `listen`, `unlisten`, `volume`, `mute`, `unmute` and
     `audio`; `allow` and `deny` take `audio` and `microphone`. The app shows
     two more permission rows and tray checks, and a "Play its sound here"
@@ -1377,8 +1400,11 @@ the synthetic host.
    The two packets matter: PipeWire's default quantum of 1024 frames comes
    every 21.3 ms, and a first version that waited a fixed 20 ms made up 3.8 s
    of silence a minute for such a device in a unit test. On Linux and macOS
-   a watch thread (`wsf-platform/src/steady.rs`) checks every 20 ms, because
-   their callbacks do not run at all while a device stalls. A device that
+   the device's callback only copies its samples into a lock-free ring of half
+   a second, without allocating, and a thread of `wsf`
+   (`wsf-platform/src/steady.rs`) hands them on, which encodes them, or fills
+   the silence when 20 ms pass without any: their callbacks do not run at all
+   while a device stalls. A device that
    later hands over what it held back adds that on top of the silence; the
    listener drops what lies more than 100 ms above its target (D49).
 2. **Windows: WASAPI, shared mode, event driven.** System audio is process
@@ -1396,7 +1422,9 @@ the synthetic host.
    in the MMCSS task "Pro Audio". A device that disappears
    (`AUDCLNT_E_DEVICE_INVALIDATED`) ends the stream, and the listener's
    retry opens the new default. A stream does not follow a change of the
-   default device while its own stays.
+   default device while its own stays, on macOS neither; on Linux the
+   session manager decides. A panic on the stream's thread is caught and
+   ends the stream as a failure.
 3. **macOS: Core Audio.** System audio is a process tap (macOS 14.2): a
    private stereo tap of all processes except `wsf`'s own process object,
    unmuted, in a private aggregate device that holds only the tap, read with
@@ -1404,9 +1432,17 @@ the synthetic host.
    audio (macOS 13) was not used: it needs the Screen Recording permission
    and a display stream to carry the sound. The microphone and the output
    are the default input and output devices, each through an IOProc, in the
-   device's own format; anything but 32-bit float linear PCM is refused, and
-   the core resamples (D49, point 6). A device that stops being alive ends
-   the stream. A denied permission gives silence, not an error: macOS has no
+   device's own format; anything but 32-bit float linear PCM of 1 to 32
+   channels is refused, and the core resamples (D49, point 6). Only the
+   device's first stream is used; an output fills it and silences the others.
+   A device that stops being alive, or whose nominal rate or stream format
+   changes (a Bluetooth headset that switches profile, a rate set in Audio
+   MIDI Setup), ends the stream, and the listener's retry opens it again as
+   it is now. A capture's IOProc only copies the first stream's samples into
+   a ring; a thread of `wsf` encodes them (point 1). An output's IOProc fills
+   the HAL's buffer directly, under the mixer's lock (a known limit, see
+   PROGRESS.md). A panic in an IOProc or a listener is caught and ends the
+   stream as a failure. A denied permission gives silence, not an error: macOS has no
    call that tells a process whether it may record system audio, and the
    microphone's status would need `objc2-av-foundation`, which is not in the
    tree. The bundle's `Info.plist` carries `NSAudioCaptureUsageDescription`
@@ -1416,15 +1452,20 @@ the synthetic host.
    48 kHz stereo float with a latency of 480 frames and its callback on
    PipeWire's real-time thread; the microphone a stream of 48 kHz mono float
    from the default source. The session manager links both, and PipeWire
-   converts. System audio is not offered: a monitor of the output would also
+   converts. A chunk marked empty is silence of its length, and a chunk's
+   offset counts modulo its buffer, as SPA says. A panic in a callback is
+   caught (it would end the process at the C boundary) and ends the stream as
+   a failure. System audio is not offered: a monitor of the output would also
    capture what `wsf` plays, and leaving it out would need `wsf`'s own sink
    and links of every other stream. The structs and the format's POD words
    are pinned against what gcc printed for PipeWire 1.6.2's headers.
 
 Checked: the pure parts (the build rule, the wave format, samples from
-unaligned bytes, the version rule and interleaving of macOS, the
-arithmetic of point 1, the watch thread, the audio format's POD words, which
-bytes of a PipeWire buffer are read) by unit tests on Windows and in WSL2.
+unaligned bytes, the version rule of macOS, the arithmetic of point 1, the
+ring and its thread, a panic there and on the Windows stream's thread, the
+audio format's POD words, which bytes of a PipeWire buffer are read and
+when they are silence) by unit tests on Windows and in WSL2. The macOS code
+is type-checked only.
 In WSL2, a private PipeWire 1.6.2 daemon with only a dummy driver and a null
 sink (`scripts/linux-pipewire-test.sh`): a 1 kHz tone through the output
 came back from the sink's monitor with its amplitude, frequency and channel

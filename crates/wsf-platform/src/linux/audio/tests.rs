@@ -3,20 +3,28 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 #[test]
-fn only_whole_frames_inside_the_mapping_are_read() {
+fn only_whole_frames_inside_the_mapping_are_read_and_empty_ones_are_silence() {
     let chunk = |offset, size, flags| Chunk {
         offset,
         size,
         stride: 8,
         flags,
     };
-    assert_eq!(captured(&chunk(16, 80, 0), 96, 8), Some(16..96));
+    assert_eq!(captured(&chunk(16, 80, 0), 96, 8), Some((16..96, false)));
+    // The offset counts modulo the mapping, as SPA says.
+    assert_eq!(
+        captured(&chunk(96 + 16, 80, 0), 96, 8),
+        Some((16..96, false))
+    );
+    // A chunk marked empty is silence of its length.
+    assert_eq!(captured(&chunk(16, 80, 2), 96, 8), Some((16..96, true)));
     for (bad, mapped) in [
         (chunk(16, 80, 0), 95),        // beyond the mapping
         (chunk(16, 79, 0), 96),        // not whole frames
         (chunk(16, 80, 1), 96),        // corrupted
         (chunk(u32::MAX, 80, 0), 96),  // an offset that overflows
         (chunk(0, u32::MAX, 0), 4096), // a size beyond it
+        (chunk(0, 8, 0), 0),           // nothing mapped
     ] {
         assert_eq!(captured(&bad, mapped, 8), None, "{bad:?} {mapped}");
     }

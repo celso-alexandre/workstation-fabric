@@ -489,6 +489,9 @@ fn full_volume() -> u8 {
     100
 }
 
+/// Sounds of peers this device plays, in total. One per peer and source.
+pub const MAX_LISTENS: usize = 16;
+
 #[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
 struct LayoutFile {
     peers: Vec<Placement>,
@@ -522,6 +525,18 @@ impl Layout {
         let mut file: LayoutFile = read_json(&path)?.unwrap_or_default();
         // Left empty by names that were skipped.
         file.keys.retain(|k| !k.map.is_empty());
+        // A file edited by hand: one listen per peer and source, the first,
+        // at most the limit, volumes up to 100.
+        let mut seen = Vec::new();
+        file.listens.retain(|l| {
+            let new = !seen.contains(&(l.peer, l.source));
+            seen.push((l.peer, l.source));
+            new
+        });
+        file.listens.truncate(MAX_LISTENS);
+        for listen in &mut file.listens {
+            listen.volume = listen.volume.min(100);
+        }
         Ok(Layout { path, file })
     }
 
@@ -1010,6 +1025,37 @@ mod tests {
         assert_eq!(stored.views(), [third]);
         assert_eq!(stored.side_of(a), None);
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn layout_listens_from_a_file_edited_by_hand_are_bounded() {
+        let home = crate::temp_dir("layout-listens");
+        let peers: Vec<DeviceId> = (0..20).map(|n| DeviceId([n; 32])).collect();
+        let listen = |peer: &DeviceId, source, volume| {
+            format!(r#"{{"peer":"{peer}","source":"{source}","volume":{volume}}}"#)
+        };
+        // A duplicate with another volume, a volume above 100, then more
+        // than the limit.
+        let mut listens = vec![
+            listen(&peers[0], "system", 40),
+            listen(&peers[0], "system", 90),
+            listen(&peers[0], "microphone", 250),
+        ];
+        listens.extend(peers[1..].iter().map(|p| listen(p, "system", 100)));
+        let file = format!(r#"{{"peers":[],"listens":[{}]}}"#, listens.join(","));
+        std::fs::write(home.join("layout.json"), file).unwrap();
+        let layout = Layout::load(&home).unwrap();
+        let listens = layout.listens();
+        assert_eq!(listens.len(), MAX_LISTENS);
+        assert_eq!(
+            (listens[0].source, listens[0].volume),
+            (AudioSource::System, 40)
+        );
+        assert_eq!(
+            (listens[1].source, listens[1].volume),
+            (AudioSource::Microphone, 100)
+        );
+        assert_eq!(listens[2].peer, peers[1]);
     }
 
     #[test]

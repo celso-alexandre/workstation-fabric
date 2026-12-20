@@ -122,8 +122,25 @@ if grep -q '"PipeWire:Interface:Device"' "$home/objects.json"; then
   grep -o '"node.name": "[^"]*"\|"device.name": "[^"]*"' "$home/objects.json"
   exit 1
 fi
+# A device is not the only route out: a tunnel, a network sink or a node of
+# WirePlumber's would be one too. So the test runs only with exactly the
+# config's two nodes and no module that reaches beyond the daemon. What makes
+# no object in the daemon stays unseen; the variables unset above keep WSLg's
+# PulseAudio out.
+nodes=$(grep -o '"node.name": "[^"]*"' "$home/objects.json" | sort -u)
 echo "nodes of the private daemon:"
-grep -o '"node.name": "[^"]*"' "$home/objects.json" | sort -u
+echo "$nodes"
+expected='"node.name": "Dummy-Driver"
+"node.name": "wsf-test-sink"'
+if [ "$nodes" != "$expected" ]; then
+  echo "the private daemon has other nodes than the test's; not running the sound test"
+  exit 1
+fi
+if grep -Eq 'libpipewire-module-[a-z-]*(tunnel|pulse|zeroconf|raop|roc|rtp|avb|jack|snapcast|netjack)' \
+  "$home/objects.json"; then
+  echo "the private daemon loaded a module that reaches beyond it; not running the sound test"
+  exit 1
+fi
 run linux::audio::tests::sound_through_the_null_sink_of_a_private_daemon
 if pw-dump | grep -q '"PipeWire:Interface:Device"'; then
   echo "a device appeared in the private daemon"

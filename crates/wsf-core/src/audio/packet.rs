@@ -71,6 +71,44 @@ impl<'a> AudioDatagram<'a> {
     }
 }
 
+/// What a listener lets through of a stream's datagrams before it takes the
+/// mixer's lock: about twice the rate a source sends (one datagram per 10 ms
+/// frame), and a second of them at once after a stall. A peer that floods
+/// loses the rest, and the other streams keep the mixer.
+#[derive(Debug, Clone)]
+pub struct ArrivalLimit {
+    tokens: f64,
+    last: Option<Duration>,
+}
+
+impl ArrivalLimit {
+    const RATE: f64 = 200.0;
+    const BURST: f64 = 100.0;
+
+    /// Whether a datagram that arrived at `now` may go on.
+    pub fn allow(&mut self, now: Duration) -> bool {
+        let since = self
+            .last
+            .map_or(Duration::ZERO, |last| now.saturating_sub(last));
+        self.last = Some(now);
+        self.tokens = (self.tokens + since.as_secs_f64() * Self::RATE).min(Self::BURST);
+        let allowed = self.tokens >= 1.0;
+        if allowed {
+            self.tokens -= 1.0;
+        }
+        allowed
+    }
+}
+
+impl Default for ArrivalLimit {
+    fn default() -> ArrivalLimit {
+        ArrivalLimit {
+            tokens: ArrivalLimit::BURST,
+            last: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,5 +171,29 @@ mod tests {
         let mut claims = vec![0, 1];
         claims.extend([0xff, 0xff, 0xff, 0xff, 0x0f]);
         assert!(AudioDatagram::parse(&claims).is_err());
+    }
+
+    #[test]
+    fn a_flood_is_cut_to_twice_the_rate() {
+        let ms = |n: u64| Duration::from_millis(n);
+        let mut limit = ArrivalLimit::default();
+        // A source at its rate, with a 500 ms stall and the burst after it,
+        // loses nothing.
+        let mut allowed = 0;
+        for n in 0..1000 {
+            let at = if (300..350).contains(&n) {
+                3500
+            } else {
+                n * 10
+            };
+            allowed += usize::from(limit.allow(ms(at)));
+        }
+        assert_eq!(allowed, 1000);
+        // 10000 at once: a second's worth.
+        let flood = (0..10_000).filter(|_| limit.allow(ms(10_000))).count();
+        assert_eq!(flood, 100);
+        // One every millisecond for 10 s: about 200 a second.
+        let flood = (1..=10_000).filter(|n| limit.allow(ms(10_000 + n))).count();
+        assert!((1999..=2001).contains(&flood), "{flood}");
     }
 }

@@ -152,12 +152,12 @@ impl AudioSender {
                 };
                 if datagram.len() <= max_datagram {
                     datagrams.push(datagram);
-                    self.stats.sent += 1;
+                    self.stats.sent = self.stats.sent.saturating_add(1);
                 }
             }
             self.previous = Some(packet);
             self.seq = self.seq.wrapping_add(1);
-            self.stats.frames += 1;
+            self.stats.frames = self.stats.frames.saturating_add(1);
         }
         datagrams
     }

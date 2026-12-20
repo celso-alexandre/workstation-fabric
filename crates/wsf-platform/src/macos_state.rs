@@ -356,51 +356,6 @@ pub fn process_taps(major: isize, minor: isize) -> bool {
     (major, minor) >= (14, 2)
 }
 
-/// Interleaves the channels of a Core Audio buffer list into `out`: one
-/// buffer of interleaved channels is taken as it is, several of one channel
-/// each are woven together. `None` for other shapes, which a device in its
-/// float format does not use.
-pub fn interleave(buffers: &[(usize, &[f32])], out: &mut Vec<f32>) -> Option<()> {
-    out.clear();
-    match buffers {
-        [] => Some(()),
-        [(_, samples)] => {
-            out.extend_from_slice(samples);
-            Some(())
-        }
-        buffers if buffers.iter().all(|(channels, _)| *channels == 1) => {
-            let frames = buffers.iter().map(|(_, s)| s.len()).min()?;
-            out.extend((0..frames).flat_map(|i| buffers.iter().map(move |(_, s)| s[i])));
-            Some(())
-        }
-        _ => None,
-    }
-}
-
-/// The other way: interleaved samples into one buffer of interleaved
-/// channels, or into one buffer per channel.
-pub fn spread(samples: &[f32], buffers: &mut [(usize, &mut [f32])]) -> Option<()> {
-    match buffers {
-        [] => Some(()),
-        [(_, out)] => {
-            let n = out.len().min(samples.len());
-            out[..n].copy_from_slice(&samples[..n]);
-            Some(())
-        }
-        buffers if buffers.iter().all(|(channels, _)| *channels == 1) => {
-            let count = buffers.len();
-            for (channel, (_, out)) in buffers.iter_mut().enumerate() {
-                let picked = samples.iter().skip(channel).step_by(count);
-                for (o, s) in out.iter_mut().zip(picked) {
-                    *o = *s;
-                }
-            }
-            Some(())
-        }
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -660,24 +615,5 @@ mod audio_tests {
         assert!(process_taps(14, 2));
         assert!(process_taps(15, 0));
         assert!(process_taps(26, 1));
-    }
-
-    #[test]
-    fn buffer_lists_become_interleaved_and_back() {
-        let (left, right) = ([1.0, 2.0, 3.0], [-1.0, -2.0, -3.0]);
-        let mut out = Vec::new();
-        interleave(&[(1, &left), (1, &right)], &mut out).unwrap();
-        assert_eq!(out, [1.0, -1.0, 2.0, -2.0, 3.0, -3.0]);
-        interleave(&[(2, &out.clone())], &mut out).unwrap();
-        assert_eq!(out, [1.0, -1.0, 2.0, -2.0, 3.0, -3.0]);
-        assert!(interleave(&[(2, &left), (2, &right)], &mut Vec::new()).is_none());
-
-        let (mut l, mut r) = ([0.0; 3], [0.0; 3]);
-        spread(&out, &mut [(1, &mut l), (1, &mut r)]).unwrap();
-        assert_eq!((l, r), (left, right));
-        let mut one = [0.0; 6];
-        spread(&out, &mut [(2, &mut one)]).unwrap();
-        assert_eq!(one.to_vec(), out);
-        assert!(spread(&out, &mut [(2, &mut l), (2, &mut r)]).is_none());
     }
 }

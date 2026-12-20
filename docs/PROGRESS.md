@@ -83,7 +83,7 @@ The MacBook, the hub unplugged from it, the test PC paired with it.
    visible in the middle of that screen (known, D45). `unview 1` closes the
    panel.
 
-### Part 2: a Linux desktop with an NVIDIA GPU (about 20 minutes)
+### Part 2: a Linux desktop with an NVIDIA GPU (about 30 minutes)
 
 NVIDIA's driver, Ubuntu 24.04 or later in a GNOME Wayland session, on the same
 network as the Mac. Build with `cargo build --release`.
@@ -104,6 +104,18 @@ network as the Mac. Build with `cargo build --release`.
    for Phase 3f" further down, at least steps 1, 2 (NVIDIA), 4, 5 and 18. In
    step 15 (loss over Wi-Fi), `displays` on the viewer should show few
    keyframes after losses (D44).
+8. The screen stays on (D46). In Settings, Power, set Screen Blank to 1
+   minute. With a picture shown (step 3), leave keyboard and mouse alone for
+   2 minutes. Expect the screen to stay on; after `unview 1` it blanks after a
+   minute as usual. Write down any blank during the stream and any line
+   starting with "cannot keep the display awake".
+9. Sound on Linux (D50), with the Mac paired: on the Mac
+   `allow <linux> audio`, on Linux `listen <Mac>`, play music on the Mac.
+   Expect it from the Linux PC within a few seconds. Then on Linux
+   `allow <Mac> microphone`, on the Mac `listen <linux> microphone`, and
+   speak at the Linux PC: expect the voice on the Mac. The line "peers cannot
+   hear this device's sound: ..." at the start of `wsf run` on Linux is
+   expected: Linux offers its microphone, not its system sound.
 
 ### Part 3: a Windows PC as the source, on a machine nobody uses (about 20 minutes)
 
@@ -206,6 +218,35 @@ the PC if the Mac's speakers are close.
     headphones or disable its output device. Expect the PC to print that the
     stream ended, and to play again on the new default device within about
     15 s.
+13. The app: close `wsf run` on the PC and start `.\target\release\wsf-app.exe`
+    (it starts its own service). Devices, the Mac: the switch "Play its sound
+    here" starts the Mac's sound as `listen` did, and off stops it. In the
+    Mac's app (`target/release/wsf-app`), the PC's page: the rows "Hear this
+    Mac's sound" and "Hear this Mac's microphone" set the same permissions as
+    `allow`. Write down a switch that does nothing or does not stay.
+
+### Part 7: a Linux PC with an AMD or Intel GPU (optional, about 15 minutes)
+
+VA-API decoding (D47) has never run on a GPU. Ubuntu 24.04 or later in a GNOME
+Wayland session, the user in the `render` group (`groups` lists it), built
+with `cargo build --release`.
+
+1. `WSF_LIVE_GPU_TESTS=1 cargo test -p wsf-platform --lib -- --ignored --nocapture gpu_vaapi_decodes`.
+   Expect "1278x722: worst luma ... dB" above 32 and a pass. A line
+   "skipped: ..." says why VA-API is not there; write it down.
+2. `RUST_LOG=info target/release/wsf run` without the variable. Expect
+   "showing displays of peers: ...; set WSF_VAAPI_DECODE=1 to try it". `quit`.
+3. `WSF_VAAPI_DECODE=1 RUST_LOG=info target/release/wsf run`. Expect a log
+   line "decoding with <driver name>" and no line "this device cannot show
+   displays of peers".
+4. Pair with the Mac (or the PC of Part 3). On the Mac `allow <linux> extend`;
+   on Linux `view <Mac> on 1`. Expect a picture of a new display of the Mac
+   within a few seconds (H.264: VA-API decodes nothing else here).
+5. Move a window there and play a video for a minute: smooth, sharp, colors
+   as on the Mac. Write down green or gray blocks, smearing that stays until
+   the next big change, or a frozen picture, and the counters of `displays`.
+6. `unview 1`, then `view` and `unview` five times. Expect each picture back
+   within a few seconds.
 
 ## Phase 4 status (2026-12-20)
 
@@ -222,7 +263,7 @@ machines.
 | Opus (`opus-pure` 0.2.6): CELT, 10 ms, constant bitrate | Done in simulation | Unit test: every packet CELT, 10 ms, the same size; a 1 kHz tone comes back at 43 dB SNR at 128 kbit/s stereo and 64 kbit/s mono |
 | TOC check and bounded output for packets from peers | Done in simulation | Unit tests: the TOC table for every configuration and frame count; 3000 seeded damaged packets (random bytes, flipped bits, truncations, wrong TOCs): no panic, every sample finite and within ±2. Without the clamp the test fails: damaged packets decode beyond ±2 |
 | Datagrams and their limits | Done in simulation | Unit test: round trip, empty and oversized packets, unknown tags, truncation, trailing bytes, a claimed length beyond the datagram |
-| Jitter buffer: order, duplicates, late frames, the 2 s bound, trimming, target | Done in simulation | Unit tests; the target is 29 ms at 0 to 20 ms of jitter, 67 ms at 0 to 60 ms, and stays within 20 to 200 ms |
+| Jitter buffer: order, duplicates, late frames, the 2 s bound, trimming, target, starting again | Done in simulation | Unit tests; the target is 29 ms at 0 to 20 ms of jitter, 67 ms at 0 to 60 ms, and stays within 20 to 200 ms; one frame far ahead changes nothing. In the simulated minute, a capture that pauses 500 ms and numbers that jump by ±1000 are back within a frame of the target in 330 ms (see the review below) |
 | Drift controller | Done in simulation | Unit test: settles at ±200 and 1000 ppm with no error left, holds at the ±0.5 % clamp |
 | Resampler | Done in simulation | Unit tests: 103 to 109 dB SNR for 1 and 15 kHz from 48 to 44.1 and 96 kHz, to 48 kHz × (1 + 200 ppm) and × 0.995, and from 44.1 to 48 kHz; gain within 0.01 dB; 91 dB down at 22.5 and 95 dB at 23.5 kHz towards 44.1 kHz; no step beyond the sine's slope when the ratio jumps between its bounds every 10 ms; finite output for any input |
 | Mixer: channels, volume, mute, clamp | Done in simulation | Unit tests through Opus: stereo kept apart, mono to both, stereo to mono averaged, volume 50 a quarter, a muted track silent, the sum clamped |
@@ -230,7 +271,7 @@ machines.
 | Streams between nodes | Done in simulation | `tests/audio.rs` on loopback with the synthetic host: a tone heard after `listen` until `unlisten`, one output for two streams, each permission on its own and granted while the listener keeps asking, withdrawal ending only its stream, unpairing on either side, mute and volume 0 silent, a stored listen with its volume and mute after a restart, a peer of minor 0 never asked while the same device on minor 1 is, a source that refuses without permission, replaces a repeated request and says `Unsupported` without an audio host, and an output that fails (a pulled headset) ending its stream, which then plays on a new output |
 | Console (`listen`, `unlisten`, `volume`, `mute`, `unmute`, `audio`, `allow` and `deny` with `audio` and `microphone`, `--test-audio`) | Done in simulation | Console test with two `wsf run --test-audio` processes: refused, allowed, playing, counters, muted, withdrawn |
 | App: permission rows, tray checks, "Play its sound here" | Unit-tested | Model tests of the rows, the checks, the locks without a capture or an audio host and the console lines they send; the window was not opened |
-| A capture that gives nothing turns into silence (`audio::Gaps`, the watch thread of Linux and macOS) | Done in simulation | Unit tests: silence at the device's rate once it gives nothing for longer than 20 ms or two of its packets, then at every check; a minute of 20 ms steps is exactly a minute of frames, also at 44.1 kHz; frames a device reports as skipped filled once, less what was made up; none made up for packets every 21.3 ms with 5 ms of jitter (a first version made up 3.8 s a minute there); the watch thread passes samples through and fills a quiet device |
+| A capture that gives nothing turns into silence (`audio::Gaps`, the capture thread of Linux and macOS) | Done in simulation | Unit tests: silence at the device's rate once it gives nothing for longer than 20 ms or two of its packets, then at every check; a minute of 20 ms steps is exactly a minute of frames, also at 44.1 kHz; frames a device reports as skipped filled once, less what was made up; none made up for packets every 21.3 ms with 5 ms of jitter (a first version made up 3.8 s a minute there); the watch thread passes samples through and fills a quiet device |
 | Windows adapter: process loopback without `wsf`'s own sound, microphone, output (WASAPI) | Compiled | Unit tests of the build rule (20348), the wave format and samples from unaligned bytes. The test that plays and records (`live_audio_endpoints`, `WSF_LIVE_AUDIO_TESTS=1`) has not run |
 | macOS adapter: process tap without `wsf`'s process, microphone, output (Core Audio); the bundle's usage texts | Type-checked | Unit tests of the version rule (14.2) and of interleaving buffer lists, on every OS; xtask tests that the bundle's `Info.plist` and the `.dmg`'s extra plist carry `NSAudioCaptureUsageDescription` and `NSMicrophoneUsageDescription` |
 | Linux adapter: output and microphone through PipeWire; no system audio | Done in simulation | WSL2, a private PipeWire 1.6.2 daemon with only a dummy driver and a null sink, no route to a device or to WSLg's sound (`scripts/linux-pipewire-test.sh`): a 1 kHz tone played into the sink came back from its monitor at amplitude 0.25 with the right channel order; a microphone stream without a source delivered silence at 48 kHz; 20 outputs opened and closed left no file or thread behind. Unit tests of the format's POD words (pinned against gcc) and of which bytes of a buffer are read |
@@ -243,12 +284,119 @@ broken (a check removed, a sign flipped, a gain or a bound changed) on
 2026-12-20, then put back. For the adapters: the silence rule waiting one
 packet instead of two or not filling at every check, the watch thread
 silent, the Windows build rule at 19041, the wave format's block size, silent
-packets not zeroed, the macOS version rule at 14.0, its channels swapped
-when spreading, a plist key renamed, the audio format's positions swapped,
-and on Linux a capture read beyond its mapping, an output written beyond
-its buffer and the output's channels swapped (the private-daemon test).
-Swapping the positions of the format offer alone passes that test, as the
-monitor reads with the same offer.
+packets not zeroed, the macOS version rule at 14.0, a plist key renamed, the
+audio format's positions swapped, and on Linux a capture read beyond its
+mapping, an output written beyond its buffer and the output's channels
+swapped (the private-daemon test). Swapping the positions of the format
+offer alone passes that test, as the monitor reads with the same offer. The
+tests added after the reviews below failed before their fixes, as listed
+there.
+
+### Limits and open problems (Phase 4)
+
+- Encoding: on Linux and macOS the device's callback only copies samples into
+  a ring, and a thread of `wsf` encodes them. On Windows the capture's own
+  thread, which `wsf` runs in MMCSS's "Pro Audio" task, encodes. If Part 6
+  hears glitches in what a source sends, the Windows capture gets the same
+  hand-off.
+- Playing: the mixer decodes and resamples on the output's thread, under its
+  lock: Core Audio's real-time IOProc on macOS, PipeWire's real-time thread
+  on Linux, `wsf`'s MMCSS thread on Windows. Arrivals take the same lock
+  briefly. A hand-off through a ring comes if Part 6 hears glitches.
+- Echo: two devices that each play the other's microphone echo when a
+  microphone hears its speaker, or when the default input is a loopback
+  device. Nothing prevents that loop yet; out of scope for now.
+- macOS: removing a device listener may not wait for a call of it that has
+  started, so the listener could read the stream's state after it was freed.
+  The fix, a listener block on a serial queue that is drained before the
+  state goes, needs the `block2` and `dispatch2` features of
+  `objc2-core-audio`, which are not enabled; open.
+- Asked by the review of the adapters, open until Part 6 or later: which
+  program macOS names in its prompts when the app starts `wsf service`
+  through launchd; whether an aggregate device that holds only the tap runs
+  its IOProc; the units of WASAPI's device position under process loopback;
+  whether PipeWire can still run a call queued on its loop while a stream is
+  torn down.
+
+## Review of the audio code (2026-12-20)
+
+Two reviews with fresh eyes: one of the core (87eb612), one of the adapters
+(12d1fce). Neither found a memory-safety defect or a way for the adapters to
+record `wsf`'s own sound. Fixed after them, each with a test that failed
+before the fix where a pure part exists; the macOS code is type-checked
+only:
+
+- A capture that paused, or a jump of the frame numbers, kept every frame late
+  for minutes (until the drift correction's 0.5 % closed the distance), and a
+  single frame far ahead dropped everything held. The jitter buffer now
+  starts again from a run of 30 frames out of line (D49, point 4). Simulated
+  minute: a capture that stops 500 ms and numbers on, and numbers that jump
+  back or ahead by 1000: within a frame of the target 320 to 330 ms after,
+  within 3 ms from 3 s after, no late or dropped frame from then on. The old
+  buffer was 30 ms off 3 s after the pause and the jump back, 5 ms after the
+  jump ahead, and
+  dropped 99,979 frames for one frame far ahead in a unit test.
+- An output that failed between opening and the stream's subscription to
+  failures went unnoticed, and the stream played into a dead output. The
+  failure count when the output opened is now compared. Test: an output that
+  fails while it opens ends its stream, and the next plays (timed out
+  before).
+- A peer that floods held the shared mixer lock (each datagram sorted 400
+  values under it). Now at most 200 datagrams a second of a stream pass, 100
+  at once, before the lock, and the target is computed at most every 100 ms
+  without allocating. Test: a source at its rate with a 500 ms stall loses
+  nothing; 10,000 at once give 100; a datagram every millisecond for 10 s
+  gives about 2000.
+- Opus: only CELT 10 ms configurations pass the TOC check (D48), and the
+  damaged-packet test puts random bytes behind each of them. A panic in the
+  decoder is caught on the output's thread; the frame is concealed and the
+  track gets a new decoder. Test: a decoder that panics mid-stream; the tone
+  plays on (the test's panic ended it before).
+- Counters saturate instead of wrapping or overflowing (jitter buffer,
+  sender, the device position in the silence arithmetic, where a test
+  overflowed before).
+- Two requests for the same peer and source that arrive at once could both
+  pass the check for an existing stream; the check is repeated under the
+  lock that inserts. No test: the race cannot be forced without a hook in the
+  node.
+- The resampler's table (16,448 taps) was built on the output's thread under
+  the mixer's lock when a stream started. Tables are now built once per pair
+  of rates and kept, the output's callback asks for its table before it takes
+  the lock, and the window's Bessel term is computed once per table.
+- `layout.json` listens edited by hand are bounded on load: the first of
+  each peer and source, at most 16, volume at most 100. Test with a
+  hand-written file; each of the three bounds removed failed it.
+- `TooMany` is now tested: four peers ask for both sources while their
+  captures wait, and a fifth is refused (with the limit off by one, it got no
+  answer).
+- Panics in the audio callbacks: PipeWire's `process` and `state_changed`
+  (a panic there ended the service at the C boundary), the Windows stream's
+  thread (it died, and a dead output stayed) and the thread that hands on a
+  capture now catch it and end the stream as a failure, as macOS did. Tests
+  for the Windows thread and the hand-off thread failed before.
+- macOS: a change of the device's nominal rate or stream format (a Bluetooth
+  profile switch, Audio MIDI Setup) ends the stream, which reopens at the new
+  rate; it played at the wrong speed before.
+- macOS: the capture's IOProc allocated a list per cycle and waited for a
+  lock that the encoding thread held. It now copies the first stream's
+  samples into a ring without a lock or an allocation (`steady.rs`, also on
+  Linux), and the output's IOProc fills the HAL's buffer directly. Tests of
+  the ring: every sample through in order; silence while nothing comes.
+- macOS: only the first stream of a device is used, an output silences the
+  others, and more than 32 channels are refused when the stream opens; other
+  layouts gave silence or stalled.
+- macOS: a tap is refused when Core Audio gives no process object for `wsf`,
+  which would have left out nobody.
+- macOS: the device listener catches panics. Its teardown is the open problem
+  above.
+- Linux: a chunk marked empty is silence of its length, and a chunk's offset
+  counts modulo the buffer. Test: both cases; each fix removed failed it.
+- Docs: one capture per stream (SECURITY.md said one per source); macOS does
+  not follow a change of the default device either (D50); a default input
+  that is a loopback device records what `wsf` plays (SECURITY.md).
+- `scripts/linux-pipewire-test.sh` runs the sound test only with exactly the
+  config's two nodes and no module that reaches beyond the daemon, not only
+  without devices; what makes no object in the daemon stays unseen.
 
 ## Updater (R2) status (2026-12-18)
 

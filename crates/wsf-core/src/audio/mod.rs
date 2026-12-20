@@ -29,7 +29,7 @@ pub use drift::{DriftController, KI, KP, MAX_CORRECTION, SMOOTHING};
 pub use gaps::Gaps;
 pub use jitter::{JitterBuffer, JitterStats, Playout};
 pub use mixer::{Mixer, TrackStats, gain};
-pub use packet::{AudioDatagram, AudioFeedback, FEEDBACK_INTERVAL, MAX_DATAGRAM};
+pub use packet::{ArrivalLimit, AudioDatagram, AudioFeedback, FEEDBACK_INTERVAL, MAX_DATAGRAM};
 pub use resample::Resampler;
 pub use send::{AudioSender, SenderStats};
 pub use synthetic::{AudioCounters, SyntheticAudioHost, TONE_AMPLITUDE};

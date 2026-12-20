@@ -63,6 +63,19 @@ impl Link {
     }
 }
 
+/// What happens to the source at [`UPSET_AT`].
+#[derive(Debug, Clone, Copy)]
+enum Upset {
+    None,
+    /// Its capture gives nothing for this long, then goes on numbering where
+    /// it stopped, as a capture that stalled and came back would.
+    Gap(Duration),
+    /// Its frame numbers jump by this much from then on.
+    Jump(i32),
+}
+
+const UPSET_AT: Duration = Duration::from_secs(20);
+
 /// What a run measured after the warm-up.
 struct Report {
     /// Largest distance of the buffer delay from its target.
@@ -77,12 +90,15 @@ struct Report {
     /// Median SNR of the tone over 100 ms windows, and its frequency.
     snr_db: f64,
     hz: f64,
+    /// The last time after [`CONVERGED`] at which nothing played or the
+    /// delay was more than a frame away from its target.
+    last_off: Duration,
 }
 
 /// 60 s of a 1 kHz tone in stereo from a source whose clock is `ppm` fast,
 /// through links with up to 20 ms of jitter and 2 % loss each way. Measures
 /// from `warm_up` on.
-fn run(ppm: f64, compensate: bool, seed: u64, warm_up: Duration) -> Report {
+fn run(ppm: f64, compensate: bool, seed: u64, warm_up: Duration, upset: Upset) -> Report {
     let config = AudioConfig::for_source(AudioSource::System);
     let channels = usize::from(config.channels);
     let speed = 1.0 + ppm * 1e-6;
@@ -107,6 +123,9 @@ fn run(ppm: f64, compensate: bool, seed: u64, warm_up: Duration) -> Report {
 
     let end = Duration::from_secs(60);
     let (mut captured, mut pulls) = (0u32, 0u32);
+    // Frame times in which the capture gave nothing.
+    let mut skipped = 0u32;
+    let mut last_off = Duration::ZERO;
     let mut lost = HashSet::new();
     let mut at_warm_up = None;
     let mut first_after_warm_up = None;
@@ -115,7 +134,7 @@ fn run(ppm: f64, compensate: bool, seed: u64, warm_up: Duration) -> Report {
     loop {
         // The source captures frame `captured` at `captured * 10 ms` of its
         // own clock.
-        let capture_at = (FRAME * captured).div_f64(speed);
+        let capture_at = (FRAME * (captured + skipped)).div_f64(speed);
         let pull_at = FRAME * pulls;
         let now = [capture_at, pull_at, down.next(), up.next()]
             .into_iter()
@@ -124,13 +143,23 @@ fn run(ppm: f64, compensate: bool, seed: u64, warm_up: Duration) -> Report {
         if now > end {
             break;
         }
-        if now == capture_at {
+        if now == capture_at
+            && let Upset::Gap(gap) = upset
+            && (UPSET_AT..UPSET_AT + gap).contains(&now)
+        {
+            skipped += 1;
+        } else if now == capture_at {
             for (n, sample) in chunk.chunks_exact_mut(channels).enumerate() {
                 let i = captured as usize * FRAME_SAMPLES + n;
                 sample.fill((0.5 * (w * i as f64).sin()) as f32);
             }
             let source_now = now.mul_f64(speed);
-            for datagram in sender.push(source_now, capture, &chunk, 1200) {
+            for mut datagram in sender.push(source_now, capture, &chunk, 1200) {
+                if let Upset::Jump(by) = upset
+                    && now >= UPSET_AT
+                {
+                    datagram = jumped(&datagram, by);
+                }
                 if down.send(now, datagram) {
                     lost.insert(captured);
                 }
@@ -147,10 +176,14 @@ fn run(ppm: f64, compensate: bool, seed: u64, warm_up: Duration) -> Report {
                 up.send(now, AudioDatagram::Feedback(feedback).encode());
             }
             pulls += 1;
+            let stats = mixer.stats(TRACK).unwrap();
+            let error = stats.delay.map(|d| d.abs_diff(stats.target));
+            if now >= CONVERGED && error.is_none_or(|e| e > FRAME) {
+                last_off = now;
+            }
             if now < warm_up {
                 continue;
             }
-            let stats = mixer.stats(TRACK).unwrap();
             at_warm_up.get_or_insert(stats.jitter);
             let delay = stats.delay.unwrap().as_secs_f64();
             worst_error = worst_error.max((delay - stats.target.as_secs_f64()).abs());
@@ -189,8 +222,9 @@ fn run(ppm: f64, compensate: bool, seed: u64, warm_up: Duration) -> Report {
         .map(|w| sine_snr_db(w, sine_cycles(w, TONE_HZ * speed / f64::from(OUTPUT.rate))))
         .collect();
     snrs.sort_by(f64::total_cmp);
+    // The last second: after a disturbance the correction takes its time.
     let cycles = sine_cycles(
-        &output[..OUTPUT.rate as usize],
+        &output[output.len() - OUTPUT.rate as usize..],
         TONE_HZ / f64::from(OUTPUT.rate),
     );
     Report {
@@ -202,6 +236,24 @@ fn run(ppm: f64, compensate: bool, seed: u64, warm_up: Duration) -> Report {
         both_lost,
         snr_db: snrs[snrs.len() / 2],
         hz: cycles * f64::from(OUTPUT.rate),
+        last_off,
+    }
+}
+
+/// The datagram with its frame number moved by `by`.
+fn jumped(datagram: &[u8], by: i32) -> Vec<u8> {
+    match AudioDatagram::parse(datagram).unwrap() {
+        AudioDatagram::Frames {
+            seq,
+            current,
+            previous,
+        } => AudioDatagram::Frames {
+            seq: seq.wrapping_add_signed(by),
+            current,
+            previous,
+        }
+        .encode(),
+        other => panic!("{other:?}"),
     }
 }
 
@@ -217,8 +269,13 @@ const MAX_ERROR: Duration = Duration::from_millis(3);
 /// 43 dB (Opus alone at 128 kbit/s: 43 dB) and the tone at the source's
 /// 1000 Hz within 0.25 Hz.
 fn assert_followed(ppm: f64, seed: u64) {
-    let r = run(ppm, true, seed, CONVERGED);
-    let what = format!("{ppm} ppm");
+    assert_settled(ppm, seed, Upset::None, CONVERGED);
+}
+
+/// The checks of [`assert_followed`] from `from` on; returns the report.
+fn assert_settled(ppm: f64, seed: u64, upset: Upset, from: Duration) -> Report {
+    let r = run(ppm, true, seed, from, upset);
+    let what = format!("{ppm} ppm, {upset:?}");
     assert!(r.worst_error <= MAX_ERROR, "{what}: {:?}", r.worst_error);
     assert_eq!((r.late, r.dropped), (0, 0), "{what}");
     let extra = r.concealed.checked_sub(r.both_lost);
@@ -236,6 +293,7 @@ fn assert_followed(ppm: f64, seed: u64) {
     assert!(r.snr_db > 40.0, "{what}: {:.1} dB", r.snr_db);
     let hz = TONE_HZ * (1.0 + ppm * 1e-6);
     assert!((r.hz - hz).abs() < 0.5, "{what}: {} Hz", r.hz);
+    r
 }
 
 #[test]
@@ -252,6 +310,39 @@ fn the_listener_follows_a_slow_source() {
 /// grows by 200 ppm of the time, 11 ms by the end.
 #[test]
 fn without_compensation_the_delay_runs_away() {
-    let r = run(200.0, false, 1, CONVERGED);
+    let r = run(200.0, false, 1, CONVERGED, Upset::None);
     assert!(r.worst_error > 3 * MAX_ERROR, "{:?}", r.worst_error);
+}
+
+/// From a disturbance to the checks of [`assert_followed`]: within a frame
+/// of the target in about a second, then the drift correction takes the
+/// rest of a start's error, at most a frame, in a second or two.
+const SETTLE: Duration = Duration::from_secs(3);
+
+/// A capture that gives nothing for 500 ms and then numbers on where it
+/// stopped: its frames are 490 ms behind what plays. The listener starts
+/// again from them and is within a frame of its target within a second;
+/// before, every frame stayed late until the drift correction's 0.5 % closed
+/// the distance, minutes later.
+#[test]
+fn the_listener_recovers_from_a_gap_in_the_capture() {
+    let gap = Duration::from_millis(500);
+    let resumed = UPSET_AT + gap;
+    let r = assert_settled(200.0, 3, Upset::Gap(gap), resumed + SETTLE);
+    let recovered = r.last_off.saturating_sub(resumed);
+    eprintln!("gap: back on the target {recovered:?} after the capture resumed");
+    assert!(recovered < Duration::from_secs(1), "{recovered:?}");
+}
+
+/// Frame numbers that jump back or ahead by 1000 (10 s): played from the
+/// new numbers on, within a second.
+#[test]
+fn the_listener_recovers_from_a_jump_of_the_numbering() {
+    for by in [-1000, 1000] {
+        let from = UPSET_AT + SETTLE;
+        let r = assert_settled(-200.0, 4, Upset::Jump(by), from);
+        let recovered = r.last_off.saturating_sub(UPSET_AT);
+        eprintln!("jump by {by}: back on the target {recovered:?} after it");
+        assert!(recovered < Duration::from_secs(1), "{by}: {recovered:?}");
+    }
 }

@@ -34,6 +34,15 @@ const MIN_TARGET: f64 = 0.020;
 const MAX_TARGET: f64 = 0.200;
 /// A delay this far above the target drops whole frames.
 const MAX_EXCESS: f64 = 0.100;
+/// The target is computed again at most this often, in seconds: a peer that
+/// sends fast must not make every datagram cost a sort.
+const RETARGET: f64 = 0.100;
+/// Frames out of line one after the other, about 300 ms of them: late, or
+/// more than [`MAX_HELD`] ahead of the newest. Then the source's frames no
+/// longer line up with what plays (a capture that paused, a jump of the
+/// numbering), and the buffer starts again from them. A jitter spike makes
+/// fewer late frames than that.
+const LATE_RUN: usize = 30;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct JitterStats {
@@ -71,6 +80,14 @@ pub struct JitterBuffer {
     /// The smallest arrival minus send time of those.
     base: f64,
     target: f64,
+    /// When the target was computed last, in seconds.
+    retargeted: Option<f64>,
+    /// Room to compute it in, kept between arrivals.
+    lateness: Vec<f64>,
+    /// Arrival time and arrival minus send time of the frames out of line
+    /// one after the other, kept apart until they end or start the buffer
+    /// again.
+    run: Vec<(f64, f64)>,
     stats: JitterStats,
 }
 
@@ -117,8 +134,31 @@ impl JitterBuffer {
     pub fn arrive(&mut self, now: Duration, seq: u32, current: &[u8], previous: Option<&[u8]>) {
         let now = now.as_secs_f64();
         let ext = self.unwrap(seq);
-        self.highest = self.highest.max(Some(ext));
         let raw = now - seconds(ext as i64 - self.origin as i64);
+        let late = self.next.is_some_and(|next| ext < next);
+        let ahead = self.highest.is_some_and(|h| ext > h + MAX_HELD as u64);
+        if late || ahead {
+            if self.run.len() + 1 < LATE_RUN {
+                self.run.push((now, raw));
+                let counter = match late {
+                    true => &mut self.stats.late,
+                    false => &mut self.stats.dropped,
+                };
+                *counter = counter.saturating_add(1);
+                return;
+            }
+            self.restart(now);
+        } else {
+            // A short run: its late frames tell how late the network gets.
+            let base = self.base;
+            let late = self.run.drain(..).filter(|(_, r)| *r >= base);
+            self.arrivals.extend(late);
+        }
+        self.highest = self.highest.max(Some(ext));
+        self.base = match self.arrivals.is_empty() {
+            true => raw,
+            false => self.base.min(raw),
+        };
         self.arrivals.push_back((now, raw));
         while self
             .arrivals
@@ -128,40 +168,61 @@ impl JitterBuffer {
         {
             self.arrivals.pop_front();
         }
-        self.retarget();
+        if self.retargeted.is_none_or(|at| now - at >= RETARGET) {
+            self.retarget();
+            self.retargeted = Some(now);
+        }
         self.insert(ext, current, true);
         if let Some(previous) = previous {
             self.insert(ext - 1, previous, false);
         }
         while self.frames.len() > MAX_HELD {
             if let Some((dropped, _)) = self.frames.pop_first() {
-                self.stats.dropped += 1;
+                self.stats.dropped = self.stats.dropped.saturating_add(1);
                 self.next = self.next.map(|next| next.max(dropped + 1));
             }
         }
     }
 
-    /// The target: the 95th percentile of lateness plus a margin.
+    /// The target: the 95th percentile of lateness plus a margin. No
+    /// allocation once the room has grown.
     fn retarget(&mut self) {
         self.base = self.arrivals.iter().map(|a| a.1).fold(f64::MAX, f64::min);
-        let mut lateness: Vec<f64> = self.arrivals.iter().map(|a| a.1 - self.base).collect();
-        lateness.sort_by(f64::total_cmp);
-        let index = (lateness.len() as f64 * 0.95).ceil() as usize;
-        let p95 = lateness[index.clamp(1, lateness.len()) - 1];
-        self.target = (p95 + MARGIN).clamp(MIN_TARGET, MAX_TARGET);
+        self.lateness.clear();
+        let base = self.base;
+        self.lateness
+            .extend(self.arrivals.iter().map(|a| a.1 - base));
+        let index = (self.lateness.len() as f64 * 0.95).ceil() as usize;
+        let index = index.clamp(1, self.lateness.len()) - 1;
+        let (_, p95, _) = self.lateness.select_nth_unstable_by(index, f64::total_cmp);
+        self.target = (*p95 + MARGIN).clamp(MIN_TARGET, MAX_TARGET);
+    }
+
+    /// Starts again from the run of frames out of line: the frames held and
+    /// the arrivals before it are forgotten, the run's arrivals set the
+    /// timing, and playing starts once a frame waited for the target. The
+    /// target and the counters stay. Frame numbers go on from the run's.
+    fn restart(&mut self, now: f64) {
+        self.frames.clear();
+        self.arrivals.clear();
+        self.arrivals.extend(self.run.drain(..));
+        self.base = self.arrivals.iter().map(|a| a.1).fold(f64::MAX, f64::min);
+        (self.highest, self.next) = (None, None);
+        // The target stays until 100 ms of new arrivals can say better.
+        self.retargeted = Some(now);
     }
 
     fn insert(&mut self, ext: u64, packet: &[u8], current: bool) {
         if self.next.is_some_and(|next| ext < next) {
             // A copy of a frame that played is expected; the frame itself is late.
             if current {
-                self.stats.late += 1;
+                self.stats.late = self.stats.late.saturating_add(1);
             }
             return;
         }
         if let std::collections::btree_map::Entry::Vacant(entry) = self.frames.entry(ext) {
             entry.insert(packet.to_vec());
-            self.stats.received += 1;
+            self.stats.received = self.stats.received.saturating_add(1);
         }
     }
 
@@ -185,12 +246,14 @@ impl JitterBuffer {
         if delay <= self.target + MAX_EXCESS {
             return 0;
         }
+        // A float beyond the range saturates.
         let drop = ((delay - self.target) / FRAME.as_secs_f64()) as u64;
-        let next = next + drop;
+        let next = next.saturating_add(drop);
         self.next = Some(next);
         self.frames = self.frames.split_off(&next);
-        self.stats.dropped += drop as u32;
-        drop as u32
+        let drop = u32::try_from(drop).unwrap_or(u32::MAX);
+        self.stats.dropped = self.stats.dropped.saturating_add(drop);
+        drop
     }
 
     /// The next frame to decode. Playing starts once the delay of the first
@@ -211,7 +274,7 @@ impl JitterBuffer {
         self.next = Some(next + 1);
         let packet = self.frames.remove(&next);
         if packet.is_none() {
-            self.stats.concealed += 1;
+            self.stats.concealed = self.stats.concealed.saturating_add(1);
         }
         Playout::Frame(packet)
     }
@@ -306,6 +369,27 @@ mod tests {
         assert_eq!(play(&mut buffer, 3000.0), Some((101 + dropped) as u8));
         // Within 100 ms of the target nothing is dropped.
         assert_eq!(buffer.trim(ms(3000.0 + 50.0), 0.0), 0);
+    }
+
+    /// A damaged or hostile number far ahead must not throw away what plays.
+    #[test]
+    fn one_frame_far_ahead_changes_nothing() {
+        let mut buffer = JitterBuffer::new();
+        for seq in 0..3u32 {
+            arrive(&mut buffer, f64::from(seq) * 10.0, seq, seq > 0);
+        }
+        assert_eq!(play(&mut buffer, 25.0), Some(0));
+        arrive(&mut buffer, 26.0, 100_000, true);
+        let mut played = Vec::new();
+        for seq in 3..8u32 {
+            let at = f64::from(seq) * 10.0;
+            arrive(&mut buffer, at, seq, true);
+            assert_eq!(buffer.trim(ms(at + 5.0), 0.0), 0);
+            played.push(play(&mut buffer, at + 5.0));
+        }
+        assert_eq!(played, [1, 2, 3, 4, 5].map(Some));
+        let stats = buffer.stats();
+        assert_eq!((stats.dropped, stats.late, stats.concealed), (1, 0, 0));
     }
 
     /// Delays of 1 ms plus up to `jitter_ms`, uniformly: the target is their
