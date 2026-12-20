@@ -15,7 +15,7 @@ use wsf_core::{Error, Result};
 
 use super::cuda::{self, Context, CuResult, DevicePtr, MEMORY_DEVICE, MEMORY_HOST, Memcpy2D};
 use super::library::{Blank, library};
-use super::present::Picture;
+use super::present::{Picture, free_buffer};
 use crate::picture::{Area, Color, MAX_SIDE, Matrix};
 
 // Declarations from dynlink_cuviddec.h and dynlink_nvcuvid.h of
@@ -56,8 +56,6 @@ const STATUS_ERROR: c_uint = 8;
 const STATUS_CONCEALED: c_uint = 9;
 /// Pictures the decoder may keep mapped at once; one is copied at a time.
 const OUTPUT_SURFACES: c_ulong = 2;
-/// Host buffers kept for reuse: the one shown, the one being filled.
-const BUFFERS: usize = 2;
 
 /// `CUVIDDECODECAPS`
 #[repr(C)]
@@ -515,24 +513,8 @@ impl Session {
         })
     }
 
-    /// A buffer that nothing else holds: the presenter keeps the one shown.
     fn buffer(&mut self) -> &mut Arc<Vec<u8>> {
-        let free = self
-            .buffers
-            .iter_mut()
-            .position(|b| Arc::get_mut(b).is_some());
-        let index = match free {
-            Some(index) => index,
-            None if self.buffers.len() < BUFFERS => {
-                self.buffers.push(Arc::default());
-                self.buffers.len() - 1
-            }
-            None => {
-                self.buffers[0] = Arc::default();
-                0
-            }
-        };
-        &mut self.buffers[index]
+        free_buffer(&mut self.buffers)
     }
 }
 
@@ -761,6 +743,10 @@ impl Drop for NvDecoder {
         drop(unsafe { Box::from_raw(self.session) });
     }
 }
+
+// NVIDIA's parser as the oracle of `h264::dpb` (D47).
+#[cfg(test)]
+mod oracle;
 
 #[cfg(test)]
 mod tests {

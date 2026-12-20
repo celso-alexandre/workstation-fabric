@@ -1,6 +1,7 @@
 //! Linux adapters: screens, input injection, streaming displays (`host`,
 //! Wayland only) and showing displays of peers (`viewer`, Wayland with
-//! NVDEC). The session type picks the path at runtime:
+//! NVDEC, or VA-API with `WSF_VAAPI_DECODE=1`). The session type picks the
+//! path at runtime:
 //!
 //! - Wayland (GNOME 45+, KDE Plasma 6.1+): the xdg-desktop-portal
 //!   RemoteDesktop session (`ashpd`) hands over an EI socket, and input is

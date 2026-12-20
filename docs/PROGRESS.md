@@ -691,15 +691,18 @@ D43. Built on 2026-12-20; nothing of it has run on a Linux desktop.
 | Decoder (`linux/nvdec.rs`), sizes and offsets of the declarations | Done in simulation | Pinned against gcc 15 on x86_64. Gated `gpu_nvdec_decodes` (`WSF_LIVE_GPU_TESTS=1`, WSL2, RTX 3080): NVENC's H.264 and HEVC of generated pictures at 1280x720 and 1278x722 (a height that is not a multiple of 16), 40 frames each, one picture per frame, worst luma 41.7 to 47.2 dB and chroma 53.7 to 57.7 dB against the pictures they came from, at most 7.8 dB against the picture before, full range BT.709 from the stream, a frame other than a keyframe refused first. With the chroma read at the coded height instead, the test fails at 1278x722 (checked once, then put back). No damaged input was given to NVDEC |
 | Renderer (`linux/present.rs`) | Done in simulation | Twins of the four Windows drawing tests (colors by the standards, pixel for pixel, chroma on the left column, scaling on black) on Mesa's lavapipe in every Linux test run in WSL2; the gated test also drew a decoded picture there. GitHub's `ubuntu-24.04` image has no Mesa Vulkan driver installed, so these tests print "skipped" in the release workflow. With one Vulkan device per test, about one run in ten of the tests crashed inside Mesa or the Vulkan loader in WSL2 (3 of 30 whole suites); the tests now share one device and crashed in none of 160 runs |
 | Window (`linux/wayland.rs`), present modes | Compiled, never run | WSL2's own compositor (WSLg) was not used: it shows windows on the test PC's desktop and may take the focus. The output choice is unit-tested |
+| H.264 parser and decoding process for VA-API (`h264/syntax.rs`, `h264/dpb.rs`, `h264/va.rs`; D47) | Done in simulation | Unit tests on every OS: order counts of types 0, 1 and 2, memory management operations 1 to 6, long-term frames in a later list, list modifications 0 to 2, gaps in `frame_num`, each refusal by name, the headers of the Linux source's writer, the buffers' sizes, offsets and bit fields against gcc (libva 2.23). Gated `gpu_nvidia_parser_agrees` (WSL2, RTX 3080): on NVENC's streams at 1280x720, one with a keyframe at 30 and one with the refresh of D44 (frame 39 never given), all 119 pictures agree with NVIDIA's parser, made-up frame included; list 0 of frame 40 starts with frame 38. Windows: Microsoft's encoder, CAVLC and CABAC, 270 slices. 1000 streams with seeded damaged, lost and swapped frames (about 8,700 frames) through parser and buffers: no panic, every bound kept, an IDR picture decodes after each. Each new test was seen to fail with its logic broken |
+| VA-API decoder (`linux/vaapi/decode.rs`), only with `WSF_VAAPI_DECODE=1` | Compiled | Never run: no AMD or Intel GPU here, and the WSL user is not in the `render` group. Gated `gpu_vaapi_decodes` (VA-API's encoder into its decoder, 1278x722) is written for a PC with such a GPU |
 | `display_viewer`, X11 refusal, no NVIDIA | Compiled | Message texts only |
 | Screens without the remote desktop session | Compiled, never run | Falls back to the outputs' logical rectangles |
 | Default view size in pixels (`native_mode`) | Done in simulation | The app's chooser test covers a 150 % monitor; the service caches the sizes from its screen poll |
 | `wsf` links | Checked | `ldd` of the release `wsf` in WSL2: libgcc_s, libm, libc, as before |
 
-Limits: no AMD or Intel GPU (VA-API decoding is not built), no X11 session, no
-odd picture sizes, no control through the picture (Linux has no input
-capture), and the window probably takes the focus when it opens. Since
-2026-12-20 the Inhibit portal keeps the display awake (D46), compiled only.
+Limits: AMD and Intel GPUs only with `WSF_VAAPI_DECODE=1`, never run on a GPU
+(D47), no B slices, no X11 session, no odd picture sizes, no control through
+the picture (Linux has no input capture), and the window probably takes the
+focus when it opens. Since 2026-12-20 the Inhibit portal keeps the display
+awake (D46), compiled only.
 
 ## Review of the decoding and display code (2026-12-20)
 

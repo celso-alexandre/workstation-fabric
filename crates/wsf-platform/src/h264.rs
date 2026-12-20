@@ -1,6 +1,14 @@
 //! H.264 parameter sets and slice headers (ITU-T H.264, sections 7.3 and
 //! 7.4), for encoders that leave them to the application: progressive 8 bit
 //! 4:2:0, every picture one slice, predicted from the picture before it.
+//!
+//! For decoders that leave parsing to the application (VA-API, D47): the
+//! headers of peers' streams (`syntax`), the decoding process that keeps
+//! references (`dpb`) and the buffers of VA-API (`va`).
+
+pub mod dpb;
+pub mod syntax;
+pub mod va;
 
 use wsf_core::video::DisplayMode;
 

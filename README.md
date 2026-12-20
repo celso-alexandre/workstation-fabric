@@ -28,7 +28,9 @@ on one PC with generated pictures, the capture has never run. Phase 3f adds
 Linux as the source (GNOME and KDE on Wayland; NVIDIA, AMD or Intel GPU),
 compiled and tested in parts, not yet run on a desktop. A Linux PC with an
 NVIDIA GPU can show displays of peers on Wayland (NVDEC); its decoder and
-drawing are tested in WSL, its window has never run. A Mac can show them too
+drawing are tested in WSL, its window has never run. AMD and Intel GPUs can
+try it through VA-API with `WSF_VAAPI_DECODE=1`, which has never run on a GPU.
+A Mac can show them too
 (VideoToolbox), type-checked only. See
 [docs/ROADMAP.md](docs/ROADMAP.md) and
 [docs/PROGRESS.md](docs/PROGRESS.md).

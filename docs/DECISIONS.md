@@ -992,7 +992,8 @@ Decided without review on 2026-12-20.
    is not in the `render` group). Chosen over building it unrun. When it is
    built it is not offered until it has run on a GPU, as with NVENC's HEVC
    (D34). Rejected: FFmpeg or GStreamer (LGPL), a software decoder (ships a
-   codec).
+   codec). Amended 2026-12-20: built in D47, offered only with
+   `WSF_VAAPI_DECODE=1` until it has run on a GPU.
 3. **Native Wayland, X11 later.** The window is an xdg-shell toplevel made
    fullscreen on the output that shows the monitor, through libwayland-client
    opened at run time (`wayland-client` with its system backend), sized in
@@ -1126,3 +1127,77 @@ Rejected:
 Would change: a desktop without the portal's Inhibit interface (wlroots
 compositors without a backend that implements it), where `wsf` prints that it
 cannot keep the display awake, as before.
+
+## D47. VA-API decoding for AMD and Intel viewers (2026-12-20)
+
+Decided without review on 2026-12-20.
+
+D43 left Linux viewers with AMD or Intel GPUs without a decoder: VA-API
+decodes but does not parse, so the application reads the slice headers and
+keeps the reference frames, on input from peers.
+
+Options:
+
+- `wsf` parses and keeps the references itself, as FFmpeg and GStreamer do
+  for VA-API. Chosen. Nothing here can run VA-API (the test PC's WSL user is
+  not in the `render` group), but the parsing can be checked without it:
+  NVIDIA's parser reads the same streams and tells its decoder what it found.
+- FFmpeg, GStreamer, a software decoder: rejected as in D43.
+- Waiting for a PC with such a GPU: the parsing is most of the work and can
+  be tested now.
+
+Chosen:
+
+1. **Where:** the parser, the decoding process and the buffers of VA-API in
+   `wsf-platform/src/h264/` (`syntax`, `dpb`, `va`), compiled and tested on
+   every OS; the calls to the driver in `linux/vaapi/decode.rs`, which reuses
+   the encoder's library loading, display, render-node search and buffers.
+   The structs are declared by hand and their sizes, offsets and bit fields
+   pinned against what gcc printed for `va/va.h` of libva 2.23 (D34).
+2. **What decodes:** H.264 frames, 8-bit 4:2:0, Constrained Baseline, Main
+   and High, all decoded with `VAProfileH264High`; I and P slices, CAVLC and
+   CABAC, several slices a frame, order counts of types 0, 1 and 2, the
+   sliding window and memory management operations 1 to 6, long-term frames,
+   list modifications, weighted prediction and scaling lists. Gaps in
+   `frame_num` are filled with made-up frames whatever the sequence allows: a
+   refresh from a kept frame (D44) leaves one. At most as many are made as
+   the sequence keeps. Each frame gives its picture at once; without B slices
+   decoding order is display order.
+3. **Refused as damage:** B, SP and SI slices (no source here makes B slices,
+   and nothing here could test list 1), interlaced coding, slice groups,
+   4:2:2, 4:4:4 and monochrome, more than 8 bits, lossless coding, other
+   profiles, MVC and SVC units, data partitioning, more than 256 slices a
+   frame, parameter set ids out of range, coded sizes above what the driver
+   reports and above 8192, values out of their range, anything that reads
+   past a unit, list entries and markings that name no frame, more than 36
+   memory management operations in a slice, order counts beyond 32 bits, a
+   new sequence without an IDR picture, slices of two pictures or out of
+   order, and a CABAC slice whose header does not end where its alignment
+   bits say. Redundant slices are skipped. After a refusal everything is
+   forgotten, and the viewer waits for a keyframe with its parameter sets
+   (D42's rule), as NVDEC does.
+4. **`slice_data_bit_offset`:** the slice data buffer is the escaped unit
+   from its header byte; the offset counts the bits from that byte to
+   `slice_data()` without emulation prevention bytes, and not the alignment
+   bits of CABAC, as `va.h` says. The count is checked against the lengths
+   the Linux source's own header writer gives, and in CABAC slices against
+   their alignment bits. Scaling lists go to VA-API in raster order, as
+   `va.h` says.
+5. **Not offered until it has run on a GPU:** the viewer uses NVDEC wherever
+   it decodes anything, and VA-API only with `WSF_VAAPI_DECODE=1`, as NVENC's
+   HEVC waits (D34).
+
+Checked on 2026-12-20: in WSL2 on the RTX 3080, NVENC's H.264 of generated
+pictures at 1280x720 (order counts of type 2, 16 kept frames, CABAC) went to
+NVIDIA's parser and to `wsf`'s, one stream with a keyframe at frame 30 and one
+with the refresh of D44 (frame 39 never given, frame 40 predicted from 38).
+For all 119 pictures both gave the same `frame_num`, order counts, reference
+flag, number of slices, parameter set fields, scaling lists and kept frames,
+with the frame made up for 39; list 0 of frame 40 starts with frame 38. On
+Windows, three streams of Microsoft's encoder (30 frames of three slices, two
+in CAVLC, one in CABAC) parse and plan, the CABAC headers ending at their
+alignment bits.
+
+Would change: a run on an AMD or Intel GPU, which offers it by default; a
+driver that wants another bit offset or scaling list order; a source that
+sends B slices.

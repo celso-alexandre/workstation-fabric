@@ -489,6 +489,23 @@ parsers of complicated formats.
   decoder, and an empty frame never reaches it.
 - No damaged input was given to NVDEC: on the test PC it runs in the driver
   of the GPU that the desktop uses.
+- With VA-API (AMD and Intel GPUs, D47; only with `WSF_VAAPI_DECODE=1`, never
+  run on a GPU) `wsf` parses the parameter sets and slice headers itself, in
+  safe Rust in `wsf-platform/src/h264/`: every value is read with its range
+  checked and never past the end of a unit; at most 4096 bytes of a slice are
+  read for its header, 256 slices a frame, 16 reference frames, 36 memory
+  management operations a slice, and as many made-up frames for a gap as the
+  sequence keeps; order counts are computed in 64 bits and refused beyond 32;
+  coded sizes above what the driver reports or above 8192 pixels are refused.
+  Anything not decoded (D47 lists it) is refused, and a refusal forgets the
+  stream: the viewer waits for a keyframe with its parameter sets. That part
+  is tested on every OS with 1000 streams of seeded damaged, lost and swapped
+  frames, without a panic. The slice data itself, which `wsf` does not parse,
+  goes to the decoder in the GPU's driver (Mesa or Intel's media driver),
+  loaded into the `wsf` process: a fault in it is a fault in `wsf`. Indices
+  into the decoder's surfaces come from `wsf`'s own reference handling, and
+  the picture is copied out with every row checked against the image the
+  driver returns. No input, damaged or not, has reached a VA-API driver.
 - The window is a Wayland toplevel. Wayland lets no client refuse the focus,
   so the compositor may give it the keyboard when it opens; it reads no keys
   and passes nothing on. Linux cannot control a peer through the picture

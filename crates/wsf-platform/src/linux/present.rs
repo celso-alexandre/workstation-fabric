@@ -28,6 +28,28 @@ pub struct Picture {
     pub color: Color,
 }
 
+/// Host buffers a decoder keeps for reuse: the one shown, the one being
+/// filled.
+const BUFFERS: usize = 2;
+
+/// A buffer of `buffers` that nothing else holds: the presenter keeps the one
+/// shown.
+pub fn free_buffer(buffers: &mut Vec<Arc<Vec<u8>>>) -> &mut Arc<Vec<u8>> {
+    let free = buffers.iter_mut().position(|b| Arc::get_mut(b).is_some());
+    let index = match free {
+        Some(index) => index,
+        None if buffers.len() < BUFFERS => {
+            buffers.push(Arc::default());
+            buffers.len() - 1
+        }
+        None => {
+            buffers[0] = Arc::default();
+            0
+        }
+    };
+    &mut buffers[index]
+}
+
 /// Positions are in pixels of the source, with pixel centres at halves.
 /// Chroma samples sit on the left luma column and between two rows, as in
 /// MPEG-2.

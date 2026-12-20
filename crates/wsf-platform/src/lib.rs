@@ -22,8 +22,9 @@
 //! - [`warp_cursor`]: moves the local cursor.
 //! - [`display_host`] and [`display_viewer`]: the two ends of display
 //!   streaming. The host exists on all three OSes, the viewer on Windows,
-//!   on Linux (Wayland with NVDEC) and on macOS (VideoToolbox), where it
-//!   needs AppKit's loop on the main thread (`with_app`).
+//!   on Linux (Wayland with NVDEC, or VA-API when asked for) and on macOS
+//!   (VideoToolbox), where it needs AppKit's loop on the main thread
+//!   (`with_app`).
 //! - [`permissions`]: OS permissions the adapters need and whether they are
 //!   granted (macOS and Linux; empty on Windows).
 //! - [`keep_awake`]: keeps the display on and the system awake while a

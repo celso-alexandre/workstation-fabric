@@ -14,17 +14,18 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Media::MediaFoundation::{
-    IMFMediaEventGenerator, IMFMediaType, IMFTransform, METransformHaveOutput,
-    METransformNeedInput, MF_LOW_LATENCY, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-    MF_MT_INTERLACE_MODE, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_VIDEO_NOMINAL_RANGE,
-    MF_MT_YUV_MATRIX, MF_TRANSFORM_ASYNC_UNLOCK, MFMediaType_Video, MFNominalRange_0_255,
-    MFNominalRange_16_235, MFSampleExtension_CleanPoint, MFT_CATEGORY_VIDEO_ENCODER,
-    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
-    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFVideoFormat_H264,
-    MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
-    MFVideoTransferMatrix_BT709,
+    CODECAPI_AVEncH264CABACEnable, ICodecAPI, IMFMediaEventGenerator, IMFMediaType, IMFTransform,
+    METransformHaveOutput, METransformNeedInput, MF_LOW_LATENCY, MF_MT_AVG_BITRATE,
+    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MPEG2_PROFILE,
+    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_YUV_MATRIX,
+    MF_TRANSFORM_ASYNC_UNLOCK, MFMediaType_Video, MFNominalRange_0_255, MFNominalRange_16_235,
+    MFSampleExtension_CleanPoint, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE,
+    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+    MFT_REGISTER_TYPE_INFO, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
+    MFVideoInterlace_Progressive, MFVideoTransferMatrix_BT709,
 };
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetForegroundWindow, GetWindowRect, IsWindowVisible, SendMessageW, WM_CLOSE,
     WM_DISPLAYCHANGE,
@@ -41,6 +42,7 @@ use super::gpu::{Gpu, create};
 use super::mf::MediaFoundation;
 use super::present::Renderer;
 use crate::convert::test_picture;
+use crate::h264::dpb::Stream;
 use crate::h264::{Profile, Sequence, tests::uncompressed};
 
 /// Only a machine without Media Foundation may skip these tests.
@@ -87,15 +89,27 @@ struct TestEncoder {
 impl TestEncoder {
     /// Microsoft's software H.264 encoder.
     fn software(mode: &DisplayMode, full_range: bool) -> TestEncoder {
-        Self::new(Codec::H264, false, mode, full_range)
+        Self::new(Codec::H264, false, mode, full_range, false)
+    }
+
+    /// Microsoft's software H.264 encoder with CABAC, which it leaves out
+    /// unless asked.
+    fn software_cabac(mode: &DisplayMode) -> TestEncoder {
+        Self::new(Codec::H264, false, mode, true, true)
     }
 
     /// The GPU vendor's encoder.
     fn hardware(codec: Codec, mode: &DisplayMode) -> TestEncoder {
-        Self::new(codec, true, mode, true)
+        Self::new(codec, true, mode, true, false)
     }
 
-    fn new(codec: Codec, hardware: bool, mode: &DisplayMode, full_range: bool) -> TestEncoder {
+    fn new(
+        codec: Codec,
+        hardware: bool,
+        mode: &DisplayMode,
+        full_range: bool,
+        cabac: bool,
+    ) -> TestEncoder {
         let mf = MediaFoundation::get().unwrap();
         let subtype = match codec {
             Codec::Hevc => MFVideoFormat_HEVC,
@@ -152,6 +166,11 @@ impl TestEncoder {
             encoded.SetUINT32(&MF_MT_AVG_BITRATE, bitrate).unwrap();
             if codec == Codec::H264 {
                 encoded.SetUINT32(&MF_MT_MPEG2_PROFILE, 100).unwrap();
+            }
+            if cabac {
+                let properties: ICodecAPI = transform.cast().unwrap();
+                let key = &CODECAPI_AVEncH264CABACEnable;
+                properties.SetValue(key, &VARIANT::from(true)).unwrap();
             }
             transform.SetOutputType(0, &encoded, 0).unwrap();
             let raw = typed(&MFVideoFormat_NV12);
@@ -619,6 +638,66 @@ fn frames_without_their_keyframe_are_errors() {
     // A new decoder may give its first picture with the frame after it.
     let picture = decoded(&mut decoder, &frames[10]).or_else(|| decoded(&mut decoder, &frames[11]));
     assert!(picture.is_some_and(|picture| picture.frame >= 10));
+}
+
+/// Microsoft's H.264 encoder through the parser and decoding process of
+/// VA-API decoding (D47), which are compiled on every OS: every unit parses,
+/// frame_num and order counts go up from each IDR picture, the frame before
+/// is kept and first in list 0, and CABAC slice headers end where their data
+/// starts (the parser checks the alignment bits).
+#[test]
+fn media_foundation_streams_plan_for_va_api() {
+    if media_foundation().is_none() {
+        return;
+    }
+    // 638x362 is coded as 640x368.
+    let mode = mode(638, 362, 60);
+    let source = Source::new(&mode);
+    // The encoder writes CAVLC unless asked for CABAC.
+    let mut encoder = TestEncoder::software_cabac(&mode);
+    let with_cabac = (0..30)
+        .map(|n| encoder.encode(&source.picture(n)))
+        .collect();
+    let streams = [
+        (true, false, encoded(&source, &mode, true, 30)),
+        (false, false, encoded(&source, &mode, false, 30)),
+        (true, true, with_cabac),
+    ];
+    for (full_range, asked_for_cabac, frames) in streams {
+        let mut stream = Stream::default();
+        let (mut last, mut cabac, mut slices) = (None, false, 0);
+        for frame in frames {
+            let n = frame.frame;
+            let plan = (stream.frame(&frame.data)).unwrap_or_else(|e| panic!("frame {n}: {e}"));
+            let crop = plan.sps.crop;
+            assert_eq!((crop.width, crop.height), (638, 362), "frame {n}");
+            assert_eq!(plan.sps.color.full_range, full_range, "frame {n}");
+            let idr = frame.reference.is_none();
+            assert!(plan.slices.iter().all(|s| s.header.idr == idr), "frame {n}");
+            let max = 1 << plan.sps.log2_max_frame_num;
+            let current = plan.current;
+            match (idr, last) {
+                (true, _) => {
+                    assert_eq!((current.frame_num, current.poc[0]), (0, 0), "frame {n}");
+                    assert!(plan.refs.is_empty(), "frame {n}");
+                }
+                (false, Some((frame_num, poc, surface))) => {
+                    assert_eq!(current.frame_num, (frame_num + 1) % max, "frame {n}");
+                    assert!(current.poc[0] > poc, "frame {n}");
+                    for planned in plan.slices.iter().filter(|s| s.header.slice_type == 0) {
+                        assert_eq!(planned.list0[0].surface, surface, "frame {n}");
+                    }
+                }
+                (false, None) => panic!("frame {n} before a keyframe"),
+            }
+            assert!(current.reference, "frame {n}");
+            cabac |= plan.pps.cabac;
+            slices += plan.slices.len();
+            last = Some((current.frame_num, current.poc[0], current.surface));
+        }
+        println!("full range {full_range}, CABAC {cabac}: {slices} slices in 30 frames");
+        assert_eq!(cabac, asked_for_cabac);
+    }
 }
 
 /// An NV12 picture on the CPU rasterizer. `luma` and `chroma` get positions

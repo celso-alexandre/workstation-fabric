@@ -9,8 +9,12 @@ publish a version without a section in this file.
 ### Added
 
 - Linux: a PC with an NVIDIA GPU shows displays of peers on Wayland, decoded
-  on the GPU (NVDEC). AMD and Intel GPUs and X11 sessions cannot show them
-  yet. Never tried on a Linux desktop.
+  on the GPU (NVDEC). X11 sessions cannot show them yet. Never tried on a
+  Linux desktop.
+- Linux: AMD and Intel GPUs can try showing displays of peers with
+  `WSF_VAAPI_DECODE=1`, decoded through VA-API; `wsf` reads the stream's
+  headers and keeps the reference frames itself. Never run on a GPU; the
+  header parsing agreed with NVIDIA's on NVENC's streams.
 - macOS: a Mac shows displays of peers in a panel per monitor that takes no
   focus, decoded by VideoToolbox. Never run on a Mac yet.
 

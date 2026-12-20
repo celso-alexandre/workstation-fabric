@@ -1,5 +1,7 @@
 //! Encodes pictures with VA-API: H.264 in hardware, one frame in and one out,
-//! each predicted from the one before it.
+//! each predicted from the one before it. Decoding is in `decode`.
+
+pub mod decode;
 
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
 use std::fs::File;
@@ -20,6 +22,7 @@ use super::library::library;
 use super::pipewire::Picture;
 use crate::bitstream::has_parameter_sets;
 use crate::convert::nv12_len;
+use crate::h264::va::{INVALID, PictureH264, SHORT_TERM};
 use crate::h264::{self, COUNTER_BITS, Profile, Sequence};
 use crate::macos_state::bitrate_changed;
 
@@ -59,6 +62,8 @@ library! {
         fn vaMapBuffer(Handle, Id, *mut *mut c_void) -> Status;
         fn vaUnmapBuffer(Handle, Id) -> Status;
         fn vaCreateImage(Handle, *mut ImageFormat, c_int, c_int, *mut Image) -> Status;
+        fn vaDeriveImage(Handle, Id, *mut Image) -> Status;
+        fn vaGetImage(Handle, Id, c_int, c_int, c_uint, c_uint, Id) -> Status;
         fn vaDestroyImage(Handle, Id) -> Status;
         fn vaPutImage(
             Handle, Id, Id, c_int, c_int, c_uint, c_uint, c_int, c_int, c_uint, c_uint,
@@ -80,7 +85,6 @@ type Handle = *mut c_void;
 type Status = c_int;
 type Id = u32;
 
-const INVALID: Id = u32::MAX;
 const NOT_SUPPORTED: u32 = 0x8000_0000;
 const YUV420: u32 = 1;
 const PROGRESSIVE: c_int = 1;
@@ -124,10 +128,6 @@ const FRAME_RATE: u32 = 0;
 const RATE: u32 = 1;
 const HRD: u32 = 5;
 const QUALITY: u32 = 6;
-
-// `VA_PICTURE_H264_*`
-const NO_PICTURE: u32 = 1;
-const SHORT_TERM: u32 = 8;
 
 /// `VA_CODED_BUF_STATUS_BAD_BITSTREAM`
 const BAD_BITSTREAM: u32 = 0x8000;
@@ -178,27 +178,7 @@ struct Image {
     rest: [u32; 7],
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct PictureH264 {
-    surface: Id,
-    frame_idx: u32,
-    flags: u32,
-    top_order: i32,
-    bottom_order: i32,
-    reserved: [u32; 4],
-}
-
 impl PictureH264 {
-    const NONE: PictureH264 = PictureH264 {
-        surface: INVALID,
-        frame_idx: 0,
-        flags: NO_PICTURE,
-        top_order: 0,
-        bottom_order: 0,
-        reserved: [0; 4],
-    };
-
     fn new(surface: Id, picture: &h264::Picture, flags: u32) -> PictureH264 {
         let order = picture.number.wrapping_mul(2).cast_signed();
         PictureH264 {
@@ -544,12 +524,13 @@ struct Found {
 /// The encoder of this device, looked for once.
 fn found() -> Result<&'static Found> {
     static FOUND: OnceLock<std::result::Result<Found, String>> = OnceLock::new();
-    let look = || find().inspect_err(|why| tracing::warn!("no H.264 encoder: {why}"));
+    let look = || find(search).inspect_err(|why| tracing::warn!("no H.264 encoder: {why}"));
     let found = FOUND.get_or_init(look).as_ref();
     found.map_err(|why| Error::Unsupported(format!("no H.264 encoder: {why}")))
 }
 
-fn find() -> std::result::Result<Found, String> {
+/// What `search` finds on the first render node where it finds anything.
+fn find<T>(search: fn(&Path) -> Result<T>) -> std::result::Result<T, String> {
     let entries = std::fs::read_dir("/dev/dri")
         .into_iter()
         .flatten()
@@ -564,6 +545,7 @@ fn find() -> std::result::Result<Found, String> {
     for node in nodes {
         match search(&node) {
             Ok(found) => return Ok(found),
+            Err(Error::Unsupported(why) | Error::Video(why)) => reasons.push(why),
             Err(e) => reasons.push(e.to_string()),
         }
     }
@@ -666,6 +648,33 @@ pub fn encoders() -> Vec<CodecCaps> {
 struct Buffer {
     display: Rc<Display>,
     id: Id,
+}
+
+impl Buffer {
+    /// A buffer of `size` bytes for `context`, with the content of `data`, if
+    /// there is any.
+    fn new<T>(
+        display: &Rc<Display>,
+        context: Id,
+        kind: c_int,
+        size: u32,
+        data: Option<&[T]>,
+    ) -> Result<Buffer> {
+        let mut id = INVALID;
+        debug_assert!(data.is_none_or(|data| size_of_val(data) == size as usize));
+        let data = data.map_or(ptr::null_mut(), |data| data.as_ptr().cast_mut().cast());
+        // SAFETY: the driver copies `size` bytes from `data`, or none from
+        // null.
+        let status = unsafe {
+            let create = display.api.vaCreateBuffer;
+            create(display.handle, context, kind, size, 1, data, &mut id)
+        };
+        display.check("creating a buffer", status)?;
+        Ok(Buffer {
+            display: display.clone(),
+            id,
+        })
+    }
 }
 
 impl Drop for Buffer {
@@ -826,23 +835,8 @@ impl VaEncoder {
         Ok(())
     }
 
-    /// A buffer of `size` bytes, with the content of `data`, if there is any.
     fn buffer<T>(&self, kind: c_int, size: u32, data: Option<&[T]>) -> Result<Buffer> {
-        let display = &self.display;
-        let mut id = INVALID;
-        debug_assert!(data.is_none_or(|data| size_of_val(data) == size as usize));
-        let data = data.map_or(ptr::null_mut(), |data| data.as_ptr().cast_mut().cast());
-        // SAFETY: the driver copies `size` bytes from `data`, or none from
-        // null.
-        let status = unsafe {
-            let create = display.api.vaCreateBuffer;
-            create(display.handle, self.context, kind, size, 1, data, &mut id)
-        };
-        display.check("creating a buffer", status)?;
-        Ok(Buffer {
-            display: display.clone(),
-            id,
-        })
+        Buffer::new(&self.display, self.context, kind, size, data)
     }
 
     fn parameters<T>(&self, kind: c_int, value: &T) -> Result<Buffer> {
