@@ -6,6 +6,11 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows: when the PC was busy, the first picture of a shown display could
+  be lost, which cost a new keyframe; it now comes with the next frame.
+
 ## [0.1.1] - 2026-12-19
 
 The first version that updates itself. Install it by hand once; later

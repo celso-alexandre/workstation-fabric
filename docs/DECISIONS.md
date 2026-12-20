@@ -924,3 +924,41 @@ names the exact file ([SECURITY.md](SECURITY.md), "Updates").
 Would change: a release key that must be replaced (a release that trusts both
 keys comes first), GitHub serving release files from another host, or the
 first update on a Mac showing that grants do not survive (decision 8).
+
+## D42. A new Windows decoder may give its first picture late (2026-12-20)
+
+Decided without review on 2026-12-20.
+
+Open problem 8 in [PROGRESS.md](PROGRESS.md): under CPU load, Microsoft's
+H.264 decoder sometimes answered the first frame after it was created (and,
+in one earlier failure, the first after a flush) with "needs more input" and
+no picture. `MfDecoder` called that frame undecodable, flushed and waited for
+another keyframe. A trace showed the picture was late, not lost: it came out
+with the next frame's input. Once the decoder had given a picture, every
+later frame gave its own at once, in every run that was traced.
+
+Options tried, each under 24 to 40 busy loops on the test PC's 20 threads:
+
+- Draining the decoder after a frame without a picture: the next predicted
+  frame failed, because a drain also drops the decoder's references.
+- One decoder thread (`CODECAPI_AVDecNumWorkerThreads`): 0 failures in 200
+  runs of the test alone, but 2 in 26 runs of the video tests together.
+- Telling the decoder that streaming starts (`MFT_MESSAGE_NOTIFY_START_OF_STREAM`):
+  3 failures in 38 runs.
+- Accepting late pictures for every frame, named by their sample time: after
+  damaged input the decoder gave a picture the time of the damaged frame
+  before it, so names cannot tell a late picture from a damaged one, and a
+  predicted frame drawn from garbage would have been shown.
+- Waiting or asking again: the project's rules forbid both.
+
+Chosen: until a new or flushed decoder has given its first picture, it may
+hold up to four frames from a keyframe on (`MAX_LATE`); the first picture
+then comes with a later frame, and the newest one is shown. Frames other than
+keyframes are refused before they reach a new or flushed decoder; they could
+not be decoded anyway. After the first picture nothing changed: a frame
+without its picture is damaged, the decoder is flushed and the viewer waits
+for a keyframe. In a stream the cost is that the first picture can show one
+frame later under load; before, the stream lost it and asked for a keyframe.
+
+Would change: a late picture after the first one, or more than four frames
+before it, in any run.

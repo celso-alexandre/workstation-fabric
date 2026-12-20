@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{
-    Capture, Captured, Chroma, Codec, CodecCaps, Decoder, DisplayHost, DisplayMode, DisplayTarget,
+    Capture, Captured, Chroma, Codec, CodecCaps, DisplayHost, DisplayMode, DisplayTarget,
     DisplayViewer, EncodeRequest, Encoded, EncodedFrame, Encoder, Pipeline, Player, Presented,
     Presenter, Refresh, StreamConfig, VideoSink, VideoSource, Window, default_bitrate_kbps,
 };
@@ -81,6 +81,7 @@ fn colors_become_bt709_and_come_back() {
     let data = nv12(&gpu, &texture, 96, 16);
     let canvas = Canvas::new(&gpu, 96, 16);
     let drawn = canvas.draw(&Picture {
+        frame: 0,
         texture,
         slice: 0,
         crop: whole(96, 16),
@@ -234,7 +235,7 @@ fn encode_and_compare(
     let (change, again) = (pictures / 3, pictures * 2 / 3);
     let mut times = Window::default();
     let mut sizes = Vec::new();
-    let (mut worst, mut other, mut last) = (f64::MAX, 0.0_f64, None);
+    let (mut worst, mut other, mut originals) = (f64::MAX, 0.0_f64, Vec::new());
     for n in 0..pictures {
         let kbps = if n < change { before } else { after };
         let refresh = match n {
@@ -243,7 +244,7 @@ fn encode_and_compare(
             _ => Refresh::None,
         };
         let nv12 = converter.convert(&desktops[n as usize % desktops.len()], None);
-        let original = read(gpu, &nv12, 0, &whole(mode.width, mode.height), true);
+        originals.push(read(gpu, &nv12, 0, &whole(mode.width, mode.height), true));
         let start = Instant::now();
         let encoded = encoder.encode(&nv12, &request(n, kbps, refresh));
         let encoded = encoded.unwrap().unwrap();
@@ -254,11 +255,14 @@ fn encode_and_compare(
             "picture {n}"
         );
         sizes.push(encoded.data.len());
-        let decoded = decoder.decode(&frame(n, encoded)).unwrap().unwrap();
-        let decoded = read_picture(gpu, &decoded);
-        worst = worst.min(psnr(&decoded, &original));
-        if let Some(before) = last.replace(original) {
-            other = other.max(psnr(&decoded, &before));
+        let Some(picture) = decoded(&mut decoder, &frame(n, encoded)) else {
+            continue;
+        };
+        let shown = picture.frame as usize;
+        let decoded = read_picture(gpu, &picture);
+        worst = worst.min(psnr(&decoded, &originals[shown]));
+        if let Some(before) = shown.checked_sub(1) {
+            other = other.max(psnr(&decoded, &originals[before]));
         }
     }
     let mbits = |sizes: &[usize]| {
@@ -302,7 +306,9 @@ fn compare_colors(gpu: &Gpu, codec: Codec, hardware: bool) {
         let nv12 = converter.convert(&source, None);
         let encoded = encoder.encode(&nv12, &request(n, 20_000, Refresh::None));
         let encoded = frame(n, encoded.unwrap().unwrap());
-        let picture = decoder.decode(&encoded).unwrap().unwrap();
+        let Some(picture) = decoded(&mut decoder, &encoded) else {
+            continue;
+        };
         assert_eq!(picture.color, LIMITED_709);
         let drawn = canvas.draw(&picture);
         for (i, (rgb, _)) in (0..).zip(PATCHES) {

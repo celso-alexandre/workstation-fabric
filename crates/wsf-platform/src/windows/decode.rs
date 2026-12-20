@@ -1,6 +1,7 @@
 //! Decodes H.264 and HEVC with Media Foundation's decoder transforms: on the
 //! GPU where it can, else on the CPU. See `docs/DECISIONS.md` D33.
 
+use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, ID3D11Texture2D,
 };
@@ -27,6 +28,11 @@ pub const MAX_SIDE: u32 = 8192;
 /// A frame that keeps the decoder busy for more steps than this is hostile;
 /// an honest one takes three (new type, picture, end).
 const MAX_STEPS: usize = 32;
+/// Frames from the first keyframe on that may pass before a new decoder gives
+/// its first picture. Under CPU load Microsoft's H.264 decoder gave the
+/// first frame after its start only with the next frame's input
+/// (PROGRESS.md, open problem 8); later frames always came at once.
+pub const MAX_LATE: usize = 4;
 /// An access unit delimiter. The software HEVC decoder returns a picture only
 /// once it sees the start of the next one.
 const HEVC_DELIMITER: [u8; 7] = [0, 0, 0, 1, 0x46, 0x01, 0x50];
@@ -54,6 +60,9 @@ pub struct Area {
 
 /// A decoded NV12 picture. Its content stays until the next one is decoded.
 pub struct Picture {
+    /// The frame it shows: the one just given, or one given before it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "only the tests compare it"))]
+    pub frame: u32,
     pub texture: ID3D11Texture2D,
     /// Index in the texture array.
     pub slice: u32,
@@ -89,6 +98,10 @@ pub struct MfDecoder {
     suffix: &'static [u8],
     /// Holds the picture where shaders cannot read the decoder's own texture.
     texture: Option<ID3D11Texture2D>,
+    /// Whether a picture came out since the start or the last flush.
+    started: bool,
+    /// Until then the frames given, from a keyframe on.
+    starting: Vec<u32>,
 }
 
 // SAFETY: transforms may be used from any thread of the multithreaded
@@ -135,23 +148,48 @@ impl MfDecoder {
             format,
             suffix,
             texture: None,
+            started: false,
+            starting: Vec::new(),
         })
     }
 
-    /// Feeds one frame and takes everything that comes out.
+    /// Feeds one frame and takes everything that comes out; the newest picture
+    /// wins. Once the decoder has given a picture, a frame without one is
+    /// damaged. Before that its first keyframe may come with a later frame.
     fn run(&mut self, frame: &EncodedFrame) -> Result<Option<Picture>> {
+        if !self.started && self.starting.is_empty() && frame.reference.is_some() {
+            return Err(Error::new(E_FAIL, "no keyframe since the decoder started"));
+        }
         let sample = self.mf.sample_from(&[&frame.data, self.suffix])?;
-        // SAFETY: plain calls on objects that we own.
+        // SAFETY: plain calls on objects that we own. The sample time only
+        // tells which frame a late picture shows.
         unsafe {
-            sample.SetSampleTime((frame.capture.as_nanos() / 100) as i64)?;
+            sample.SetSampleTime(frame.frame.into())?;
             self.transform.ProcessInput(0, &sample, 0)?;
         }
         let mut newest = None;
         for _ in 0..MAX_STEPS {
             match self.mf.output(&self.transform) {
-                Ok(sample) => newest = sample,
+                Ok(sample) => newest = sample.or(newest),
                 Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {
-                    return newest.map(|sample| self.picture(sample)).transpose();
+                    if self.started {
+                        let sample = newest.ok_or_else(|| Error::new(E_FAIL, "no picture"))?;
+                        return self.picture(frame.frame, sample).map(Some);
+                    }
+                    self.starting.push(frame.frame);
+                    let Some(sample) = newest else {
+                        if self.starting.len() > MAX_LATE {
+                            return Err(Error::new(E_FAIL, "no picture after the keyframe"));
+                        }
+                        return Ok(None);
+                    };
+                    // SAFETY: plain call on a sample that we own.
+                    let time = unsafe { sample.GetSampleTime() }?;
+                    let shown = self.starting.iter().find(|&&n| i64::from(n) == time);
+                    let shown = *shown.ok_or_else(|| Error::new(E_FAIL, "no such frame"))?;
+                    self.started = true;
+                    self.starting.clear();
+                    return self.picture(shown, sample).map(Some);
                 }
                 Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
                     self.format = set_output_type(&self.transform)?;
@@ -163,7 +201,7 @@ impl MfDecoder {
         Err(MF_E_TRANSFORM_STREAM_CHANGE.into())
     }
 
-    fn picture(&mut self, sample: IMFSample) -> Result<Picture> {
+    fn picture(&mut self, frame: u32, sample: IMFSample) -> Result<Picture> {
         // SAFETY: returns a new reference.
         let buffer = unsafe { sample.GetBufferByIndex(0) }?;
         let (texture, slice, kept) = match buffer.cast::<IMFDXGIBuffer>() {
@@ -181,6 +219,7 @@ impl MfDecoder {
             }
         };
         Ok(Picture {
+            frame,
             texture,
             slice,
             crop: self.format.crop,
@@ -248,18 +287,19 @@ impl MfDecoder {
 impl Decoder for MfDecoder {
     type Frame = Picture;
 
-    /// Every frame gives its picture at once. None at all means that the
-    /// frame was not decodable.
+    /// The newest picture that came out, usually this frame's. `None`: this
+    /// frame's picture may come with the next one.
     fn decode(&mut self, frame: &EncodedFrame) -> wsf_core::Result<Option<Picture>> {
-        let failure = match self.run(frame) {
-            Ok(Some(picture)) => return Ok(Some(picture)),
-            Ok(None) => "no picture".to_string(),
-            Err(e) => e.to_string(),
+        let error = match self.run(frame) {
+            Ok(picture) => return Ok(picture),
+            Err(e) => e,
         };
         // The next keyframe must find the decoder empty.
         // SAFETY: plain call; this message has no parameter.
         let _ = unsafe { self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0) };
-        Err(wsf_core::Error::Video(failure))
+        self.started = false;
+        self.starting.clear();
+        Err(wsf_core::Error::Video(error.to_string()))
     }
 }
 

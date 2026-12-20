@@ -452,7 +452,10 @@ parsers of complicated formats.
   one of them is a fault in `wsf`, with the rights of the user. Moving the
   viewer into a process of its own with fewer rights is an option for later.
 - A frame that gives no picture, or an error, is dropped, the decoder is
-  flushed and the viewer waits for a keyframe. Tests feed the H.264 decoder of
+  flushed and the viewer waits for a keyframe. The one exception is a new or
+  flushed decoder, which may give its first picture with one of the next four
+  frames (D42); frames other than keyframes never reach it before a keyframe.
+  Tests feed the H.264 decoder of
   the CPU random bytes, cut and altered frames, altered headers and frames in
   the wrong order. Damaged input to the GPU decoders and to HEVC was not
   tested: a bad frame could reset the graphics driver of the machine that runs

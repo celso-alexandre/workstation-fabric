@@ -36,7 +36,7 @@ use wsf_core::video::{
     ReadyFrame, Recovery, StreamConfig, VideoSink, Window, play,
 };
 
-use super::decode::{Area, Color, MAX_SIDE, Matrix, MfDecoder, Picture, pair};
+use super::decode::{Area, Color, MAX_LATE, MAX_SIDE, Matrix, MfDecoder, Picture, pair};
 use super::gpu::{Gpu, create};
 use super::mf::MediaFoundation;
 use super::present::Renderer;
@@ -380,8 +380,34 @@ pub fn read_picture(gpu: &Gpu, picture: &Picture) -> Vec<u8> {
     read(gpu, &picture.texture, picture.slice, &picture.crop, true)
 }
 
+/// What the decoder gives for `frame`: the picture of this frame or of one
+/// given before it, at most `MAX_LATE` behind, or none yet. Under CPU load a
+/// picture came out only with the next frame (PROGRESS.md, open problem 8).
+pub fn decoded(decoder: &mut MfDecoder, frame: &EncodedFrame) -> Option<Picture> {
+    let picture = decoder.decode(frame).unwrap()?;
+    let behind = frame.frame.checked_sub(picture.frame);
+    assert!(
+        behind.is_some_and(|behind| behind as usize <= MAX_LATE),
+        "frame {} gave the picture of frame {}",
+        frame.frame,
+        picture.frame
+    );
+    Some(picture)
+}
+
+/// The frames of `frames` numbered on from `first`.
+fn numbered_from(first: u32, frames: Vec<EncodedFrame>) -> Vec<EncodedFrame> {
+    let renumber = |n: u32| n + first;
+    let frames = frames.into_iter().map(|frame| EncodedFrame {
+        frame: renumber(frame.frame),
+        reference: frame.reference.map(renumber),
+        ..frame
+    });
+    frames.collect()
+}
+
 #[test]
-fn every_frame_gives_its_own_picture_at_once() {
+fn every_picture_shows_its_frame() {
     if media_foundation().is_none() {
         return;
     }
@@ -391,8 +417,15 @@ fn every_frame_gives_its_own_picture_at_once() {
         let mode = mode(width, height, 60);
         let source = Source::new(&mode);
         let mut decoder = MfDecoder::new(gpu.clone(), Codec::H264, &mode).unwrap();
-        for (n, frame) in (0..).zip(encoded(&source, &mode, full_range, 24)) {
-            let picture = decoder.decode(&frame).unwrap().unwrap();
+        let (mut shown, mut last) = (0, None);
+        for frame in encoded(&source, &mode, full_range, 24) {
+            let Some(picture) = decoded(&mut decoder, &frame) else {
+                continue;
+            };
+            let n = picture.frame;
+            assert!(last < Some(n), "picture {n} after {last:?}");
+            last = Some(n);
+            shown += 1;
             assert_eq!((picture.crop.width, picture.crop.height), (width, height));
             assert_eq!(picture.color.full_range, full_range);
             let (luma, chroma) = source.compare(&read_picture(&gpu, &picture), n);
@@ -401,6 +434,11 @@ fn every_frame_gives_its_own_picture_at_once() {
                 "{width}x{height}, picture {n}: luma {luma} dB, chroma {chroma} dB"
             );
         }
+        // Only a new decoder may hold its first pictures back.
+        assert!(
+            shown > 24 - MAX_LATE,
+            "{width}x{height}: {shown} of 24 frames shown"
+        );
     }
 }
 
@@ -411,11 +449,17 @@ fn a_keyframe_of_another_size_changes_the_picture() {
     }
     let gpu = Gpu::warp();
     let mut decoder = MfDecoder::new(gpu.clone(), Codec::H264, &mode(640, 360, 60)).unwrap();
-    for (width, height) in [(640, 360), (320, 240), (360, 640)] {
+    for (first, (width, height)) in (0..).step_by(3).zip([(640, 360), (320, 240), (360, 640)]) {
         let mode = mode(width, height, 60);
         let source = Source::new(&mode);
-        for (n, frame) in (0..).zip(encoded(&source, &mode, true, 3)) {
-            let picture = decoder.decode(&frame).unwrap().unwrap();
+        for frame in numbered_from(first, encoded(&source, &mode, true, 3)) {
+            let Some(picture) = decoded(&mut decoder, &frame) else {
+                continue;
+            };
+            // A late picture of the size before.
+            let Some(n) = picture.frame.checked_sub(first) else {
+                continue;
+            };
             assert_eq!((picture.crop.width, picture.crop.height), (width, height));
             let (luma, _) = source.compare(&read_picture(&gpu, &picture), n);
             assert!(luma > SAME_PICTURE, "{width}x{height} {n}: {luma} dB");
@@ -425,7 +469,7 @@ fn a_keyframe_of_another_size_changes_the_picture() {
 
 /// The headers that the Linux source writes for encoders that have none.
 #[test]
-fn pictures_behind_our_own_headers_decode_at_once() {
+fn pictures_behind_our_own_headers_decode() {
     if media_foundation().is_none() {
         return;
     }
@@ -438,27 +482,36 @@ fn pictures_behind_our_own_headers_decode_at_once() {
             // Macroblocks with CABAC would take an encoder.
             sequence.cabac = false;
             let mut decoder = MfDecoder::new(gpu.clone(), Codec::H264, &mode).unwrap();
-            let mut frame = 0;
-            for idr in [0, 1] {
-                let mut original = source.picture(idr.into());
+            let originals = [0, 1].map(|idr| {
+                let mut original = source.picture(idr);
                 // Black and white in full range.
                 original[..64].fill(0);
                 original[64..128].fill(255);
-                for data in uncompressed(&sequence, &original, idr) {
-                    let picture = decoder.decode(&EncodedFrame {
-                        frame,
-                        capture: Duration::from_millis(16) * frame,
-                        reference: (frame % 4 != 0).then(|| frame - 1),
-                        data,
-                    });
-                    let picture = picture.unwrap().unwrap();
-                    let what = format!("{width}x{height}, {profile:?}, picture {frame}");
+                original
+            });
+            let mut frame = 0;
+            for (idr, original) in (0..).zip(&originals) {
+                // Four frames per picture.
+                for data in uncompressed(&sequence, original, idr) {
+                    let picture = decoded(
+                        &mut decoder,
+                        &EncodedFrame {
+                            frame,
+                            capture: Duration::from_millis(16) * frame,
+                            reference: (frame % 4 != 0).then(|| frame - 1),
+                            data,
+                        },
+                    );
+                    frame += 1;
+                    let Some(picture) = picture else { continue };
+                    let n = picture.frame;
+                    let what = format!("{width}x{height}, {profile:?}, picture {n}");
                     let crop = picture.crop;
                     assert_eq!((crop.width, crop.height), (width, height), "{what}");
                     let color = picture.color;
                     assert_eq!((color.matrix, color.full_range), (Matrix::Bt709, true));
-                    assert!(read_picture(&gpu, &picture) == original, "{what}");
-                    frame += 1;
+                    let original = &originals[n as usize / 4];
+                    assert!(read_picture(&gpu, &picture) == *original, "{what}");
                 }
             }
         }
@@ -490,10 +543,20 @@ fn after_damaged_frames_the_next_keyframe_decodes() {
     let mut decoder = MfDecoder::new(gpu.clone(), Codec::H264, &mode).unwrap();
     let mut random = Random(1);
     let mut refused = 0;
+    // Frames are numbered in the order given, as a viewer gets them.
+    let mut given = 0;
+    let mut next = |frame: &EncodedFrame| {
+        given += 1;
+        EncodedFrame {
+            frame: given,
+            reference: frame.reference.map(|_| given - 1),
+            ..frame.clone()
+        }
+    };
     for round in 0..300 {
         for _ in 0..1 + random.below(3) {
             // Any frame, so this also feeds them out of order.
-            let mut frame = frames[random.below(frames.len())].clone();
+            let mut frame = next(&frames[random.below(frames.len())]);
             let len = frame.data.len();
             match round % 5 {
                 0 => {
@@ -508,7 +571,14 @@ fn after_damaged_frames_the_next_keyframe_decodes() {
                 }),
                 _ => {}
             }
-            match decoder.decode(&frame) {
+            let r = decoder.decode(&frame);
+            eprintln!(
+                "DBG damaged {} key {} -> {:?}",
+                frame.frame,
+                frame.reference.is_none(),
+                r.as_ref().map(|p| p.as_ref().map(|p| p.frame))
+            );
+            match r {
                 Ok(Some(picture)) => {
                     let crop = picture.crop;
                     assert!(
@@ -521,9 +591,22 @@ fn after_damaged_frames_the_next_keyframe_decodes() {
                 Err(_) => refused += 1,
             }
         }
+        // The keyframe's picture, or with a frame after it the newer one's. A
+        // picture of a damaged frame may still come out first.
         let n = round % 2 * 10;
-        let picture = decoder.decode(&frames[n as usize]).unwrap().unwrap();
-        let (luma, _) = source.compare(&read_picture(&gpu, &picture), n);
+        let mut keyframe = None;
+        let (picture, keyframe) = (n..n + 3)
+            .find_map(|k| {
+                let frame = next(&frames[k]);
+                let keyframe = *keyframe.get_or_insert(frame.frame);
+                eprintln!("DBG good {} key {}", frame.frame, frame.reference.is_none());
+                let picture = decoded(&mut decoder, &frame)?;
+                eprintln!("DBG   -> {}", picture.frame);
+                (picture.frame >= keyframe).then_some((picture, keyframe))
+            })
+            .expect("a picture");
+        let shown = n as u32 + picture.frame - keyframe;
+        let (luma, _) = source.compare(&read_picture(&gpu, &picture), shown);
         assert!(luma > SAME_PICTURE, "round {round}: {luma} dB");
     }
     eprintln!("{refused} damaged frames were refused");
@@ -536,13 +619,15 @@ fn frames_without_their_keyframe_are_errors() {
     }
     let mode = mode(320, 240, 60);
     let source = Source::new(&mode);
-    let frames = encoded(&source, &mode, true, 11);
+    let frames = encoded(&source, &mode, true, 12);
 
     let mut decoder = MfDecoder::new(Gpu::warp(), Codec::H264, &mode).unwrap();
     for frame in &frames[1..10] {
         assert!(decoder.decode(frame).is_err());
     }
-    assert!(decoder.decode(&frames[10]).unwrap().is_some());
+    // A new decoder may give its first picture with the frame after it.
+    let picture = decoded(&mut decoder, &frames[10]).or_else(|| decoded(&mut decoder, &frames[11]));
+    assert!(picture.is_some_and(|picture| picture.frame >= 10));
 }
 
 /// An NV12 picture on the CPU rasterizer. `luma` and `chroma` get positions
@@ -567,6 +652,7 @@ fn warp_picture(
     // SAFETY: the bytes are both planes of the texture without gaps.
     unsafe { context.UpdateSubresource(&texture, 0, None, data, width, 0) };
     Picture {
+        frame: 0,
         texture,
         slice: 0,
         crop,
@@ -843,7 +929,7 @@ impl<S: VideoSink> VideoSink for Fed<S> {
 /// Draws in memory and passes on the green channel.
 struct CanvasPresenter {
     canvas: Canvas,
-    shown: mpsc::Sender<Vec<u8>>,
+    shown: mpsc::Sender<(u32, Vec<u8>)>,
 }
 
 impl Presenter for CanvasPresenter {
@@ -853,7 +939,7 @@ impl Presenter for CanvasPresenter {
         let Area { width, height, .. } = self.canvas.area;
         let pixel = self.canvas.draw(picture);
         let green = (0..width * height).map(|i| pixel(i % width, i / width)[1]);
-        self.shown.send(green.collect()).unwrap();
+        self.shown.send((picture.frame, green.collect())).unwrap();
         Ok(Presented::Shown)
     }
 }
@@ -889,11 +975,21 @@ fn play_shows_the_stream_and_resumes_at_a_keyframe() {
 
     // 5 to 9 need the damaged frame.
     assert_eq!(failed, [4]);
+    // From its first picture on, the decoder gives every frame's at once.
+    // That may come with a later frame, which is then shown instead.
     let pictures: Vec<_> = pictures.iter().collect();
-    let expected = [0, 1, 2, 3, 10, 11, 12, 13, 14, 15];
-    assert_eq!(pictures.len(), expected.len());
-    for (drawn, n) in pictures.iter().zip(expected) {
-        let luma = psnr(drawn, &source.picture(n)[..luma]);
+    let shown: Vec<u32> = pictures.iter().map(|(n, _)| *n).collect();
+    let run = |first: u32, last: u32| {
+        let start = shown.iter().position(|&n| n >= first)?;
+        let run = &shown[start..start + (last + 1).checked_sub(shown[start])? as usize];
+        let contiguous = run.iter().zip(shown[start]..).all(|(&n, m)| n == m);
+        (contiguous && shown[start] < first + MAX_LATE as u32).then_some(run.len())
+    };
+    let (before, after) = (run(0, 3), run(10, 15));
+    let together = before.zip(after).map(|(a, b)| a + b);
+    assert_eq!(together, Some(shown.len()), "{shown:?}");
+    for (n, drawn) in &pictures {
+        let luma = psnr(drawn, &source.picture(*n)[..luma]);
         assert!(luma > SAME_PICTURE, "picture {n}: {luma} dB");
     }
 }
@@ -961,9 +1057,12 @@ fn gpu_and_cpu_decode_h264_and_hevc() {
             // Without its keyframe a frame fails. The keyframe must still work.
             assert!(decoder.decode(&frames[1]).is_err());
             let (mut returned, mut finished) = (Window::default(), Window::default());
-            for (n, frame) in (0..count).zip(&frames) {
+            for frame in &frames[..count] {
                 let start = Instant::now();
-                let picture = decoder.decode(frame).unwrap().unwrap();
+                let Some(picture) = decoded(&mut decoder, frame) else {
+                    continue;
+                };
+                let n = picture.frame;
                 returned.push(start.elapsed());
                 finish(&gpu, &picture);
                 finished.push(start.elapsed());
@@ -1023,12 +1122,15 @@ fn nvenc_streams_decode() {
                 reference: n.checked_sub(1),
                 data: data.to_vec(),
             };
-            let picture = decoder.decode(&frame).unwrap();
-            let picture = picture.expect("a picture per frame");
-            assert_eq!(picture.color, FULL_709, "{name}, picture {n}");
+            n += 1;
+            let Some(picture) = decoded(&mut decoder, &frame) else {
+                continue;
+            };
+            let shown = picture.frame;
+            assert_eq!(picture.color, FULL_709, "{name}, picture {shown}");
             assert_eq!((picture.crop.width, picture.crop.height), (width, height));
             let decoded = read_picture(&gpu, &picture);
-            let original = test_picture(width, height, n);
+            let original = test_picture(width, height, shown);
             let (decoded_luma, decoded_chroma) = decoded.split_at(luma_len);
             let (original_luma, original_chroma) = original.split_at(luma_len);
             for (worst, found) in [
@@ -1036,13 +1138,12 @@ fn nvenc_streams_decode() {
                 (&mut chroma, psnr(decoded_chroma, original_chroma)),
             ] {
                 if found < worst.0 {
-                    *worst = (found, n);
+                    *worst = (found, shown);
                 }
             }
             if let Some(before) = last.replace(original) {
                 other = other.max(psnr(&decoded, &before));
             }
-            n += 1;
         }
         eprintln!(
             "{name}: {n} pictures, {FULL_709:?}, worst luma {:.1} dB (picture {}), chroma {:.1} dB (picture {}), the picture before {other:.1} dB",

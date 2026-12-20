@@ -60,7 +60,7 @@ Logs of the local runs were kept outside the repository.
 | Start when I sign in (pass B) | Implemented: the Settings switch "Start when I sign in", "Runs in the tray.", off until the user turns it on, read from the OS at app start and after each change, a failure shown under the switch; `wsf_platform::autostart` writes the per-user entry (the Run value on Windows, a LaunchAgent on macOS, an autostart desktop entry on Linux, the AppImage file when the app runs from one). The switch has never been clicked: the app was not started for this pass. Windows: `scripts/check.sh` passed (a first run failed once in a Windows video test this change does not touch, which then passed three times alone and in the full rerun); the round-trip test wrote, read and removed the value under a scratch subkey of `HKCU\Software` and deleted the subkey; afterwards no scratch key was left and the real Run key had no `Workstation Fabric` value. The texts are tested against the specifications (the quoted Run value, the plist with its XML escapes, the `Exec` quoting of the Desktop Entry specification, the AppImage rule, the XDG folder). Linux (WSL, Ubuntu 26.04): clippy, these tests and the app's model tests passed, the release build too; the desktop entry and LaunchAgent round trips ran in temporary folders, and `~/.config/autostart` still did not exist afterwards. macOS: type-checked only (`scripts/macos-typecheck/run.sh`, both targets). The setup with the uninstaller's `un.RemoveSignIn` section was built again on the test PC and its checks passed; that section, compiled alone against a scratch key, removed the value without `/P` and kept it with `/P`. Never installed or uninstalled |
 | Third-party license texts | `THIRD_PARTY_LICENSES.md`, made by cargo-about 0.9.3 offline from `Cargo.lock` for the four targets (638 crate entries, 437 KB), is in every archive and installer and required by their checks. Made on the test PC and in WSL (Ubuntu 26.04) with the pinned Linux binary: byte-identical. `scripts/check.sh` and the Linux build job make it again and fail when it differs. The packages were not rebuilt with it on the test PC; the xtask tests cover the file lists |
 | First release, 0.1.0 (2026-12-18) | Published by the release workflow on GitHub's runners with all 9 assets, an annotated tag `v0.1.0` at the built commit (`824244a`) and the brief notes, as the latest release. Three attempts: the first failed on Windows, whose runner could not reach github.com while it downloaded the pinned NSIS (every Windows test had passed), and on macOS, where `packet_loss_does_not_reach_the_decoder` showed 163 of its 200 frames within the 15 s wait with no loss reaching the decoder; the test now waits for ten dropped packets and ten more frames instead. The second stopped at the plan, GitHub answering 503 to the checkout three times; its re-run passed every job: Linux (fmt, cargo deny, the license file check, clippy, tests, the archive, `.deb` and AppImage), ARM Linux (clippy and tests without the app, the archive), Windows (clippy, tests including the Windows video test, the zip and the setup) and macOS (clippy, tests, the archive, `.dmg` and `.app.tar.gz`, each unpacked and checked, signatures verified with `codesign --verify --strict`). The published Linux programs need glibc 2.39 (`wsf-app`) and 2.34 (`wsf`), measured on the downloaded archive. Nothing has been installed from it on any machine yet |
-| Open after the first release | No setup, `.deb`, AppImage or `.dmg` has been installed on any machine. A flaky test can fail the Windows build job: `windows::video_tests::play_shows_the_stream_and_resumes_at_a_keyframe` failed once on the test PC while another build ran (`failed` was `[0]`, frame 0 refused by the decoder, instead of `[4]`), then passed three times alone and in a full `scripts/check.sh`. Reproduced on 2026-12-18 with 24 busy loops on the test PC's 20 threads: 6 of 40 runs failed, each time because Media Foundation's H.264 decoder (software, on WARP) returned no picture for the first keyframe right after its input, so `MfDecoder` called frame 0 undecodable. Without load it passed every time. The same can happen in the viewer: a stream's first frame then counts as lost and costs a refresh. A fix belongs to Phase 3 (whether to wait for a late picture, and how long); until then the test can fail the Windows build job of a release, which publishes nothing and can be re-run |
+| Open after the first release | No setup, `.deb`, AppImage or `.dmg` has been installed on any machine. A flaky test can fail the Windows build job: `windows::video_tests::play_shows_the_stream_and_resumes_at_a_keyframe` failed once on the test PC while another build ran (`failed` was `[0]`, frame 0 refused by the decoder, instead of `[4]`), then passed three times alone and in a full `scripts/check.sh`. Reproduced on 2026-12-18 with 24 busy loops on the test PC's 20 threads: 6 of 40 runs failed, each time because Media Foundation's H.264 decoder (software, on WARP) returned no picture for the first keyframe right after its input, so `MfDecoder` called frame 0 undecodable. Without load it passed every time. The same can happen in the viewer: a stream's first frame then counts as lost and costs a refresh. Fixed on 2026-12-20 (open problem 8 below, D42) |
 
 ## Phase 5 status (2026-12-17)
 
@@ -414,6 +414,28 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
    output can lag the input. In the product this would drop one keyframe and
    ask for another. Fix at the cause when Phase 3 resumes (for example, one
    decoder thread, or draining until the output arrives).
+   Fixed on 2026-12-20 (D42). The same lag also failed
+   `play_shows_the_stream_and_resumes_at_a_keyframe` (the 0.1.1 release run).
+   Cause, seen in a trace: under CPU load the decoder sometimes answered the
+   first frame after it was created with "needs more input" and nothing else;
+   that picture came out with the next frame's input. Once a decoder had given
+   a picture, every later frame gave its own at once. A drain drops the
+   decoder's references, one decoder thread and a start-of-stream message
+   still failed (D42 lists the numbers). Now a new or flushed decoder may hold
+   up to four frames from a keyframe on before its first picture, and frames
+   other than keyframes are refused before a keyframe; after that, a frame
+   without a picture still counts as damaged. Measured on the test PC (20
+   threads) with busy loops beside the tests, debug builds: before the fix
+   `play_shows_the_stream_and_resumes_at_a_keyframe` alone failed 9 of 40 runs
+   (24 loops) and the Windows tests together 1 of 12 (24 loops); after it, 0 of
+   150 alone (40 loops), 0 of 40 together (24 loops), 0 of 20 runs of the whole
+   `wsf-platform` suite with its default test threads (24 loops), and 0 of 20
+   of `after_damaged_frames_the_next_keyframe_decodes` (40 loops). That test
+   never failed under load before the fix either (0 of 20), so its own failure
+   of 2026-12-17 is not shown fixed, only explained by the same lag after a
+   flush. The gated GPU test passed once afterwards with H.264 and HEVC on the
+   RTX 3080 and on the CPU. Tests now compare each picture with the frame it
+   names.
 
 ### Not tried yet
 
