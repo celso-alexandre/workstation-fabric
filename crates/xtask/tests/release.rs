@@ -1380,11 +1380,13 @@ fn strings(args: &[&str]) -> Vec<String> {
 fn the_mac_release_files_are_signed_inside_out_with_the_project_certificate() {
     assert_eq!(MAC_CERTIFICATE, "772947B9FDB77C8E20A691A7D133128DC1052D44");
     assert_eq!(
-        mac_assets("1.2.3"),
+        // In this order, which mac-sign and mac-check destructure: the archive, the
+        // .app.tar.gz, the .dmg (the 0.1.1 run took the .dmg for the .app.tar.gz).
+        mac_assets("1.2.3").unwrap(),
         [
             "workstation-fabric-1.2.3-aarch64-apple-darwin.tar.gz",
-            "workstation-fabric_1.2.3_aarch64.dmg",
             "workstation-fabric_1.2.3_aarch64.app.tar.gz",
+            "workstation-fabric_1.2.3_aarch64.dmg",
         ]
     );
 

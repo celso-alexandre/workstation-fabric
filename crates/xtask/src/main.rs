@@ -747,13 +747,10 @@ fn check_archive(target: &Target, archive: &Path, check: &Path, version: &str) -
 }
 
 /// The macOS assets of the version in `dir`, as absolute paths; fails naming any missing one.
-fn mac_files(root: &Path, dir: &Path) -> Result<(String, Vec<PathBuf>)> {
+fn mac_files(root: &Path, dir: &Path) -> Result<(String, [PathBuf; 3])> {
     let version = version(root)?;
     let dir = std::path::absolute(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    let files: Vec<PathBuf> = mac_assets(&version)
-        .iter()
-        .map(|name| dir.join(name))
-        .collect();
+    let files = mac_assets(&version)?.map(|name| dir.join(name));
     let missing: Vec<&PathBuf> = files.iter().filter(|file| !file.is_file()).collect();
     if !missing.is_empty() {
         return Err(format!("{} lacks {missing:?}.", dir.display()));
@@ -779,9 +776,8 @@ fn mac_sign(root: &Path, dir: &Path, keychain: &Path) -> Result<()> {
     let keychain = &std::path::absolute(keychain)
         .map_err(|error| format!("{}: {error}", keychain.display()))?;
     let (version, files) = mac_files(root, dir)?;
-    let [archive, app, dmg] = &files[..] else {
-        return Err(format!("Expected three macOS assets, not {files:?}."));
-    };
+    // The archive, the .app.tar.gz and the .dmg, in that order (`mac_assets`).
+    let [archive, app, dmg] = &files;
     let parent = archive.parent().unwrap_or(archive);
     let work = parent.join(".mac-sign");
     fresh(&work)?;
@@ -850,13 +846,41 @@ fn mac_sign(root: &Path, dir: &Path, keychain: &Path) -> Result<()> {
     let args = dmg_attach_args(dmg, &mounted);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     output(hdiutil, &args, &work)?;
+    // Entry by entry, without the system's own (`.fseventsd` is root's, mode 0700, on an image
+    // that was ever mounted writable, so copying it would fail).
     let copied = list_volume(&mounted).and_then(|before| {
-        output(
-            Path::new("/usr/bin/ditto"),
-            &[&mounted.to_string_lossy(), &volume.to_string_lossy()],
-            &work,
-        )
-        .map(|_| before)
+        fresh(&volume)?;
+        let entries = fs::read_dir(&mounted)
+            .map_err(|error| format!("Cannot list {}: {error}", mounted.display()))?;
+        for entry in entries {
+            let entry =
+                entry.map_err(|error| format!("Cannot list {}: {error}", mounted.display()))?;
+            let name = entry.file_name();
+            if DMG_SYSTEM_ENTRIES.contains(&name.to_string_lossy().as_ref()) {
+                continue;
+            }
+            // The `Applications` link: made again as a link, never followed.
+            if entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
+                let to = fs::read_link(entry.path())
+                    .map_err(|error| format!("{}: {error}", entry.path().display()))?;
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(&to, volume.join(&name))
+                    .map_err(|error| format!("{}: {error}", volume.join(&name).display()))?;
+                #[cfg(not(unix))]
+                return Err(format!("Cannot make the link to {}.", to.display()));
+                #[cfg(unix)]
+                continue;
+            }
+            output(
+                Path::new("/usr/bin/ditto"),
+                &[
+                    &entry.path().to_string_lossy(),
+                    &volume.join(&name).to_string_lossy(),
+                ],
+                &work,
+            )?;
+        }
+        Ok(before)
     });
     output(hdiutil, &["detach", &mounted.to_string_lossy()], &work)?;
     let before = copied?;
@@ -885,9 +909,8 @@ fn mac_sign(root: &Path, dir: &Path, keychain: &Path) -> Result<()> {
 /// by 0, none an AppleDouble `._` entry.
 fn mac_check(root: &Path, dir: &Path) -> Result<()> {
     let (version, files) = mac_files(root, dir)?;
-    let [archive, app, dmg] = &files[..] else {
-        return Err(format!("Expected three macOS assets, not {files:?}."));
-    };
+    // The archive, the .app.tar.gz and the .dmg, in that order (`mac_assets`).
+    let [archive, app, dmg] = &files;
     let target = target("aarch64-apple-darwin")?;
     let parent = archive.parent().unwrap_or(archive);
     let work = parent.join(".mac-check");

@@ -816,19 +816,23 @@ pub const MAC_CERTIFICATE: &str = "772947B9FDB77C8E20A691A7D133128DC1052D44";
 /// The volume name of the `.dmg`: cargo-packager names it after the product.
 pub const DMG_VOLUME: &str = PRODUCT;
 
-/// The macOS assets of `version` that `mac-sign` signs again: the archive, the `.app.tar.gz` and
-/// the `.dmg`.
-pub fn mac_assets(version: &str) -> Vec<String> {
-    let Ok(mac) = target("aarch64-apple-darwin") else {
-        return Vec::new();
+/// The macOS assets of `version` that `mac-sign` signs again, in this order, which its callers
+/// rely on: the archive, the `.app.tar.gz` and the `.dmg`, each picked by its format, not by
+/// where `TARGETS` lists it.
+pub fn mac_assets(version: &str) -> Result<[String; 3]> {
+    let mac = target("aarch64-apple-darwin")?;
+    let installer = |format: &str| {
+        mac.installers
+            .iter()
+            .find(|installer| installer.format == format)
+            .map(|installer| installer_name(version, installer))
+            .ok_or_else(|| format!("No macOS {format} installer."))
     };
-    std::iter::once(archive_name(version, mac))
-        .chain(
-            mac.installers
-                .iter()
-                .map(|installer| installer_name(version, installer)),
-        )
-        .collect()
+    Ok([
+        archive_name(version, mac),
+        installer("app")?,
+        installer("dmg")?,
+    ])
 }
 
 /// What `mac-sign` signs in a folder holding the app bundle, inside out: the CLI in the bundle
