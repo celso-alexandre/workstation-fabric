@@ -169,7 +169,7 @@ section at the bump, before the release commit.
 | `sign --dir <dir> --key <file>` | Signs each of the version's 9 assets in `<dir>` with `minisign -S -s <key> -m <asset> -t file:<asset> -x <asset>.minisig`, writing the password from `WSF_SIGNING_KEY_PASSWORD` to minisign's standard input. Signs nothing unless the password is set, every asset is there and the key file exists; stops at the first failure with minisign's message. |
 | `feed --dir <dir>` | Writes `<dir>/latest.json`: `version`, `pub_date` (UTC, `YYYY-MM-DDTHH:MM:SSZ`), `notes` (the release notes) and `signatures`, each asset's name with the text of its `.minisig`. Fails, writing nothing, when a signature file is missing. |
 | `mac-sign --dir <dir> --keychain <file>` | macOS only. Requires the version's three macOS assets in `<dir>` and refuses while `MAC_CERTIFICATE` is empty. Signs each again with the project certificate from the keychain `<file>`: `codesign --force --sign <MAC_CERTIFICATE> --keychain <file> --timestamp=none`, inside out (the bundle's `Contents/MacOS/wsf` with `--identifier wsf`, then the bundle, whose identifier `workstation-fabric.app` comes from `Info.plist`, and in the archive also the `wsf` beside it with `--identifier wsf`). The `.tar.gz` files are unpacked into a work folder, signed and packed again with every entry owned by 0 and no AppleDouble `._` entries (`--no-mac-metadata`); the `.dmg` is attached read-only, its volume copied out with `ditto`, the app signed there and a new image made with `hdiutil create -volname "Workstation Fabric" -format UDZO`. Each new file must hold exactly what the old one held, hidden files and links included (listed unpacked, the images as attached read-only); a disk image may only gain `.fseventsd`, `.Trashes` and `.Spotlight-V100` at the top of its volume. Runs only Apple's tools and `tar`, never a program from the packages. |
-| `mac-check --dir <dir>` | On the three signed macOS files: the checks of `package` and `installers` (file lists, markers, both programs' `--version`, `codesign --verify --strict`), plus `codesign --verify --strict` of every signed program, a designated requirement (`codesign -d -r-`) that is exactly `identifier "<id>" and certificate root = H"<sha1>"` (or `certificate leaf`), with `wsf` for both CLIs and `workstation-fabric.app` for the bundle, every entry of both `.tar.gz` files owned by 0 (`tar --numeric-owner -tvzf`) and none an AppleDouble `._` entry (`tar -tzf`). |
+| `mac-check --dir <dir>` | On the three signed macOS files: the checks of `package` and `installers` (file lists, markers, both programs' `--version`, `codesign --verify --strict`), plus `codesign --verify --strict` of every signed program, a designated requirement (`codesign -d -r-`) that is exactly `identifier "<id>" and certificate root = H"<sha1>"` (or `certificate leaf`, and the identifier unquoted when it is a bare word, as codesign prints `wsf`), with `wsf` for both CLIs and `workstation-fabric.app` for the bundle, every entry of both `.tar.gz` files owned by 0 (`tar --numeric-owner -tvzf`) and none an AppleDouble `._` entry (`tar -tzf`). |
 | `check-assets --dir <dir>` | Requires exactly the version's 19 files in `<dir>`: the 9 assets, a `.minisig` for each and `latest.json`. |
 | `icons --dir <dir>` | Packs the icon PNGs into `workstation-fabric.ico` and `workstation-fabric.icns` ([crates/wsf-app/icons/README.md](../crates/wsf-app/icons/README.md)). |
 
@@ -454,12 +454,13 @@ repository.
   `mac-check` that every requirement is exactly the identifier and the
   certificate.
 
-Nothing of this has run yet: the job first runs on GitHub with the next
-release, and only the first update between two releases shows whether macOS
-keeps the grants and what the first open of a downloaded copy shows. If the
-grants are lost, the fallback is allowing the app again after each update.
-Packages made locally with `xtask package` and `xtask installers` stay signed
-ad hoc.
+The commands were tried on a Mac (macOS 27.2.1) on 2026-12-20 with a throwaway
+certificate ([PROGRESS.md](PROGRESS.md), "Release 0.1.1"); the job itself first
+runs on GitHub with the next release, and only the first update between two
+releases shows whether macOS keeps the grants and what the first open of a
+downloaded copy shows. If the grants are lost, the fallback is allowing the app
+again after each update. Packages made locally with `xtask package` and
+`xtask installers` stay signed ad hoc.
 
 ## Signing and notarization
 

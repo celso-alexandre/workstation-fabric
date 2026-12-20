@@ -1503,6 +1503,15 @@ fn a_signature_counts_only_with_the_exact_requirement_codesign_derives() {
             "wsf",
             format!("# designated => identifier \"wsf\" and certificate root = H\"{ours}\""),
         ),
+        // What codesign printed for a nested `wsf` signed with a self-signed certificate on
+        // macOS 27.2.1 (2026-12-20): a bare word is not quoted.
+        (
+            "wsf",
+            format!(
+                "Executable=/tmp/x/Workstation Fabric.app/Contents/MacOS/wsf\n\
+                 designated => identifier wsf and certificate leaf = H\"{ours}\"\n"
+            ),
+        ),
     ] {
         assert_eq!(check_requirement(&good, identifier, sha1), Ok(()), "{good}");
     }
@@ -1514,6 +1523,8 @@ fn a_signature_counts_only_with_the_exact_requirement_codesign_derives() {
         format!("designated => identifier \"wsf\" and certificate root = H\"{ours}\" or anchor apple"),
         format!("designated => identifier \"wsf\" and certificate root = H\"{ours}\" and info [x] = \"y\""),
         format!("designated => identifier \"wsf-app\" and certificate root = H\"{ours}\""),
+        format!("designated => identifier wsfx and certificate leaf = H\"{ours}\""),
+        format!("designated => identifier wsf and certificate leaf = H\"{ours}\" or anchor apple"),
         format!("designated => identifier \"wsf\" and certificate root = H\"{other}\""),
         format!("designated => certificate leaf = H\"{ours}\""),
         "designated => identifier \"wsf\" and certificate leaf[subject.CN] = \"Workstation Fabric\"".to_string(),

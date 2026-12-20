@@ -938,8 +938,11 @@ pub fn check_requirement(text: &str, identifier: &str, sha1: &str) -> Result<()>
                 .or_else(|| line.strip_prefix("# designated => "))
         })
         .ok_or_else(refused)?;
+    // codesign quotes an identifier only when it is not a bare word: `identifier wsf`, but
+    // `identifier "workstation-fabric.app"` (seen on macOS 27.2.1 on 2026-12-20).
     let hash = designated
         .strip_prefix(&format!("identifier \"{identifier}\" and certificate "))
+        .or_else(|| designated.strip_prefix(&format!("identifier {identifier} and certificate ")))
         .and_then(|rest| {
             rest.strip_prefix("root")
                 .or_else(|| rest.strip_prefix("leaf"))
