@@ -44,8 +44,9 @@ use windows::core::{Error, HSTRING, Interface, PCWSTR, Result, s, w};
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{Presented, Presenter};
 
-use super::decode::{Area, Color, Matrix, Picture};
+use super::decode::Picture;
 use super::gpu::{Gpu, create};
+use crate::picture::{fit, to_rgb};
 
 /// Positions are in pixels of the source, with pixel centres at halves.
 /// Chroma samples sit on the left luma column and between two rows, as in
@@ -87,45 +88,6 @@ struct Constants {
     offset: [f32; 2],
     first: [f32; 2],
     last: [f32; 2],
-}
-
-/// Rows that turn (Y, Cb, Cr, 1), each from 0 to 1, into R, G and B.
-fn to_rgb(color: Color) -> [[f32; 4]; 3] {
-    let (kr, kb) = match color.matrix {
-        Matrix::Bt601 => (0.299, 0.114),
-        Matrix::Bt709 => (0.2126, 0.0722),
-    };
-    let kg = 1.0 - kr - kb;
-    let (y, black, c) = if color.full_range {
-        (1.0, 0.0, 1.0)
-    } else {
-        (255.0 / 219.0, 16.0 / 219.0, 255.0 / 224.0)
-    };
-    let row = |cb: f32, cr: f32| {
-        let (cb, cr) = (cb * c, cr * c);
-        [y, cb, cr, -black - (cb + cr) * 128.0 / 255.0]
-    };
-    [
-        row(0.0, 2.0 * (1.0 - kr)),
-        row(-2.0 * (1.0 - kb) * kb / kg, -2.0 * (1.0 - kr) * kr / kg),
-        row(2.0 * (1.0 - kb), 0.0),
-    ]
-}
-
-/// The largest area with the picture's aspect ratio, centred in the target.
-fn fit(picture: &Area, width: u32, height: u32) -> Area {
-    let [w, h, tw, th] = [picture.width, picture.height, width, height].map(u64::from);
-    let (w, h) = if w * th >= h * tw {
-        (width, ((h * tw + w / 2) / w).max(1) as u32)
-    } else {
-        (((w * th + h / 2) / h).max(1) as u32, height)
-    };
-    Area {
-        x: (width - w) / 2,
-        y: (height - h) / 2,
-        width: w,
-        height: h,
-    }
 }
 
 /// Draws pictures into any render target of its device.

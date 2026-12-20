@@ -2,7 +2,7 @@
 //! and one out, each predicted from the one before it. The pictures are copied
 //! into input buffers of the encoder in system memory.
 
-use std::ffi::{CStr, c_char, c_int, c_uint, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 use std::sync::{Arc, OnceLock};
 
@@ -12,26 +12,15 @@ use wsf_core::video::{
 };
 use wsf_core::{Error, Result};
 
-use super::library::library;
+use super::cuda::Context;
+use super::library::{Blank, library};
 use super::pipewire::Picture;
 use super::vaapi;
 use crate::convert::nv12_len;
 use crate::macos_state::bitrate_changed;
 
 // Declarations from nvEncodeAPI.h of nv-codec-headers n12.0.16.1 (NVENC API
-// 12.0), and the CUDA functions that NVENC needs from dynlink_cuda.h of the
-// same package.
-
-library! {
-    Cuda = c"libcuda.so.1" {
-        fn cuInit(c_uint) -> CuResult;
-        fn cuDeviceGet(*mut c_int, c_int) -> CuResult;
-        fn cuDeviceGetName(*mut c_char, c_int, c_int) -> CuResult;
-        fn cuCtxCreate_v2(*mut CuContext, c_uint, c_int) -> CuResult;
-        fn cuCtxPopCurrent_v2(*mut CuContext) -> CuResult;
-        fn cuCtxDestroy_v2(CuContext) -> CuResult;
-    }
-}
+// 12.0).
 
 library! {
     NvApi = c"libnvidia-encode.so.1" {
@@ -40,8 +29,6 @@ library! {
     }
 }
 
-type CuResult = c_int;
-type CuContext = *mut c_void;
 type Status = c_int;
 type Handle = *mut c_void;
 
@@ -127,17 +114,6 @@ const CODECS: [(Codec, Guid); 2] = [(Codec::H264, H264), (Codec::Hevc, HEVC)];
 /// 3.5 times the size of H.264's, and HEVC's P frames were no better. See
 /// `docs/DECISIONS.md` D34.
 const STREAMED: [Codec; 1] = [Codec::H264];
-
-/// C structs for which all zeros is a valid value.
-///
-/// # Safety
-/// Only integers, nullable pointers and arrays and unions of them.
-unsafe trait Blank: Sized {
-    fn blank() -> Self {
-        // SAFETY: the implementor says so.
-        unsafe { std::mem::zeroed() }
-    }
-}
 
 /// A slot of the function list that is not used.
 type Unused = Option<unsafe extern "C" fn()>;
@@ -485,65 +461,6 @@ fn functions() -> Result<&'static Functions> {
     };
     let functions = FUNCTIONS.get_or_init(load).as_ref();
     functions.map_err(|why| Error::Unsupported(why.clone()))
-}
-
-/// A CUDA context that is current on no thread, so that NVENC may use it from
-/// any.
-struct Context {
-    cuda: &'static Cuda,
-    handle: CuContext,
-}
-
-impl Drop for Context {
-    fn drop(&mut self) {
-        if !self.handle.is_null() {
-            // SAFETY: our context, used for the last time.
-            unsafe { (self.cuda.cuCtxDestroy_v2)(self.handle) };
-        }
-    }
-}
-
-impl Context {
-    /// On the first GPU, with its name.
-    fn new() -> Result<(Context, String)> {
-        let cuda = Cuda::get()?;
-        let failed = |what, result| Error::Unsupported(format!("CUDA: {what} failed ({result})"));
-        let (mut device, mut name) = (0, [0 as c_char; 128]);
-        // SAFETY: each writes to a local of its type; the name is
-        // terminated within its length.
-        unsafe {
-            match (cuda.cuInit)(0) {
-                0 => {}
-                // `CUDA_ERROR_NO_DEVICE`
-                100 => return Err(Error::Unsupported("no NVIDIA GPU".into())),
-                result => return Err(failed("starting", result)),
-            }
-            let result = (cuda.cuDeviceGet)(&mut device, 0);
-            if result != 0 {
-                return Err(failed("opening the GPU", result));
-            }
-            (cuda.cuDeviceGetName)(name.as_mut_ptr(), name.len() as c_int - 1, device);
-        }
-        let mut context = Context {
-            cuda,
-            handle: ptr::null_mut(),
-        };
-        // SAFETY: the new context is written to the field and becomes current
-        // on this thread; the second call takes it off again.
-        unsafe {
-            let result = (cuda.cuCtxCreate_v2)(&mut context.handle, 0, device);
-            if result != 0 {
-                return Err(failed("creating a context", result));
-            }
-            let result = (cuda.cuCtxPopCurrent_v2)(&mut ptr::null_mut());
-            if result != 0 {
-                return Err(failed("releasing the context", result));
-            }
-        }
-        // SAFETY: terminated, see above.
-        let name = unsafe { CStr::from_ptr(name.as_ptr()) };
-        Ok((context, name.to_string_lossy().into_owned()))
-    }
 }
 
 /// An encode session.

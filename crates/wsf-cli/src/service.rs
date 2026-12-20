@@ -17,7 +17,8 @@ use wsf_core::control::{
 };
 use wsf_core::keymap::key_name;
 use wsf_core::kvm::Ownership;
-use wsf_core::protocol::{ALPN_SESSION, APP_VERSION, PROTOCOL_MINOR};
+use wsf_core::protocol::{ALPN_SESSION, APP_VERSION, PROTOCOL_MINOR, ScreenInfo};
+use wsf_core::video::{DisplayMode, monitor_mode};
 use wsf_core::{Node, NodeEvent, PendingPairing, Timeouts};
 
 use crate::commands::{self, describe_config, describe_event, peer_os};
@@ -54,9 +55,18 @@ struct State {
     window_secs: u64,
     window_until: Option<Instant>,
     lines: VecDeque<EventLine>,
+    /// What the viewer said each local screen shows one to one, kept by the
+    /// screen poll so that a snapshot neither waits for the viewer nor asks
+    /// the OS.
+    native_modes: Vec<(ScreenInfo, DisplayMode)>,
 }
 
 impl Service {
+    /// Keeps the screens' native modes for snapshots.
+    pub fn set_native_modes(&self, modes: Vec<(ScreenInfo, DisplayMode)>) {
+        self.state().native_modes = modes;
+    }
+
     pub fn new(
         node: Arc<Node>,
         home: PathBuf,
@@ -263,6 +273,13 @@ impl Service {
             })
             .collect();
         let st = self.state();
+        let native_modes = local_screens
+            .iter()
+            .map(|screen| {
+                let cached = st.native_modes.iter().find(|(s, _)| s == screen);
+                cached.map_or_else(|| monitor_mode(screen), |(_, mode)| *mode)
+            })
+            .collect();
         let secs_left = st
             .window_until
             .map(|until| until.saturating_duration_since(Instant::now()).as_secs());
@@ -323,6 +340,7 @@ impl Service {
                     }),
                 })
                 .collect(),
+            native_modes,
             local_screens,
             peer_screens: peer_screens
                 .into_iter()

@@ -1331,11 +1331,23 @@ pub fn chooser_devices(snapshot: &Snapshot) -> Vec<&PeerInfo> {
     peers.filter(|p| p.session.is_some()).collect()
 }
 
+/// The size in pixels of local monitor `monitor`, counted from 1: what a
+/// virtual display needs to be shown one to one there. Its size in pointer
+/// units from a service that does not say.
+fn native_size(snapshot: &Snapshot, monitor: usize) -> Option<(u32, u32)> {
+    let index = monitor.checked_sub(1)?;
+    let screen = snapshot.local_screens.get(index)?;
+    let native = snapshot
+        .native_modes
+        .get(index)
+        .map(|m| (m.width, m.height));
+    Some(native.unwrap_or((screen.width, screen.height)))
+}
+
 /// Sizes for a new virtual display on `monitor`: its own first, then a few
 /// common ones.
 pub fn size_choices(snapshot: &Snapshot, monitor: usize) -> Vec<(u32, u32)> {
-    let screen = snapshot.local_screens.get(monitor.wrapping_sub(1));
-    let own = screen.map(|s| (s.width, s.height));
+    let own = native_size(snapshot, monitor);
     let common = COMMON_SIZES.into_iter().filter(|c| Some(*c) != own);
     own.into_iter().chain(common).collect()
 }
@@ -1356,12 +1368,12 @@ pub fn show_command(
     monitor: usize,
     what: ShowWhat,
 ) -> Option<Command> {
-    let screen = snapshot.local_screens.get(monitor.checked_sub(1)?)?;
+    let own = native_size(snapshot, monitor)?;
     Some(match what {
         // The size is the one it looks like: HiDPI doubles the pixels in each
         // direction. The console's `x2` alone only doubles the scale.
         ShowWhat::Virtual { size, hz, hidpi } => {
-            let (width, height) = size.unwrap_or((screen.width, screen.height));
+            let (width, height) = size.unwrap_or(own);
             let factor = if hidpi { 2 } else { 1 };
             Command::ViewMode {
                 peer,
@@ -2027,6 +2039,7 @@ mod tests {
             ownership: OwnershipInfo::Local,
             displays: Vec::new(),
             local_screens: vec![screen(0), screen(2560)],
+            native_modes: Vec::new(),
             peer_screens: Vec::new(),
             keymaps: Vec::new(),
             pairing: PairingInfo {
@@ -2620,6 +2633,19 @@ mod tests {
             shown_here(&s)[0].target,
             "Virtual display 2560×1440 at 60 Hz, HiDPI (5120×2880 pixels)"
         );
+
+        // A monitor at 150 % on Wayland: 3440x1440 logical units, 5160x2160
+        // pixels. Its own size is the one in pixels, so nothing is scaled.
+        let pixels = |width, height| DisplayMode {
+            width,
+            height,
+            refresh_mhz: 60_000,
+            scale_milli: 1000,
+        };
+        s.native_modes = vec![pixels(2560, 1440), pixels(5160, 2160)];
+        let command = show_command(&s, id, 2, ShowWhat::DEFAULT).map(|c| c.line());
+        assert_eq!(command, Some(format!("view {id} on 2 5160x2160@60")));
+        assert_eq!(size_choices(&s, 2)[..2], [(5160, 2160), (1920, 1080)]);
     }
 
     #[test]

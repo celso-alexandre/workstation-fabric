@@ -18,8 +18,8 @@ use crate::kvm::ViewAssignment;
 use crate::protocol::{DisplayReject, DisplayReply, DisplayRequest, MediaOpen};
 use crate::topology::{Action, Projection};
 use crate::video::{
-    CodecCaps, EncodedFrame, Feedback, Next, PlayStats, Receiver, Sender, SourceStats, StreamStats,
-    VideoSink, VideoSource, default_bitrate_kbps, negotiate, play,
+    CodecCaps, DisplayMode, EncodedFrame, Feedback, Next, PlayStats, Receiver, Sender, SourceStats,
+    StreamStats, VideoSink, VideoSource, default_bitrate_kbps, monitor_mode, negotiate, play,
 };
 
 /// Streams of this device's displays, per peer and in total.
@@ -199,6 +199,16 @@ impl Node {
         st.end_views("replaced", |v| v.monitor.same_place(&monitor));
         self.inner.start_view(&mut st, view);
         Ok(())
+    }
+
+    /// The virtual display that the local screen `monitor` shows one to one.
+    /// Waits while a viewer window opens.
+    pub fn native_mode(&self, monitor: &ScreenInfo) -> DisplayMode {
+        let viewer = lock(&self.inner.display_viewer);
+        match viewer.as_ref() {
+            Some(viewer) => viewer.native_mode(monitor),
+            None => monitor_mode(monitor),
+        }
     }
 
     /// Stops showing a peer on the local screen `monitor`.

@@ -6,6 +6,18 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Linux: a PC with an NVIDIA GPU shows displays of peers on Wayland, decoded
+  on the GPU (NVDEC). AMD and Intel GPUs and X11 sessions cannot show them
+  yet. Never tried on a Linux desktop.
+
+### Changed
+
+- Showing a peer on a monitor without naming a size now asks for a virtual
+  display of the monitor's size in pixels, so a scaled monitor on Linux shows
+  it one to one.
+
 ### Fixed
 
 - Windows: when the PC was busy, the first picture of a shown display could

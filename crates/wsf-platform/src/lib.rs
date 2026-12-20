@@ -21,7 +21,8 @@
 //!   suppression lease.
 //! - [`warp_cursor`]: moves the local cursor.
 //! - [`display_host`] and [`display_viewer`]: the two ends of display
-//!   streaming. The host exists on all three OSes, the viewer on Windows.
+//!   streaming. The host exists on all three OSes, the viewer on Windows
+//!   and on Linux (Wayland with NVDEC).
 //! - [`permissions`]: OS permissions the adapters need and whether they are
 //!   granted (macOS and Linux; empty on Windows).
 //! - [`keep_awake`]: keeps the display on and the system awake while a
@@ -55,14 +56,14 @@ pub use macos::{
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{display_host, injector, permissions, screens};
+pub use linux::{display_host, display_viewer, injector, permissions, screens};
 
 mod unsupported;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use unsupported::clipboard;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::display_host;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub use unsupported::display_viewer;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use unsupported::{Capture, KeepAwake, keep_awake, warp_cursor};
@@ -89,6 +90,9 @@ mod bitstream;
     allow(dead_code)
 )]
 mod displays;
+// What the renderers of decoded pictures share (Windows and Linux).
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+mod picture;
 
 // Pure helpers of the Linux adapter, compiled everywhere for the same reason.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]

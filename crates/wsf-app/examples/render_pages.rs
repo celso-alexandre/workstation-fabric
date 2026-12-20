@@ -143,6 +143,7 @@ mod linux {
                 },
             ],
             local_screens: vec![screen(0), screen(2560)],
+            native_modes: Vec::new(),
             peer_screens: vec![PeerScreens {
                 peer: mac,
                 screens: vec![ScreenInfo {

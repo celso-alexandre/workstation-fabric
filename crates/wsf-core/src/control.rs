@@ -21,7 +21,7 @@ use tracing::{debug, warn};
 
 use crate::kvm::Side;
 use crate::protocol::ScreenInfo;
-use crate::video::DisplayTarget;
+use crate::video::{DisplayMode, DisplayTarget};
 use crate::{DeviceId, DiscoveredPeer, DisplayRole, Error, PairedPeer, Result};
 
 /// Version of this protocol, exchanged in `Hello`.
@@ -181,6 +181,11 @@ pub struct Snapshot {
     pub ownership: OwnershipInfo,
     pub displays: Vec<DisplayInfo>,
     pub local_screens: Vec<ScreenInfo>,
+    /// For each local screen, in the same order, the virtual display that it
+    /// shows one to one (`Node::native_mode`). Empty from a service that
+    /// predates it.
+    #[serde(default)]
+    pub native_modes: Vec<DisplayMode>,
     pub peer_screens: Vec<PeerScreens>,
     pub keymaps: Vec<KeyMapInfo>,
     pub pairing: PairingInfo,

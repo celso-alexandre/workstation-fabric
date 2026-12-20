@@ -502,7 +502,16 @@ async fn poll_screens(svc: Service, test: bool) {
         tick.tick().await;
         let problem = match wsf_platform::screens() {
             Ok(screens) if !screens.is_empty() || !test => {
-                svc.node.set_local_screens(screens);
+                svc.node.set_local_screens(screens.clone());
+                // Asking the viewer can wait for a window that opens.
+                let node = svc.node.clone();
+                let modes = tokio::task::spawn_blocking(move || {
+                    let mode = |screen| (screen, node.native_mode(&screen));
+                    screens.into_iter().map(mode).collect()
+                });
+                if let Ok(modes) = modes.await {
+                    svc.set_native_modes(modes);
+                }
                 continue;
             }
             Ok(_) => "no screen".to_string(),

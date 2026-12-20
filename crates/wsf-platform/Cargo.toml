@@ -49,4 +49,12 @@ futures-util = { version = "0.3.34", default-features = false, features = ["std"
 reis = { version = "0.7.1", features = ["tokio"] }
 rustix = { version = "1.1.6", default-features = false, features = ["std", "time"] }
 tokio = { workspace = true, features = ["rt", "net", "time", "macros"] }
+# The viewer: Wayland through the system library, opened at run time, and
+# wgpu (Vulkan, GL as fallback) to draw. All already in the tree through the
+# app (GPUI), with the features it uses.
+raw-window-handle = "0.6.2"
+wayland-backend = { version = "0.3.17", features = ["client_system", "dlopen"] }
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "gles", "wgsl"] }
 x11rb = { version = "0.14.0", features = ["xtest", "randr"] }

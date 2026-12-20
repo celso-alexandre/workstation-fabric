@@ -43,6 +43,18 @@ macro_rules! library {
 }
 pub(super) use library;
 
+/// C structs for which all zeros is a valid value.
+///
+/// # Safety
+/// Only integers, nullable pointers, `Option`s of function pointers and
+/// arrays and unions of them.
+pub unsafe trait Blank: Sized {
+    fn blank() -> Self {
+        // SAFETY: the implementor says so.
+        unsafe { std::mem::zeroed() }
+    }
+}
+
 pub fn open(file: &CStr) -> Result<*mut c_void, String> {
     // SAFETY: a valid string. The initializers of the libraries named in this
     // crate have no demands on their caller.

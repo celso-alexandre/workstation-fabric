@@ -1088,8 +1088,9 @@ fn cargo_packager_gets_the_app_as_main_binary_the_cli_licenses_and_icons() {
         // What wsf and wsf-app link to, glibc from the Ubuntu 24.04 build, and the Vulkan
         // loader GPUI draws through.
         r#""depends": ["libc6 (>= 2.39)", "libgcc-s1", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0", "libvulkan1"]"#,
-        // Mesa's drivers as the fallback, and the libraries a Linux source opens (D34).
-        r#""priority": "optional\u000aRecommends: mesa-vulkan-drivers, libpipewire-0.3-0t64, libva2, libva-drm2""#,
+        // Mesa's drivers as the fallback, the libraries a Linux source opens (D34) and the
+        // Wayland client library that the viewer opens.
+        r#""priority": "optional\u000aRecommends: mesa-vulkan-drivers, libpipewire-0.3-0t64, libva2, libva-drm2, libwayland-client0""#,
         r#""signingIdentity": "-""#,
         r#""minimumSystemVersion": "11.0""#,
     ] {

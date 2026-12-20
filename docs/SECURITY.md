@@ -471,6 +471,27 @@ parsers of complicated formats.
   picture that imitates a local dialog gets no keystrokes from this PC, except
   through the control session that the user started.
 
+### On Linux (D43)
+
+- Parsing is left to NVIDIA's parser in `libnvcuvid` and to the decoder of the
+  GPU, both part of NVIDIA's driver and loaded into the `wsf` process. A fault
+  in them is a fault in `wsf`, with the rights of the user.
+- The parser's callbacks check every sequence before a decoder is made: the
+  stream's codec, 8-bit 4:2:0, a coded size within what the GPU reports and
+  within 8192 pixels per side, a display area inside it with even sides. The
+  decode status of every picture is read after mapping; an error, also a
+  concealed one, drops the frame, the parser and the decoder, and the viewer
+  waits for a keyframe. Pitches and sizes are checked before a copy. The
+  callbacks never unwind into the driver.
+- Frames other than keyframes are refused before they reach a new or reset
+  decoder, and an empty frame never reaches it.
+- No damaged input was given to NVDEC: on the test PC it runs in the driver
+  of the GPU that the desktop uses.
+- The window is a Wayland toplevel. Wayland lets no client refuse the focus,
+  so the compositor may give it the keyboard when it opens; it reads no keys
+  and passes nothing on. Linux cannot control a peer through the picture
+  (no input capture), so the picture only shows.
+
 ## Local control channel
 
 The node runs in one process per home (`wsf service`, or `wsf run`); the

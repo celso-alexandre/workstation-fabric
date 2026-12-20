@@ -19,7 +19,7 @@ describes what exists today and the boundaries later phases build on.
   OS; adapters only translate between the OS and core types. Adapter
   traits are defined in `wsf-core`. `InputInjector` has Windows, macOS and
   Linux implementations and a test recorder. Of the display traits, `Decoder`,
-  `Presenter` and `DisplayViewer` have a Windows implementation, and
+  `Presenter` and `DisplayViewer` have Windows and Linux implementations, and
   `Capture`, `Encoder`, `VirtualDisplayDriver` and `DisplayHost` one for each
   OS. All but `VirtualDisplayDriver` have synthetic ones for tests and
   `--test-display`. State
@@ -432,7 +432,9 @@ the monitor.
   would keep `wsf` from starting there.
 - `decode`: a synchronous decoder transform in low latency mode. One access
   unit goes in and its picture comes out of the same call; a frame without a
-  picture is an error, after which the decoder is flushed. On the GPU the
+  picture is an error, after which the decoder is flushed. Only a new or
+  flushed decoder may give its first picture with one of the next four
+  frames, and it gets no frame but a keyframe first (D42). On the GPU the
   picture is a slice of the decoder's own texture array, held until the next
   picture. Without a GPU decoder the CPU decodes and the picture is uploaded.
 - `present`: the shader (NV12 to RGB by the matrix and range of the stream)
@@ -446,6 +448,33 @@ the monitor.
 
 The decoder returns before the GPU is done. Nothing waits for it: Direct3D
 orders decoding, drawing and presenting on the GPU.
+
+`picture` (compiled on every OS) holds what both renderers share: the color
+description, the crop, `to_rgb` (the matrix and range as shader constants)
+and `fit` (the largest area with the picture's aspect).
+
+### Linux viewer (2026-12-20)
+
+`wsf_platform::display_viewer` on a Wayland session with an NVIDIA GPU opens a
+`Player` made of `NvDecoder` and `WindowPresenter` (D43).
+
+- `cuda`: CUDA through `libcuda.so.1`, shared with NVENC; a context made, then
+  popped, and pushed around each call.
+- `nvdec`: NVIDIA's parser and decoder through `libnvcuvid.so.1`. The parser
+  calls back inside `cuvidParseVideoData`: on a new sequence (sizes checked
+  against the GPU's limits and `MAX_SIDE`, then the decoder made), to decode,
+  and to show, where the picture is mapped, its decode status read and both
+  planes copied into host memory. A frame whose picture did not come during
+  its own call is an error; the parser and the decoder are then dropped and the
+  next keyframe starts anew. The callbacks never unwind into the driver.
+- `present`: the renderer (the Windows shader in WGSL, on wgpu) and the
+  presenter, which uploads both planes, draws and presents on the playing
+  thread and reads the compositor's events there without waiting.
+- `wayland`: the outputs (logical place from xdg-output, size in pixels from
+  the current mode) and the window: a fullscreen xdg-shell toplevel on the
+  output that shows the monitor, the cursor hidden over it.
+- `viewer`: the factory, and the monitor's size in pixels for
+  `DisplayViewer::native_mode`.
 
 ### macOS source (Phase 3d)
 
@@ -607,7 +636,7 @@ Later phases add, each behind its own module and permission:
 
 - input capture on Linux (after Phase 2c), the clipboard on Linux, images and
   files on the clipboard;
-- display: streaming from Linux, viewers on macOS and Linux;
+- display: the viewer on macOS;
 - audio: capture, Opus streaming, mixing, virtual microphone;
 - topology: physical and virtual displays and which machine each shows;
 - contexts and automation: typed, inspectable actions with per-machine

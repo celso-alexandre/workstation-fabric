@@ -241,8 +241,10 @@ The `.deb` depends on what the two programs link (`libc6 (>= 2.39)`,
 Vulkan loader `libvulkan1`, through which the app draws. It recommends
 `mesa-vulkan-drivers`, the software fallback for a GPU without a Vulkan
 driver, and the libraries `wsf` opens at run time to stream a Linux desktop
-(D34): `libpipewire-0.3-0t64`, `libva2` and `libva-drm2`, by their Ubuntu
-24.04 names. NVENC's libraries come with NVIDIA's driver. cargo-packager
+(D34), `libpipewire-0.3-0t64`, `libva2` and `libva-drm2`, and the Wayland
+client `libwayland-client0`, which `wsf` opens to show displays of peers
+(D43), by their Ubuntu
+24.04 names. NVENC's and NVDEC's libraries come with NVIDIA's driver. cargo-packager
 0.11.8 has no `Recommends` field, so the line rides on the `Priority` value,
 and `xtask installers` reads both fields back from the built package. The
 AppImage carries the X libraries it links, not the Vulkan loader, so the

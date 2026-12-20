@@ -5,12 +5,15 @@ virtual display, shown on the Windows PC over Wi-Fi and controlled from there.
 That was the first hardware session, below; the second one tried the key map
 and the fixes made after the first. The sources on Windows (3e) and
 Linux (3f), the Windows display driver (3g) and everything about Linux desktops
-have not met real hardware. Viewers on macOS and Linux do not exist. By the
+have not met real hardware. A Linux viewer for NVIDIA GPUs exists since
+2026-12-20 (its decoder and drawing tested in WSL2, its window never run); the
+macOS viewer does not exist. By the
 priorities of 2026-12-17 the interface (Phase 5) came first: the
 background service, the tray and menu bar and the main window are built, tested
 on the Windows PC with simulated peers and compiled for Linux and macOS (Phase 5
-status below); nothing of it has met a second machine. Next: an installable
-release, then Phase 3 again ([ROADMAP.md](ROADMAP.md), D36). Criteria are
+status below); nothing of it has met a second machine. Releases 0.1.0 and 0.1.1
+followed; since 2026-12-20 the work is Phase 3 again ([ROADMAP.md](ROADMAP.md),
+D36). Criteria are
 from [ROADMAP.md](ROADMAP.md); levels from
 [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md). Where a status table further down
 says "simulation" or "type-checked", a hardware session may have gone further.
@@ -540,6 +543,26 @@ in [PERFORMANCE.md](PERFORMANCE.md).
 | macOS adapter (general pasteboard, "Paste from Other Apps" report) | Compiled | Built on the Mac by `scripts/check.sh` in the second hardware session; never run against the pasteboard. Reading the pasteboard from Terminal brought no prompt there (Mac probe) |
 | Linux adapter | Not started | Needs the portal's Clipboard interface or data-control on Wayland, selection ownership on X11 |
 | Two real machines | Not tried | Part C of the second hardware session |
+
+## Linux viewer status (2026-12-20)
+
+D43. Built on 2026-12-20; nothing of it has run on a Linux desktop.
+
+| Item | Status | Evidence |
+|---|---|---|
+| NVDEC probe | Run in WSL2 | A throwaway C program (not in the repository) on the RTX 3080: H.264 to 4096x4096, HEVC to 8192x8192 (also 4:4:4); with no display delay and each frame one whole picture, 30 of 30 frames of NVENC's H.264 and HEVC gave their picture inside their own call |
+| Decoder (`linux/nvdec.rs`), sizes and offsets of the declarations | Done in simulation | Pinned against gcc 15 on x86_64. Gated `gpu_nvdec_decodes` (`WSF_LIVE_GPU_TESTS=1`, WSL2, RTX 3080): NVENC's H.264 and HEVC of generated pictures at 1280x720 and 1278x722 (a height that is not a multiple of 16), 40 frames each, one picture per frame, worst luma 41.7 to 47.2 dB and chroma 53.7 to 57.7 dB against the pictures they came from, at most 7.8 dB against the picture before, full range BT.709 from the stream, a frame other than a keyframe refused first. With the chroma read at the coded height instead, the test fails at 1278x722 (checked once, then put back). No damaged input was given to NVDEC |
+| Renderer (`linux/present.rs`) | Done in simulation | Twins of the four Windows drawing tests (colors by the standards, pixel for pixel, chroma on the left column, scaling on black) on Mesa's lavapipe in every Linux test run in WSL2; the gated test also drew a decoded picture there. GitHub's `ubuntu-24.04` image has no Mesa Vulkan driver installed, so these tests print "skipped" in the release workflow. With one Vulkan device per test, about one run in ten of the tests crashed inside Mesa or the Vulkan loader in WSL2 (3 of 30 whole suites); the tests now share one device and crashed in none of 160 runs |
+| Window (`linux/wayland.rs`), present modes | Compiled, never run | WSL2's own compositor (WSLg) was not used: it shows windows on the test PC's desktop and may take the focus. The output choice is unit-tested |
+| `display_viewer`, X11 refusal, no NVIDIA | Compiled | Message texts only |
+| Screens without the remote desktop session | Compiled, never run | Falls back to the outputs' logical rectangles |
+| Default view size in pixels (`native_mode`) | Done in simulation | The app's chooser test covers a 150 % monitor; the service caches the sizes from its screen poll |
+| `wsf` links | Checked | `ldd` of the release `wsf` in WSL2: libgcc_s, libm, libc, as before |
+
+Limits: no AMD or Intel GPU (VA-API decoding is not built), no X11 session, no
+odd picture sizes, no control through the picture (Linux has no input
+capture), nothing keeps the display awake, and the window probably takes the
+focus when it opens.
 
 ## Phase 3b status (2026-12-17)
 

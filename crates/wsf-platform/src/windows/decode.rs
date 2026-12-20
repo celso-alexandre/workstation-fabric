@@ -21,10 +21,8 @@ use wsf_core::video::{Codec, Decoder, DisplayMode, EncodedFrame};
 
 use super::gpu::Gpu;
 use super::mf::MediaFoundation;
+pub use crate::picture::{Area, Color, MAX_SIDE, Matrix};
 
-/// Largest side of a coded picture. Bounds what a hostile stream can make
-/// the decoder allocate.
-pub const MAX_SIDE: u32 = 8192;
 /// A frame that keeps the decoder busy for more steps than this is hostile;
 /// an honest one takes three (new type, picture, end).
 const MAX_STEPS: usize = 32;
@@ -36,27 +34,6 @@ pub const MAX_LATE: usize = 4;
 /// An access unit delimiter. The software HEVC decoder returns a picture only
 /// once it sees the start of the next one.
 const HEVC_DELIMITER: [u8; 7] = [0, 0, 0, 1, 0x46, 0x01, 0x50];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Matrix {
-    Bt601,
-    Bt709,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Color {
-    pub matrix: Matrix,
-    pub full_range: bool,
-}
-
-/// A rectangle in pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Area {
-    pub x: u32,
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
-}
 
 /// A decoded NV12 picture. Its content stays until the next one is decoded.
 pub struct Picture {

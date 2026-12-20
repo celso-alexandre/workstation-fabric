@@ -1,4 +1,4 @@
-//! What has no adapter yet: showing a display except on Windows, input capture
+//! What has no adapter yet: showing a display on macOS, input capture
 //! and cursor warping on Linux (the controller side), keeping the display awake
 //! and the clipboard on Linux, and everything on other OSes.
 

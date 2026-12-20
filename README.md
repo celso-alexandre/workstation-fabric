@@ -26,7 +26,9 @@ VideoToolbox; macOS 12.3 or later). In a first short test a MacBook's virtual
 display ran on the Windows PC over Wi-Fi and was controlled from there. Phase 3e adds a Windows PC as the source: the encoders are tested
 on one PC with generated pictures, the capture has never run. Phase 3f adds
 Linux as the source (GNOME and KDE on Wayland; NVIDIA, AMD or Intel GPU),
-compiled and tested in parts, not yet run on a desktop. See
+compiled and tested in parts, not yet run on a desktop. A Linux PC with an
+NVIDIA GPU can show displays of peers on Wayland (NVDEC); its decoder and
+drawing are tested in WSL, its window has never run. See
 [docs/ROADMAP.md](docs/ROADMAP.md) and
 [docs/PROGRESS.md](docs/PROGRESS.md).
 
@@ -41,7 +43,7 @@ once on the Windows PC against services on 127.0.0.1.
 
 ## Install
 
-Version 0.1.0 (2026-12-18) is on the
+Version 0.1.1 (2026-12-20) is on the
 [Releases page](https://github.com/gabaeba/workstation-fabric/releases). Each
 release carries, for the app (`wsf-app`) with the command-line tool (`wsf`)
 beside it:

@@ -294,9 +294,26 @@ pub trait DisplayHost: Send {
     ) -> Result<(ScreenInfo, Box<dyn VideoSource>)>;
 }
 
+/// A virtual display of the monitor's size at 60 Hz: shown one to one where
+/// screens are measured in pixels, as on Windows.
+pub fn monitor_mode(monitor: &ScreenInfo) -> DisplayMode {
+    DisplayMode {
+        width: monitor.width,
+        height: monitor.height,
+        refresh_mhz: 60_000,
+        scale_milli: 1000,
+    }
+}
+
 /// Opens sinks: the part of a platform that shows displays.
 pub trait DisplayViewer: Send {
     fn decoders(&self) -> Vec<CodecCaps>;
+    /// The virtual display that `monitor` shows one to one: its size in
+    /// pixels, which differs from its size in pointer units where those are
+    /// logical (Wayland, macOS).
+    fn native_mode(&self, monitor: &ScreenInfo) -> DisplayMode {
+        monitor_mode(monitor)
+    }
     /// Opens a window that covers `monitor`.
     fn open(
         &mut self,

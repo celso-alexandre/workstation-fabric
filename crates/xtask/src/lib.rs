@@ -1317,9 +1317,12 @@ FunctionEnd
 pub const DEB_DEPENDS: &str =
     "libc6 (>= 2.39), libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1";
 /// The `.deb`'s `Recommends`: Mesa's Vulkan drivers, the software fallback for a GPU without
-/// one of its own, and the libraries `wsf` opens at run time to stream a Linux desktop (D34):
-/// PipeWire and libva with its DRM part, under their Ubuntu 24.04 package names.
-pub const DEB_RECOMMENDS: &str = "mesa-vulkan-drivers, libpipewire-0.3-0t64, libva2, libva-drm2";
+/// one of its own, the libraries `wsf` opens at run time to stream a Linux desktop (D34):
+/// PipeWire and libva with its DRM part, and the Wayland client library, which it opens to show
+/// displays of peers, under their Ubuntu 24.04 package names. NVIDIA's libraries come with the
+/// driver.
+pub const DEB_RECOMMENDS: &str =
+    "mesa-vulkan-drivers, libpipewire-0.3-0t64, libva2, libva-drm2, libwayland-client0";
 
 /// cargo-packager's configuration for one installer of `target`: the app as the main binary
 /// with the CLI beside it, from `binaries` (the release folder), into `out`, with the icons in

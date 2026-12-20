@@ -1,28 +1,39 @@
-//! Linux adapters: screens, input injection and streaming displays (`host`,
-//! Wayland only). The session type picks the path at runtime:
+//! Linux adapters: screens, input injection, streaming displays (`host`,
+//! Wayland only) and showing displays of peers (`viewer`, Wayland with
+//! NVDEC). The session type picks the path at runtime:
 //!
 //! - Wayland (GNOME 45+, KDE Plasma 6.1+): the xdg-desktop-portal
 //!   RemoteDesktop session (`ashpd`) hands over an EI socket, and input is
 //!   emulated over EI (`reis`). The session runs on its own thread; screens
-//!   are the regions of its absolute pointer device, in logical pixels.
+//!   are the regions of its absolute pointer device, in logical pixels, or
+//!   without it the outputs' logical rectangles.
 //! - X11: XTest for input and RandR for screens (`x11rb`), in X pixels.
 //!
 //! Capture (controlling peers from Linux) and cursor warping are not
 //! implemented; see `unsupported`.
 //!
 //! Verification: compiled, linted and unit-tested on Linux (WSL2) only; the
-//! PipeWire client ran against a private daemon and NVENC on a GPU through
-//! WSL2, both with generated pictures. Never run on a desktop. See
+//! PipeWire client ran against a private daemon, NVENC and NVDEC on a GPU
+//! through WSL2, all with generated pictures, and the viewer's renderer on
+//! the CPU. Never run on a desktop. See
 //! docs/PROGRESS.md for the manual test steps. Pure logic lives in
 //! `linux_state`, `spa`, `convert` and `h264` and is tested on every OS.
 
+mod cuda;
 mod host;
 mod library;
+mod nvdec;
 mod nvenc;
 mod pipewire;
+mod present;
 mod vaapi;
+#[cfg(test)]
+mod video_tests;
+mod viewer;
+mod wayland;
 
 pub use host::display_host;
+pub use viewer::display_viewer;
 
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -83,14 +94,29 @@ fn os_error(what: &str, e: impl std::fmt::Display) -> Error {
     Error::Io(std::io::Error::other(format!("{what}: {e}")))
 }
 
-/// This device's screens: X11 monitors, or the regions of the running
-/// remote desktop session on Wayland.
+/// This device's screens: X11 monitors, or on Wayland the regions of the
+/// running remote desktop session, else the outputs (with `--no-inject`).
 pub fn screens() -> Result<Vec<ScreenInfo>> {
     match session() {
         Some(SessionKind::X11) => x11_screens(),
-        Some(SessionKind::Wayland) => session_screens(),
+        Some(SessionKind::Wayland) => session_screens().unwrap_or_else(output_screens),
         None => Err(no_session()),
     }
+}
+
+/// The outputs' logical rectangles, which a viewer can choose from. Input
+/// injection, which starts the session, is in the same units on GNOME and
+/// KDE.
+fn output_screens() -> Result<Vec<ScreenInfo>> {
+    let outputs = wayland::outputs()?;
+    let mut screens: Vec<ScreenInfo> = outputs.into_iter().map(|o| o.screen).collect();
+    if screens.is_empty() {
+        return Err(Error::Unsupported(
+            "the Wayland compositor has no output".into(),
+        ));
+    }
+    mark_primary(&mut screens);
+    Ok(screens)
 }
 
 /// Injects through XTest on X11, or through a RemoteDesktop portal session
@@ -288,20 +314,19 @@ fn session_regions() -> Regions {
         .unwrap_or_default()
 }
 
-fn session_screens() -> Result<Vec<ScreenInfo>> {
+/// `None` while the session is not running.
+fn session_screens() -> Option<Result<Vec<ScreenInfo>>> {
     match SESSION_SCREENS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
         .map(|regions| regions.screens.as_slice())
     {
-        Some([]) => Err(Error::Injection(
+        Some([]) => Some(Err(Error::Injection(
             "the remote desktop session has no absolute pointer region".into(),
-        )),
-        Some(screens) => Ok(screens.to_vec()),
-        None => Err(Error::Injection(
-            "on Wayland the screens come from the remote desktop session, which is not running (it starts with input injection)".into(),
-        )),
+        ))),
+        Some(screens) => Some(Ok(screens.to_vec())),
+        None => None,
     }
 }
 

@@ -962,3 +962,56 @@ frame later under load; before, the stream lost it and asked for a keyframe.
 
 Would change: a late picture after the first one, or more than four frames
 before it, in any run.
+
+## D43. The Linux viewer: NVDEC and a Wayland window drawn with wgpu (2026-12-20)
+
+Decided without review on 2026-12-20.
+
+1. **Decoding through NVDEC with NVIDIA's own parser.** `libnvcuvid.so.1` is
+   opened at run time like the other system libraries of D34, with its
+   functions and structs declared by hand from nv-codec-headers n12.0.16.1 and
+   their sizes and offsets pinned against what gcc printed. NVIDIA's parser
+   reads the bitstream, so `wsf` writes no slice parsing of its own. With no
+   display delay and each frame as one packet marked as a whole picture, every
+   frame gives its picture inside its own call: 30 of 30 frames in a probe in
+   WSL2 on 2026-12-20, then every frame of the gated test. The picture is copied
+   to host memory and uploaded to the window's GPU; sharing it between CUDA and
+   Vulkan saves both copies and comes when a measurement asks for it. H.264 and
+   HEVC, 8-bit 4:2:0. The keyframe rule of D42 applies: frames other than
+   keyframes are refused until a keyframe gave a picture.
+2. **AMD and Intel GPUs have no Linux viewer yet.** VA-API decodes but does not
+   parse: `wsf` would read slice headers and keep reference lists itself, on
+   input from peers, and nothing here can run VA-API (the test machine's user
+   is not in the `render` group). Chosen over building it unrun. When it is
+   built it is not offered until it has run on a GPU, as with NVENC's HEVC
+   (D34). Rejected: FFmpeg or GStreamer (LGPL), a software decoder (ships a
+   codec).
+3. **Native Wayland, X11 later.** The window is an xdg-shell toplevel made
+   fullscreen on the output that shows the monitor, through libwayland-client
+   opened at run time (`wayland-client` with its system backend), sized in
+   physical pixels with the fractional scale and viewporter protocols where
+   the compositor offers both, else the output's integer scale. X11 sessions
+   are refused with a message, as the Linux source refuses them. Drawing is
+   wgpu (Vulkan, GL as fallback) with the Windows shader written in WGSL.
+   wayland-client and wgpu were in `Cargo.lock` already through the app; `wsf`
+   still links only libc, libm and libgcc_s. Wayland lets no client refuse the
+   focus, so the window probably takes it when it opens, unlike on Windows.
+4. **Present modes that never wait for the compositor:** Mailbox, else
+   Immediate, else FIFO. FIFO waits for a frame callback that a hidden window
+   never gets, which would stop the playing thread until it shows again.
+5. **One to one pixels by default (D27).** `view` without a size and the app
+   asked for a virtual display of the monitor's size in pointer units, which
+   on Wayland and macOS are logical, so a scaled monitor got a picture scaled
+   up. `DisplayViewer::native_mode` now gives the size in pixels (the default
+   keeps the size in pointer units, right on Windows); the service keeps it
+   per screen from its screen poll and sends it in snapshots.
+6. **Screens without the remote desktop session.** On Wayland `screens()`
+   came only from the remote desktop session, which starts with input
+   injection. Without it the outputs' logical rectangles are used, so a viewer
+   with `--no-inject` can choose a monitor.
+7. **Odd sizes are refused.** NV12 needs an even width and height here; a
+   stream of an odd size fails with a message.
+
+Would change: a Linux PC with an AMD or Intel GPU to test on (VA-API
+decoding), a compositor that refuses the window or its size, or a measurement
+that asks for the copies to go.

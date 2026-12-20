@@ -239,12 +239,7 @@ fn view(node: &Node, prefix: &str, number: &str, what: &[&str]) -> Result<()> {
     let (local, peers) = node.screens();
     let monitor = screen_number(&local, number)?;
     let target = match what {
-        [] => DisplayTarget::Virtual(DisplayMode {
-            width: monitor.width,
-            height: monitor.height,
-            refresh_mhz: 60_000,
-            scale_milli: 1000,
-        }),
+        [] => DisplayTarget::Virtual(node.native_mode(&monitor)),
         ["screen", number] => {
             let screens = peers.into_iter().find(|(id, _)| *id == peer);
             let screens = screens.map(|(_, screens)| screens).unwrap_or_default();
