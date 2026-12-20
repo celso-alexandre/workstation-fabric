@@ -30,6 +30,17 @@ terminal in the repository. "Expect" is what should happen; write down what
 differs. The earlier plan further down ("Next hardware session (planned)",
 Parts B to D, and the Phase 5b parts) stays open and optional.
 
+The test PC has 0.1.1 installed. Before any step that runs a program from
+`target\release` there, quit the installed app (tray icon, Quit), which also
+stops its service: both would use the same home, port and control channel.
+Part 5 uses the installed one again; it reads what a development build wrote
+and ignores the fields it does not know.
+
+If time is short, the parts that decide something are Part 1 steps 2 to 6
+(the Mac as a source still works after the change to `wsf run`, and the
+viewer on the PC) and Part 6 steps 1 to 4 (sound on Windows and macOS at
+all).
+
 ### Part 1: the Mac (about 40 minutes)
 
 The MacBook, the hub unplugged from it, the test PC paired with it.
@@ -317,6 +328,9 @@ there.
   its IOProc; the units of WASAPI's device position under process loopback;
   whether PipeWire can still run a call queued on its loop while a stream is
   torn down.
+- macOS: the capture's IOProc wakes the hand-off thread with Rust's
+  `Thread::unpark`; whether that is safe on Core Audio's real-time thread is
+  unverified (Part 6 step 3 will show dropouts if not).
 
 ## Review of the audio code (2026-12-20)
 
@@ -1011,7 +1025,11 @@ Left as they were, each unlikely or minor, and fixed in a later session on
   next keyframe then takes the path of a flushed decoder, which the test
   already passed. One run of the 20 timed out in
   `a_stream_between_two_nodes_shows_the_picture` (30 s) under that load, in the
-  code before the check
+  code before the check. With the check, the gated
+  `gpu_and_cpu_decode_h264_and_hevc` (no window: NVIDIA's H.264 and HEVC at
+  2560x1440 through the decoders on the RTX 3080 and on the CPU, 280 frames a
+  run, any refused frame failing the test) passed 5 runs idle and 3 under 24
+  busy loops.
 
 Second review (2026-12-20), of VA-API decoding and the Linux keep-awake
 request, with fresh eyes: no high or medium findings; the parser and the
