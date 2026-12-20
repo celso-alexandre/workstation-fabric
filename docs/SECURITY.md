@@ -575,7 +575,13 @@ parsers of complicated formats.
   loaded into the `wsf` process: a fault in it is a fault in `wsf`. Indices
   into the decoder's surfaces come from `wsf`'s own reference handling, and
   the picture is copied out with every row checked against the image the
-  driver returns. No input, damaged or not, has reached a VA-API driver.
+  driver returns. A P slice may not predict from a frame made up for a gap
+  whose surface nothing was decoded into, so no picture shows memory the
+  decoder never wrote. After each picture the driver is asked for its
+  status; a decoding error it reports drops the frame like any other damage.
+  Some drivers conceal errors and report nothing: their pictures are shown
+  and predicted from until the next keyframe. No input, damaged or not, has
+  reached a VA-API driver.
 - The window is a Wayland toplevel. Wayland lets no client refuse the focus,
   so the compositor may give it the keyboard when it opens; it reads no keys
   and passes nothing on. Linux cannot control a peer through the picture

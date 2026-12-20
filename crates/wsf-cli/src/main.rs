@@ -573,6 +573,9 @@ async fn keep_awake(svc: Service) {
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut held = None;
     let mut warned = false;
+    // Asked since busy last went false. Without a portal each attempt costs a
+    // thread, a runtime and a D-Bus connection on Linux, so once is enough.
+    let mut asked = false;
     loop {
         tick.tick().await;
         let node = &svc.node;
@@ -582,11 +585,13 @@ async fn keep_awake(svc: Service) {
             .any(|d| d.state == DisplayState::Running);
         let busy = streaming || node.ownership() != Ownership::Local;
         if !busy {
+            asked = false;
             // Taking and dropping it can wait for the desktop portal on Linux.
             if let Some(guard) = held.take() {
                 let _ = tokio::task::spawn_blocking(move || drop(guard)).await;
             }
-        } else if held.is_none() {
+        } else if held.is_none() && !asked {
+            asked = true;
             let take = || wsf_platform::keep_awake(KEEP_AWAKE_REASON);
             match tokio::task::spawn_blocking(take).await {
                 Ok(Ok(guard)) => held = Some(guard),

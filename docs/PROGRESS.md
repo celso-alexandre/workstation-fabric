@@ -722,7 +722,7 @@ D43. Built on 2026-12-20; nothing of it has run on a Linux desktop.
 | Renderer (`linux/present.rs`) | Done in simulation | Twins of the four Windows drawing tests (colors by the standards, pixel for pixel, chroma on the left column, scaling on black) on Mesa's lavapipe in every Linux test run in WSL2; the gated test also drew a decoded picture there. GitHub's `ubuntu-24.04` image has no Mesa Vulkan driver installed, so these tests print "skipped" in the release workflow. With one Vulkan device per test, about one run in ten of the tests crashed inside Mesa or the Vulkan loader in WSL2 (3 of 30 whole suites); the tests now share one device and crashed in none of 160 runs |
 | Window (`linux/wayland.rs`), present modes | Compiled, never run | WSL2's own compositor (WSLg) was not used: it shows windows on the test PC's desktop and may take the focus. The output choice is unit-tested |
 | H.264 parser and decoding process for VA-API (`h264/syntax.rs`, `h264/dpb.rs`, `h264/va.rs`; D47) | Done in simulation | Unit tests on every OS: order counts of types 0, 1 and 2, memory management operations 1 to 6, long-term frames in a later list, list modifications 0 to 2, gaps in `frame_num`, each refusal by name, the headers of the Linux source's writer, the buffers' sizes, offsets and bit fields against gcc (libva 2.23). Gated `gpu_nvidia_parser_agrees` (WSL2, RTX 3080): on NVENC's streams at 1280x720, one with a keyframe at 30 and one with the refresh of D44 (frame 39 never given), all 119 pictures agree with NVIDIA's parser, made-up frame included; list 0 of frame 40 starts with frame 38. Windows: Microsoft's encoder, CAVLC and CABAC, 270 slices. 1000 streams with seeded damaged, lost and swapped frames (about 8,700 frames) through parser and buffers: no panic, every bound kept, an IDR picture decodes after each. Each new test was seen to fail with its logic broken |
-| VA-API decoder (`linux/vaapi/decode.rs`), only with `WSF_VAAPI_DECODE=1` | Compiled | Never run: no AMD or Intel GPU here, and the WSL user is not in the `render` group. Gated `gpu_vaapi_decodes` (VA-API's encoder into its decoder, 1278x722) is written for a PC with such a GPU |
+| VA-API decoder (`linux/vaapi/decode.rs`), only with `WSF_VAAPI_DECODE=1` | Compiled | Never run: no AMD or Intel GPU here, and the WSL user is not in the `render` group. Gated `gpu_vaapi_decodes` (VA-API's encoder into its decoder, 1278x722) is written for a PC with such a GPU. The driver's decode status is asked after each picture; only the reading of its error list and the list's layout (against gcc) are tested |
 | `display_viewer`, X11 refusal, no NVIDIA | Compiled | Message texts only |
 | Screens without the remote desktop session | Compiled, never run | Falls back to the outputs' logical rectangles |
 | Default view size in pixels (`native_mode`) | Done in simulation | The app's chooser test covers a 150 % monitor; the service caches the sizes from its screen poll |
@@ -784,6 +784,23 @@ Left as they were, each unlikely or minor, and fixed in a later session on
   already passed. One run of the 20 timed out in
   `a_stream_between_two_nodes_shows_the_picture` (30 s) under that load, in the
   code before the check
+
+Second review (2026-12-20), of VA-API decoding and the Linux keep-awake
+request, with fresh eyes: no high or medium findings; the parser and the
+reference handling kept every bound traced. Fixed after it:
+
+- VA-API: the driver is asked for each picture's status, and a decoding error
+  it reports is damage. Drivers that conceal errors report nothing.
+- VA-API: a P slice that names a frame made up for a gap, on a surface nothing
+  was decoded into, is refused; it would have predicted from memory the
+  decoder never wrote. NVENC's refresh of D44 still decodes: its made-up frame
+  reuses a decoded surface (the gated comparison with NVIDIA's parser passed
+  again).
+- VA-API: a sequence that keeps no frames may have I slices only, and nothing
+  of it is listed to the driver as kept.
+- Linux without the Inhibit portal: `wsf` asked the portal again every second
+  while a stream ran or a device was controlled, each time with a thread, a
+  runtime and a D-Bus connection. It now asks once until that ends.
 
 Still open, for the Mac tests:
 

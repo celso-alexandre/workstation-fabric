@@ -679,6 +679,9 @@ pub fn slice(unit: &[u8], sets: &Sets) -> Result<Slice> {
     if first_mb >= sps.width_mbs * sps.height_mbs {
         return Err(damage("first_mb_in_slice out of range"));
     }
+    if slice_type == 0 && sps.max_num_ref_frames == 0 {
+        return Err(damage("a P slice in a sequence that keeps no frames"));
+    }
     let frame_num = r.bits(sps.log2_max_frame_num)?;
     if idr && frame_num != 0 {
         return Err(damage("an IDR picture with a frame_num"));
@@ -1628,6 +1631,19 @@ pub mod tests {
             &pic,
             "slice_qp_delta out of range",
         );
+        // A sequence that keeps no frames has I slices only.
+        let none_kept = Seq {
+            refs: 0,
+            ..seq.clone()
+        };
+        let sets_none = super::tests::sets(&none_kept, &pic).unwrap();
+        let (unit, _) = p.write(&none_kept, &pic);
+        refused(
+            super::slice(&unit, &sets_none),
+            "a sequence that keeps no frames",
+        );
+        let (unit, _) = Head::default().write(&none_kept, &pic);
+        assert!(super::slice(&unit, &sets_none).is_ok());
 
         // A header cut short.
         let sets = super::tests::sets(&seq, &pic).unwrap();

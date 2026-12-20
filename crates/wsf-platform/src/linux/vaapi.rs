@@ -72,6 +72,8 @@ library! {
         fn vaRenderPicture(Handle, Id, *mut Id, c_int) -> Status;
         fn vaEndPicture(Handle, Id) -> Status;
         fn vaSyncSurface(Handle, Id) -> Status;
+        fn vaQuerySurfaceStatus(Handle, Id, *mut c_int) -> Status;
+        fn vaQuerySurfaceError(Handle, Id, Status, *mut *mut c_void) -> Status;
     }
 }
 

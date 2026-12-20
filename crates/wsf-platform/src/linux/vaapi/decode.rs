@@ -227,9 +227,75 @@ impl Session {
         };
         display.check("describing a picture", rendered)?;
         display.check("decoding a picture", ended)?;
+        // Whether the driver found the picture damaged. Some drivers conceal
+        // errors and report nothing.
+        let mut status = 0;
+        let queried = match synced {
+            // SAFETY: our surface, decoded; the status is written to a local.
+            0 => unsafe { (api.vaQuerySurfaceStatus)(handle, target, &mut status) },
+            error => error,
+        };
+        if queried == DECODING_ERROR {
+            return Err(self.damage(target));
+        }
         display.check("waiting for a picture", synced)?;
+        // A driver without the status query decodes all the same.
+        if queried != UNIMPLEMENTED {
+            display.check("asking for a picture's status", queried)?;
+        }
         Ok(target)
     }
+
+    /// A picture the driver found damaged, with the macroblocks it names.
+    fn damage(&self, surface: Id) -> Error {
+        let (api, handle) = (self.display.api, self.display.handle);
+        let mut list = ptr::null_mut();
+        // SAFETY: our surface; libva writes the address of its own list to a
+        // local.
+        let status =
+            unsafe { (api.vaQuerySurfaceError)(handle, surface, DECODING_ERROR, &mut list) };
+        let records = list.cast::<MbErrors>();
+        if status != 0 || records.is_null() {
+            return Error::Video("VA-API: a damaged picture".into());
+        }
+        // SAFETY: libva's list ends with a record of status -1 and lives until
+        // the next call for this surface; `damaged_macroblocks` reads no
+        // record after that one.
+        let read = |i| unsafe { records.add(i).read() };
+        let count = damaged_macroblocks((0..MAX_ERRORS).map(read));
+        Error::Video(format!("VA-API: a damaged picture ({count} macroblocks)"))
+    }
+}
+
+/// `VA_STATUS_ERROR_DECODING_ERROR`
+const DECODING_ERROR: c_int = 0x17;
+/// `VA_STATUS_ERROR_UNIMPLEMENTED`
+const UNIMPLEMENTED: c_int = 0x14;
+/// The most records of `vaQuerySurfaceError` read, for a list without its
+/// end.
+const MAX_ERRORS: usize = 1024;
+
+/// `VASurfaceDecodeMBErrors`
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct MbErrors {
+    /// 1 with details; -1 ends the list.
+    status: i32,
+    start_mb: u32,
+    end_mb: u32,
+    /// `VADecodeErrorType`: a missing slice, damaged macroblocks, a reset.
+    error_type: c_int,
+    num_mb: u32,
+    reserved: [u32; 3],
+}
+
+/// The macroblocks that records name as damaged. Reads none after the
+/// record that ends the list.
+fn damaged_macroblocks(records: impl Iterator<Item = MbErrors>) -> u64 {
+    (records.take_while(|record| record.status != -1))
+        .filter(|record| record.status == 1)
+        .map(|record| u64::from(record.num_mb))
+        .sum()
 }
 
 impl Drop for Session {
@@ -496,8 +562,40 @@ mod tests {
     use super::*;
     use crate::convert::test_picture;
     use crate::linux::pipewire;
+    use std::mem::{offset_of, size_of};
     use std::time::Duration;
     use wsf_core::video::{DisplayMode, EncodeRequest, Encoder, Refresh, StreamConfig};
+
+    /// Sizes, offsets and values that gcc 15 printed on x86_64 for
+    /// `va/va.h` of libva 2.23.
+    #[test]
+    fn errors_are_laid_out_as_in_c() {
+        assert_eq!(size_of::<MbErrors>(), 32);
+        assert_eq!(offset_of!(MbErrors, start_mb), 4);
+        assert_eq!(offset_of!(MbErrors, end_mb), 8);
+        assert_eq!(offset_of!(MbErrors, error_type), 12);
+        assert_eq!(offset_of!(MbErrors, num_mb), 16);
+        assert_eq!(offset_of!(MbErrors, reserved), 20);
+        assert_eq!(DECODING_ERROR, 0x17);
+    }
+
+    /// The list of `vaQuerySurfaceError` is read up to the record that ends
+    /// it, and no further.
+    #[test]
+    fn decode_errors_are_read_up_to_their_end() {
+        let record = |status, num_mb| MbErrors {
+            status,
+            start_mb: 0,
+            end_mb: 0,
+            error_type: 1,
+            num_mb,
+            reserved: [0; 3],
+        };
+        // A record without details counts nothing.
+        let list = [record(1, 5), record(0, 7), record(1, 3), record(-1, 9)];
+        let past = std::iter::from_fn(|| -> Option<MbErrors> { panic!("read past the end") });
+        assert_eq!(damaged_macroblocks(list.into_iter().chain(past)), 8);
+    }
 
     /// VA-API's encoder and decoder on generated pictures, for a Linux PC
     /// with an AMD or Intel GPU; elsewhere it says why it cannot run. Uses

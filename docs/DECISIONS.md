@@ -1112,7 +1112,10 @@ the desktop portal (`org.freedesktop.portal.Inhibit`, flags idle and suspend)
 through `ashpd`, already in the tree for the screen cast and remote desktop
 portals; its `inhibit` feature adds no crate to `Cargo.lock`. The request is
 closed when the stream and control end, and the portal also drops it when the
-connection that made it closes.
+connection that made it closes. If it cannot be made, `wsf` asks again only
+after the stream and control have ended once (changed after the second review
+of 2026-12-20: it asked every second, each time with a thread, a runtime and a
+D-Bus connection).
 
 Rejected:
 
@@ -1173,9 +1176,16 @@ Chosen:
    memory management operations in a slice, order counts beyond 32 bits, a
    new sequence without an IDR picture, slices of two pictures or out of
    order, and a CABAC slice whose header does not end where its alignment
-   bits say. Redundant slices are skipped. After a refusal everything is
-   forgotten, and the viewer waits for a keyframe with its parameter sets
-   (D42's rule), as NVDEC does.
+   bits say. Redundant slices are skipped. Added after the second review of
+   2026-12-20: P slices in a sequence that keeps no frames, a P slice whose
+   list 0 names a made-up frame on a surface nothing was decoded into (its
+   memory was never written), and a picture the driver reports damaged
+   (`vaSyncSurface` or `vaQuerySurfaceStatus` answer
+   `VA_STATUS_ERROR_DECODING_ERROR`; the macroblocks that
+   `vaQuerySurfaceError` names go into the message). Some drivers conceal
+   errors and report nothing; their pictures are shown and predicted from.
+   After a refusal everything is forgotten, and the viewer waits for a
+   keyframe with its parameter sets (D42's rule), as NVDEC does.
 4. **`slice_data_bit_offset`:** the slice data buffer is the escaped unit
    from its header byte; the offset counts the bits from that byte to
    `slice_data()` without emulation prevention bytes, and not the alignment

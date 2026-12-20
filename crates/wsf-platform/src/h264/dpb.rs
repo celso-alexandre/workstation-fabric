@@ -33,8 +33,7 @@ pub struct Frame {
     pub frame_num: u32,
     pub kept: Kept,
     /// Made up for a gap in `frame_num` (8.2.5.2); its surface holds an
-    /// older picture. Read by the tests that compare with NVIDIA's parser.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// older picture, or none.
     pub non_existing: bool,
     /// Top and bottom field order counts.
     pub poc: [i32; 2],
@@ -119,6 +118,11 @@ pub struct Stream {
     // For types 1 and 2: of the previous picture.
     prev_offset: i64,
     prev_frame_num: u32,
+    /// The surfaces a picture was decoded into, a bit each: made-up frames
+    /// sit on others too. The decoder keeps its surfaces while the coded size
+    /// and their number stay, and makes new ones when either changes or the
+    /// stream is reset, as this assumes.
+    written: u32,
 }
 
 /// `FrameNumWrap`, and `PicNum` of a frame (8.2.4.1).
@@ -248,8 +252,16 @@ impl Stream {
                 0 => self.list0(&sps, &header)?,
                 _ => Vec::new(),
             };
+            // A made-up frame on a surface nothing was decoded into would
+            // let the slice predict from memory the decoder never wrote.
+            let unwritten = |f: &Frame| f.non_existing && self.written & 1 << f.surface == 0;
+            if list0.iter().any(unwritten) {
+                return Err(damage("a P slice that refers to a frame never decoded"));
+            }
             planned.push(Planned { header, list0, nal });
         }
+        // At most 17 surfaces.
+        self.written |= 1 << current.surface;
         let refs = self.dpb.clone();
         self.mark(&sps, &first, current, &order)?;
         Ok(Plan {
@@ -265,9 +277,15 @@ impl Stream {
 
     /// An IDR picture: a new sequence, nothing kept (8.2.5.1).
     fn start(&mut self, sps: Arc<Sps>) {
+        let shape = |s: &Sps| (s.width_mbs, s.height_mbs, pool(s));
+        let written = match &self.active {
+            Some(active) if shape(active) == shape(&sps) => self.written,
+            _ => 0,
+        };
         *self = Stream {
             sets: std::mem::take(&mut self.sets),
             active: Some(sps),
+            written,
             ..Stream::default()
         };
     }
@@ -569,8 +587,11 @@ impl Stream {
             poc = [shift(poc[0])?, shift(poc[1])?];
             frame_num = 0;
         }
-        if let Some(kept) = kept {
-            if self.dpb.len() >= sps.max_num_ref_frames.max(1) as usize {
+        // A sequence that keeps no frames has I slices only (`syntax` refuses
+        // P slices there), so VA-API never sees a frame it was told is not
+        // kept.
+        if let Some(kept) = kept.filter(|_| sps.max_num_ref_frames > 0) {
+            if self.dpb.len() >= sps.max_num_ref_frames as usize {
                 return Err(damage("more reference frames than the sequence keeps"));
             }
             self.dpb.push(Frame {
@@ -943,10 +964,37 @@ mod tests {
         };
         let mut run = Run::new(seq, Pic::default());
         run.feed(&Head::default()).unwrap();
-        let plan = run.feed(&Head::p(3)).unwrap();
+        // Predicted from frame 0: the made-up frames sit on surfaces nothing
+        // was decoded into.
+        let from_0 = Head {
+            modifications: Some(vec![(0, 2)]),
+            ..Head::p(3)
+        };
+        let plan = run.feed(&from_0).unwrap();
         let counts: Vec<_> = plan.refs.iter().map(|f| f.poc[0]).collect();
         assert_eq!(counts, [0, 2, 4]);
         assert_eq!(plan.current.poc, [6, 6]);
+    }
+
+    /// A sequence that keeps no frames keeps none for VA-API either.
+    #[test]
+    fn a_sequence_that_keeps_no_frames_lists_none() {
+        let seq = Seq {
+            refs: 0,
+            ..Seq::default()
+        };
+        let mut run = Run::new(seq, Pic::default());
+        run.feed(&Head::default()).unwrap();
+        let intra = Head {
+            idr: false,
+            frame_num: 1,
+            poc_lsb: 2,
+            marking: Marking::Window,
+            ..Head::default()
+        };
+        let plan = run.feed(&intra).unwrap();
+        assert!(plan.refs.is_empty());
+        assert!(run.kept().is_empty());
     }
 
     /// Each refusal of the decoding process by its name; after each, an IDR
@@ -1081,6 +1129,21 @@ mod tests {
                 annex_b(&[one_frame(&adaptive(1, &[]))]),
             ],
             "more reference frames than the sequence keeps",
+        ));
+        // Sixteen frames kept, and frames 1 to 14 never came: the frame made
+        // up for 14, first in the list, sits on a surface nothing was decoded
+        // into.
+        let sixteen = Seq {
+            refs: 16,
+            ..seq.clone()
+        };
+        let sixteen_frame = |head: &Head| head.write(&sixteen, &pic).0;
+        cases.push((
+            vec![
+                annex_b(&[sixteen.sps(), pic.pps(), sixteen_frame(&idr)]),
+                annex_b(&[sixteen_frame(&Head::p(15))]),
+            ],
+            "a P slice that refers to a frame never decoded",
         ));
         // Order counts beyond 32 bits.
         let huge = Seq {
