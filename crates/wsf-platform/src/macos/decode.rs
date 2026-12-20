@@ -282,8 +282,10 @@ impl VtDecoder {
     }
 
     fn run(&mut self, frame: &EncodedFrame) -> Result<Picture> {
-        let keyframe = frame.reference.is_none();
         let split = split(&frame.data, self.codec)?;
+        // As the peer says, and as its slices show: a frame named a keyframe
+        // without an IDR or IRAP slice cannot start a session.
+        let keyframe = frame.reference.is_none() && split.keyframe;
         if split.new_format(&self.sets) {
             if !keyframe {
                 return Err(Error::Video(

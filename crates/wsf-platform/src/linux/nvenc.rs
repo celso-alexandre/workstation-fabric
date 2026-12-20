@@ -865,21 +865,32 @@ impl Encoder for NvEncoder {
         // A refresh from a frame that the encoder still keeps predicts from
         // it, once the frames after it are taken out of use. Any other refresh
         // is a keyframe.
-        let from = match request.refresh {
+        let mut from = match request.refresh {
             Refresh::From(frame) if self.kept.contains(&frame) => Some(frame),
             _ => None,
         };
-        if let Some(from) = from {
+        if let Some(kept) = from {
+            // A driver that cannot drop a reference gets a keyframe instead.
             let session = &self.session;
-            for &gone in self.kept.iter().filter(|&&kept| kept > from) {
-                // SAFETY: plain call; the frame is named by its time stamp.
-                let status = unsafe {
-                    call!(session.api, invalidate_ref_frames)(session.handle, gone.into())
-                };
-                session.check("dropping a reference", status)?;
+            let dropped = self
+                .kept
+                .iter()
+                .filter(|&&frame| frame > kept)
+                .all(|&gone| {
+                    let invalidate = session.api.invalidate_ref_frames;
+                    // SAFETY: plain call; the frame is named by its time stamp.
+                    let status = invalidate.map(|f| unsafe { f(session.handle, gone.into()) });
+                    if status != Some(0) {
+                        tracing::debug!("NVENC could not drop frame {gone} ({status:?})");
+                    }
+                    status == Some(0)
+                });
+            match dropped {
+                true => self.kept.retain(|&frame| frame <= kept),
+                false => from = None,
             }
-            self.kept.retain(|&kept| kept <= from);
-        } else if request.refresh != Refresh::None {
+        }
+        if from.is_none() && request.refresh != Refresh::None {
             params.encode_pic_flags = FORCE_IDR | OUTPUT_PARAMETER_SETS;
         }
         params.input_time_stamp = request.frame.into();

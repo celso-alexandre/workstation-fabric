@@ -80,6 +80,9 @@ pub struct Split<'a> {
     pub parameter_sets: Vec<&'a [u8]>,
     /// The other units, each behind its big-endian length of 4 bytes.
     pub data: Vec<u8>,
+    /// Whether it holds a slice that needs no earlier picture: an IDR slice
+    /// of H.264, an IRAP slice of HEVC.
+    pub keyframe: bool,
 }
 
 impl Split<'_> {
@@ -94,11 +97,12 @@ impl Split<'_> {
 /// parameter sets and the rest. The inverse of [`annex_b`].
 pub fn split(unit: &[u8], codec: Codec) -> Result<Split<'_>> {
     let malformed = |what: &str| Error::Video(format!("encoded frame with {what}"));
-    // The type of a unit from its first byte, and the types of the
-    // parameter sets: sequence and picture, and for HEVC video.
-    let (kind, needed): (fn(u8) -> u8, &[u8]) = match codec {
-        Codec::H264 => (|nal| nal & 31, &[7, 8]),
-        Codec::Hevc => (|nal| nal >> 1 & 63, &[32, 33, 34]),
+    // The type of a unit from its first byte, the types of the parameter
+    // sets (sequence and picture, and for HEVC video), and those of slices
+    // that need no earlier picture.
+    let (kind, needed, intra): (fn(u8) -> u8, &[u8], _) = match codec {
+        Codec::H264 => (|nal| nal & 31, &[7, 8], 5..=5),
+        Codec::Hevc => (|nal| nal >> 1 & 63, &[32, 33, 34], 16..=23),
         Codec::Av1 | Codec::Synthetic => return Err(malformed("a codec without NAL units")),
     };
     // Zero bytes may come before the first start code.
@@ -109,6 +113,7 @@ pub fn split(unit: &[u8], codec: Codec) -> Result<Split<'_>> {
     let mut split = Split {
         parameter_sets: Vec::new(),
         data: Vec::with_capacity(unit.len()),
+        keyframe: false,
     };
     let mut kinds = Vec::new();
     for count in 1.. {
@@ -129,13 +134,27 @@ pub fn split(unit: &[u8], codec: Codec) -> Result<Split<'_>> {
         if count > MAX_UNITS {
             return Err(malformed(&format!("more than {MAX_UNITS} units")));
         }
-        if needed.contains(&kind(nal[0])) {
+        // Three zero bytes, or two and a 2, never occur inside a unit.
+        if nal
+            .windows(3)
+            .any(|bytes| bytes[..2] == [0, 0] && bytes[2] <= 2)
+        {
+            return Err(malformed("a unit with a forbidden byte sequence"));
+        }
+        let unit_kind = kind(nal[0]);
+        if needed.contains(&unit_kind) {
             if nal.len() > MAX_SET_LEN || split.parameter_sets.len() == MAX_SETS {
                 return Err(malformed("parameter sets beyond the limits"));
             }
-            kinds.push(kind(nal[0]));
+            // A second one of a kind could describe another picture size
+            // than the one checked before decoding.
+            if kinds.contains(&unit_kind) {
+                return Err(malformed("two parameter sets of one kind"));
+            }
+            kinds.push(unit_kind);
             split.parameter_sets.push(nal);
         } else {
+            split.keyframe |= intra.contains(&unit_kind);
             // Below 2^32: frames have at most 16 MiB.
             let len = u32::try_from(nal.len()).map_err(|_| malformed("a unit over 4 GiB"))?;
             split.data.extend_from_slice(&len.to_be_bytes());
@@ -240,6 +259,23 @@ mod tests {
         }
     }
 
+    /// Only a frame with an IDR slice (H.264, type 5) or an IRAP slice (HEVC,
+    /// types 16 to 23) may start a decoder.
+    #[test]
+    fn keyframes_are_told_by_their_slices() {
+        let frame = |units: &[&[u8]]| [&[][..], &units.join(&START_CODE[..])].join(&START_CODE[..]);
+        let keyframe = |codec, units: &[&[u8]]| split(&frame(units), codec).unwrap().keyframe;
+        assert!(keyframe(Codec::H264, &[&[0x67, 1], &[0x68, 1], &[0x65, 1]]));
+        assert!(!keyframe(
+            Codec::H264,
+            &[&[0x67, 1], &[0x68, 1], &[0x41, 1]]
+        ));
+        // IDR_W_RADL (19) and CRA (21), against TRAIL_R (1).
+        assert!(keyframe(Codec::Hevc, &[&[0x26, 1, 1]]));
+        assert!(keyframe(Codec::Hevc, &[&[0x2a, 1, 1]]));
+        assert!(!keyframe(Codec::Hevc, &[&[0x02, 1, 1]]));
+    }
+
     #[test]
     fn a_new_format_is_one_with_other_parameter_sets() {
         let [(codec, sets, others), _] = access_units();
@@ -265,7 +301,20 @@ mod tests {
         let many_units = slice.repeat(MAX_UNITS + 1);
         let many_sets = [sps, pps].repeat(MAX_SETS / 2 + 1);
         let start = |units: &[&[u8]]| [&[][..], &units.join(&START_CODE[..])].join(&START_CODE[..]);
-        let cases: [(Vec<u8>, &str); 11] = [
+        let cases: [(Vec<u8>, &str); 14] = [
+            // A second size: checked would be the first, decoded the second.
+            (
+                start(&[sps, &[0x67, 77], pps, slice]),
+                "two sequence parameter sets",
+            ),
+            (
+                start(&[sps, pps, &[0x65, 0, 0, 2, 7]]),
+                "00 00 02 inside a unit",
+            ),
+            (
+                start(&[sps, pps, &[0x65, 0, 0, 0, 7]]),
+                "00 00 00 inside a unit",
+            ),
             (vec![], "nothing"),
             (slice.to_vec(), "no start code"),
             ([&[0, 1], slice].concat(), "a short start code"),

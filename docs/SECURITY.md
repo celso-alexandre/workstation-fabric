@@ -481,8 +481,9 @@ parsers of complicated formats.
   within 8192 pixels per side, a display area inside it with even sides. The
   decode status of every picture is read after mapping; an error, also a
   concealed one, drops the frame, the parser and the decoder, and the viewer
-  waits for a keyframe. Pitches and sizes are checked before a copy. The
-  callbacks never unwind into the driver.
+  waits for a keyframe. After a refused sequence nothing more of that frame
+  reaches the decoder, which is dropped. Pitches and sizes are checked before
+  a copy. The callbacks never unwind into the driver.
 - Frames other than keyframes are refused before they reach a new or reset
   decoder, and an empty frame never reaches it.
 - No damaged input was given to NVDEC: on the test PC it runs in the driver
@@ -498,10 +499,12 @@ Type-checked only; nothing of it has run on a Mac.
 
 - Parsing is left to VideoToolbox inside the `wsf` process. `wsf` only splits
   each frame into its parameter sets and its other units: at most 1024 units,
-  16 parameter sets of at most 4096 bytes each, and a frame must start with a
-  start code and hold no empty unit; anything else is refused before
-  VideoToolbox sees it. That step is tested on every OS with seeded random and
-  damaged frames. No damaged input was given to VideoToolbox.
+  one parameter set of each kind of at most 4096 bytes, and a frame must start
+  with a start code and hold no empty unit and no sequence that Annex B forbids
+  inside one (three zero bytes, or two and a 2); anything else is refused
+  before VideoToolbox sees it. One parameter set of each kind keeps the size
+  checked below the size decoded. That step is tested on every OS with seeded
+  random and damaged frames. No damaged input was given to VideoToolbox.
 - The size that Core Media reads from the parameter sets, coded and shown, is
   checked against 8192 pixels before a session is made. If Core Media reports
   a cropped size, a stream could ask for a larger coded picture, bounded only
@@ -509,7 +512,8 @@ Type-checked only; nothing of it has run on a Mac.
 - A frame without its picture, an error, a dropped frame, more than one
   picture or a picture of another size than the stream drops the session; the
   viewer waits for a keyframe, and frames other than keyframes never reach a
-  new session.
+  new session. A keyframe is a frame the peer calls one and whose slices need
+  no earlier picture (IDR in H.264, IRAP in HEVC).
 - The panel takes no focus and ignores the mouse, as the Windows window does.
   It cannot hide the cursor: while the Mac controls a peer through the
   picture, the Mac's own arrow stays visible in the middle of that monitor.

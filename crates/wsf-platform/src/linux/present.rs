@@ -389,7 +389,9 @@ impl WindowPresenter {
             .ok_or_else(|| failed("no handles", &"null"))?;
         let raw_display = RawDisplayHandle::Wayland(WaylandDisplayHandle::new(display.0));
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
+            // wgpu's GL offers only FIFO on Wayland, which `present_mode`
+            // refuses.
+            backends: wgpu::Backends::VULKAN,
             ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display))
         });
         // SAFETY: the display and the surface belong to the window, which
@@ -429,7 +431,13 @@ impl WindowPresenter {
             color_space: wgpu::SurfaceColorSpace::Auto,
             width,
             height,
-            present_mode: present_mode(&caps.present_modes),
+            present_mode: present_mode(&caps.present_modes).ok_or_else(|| {
+                let offered = format!("{:?}", caps.present_modes);
+                failed(
+                    "only present modes that can wait for the compositor",
+                    &offered,
+                )
+            })?,
             desired_maximum_frame_latency: 1,
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: Vec::new(),
@@ -458,13 +466,12 @@ impl WindowPresenter {
     }
 }
 
-/// One that never waits for the compositor: FIFO waits for a frame callback,
-/// which a hidden window never gets, and would stop the playing thread. Only
-/// FIFO is left when the driver offers nothing else.
-fn present_mode(offered: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+/// One that never waits for the compositor. FIFO waits for a frame callback,
+/// which a hidden window never gets, and would stop the playing thread for as
+/// long, so a driver that offers only FIFO cannot show displays.
+fn present_mode(offered: &[wgpu::PresentMode]) -> Option<wgpu::PresentMode> {
     let modes = [wgpu::PresentMode::Mailbox, wgpu::PresentMode::Immediate];
-    let found = modes.into_iter().find(|mode| offered.contains(mode));
-    found.unwrap_or(wgpu::PresentMode::Fifo)
+    modes.into_iter().find(|mode| offered.contains(mode))
 }
 
 impl Presenter for WindowPresenter {

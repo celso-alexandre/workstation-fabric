@@ -993,13 +993,16 @@ Decided without review on 2026-12-20.
    physical pixels with the fractional scale and viewporter protocols where
    the compositor offers both, else the output's integer scale. X11 sessions
    are refused with a message, as the Linux source refuses them. Drawing is
-   wgpu (Vulkan, GL as fallback) with the Windows shader written in WGSL.
+   wgpu (Vulkan) with the Windows shader written in WGSL.
    wayland-client and wgpu were in `Cargo.lock` already through the app; `wsf`
    still links only libc, libm and libgcc_s. Wayland lets no client refuse the
    focus, so the window probably takes it when it opens, unlike on Windows.
 4. **Present modes that never wait for the compositor:** Mailbox, else
-   Immediate, else FIFO. FIFO waits for a frame callback that a hidden window
-   never gets, which would stop the playing thread until it shows again.
+   Immediate. FIFO waits for a frame callback that a hidden window never gets,
+   which would stop the playing thread until it shows again, so a driver that
+   offers only FIFO cannot show displays (changed after the review of
+   2026-12-20; wgpu's GL backend, which offers only FIFO on Wayland, is no
+   longer used).
 5. **One to one pixels by default (D27).** `view` without a size and the app
    asked for a virtual display of the monitor's size in pointer units, which
    on Wayland and macOS are logical, so a scaled monitor got a picture scaled

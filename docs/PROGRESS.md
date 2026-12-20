@@ -686,6 +686,47 @@ odd picture sizes, no control through the picture (Linux has no input
 capture), nothing keeps the display awake, and the window probably takes the
 focus when it opens.
 
+## Review of the decoding and display code (2026-12-20)
+
+Two reviews with fresh eyes, one of Windows and Linux, one of macOS and the
+shared code, read everything that decodes frames of peers or shows them
+(nothing could run for the macOS part). Neither found a memory-safety defect,
+an unbounded allocation or a panic across a C boundary. Fixed after them:
+
+- macOS: a frame with two parameter sets of one kind is refused; a second
+  sequence parameter set could have described another picture size than the
+  one checked before decoding. Three zero bytes, or two and a 2, inside a unit
+  are refused. A frame starts a session only if its slices show it needs no
+  earlier picture, not only because the peer says so.
+- Linux, NVDEC: after the parser's callback refused a sequence, nothing more of
+  that frame reaches the decoder, which is dropped; it was made for the
+  sequence before.
+- Linux, window: a driver that offers only FIFO, which can stop the playing
+  thread while the window is hidden, cannot show displays; wgpu's GL backend,
+  which offers only FIFO on Wayland, is no longer used.
+- NVENC: a driver that cannot drop a reference sends a keyframe instead of
+  ending the stream.
+- Checked rather than changed: NVENC writes a level that fits the frames it
+  keeps (H.264 level 5.0 at 1278x720 at 60 Hz, 5.1 at 1920x1080 at 60 Hz, 5.2 at
+  165 Hz and at 3840x2160 at 60 Hz, 6.0 at 2560x1440 at 165 Hz, read from the
+  stream in WSL2). HEVC's level was not read; HEVC is not offered.
+
+Left as they are, each unlikely or minor:
+
+- `view` without a size in the console asks the viewer for the monitor's size
+  on an async thread, which waits while another view's window opens.
+- On Linux the screen poll asks the compositor for its outputs while holding
+  the viewer's lock; a compositor that stops answering would block new
+  windows too.
+- A Linux window gets no events before its first picture, so closing it does
+  nothing until then.
+- Windows, from before: once a decoder has started, a picture is not compared
+  with the frame it names; a late picture was never seen after the start
+  (D42).
+- macOS, for the Mac tests: whether VideoToolbox returns pictures of the shown
+  or of the coded size (the decoder refuses the latter), and whether it gives
+  each picture inside its decode call.
+
 ## macOS viewer status (2026-12-20)
 
 D45. Built on 2026-12-20 on the test PC; type-checked for both macOS targets

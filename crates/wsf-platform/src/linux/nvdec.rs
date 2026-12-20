@@ -549,6 +549,12 @@ fn callback<T>(
     // SAFETY: `data` is the session that `NvDecoder::parse` handed to the
     // parser, and nothing else uses it during the call.
     let session = unsafe { &mut *data.cast::<Session>() };
+    // After a refusal nothing more of the frame reaches the decoder: after a
+    // refused sequence it would still be the one made for the sequence
+    // before, of another size.
+    if session.failed.is_some() {
+        return 0;
+    }
     match catch_unwind(AssertUnwindSafe(|| run(session, argument))) {
         Ok(Ok(result)) => result,
         Ok(Err(why)) => {
@@ -566,7 +572,12 @@ unsafe extern "C" fn on_sequence(data: *mut c_void, format: *mut VideoFormat) ->
     callback(data, format, |session, format| {
         // SAFETY: the parser's format, valid during the call.
         let format = unsafe { format.as_ref() }.ok_or("no format")?;
-        session.sequence(format)
+        let checked = session.sequence(format);
+        if checked.is_err() {
+            // Made for the sequence before; never used for this one.
+            session.destroy_decoder();
+        }
+        checked
     })
 }
 
