@@ -55,25 +55,7 @@ impl DisplayHost for MacHost {
     }
 
     fn mode(&self, screen: &ScreenInfo) -> Result<DisplayMode> {
-        let id = find(screen)?;
-        let mode = CGDisplayCopyDisplayMode(id);
-        // CoreGraphics may not know the mode of a display that came after it
-        // first listed them. Then its size is in points, and the picture of a
-        // Retina display gets half of its pixels.
-        let (pixels, refresh) = match mode.as_deref() {
-            Some(mode) => {
-                let mode = Some(mode);
-                (
-                    (
-                        CGDisplayMode::pixel_width(mode),
-                        CGDisplayMode::pixel_height(mode),
-                    ),
-                    CGDisplayMode::refresh_rate(mode),
-                )
-            }
-            None => ((CGDisplayPixelsWide(id), CGDisplayPixelsHigh(id)), 0.0),
-        };
-        Ok(screen_mode((screen.width, screen.height), pixels, refresh))
+        mode(screen)
     }
 
     fn open(
@@ -108,8 +90,31 @@ impl DisplayHost for MacHost {
     }
 }
 
+/// Pixel size and refresh rate of a screen.
+pub(super) fn mode(screen: &ScreenInfo) -> Result<DisplayMode> {
+    let id = find(screen)?;
+    let mode = CGDisplayCopyDisplayMode(id);
+    // CoreGraphics may not know the mode of a display that came after it
+    // first listed them. Then its size is in points, and the picture of a
+    // Retina display gets half of its pixels.
+    let (pixels, refresh) = match mode.as_deref() {
+        Some(mode) => {
+            let mode = Some(mode);
+            (
+                (
+                    CGDisplayMode::pixel_width(mode),
+                    CGDisplayMode::pixel_height(mode),
+                ),
+                CGDisplayMode::refresh_rate(mode),
+            )
+        }
+        None => ((CGDisplayPixelsWide(id), CGDisplayPixelsHigh(id)), 0.0),
+    };
+    Ok(screen_mode((screen.width, screen.height), pixels, refresh))
+}
+
 /// The display at this place.
-fn find(screen: &ScreenInfo) -> Result<CGDirectDisplayID> {
+pub(super) fn find(screen: &ScreenInfo) -> Result<CGDirectDisplayID> {
     let place = |s: &ScreenInfo| (s.x, s.y, s.width, s.height);
     display_ids(CGGetActiveDisplayList)?
         .into_iter()

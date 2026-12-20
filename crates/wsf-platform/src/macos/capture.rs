@@ -148,7 +148,7 @@ pub fn attachments(sample: &CMSampleBuffer) -> Option<CFRetained<CFDictionary<CF
 
 /// Says BT.709 as the session of the encoder does, which would convert the
 /// picture if the two disagreed.
-fn tag(buffer: &CVPixelBuffer) {
+pub(super) fn tag(buffer: &CVPixelBuffer) {
     // SAFETY: immutable statics of the framework; each value is one of those
     // its key takes.
     unsafe {

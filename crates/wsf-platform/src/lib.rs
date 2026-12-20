@@ -21,8 +21,9 @@
 //!   suppression lease.
 //! - [`warp_cursor`]: moves the local cursor.
 //! - [`display_host`] and [`display_viewer`]: the two ends of display
-//!   streaming. The host exists on all three OSes, the viewer on Windows
-//!   and on Linux (Wayland with NVDEC).
+//!   streaming. The host exists on all three OSes, the viewer on Windows,
+//!   on Linux (Wayland with NVDEC) and on macOS (VideoToolbox), where it
+//!   needs AppKit's loop on the main thread (`with_app`).
 //! - [`permissions`]: OS permissions the adapters need and whether they are
 //!   granted (macOS and Linux; empty on Windows).
 //! - [`keep_awake`]: keeps the display on and the system awake while a
@@ -49,9 +50,13 @@ pub use windows::{
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{
-    Capture, KeepAwake, clipboard, display_host, injector, keep_awake, permissions, screens,
-    warp_cursor,
+    Capture, KeepAwake, clipboard, display_host, display_viewer, injector, keep_awake, permissions,
+    screens, warp_cursor, with_app,
 };
+// For `tests/macos_window.rs`, which needs the main thread.
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub use macos::show_test_pictures;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -63,7 +68,7 @@ mod unsupported;
 pub use unsupported::clipboard;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::display_host;
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::display_viewer;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use unsupported::{Capture, KeepAwake, keep_awake, warp_cursor};
@@ -90,7 +95,8 @@ mod bitstream;
     allow(dead_code)
 )]
 mod displays;
-// What the renderers of decoded pictures share (Windows and Linux).
+// What the renderers of decoded pictures share (Windows and Linux; macOS
+// uses its size limit and `fit`).
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 mod picture;
 

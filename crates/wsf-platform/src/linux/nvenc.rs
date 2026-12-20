@@ -2,6 +2,7 @@
 //! and one out, each predicted from the one before it. The pictures are copied
 //! into input buffers of the encoder in system memory.
 
+use std::collections::VecDeque;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 use std::sync::{Arc, OnceLock};
@@ -108,11 +109,11 @@ const P1: Guid = Guid(
 
 /// The codecs that NVENC encodes here.
 const CODECS: [(Codec, Guid); 2] = [(Codec::H264, H264), (Codec::Hevc, HEVC)];
-/// Those offered for streams. HEVC decodes to the right pictures, but its
-/// refresh keyframes run out of bits before their bottom: 24 dB where H.264
-/// has 40. Capping the intra quantizer at 36 fixes that only with keyframes
-/// 3.5 times the size of H.264's, and HEVC's P frames were no better. See
-/// `docs/DECISIONS.md` D34.
+/// Those offered for streams. HEVC decodes to the right pictures, and since
+/// D44 a refresh after a loss is a frame predicted from one the viewer has,
+/// good in both codecs. But its keyframes, after a bitrate cut, still run out
+/// of bits before their bottom: 24 dB where H.264 has 40, and its P frames
+/// were no better than those of H.264. See `docs/DECISIONS.md` D34 and D44.
 const STREAMED: [Codec; 1] = [Codec::H264];
 
 /// A slot of the function list that is not used.
@@ -143,7 +144,7 @@ struct Functions {
     unlock_input_buffer: Option<unsafe extern "C" fn(Handle, Handle) -> Status>,
     _get_encode_stats_to_unmap_input_resource: [Unused; 6],
     destroy_encoder: Option<unsafe extern "C" fn(Handle) -> Status>,
-    _invalidate_ref_frames: Unused,
+    invalidate_ref_frames: Option<unsafe extern "C" fn(Handle, u64) -> Status>,
     open_encode_session_ex:
         Option<unsafe extern "C" fn(*mut OpenSessionParams, *mut Handle) -> Status>,
     _register_and_unregister_resource: [Unused; 2],
@@ -595,14 +596,40 @@ fn set_rate(rc: &mut RcParams, mode: &DisplayMode, kbps: u32) {
     rc.vbv_initial_delay = buffered;
 }
 
+/// How many earlier frames the encoder keeps, so that a refresh can predict
+/// from one the viewer has (D44): as many as level 5.1 allows at this size,
+/// at most 16 for H.264 and 15 for HEVC, whose count includes the picture
+/// being decoded.
+fn references(codec: Codec, mode: &DisplayMode) -> u32 {
+    let (width, height) = (u64::from(mode.width), u64::from(mode.height));
+    let frames = match codec {
+        Codec::Hevc => {
+            // MaxLumaPs of level 5.1; maxDpbPicBuf is 6.
+            const LUMA: u64 = 8_912_896;
+            let size = width * height;
+            let dpb = match size {
+                s if s <= LUMA / 4 => 16,
+                s if s <= LUMA / 2 => 12,
+                s if s <= LUMA * 3 / 4 => 8,
+                _ => 6,
+            };
+            dpb - 1
+        }
+        // MaxDpbMbs of level 5.1, in macroblocks of 16x16.
+        _ => (184_320 / (width.div_ceil(16) * height.div_ceil(16)).max(1)).min(16),
+    };
+    frames.max(1) as u32
+}
+
 /// Changes the preset into what a stream needs: no keyframe unless asked for,
-/// no B frames, one reference, constant bitrate, full range BT.709.
+/// no B frames, earlier frames kept for refreshes, constant bitrate, full
+/// range BT.709.
 fn configure(config: &mut Config, codec: Codec, mode: &DisplayMode, kbps: u32) {
     config.gop_length = INFINITE;
     config.frame_interval_p = 1;
     set_rate(&mut config.rc, mode, kbps);
     // SAFETY: the member of the codec; the preset filled it in.
-    let (idr_period, references, vui) = unsafe {
+    let (idr_period, kept, vui) = unsafe {
         match codec {
             Codec::Hevc => {
                 let hevc = &mut config.codec.hevc;
@@ -623,7 +650,7 @@ fn configure(config: &mut Config, codec: Codec, mode: &DisplayMode, kbps: u32) {
         }
     };
     *idr_period = INFINITE;
-    *references = 1;
+    *kept = references(codec, mode);
     vui.video_signal_type_present_flag = 1;
     vui.video_format = FORMAT_UNSPECIFIED;
     vui.video_full_range_flag = 1;
@@ -662,6 +689,10 @@ pub struct NvEncoder {
     bitrate: u32,
     /// The number of the frame before.
     last: Option<u32>,
+    /// Frames since the last keyframe that the encoder may still predict
+    /// from, oldest first, at most `references` of them.
+    kept: VecDeque<u32>,
+    references: usize,
 }
 
 // SAFETY: NVENC takes calls from any thread, and `&mut self` keeps ours in
@@ -706,6 +737,8 @@ impl NvEncoder {
             output: ptr::null_mut(),
             bitrate: kbps,
             last: None,
+            kept: VecDeque::new(),
+            references: references(config.codec, &mode) as usize,
         };
         configure(&mut encoder.config, config.codec, &mode, kbps);
         encoder.create()?;
@@ -829,9 +862,24 @@ impl Encoder for NvEncoder {
         params.version = PIC_PARAMS_VER;
         (params.input_width, params.input_height) = (width, height);
         params.input_pitch = pitch;
-        // It can only predict from the picture before, so every refresh is a
-        // keyframe.
-        if request.refresh != Refresh::None {
+        // A refresh from a frame that the encoder still keeps predicts from
+        // it, once the frames after it are taken out of use. Any other refresh
+        // is a keyframe.
+        let from = match request.refresh {
+            Refresh::From(frame) if self.kept.contains(&frame) => Some(frame),
+            _ => None,
+        };
+        if let Some(from) = from {
+            let session = &self.session;
+            for &gone in self.kept.iter().filter(|&&kept| kept > from) {
+                // SAFETY: plain call; the frame is named by its time stamp.
+                let status = unsafe {
+                    call!(session.api, invalidate_ref_frames)(session.handle, gone.into())
+                };
+                session.check("dropping a reference", status)?;
+            }
+            self.kept.retain(|&kept| kept <= from);
+        } else if request.refresh != Refresh::None {
             params.encode_pic_flags = FORCE_IDR | OUTPUT_PARAMETER_SETS;
         }
         params.input_time_stamp = request.frame.into();
@@ -847,7 +895,15 @@ impl Encoder for NvEncoder {
         }
         session.check("encoding a picture", status)?;
         let (data, picture_type) = self.download()?;
-        let reference = self.last.filter(|_| picture_type != IDR);
+        let keyframe = picture_type == IDR;
+        let reference = (!keyframe).then(|| from.or(self.last)).flatten();
+        if keyframe {
+            self.kept.clear();
+        }
+        self.kept.push_back(request.frame);
+        if self.kept.len() > self.references {
+            self.kept.pop_front();
+        }
         self.last = Some(request.frame);
         Ok(Some(Encoded { data, reference }))
     }
@@ -878,9 +934,11 @@ mod tests {
     use super::*;
     use crate::bitstream::has_parameter_sets;
     use crate::convert::test_picture;
+    use crate::linux::nvdec::NvDecoder;
     use std::mem::{offset_of, size_of};
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
+    use wsf_core::video::{Decoder, EncodedFrame};
 
     /// Sizes and offsets that gcc 15 printed on x86_64 for nvEncodeAPI.h of
     /// nv-codec-headers n12.0.16.1 (commit 451da996), NVENC API 12.0.
@@ -1066,7 +1124,10 @@ mod tests {
                     }
                 }
             };
-            assert_eq!((idr_period, references), (u32::MAX, 1), "{codec:?}");
+            // At 1278x720 level 5.1 lets a decoder keep 16 frames (H.264)
+            // and 16 pictures with the current one (HEVC).
+            let kept = if codec == Codec::Hevc { 15 } else { 16 };
+            assert_eq!((idr_period, references), (u32::MAX, kept), "{codec:?}");
             let colors = [
                 vui.video_signal_type_present_flag,
                 vui.video_format,
@@ -1136,6 +1197,57 @@ mod tests {
         std::thread::spawn(encode).join().unwrap()
     }
 
+    /// The frames that level 5.1 lets a decoder keep: H.264's MaxDpbMbs and
+    /// HEVC's maxDpbPicBuf rule (whose count includes the current picture).
+    #[test]
+    fn references_fit_level_5_1() {
+        let at = |codec, width, height| {
+            let mode = DisplayMode {
+                width,
+                height,
+                ..MODE
+            };
+            references(codec, &mode)
+        };
+        assert_eq!(at(Codec::H264, 1920, 1080), 16);
+        assert_eq!(at(Codec::H264, 2560, 1440), 12);
+        assert_eq!(at(Codec::H264, 3840, 2160), 5);
+        assert_eq!(at(Codec::Hevc, 1920, 1080), 15);
+        assert_eq!(at(Codec::Hevc, 2560, 1440), 11);
+        assert_eq!(at(Codec::Hevc, 3840, 2160), 5);
+    }
+
+    /// Decodes `frames` with NVDEC as a viewer that lost frame `lost` does,
+    /// and returns the worst luma, in dB, of the pictures from the refresh on.
+    fn decoded_without(
+        codec: Codec,
+        (width, height): (u32, u32),
+        frames: &[Encoded],
+        lost: u32,
+    ) -> f64 {
+        let mut decoder = NvDecoder::new(codec, Chroma::Yuv420).unwrap();
+        let mut worst = f64::MAX;
+        for (n, encoded) in (0..).zip(frames).filter(|(n, _)| *n != lost) {
+            let frame = EncodedFrame {
+                frame: n,
+                capture: Duration::ZERO,
+                reference: encoded.reference,
+                data: encoded.data.clone(),
+            };
+            let picture = decoder.decode(&frame).unwrap().expect("a picture");
+            let luma = (width * height) as usize;
+            let original = test_picture(width, height, n);
+            let squares: f64 = (picture.nv12[..luma].iter().zip(&original[..luma]))
+                .map(|(&a, &b)| (f64::from(a) - f64::from(b)).powi(2))
+                .sum();
+            let db = 10.0 * (255.0 * 255.0 * luma as f64 / squares.max(1e-9)).log10();
+            if n > lost {
+                worst = worst.min(db);
+            }
+        }
+        worst
+    }
+
     /// Encodes generated pictures. Uses the GPU, shows and records nothing.
     /// With `WSF_NVENC_OUT`, writes each stream of a codec that is offered
     /// there, for the decode check on Windows: every frame behind its length
@@ -1167,17 +1279,20 @@ mod tests {
                 let (frames, mut times) = run(config, after);
                 let mut file = Vec::new();
                 for (n, encoded) in (0..).zip(&frames) {
-                    let keyframe = n == 0 || n == REFRESH;
-                    assert_eq!(
-                        encoded.reference,
-                        (!keyframe).then(|| n - 1),
-                        "{codec:?} {n}"
-                    );
+                    // The refresh predicts from the frame it names (D44).
+                    let reference = match n {
+                        0 => None,
+                        REFRESH => Some(REFRESH - 2),
+                        n => Some(n - 1),
+                    };
+                    assert_eq!(encoded.reference, reference, "{codec:?} {n}");
                     let sets = has_parameter_sets(&encoded.data, codec);
-                    assert_eq!(sets, keyframe, "{codec:?} {n}");
+                    assert_eq!(sets, n == 0, "{codec:?} {n}");
                     file.extend((encoded.data.len() as u32).to_le_bytes());
                     file.extend(&encoded.data);
                 }
+                let worst = decoded_without(codec, (width, height), &frames, REFRESH - 1);
+                assert!(worst > 35.0, "{codec:?} {width}x{height}: {worst} dB");
                 let sizes: Vec<usize> = frames.iter().map(|f| f.data.len()).collect();
                 let mean = |part: &[usize]| part.iter().sum::<usize>() / part.len();
                 let (high, low) = (
@@ -1186,9 +1301,10 @@ mod tests {
                 );
                 times.sort();
                 println!(
-                    "{codec:?} {width}x{height}: {high} bytes per frame at {before} kbit/s, {low} at {after}; keyframes {} and {} bytes; encode median {:?}, slowest {:?}",
+                    "{codec:?} {width}x{height}: {high} bytes per frame at {before} kbit/s, {low} at {after}; keyframe {} bytes, refresh {} bytes, then at least {worst:.1} dB without frame {}; encode median {:?}, slowest {:?}",
                     sizes[0],
                     sizes[REFRESH as usize],
+                    REFRESH - 1,
                     times[times.len() / 2],
                     times[times.len() - 1],
                 );

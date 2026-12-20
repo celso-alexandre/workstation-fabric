@@ -19,7 +19,7 @@ describes what exists today and the boundaries later phases build on.
   OS; adapters only translate between the OS and core types. Adapter
   traits are defined in `wsf-core`. `InputInjector` has Windows, macOS and
   Linux implementations and a test recorder. Of the display traits, `Decoder`,
-  `Presenter` and `DisplayViewer` have Windows and Linux implementations, and
+  `Presenter` and `DisplayViewer` have Windows, Linux and macOS implementations, and
   `Capture`, `Encoder`, `VirtualDisplayDriver` and `DisplayHost` one for each
   OS. All but `VirtualDisplayDriver` have synthetic ones for tests and
   `--test-display`. State
@@ -476,6 +476,25 @@ and `fit` (the largest area with the picture's aspect).
 - `viewer`: the factory, and the monitor's size in pixels for
   `DisplayViewer::native_mode`.
 
+### macOS viewer (2026-12-20)
+
+`wsf_platform::display_viewer` on a Mac whose `wsf` runs AppKit's loop opens
+a `Player` made of `VtDecoder` and `PanelPresenter` (D45). Type-checked only.
+
+- `bitstream::split`: a frame in Annex B as its parameter sets and its other
+  units behind 4-byte lengths, the inverse of `annex_b`, with limits.
+- `decode`: a `VTDecompressionSession` made from the stream's parameter sets,
+  decoding synchronously into BGRA IOSurfaces; a new session on a keyframe
+  whose parameter sets the session cannot take.
+- `present`: `with_app`, which `wsf run` and `wsf service` call from `main`:
+  AppKit's loop on the main thread as an accessory app, the work (the tokio
+  runtime) on another thread, the loop stopped when the work returns or
+  panics. The panel of each monitor and its layer live on the main thread;
+  `present` hands the newest picture over without waiting, and a picture not
+  yet taken is replaced by a newer one.
+- `viewer`: the factory, what VideoToolbox decodes in hardware, and the
+  monitor's size in pixels.
+
 ### macOS source (Phase 3d)
 
 `wsf_platform::display_host` opens a `Pipeline` made of `ScreenCapture` and
@@ -636,7 +655,7 @@ Later phases add, each behind its own module and permission:
 
 - input capture on Linux (after Phase 2c), the clipboard on Linux, images and
   files on the clipboard;
-- display: the viewer on macOS;
+- display: VA-API decoding for AMD and Intel GPUs on Linux;
 - audio: capture, Opus streaming, mixing, virtual microphone;
 - topology: physical and virtual displays and which machine each shows;
 - contexts and automation: typed, inspectable actions with per-machine

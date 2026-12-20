@@ -9,7 +9,7 @@ edit by hand; see docs/RELEASING.md.
 
 ## Overview
 
-- MIT License: 546
+- MIT License: 547
 - Apache License 2.0: 29
 - ISC License: 24
 - Unicode License v3: 23
@@ -9289,6 +9289,7 @@ Used by:
 - objc2-encode 4.1.0
 - objc2-foundation 0.2.2
 - objc2-foundation 0.3.2
+- objc2-io-surface 0.3.2
 - objc2-metal 0.3.2
 - objc2-quartz-core 0.3.2
 - objc2-screen-capture-kit 0.3.2

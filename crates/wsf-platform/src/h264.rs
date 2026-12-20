@@ -4,6 +4,8 @@
 
 use wsf_core::video::DisplayMode;
 
+use crate::picture::{Color, Matrix};
+
 /// Bits of `frame_num` and of `pic_order_cnt_lsb`. A slice header never has
 /// enough zero bits in a row to need emulation prevention with them.
 pub const COUNTER_BITS: u32 = 8;
@@ -39,6 +41,9 @@ pub struct Sequence {
     pub level: u8,
     /// CABAC instead of CAVLC.
     pub cabac: bool,
+    /// Said in the video usability information. Full range BT.709 unless a
+    /// test asks for another.
+    pub color: Color,
     width: u32,
     height: u32,
     refresh_mhz: u32,
@@ -82,6 +87,10 @@ impl Sequence {
             profile,
             level: LEVELS.iter().find(fits)?.0,
             cabac: profile != Profile::ConstrainedBaseline,
+            color: Color {
+                matrix: Matrix::Bt709,
+                full_range: true,
+            },
             width: mode.width,
             height: mode.height,
             refresh_mhz: mode.refresh_mhz,
@@ -155,10 +164,16 @@ impl Sequence {
         bits.flag(false); // overscan_info_present_flag
         bits.flag(true); // video_signal_type_present_flag
         bits.put(3, 5); // video_format: unspecified
-        bits.flag(true); // video_full_range_flag
+        bits.flag(self.color.full_range); // video_full_range_flag
         bits.flag(true); // colour_description_present_flag
-        for bt709 in [1, 1, 1] {
-            bits.put(8, bt709); // primaries, transfer and matrix
+        // BT.709 primaries and transfer; the matrix of BT.709, or of BT.601
+        // as SMPTE 170M has it.
+        let matrix = match self.color.matrix {
+            Matrix::Bt709 => 1,
+            Matrix::Bt601 => 6,
+        };
+        for code in [1, 1, matrix] {
+            bits.put(8, code); // primaries, transfer and matrix
         }
         bits.flag(false); // chroma_loc_info_present_flag: sited left
         bits.flag(true); // timing_info_present_flag
@@ -316,7 +331,7 @@ pub mod tests {
 
     /// `picture`, NV12 of this size, as an IDR picture of uncompressed
     /// macroblocks, then three pictures that repeat it.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn uncompressed(sequence: &Sequence, picture: &[u8], idr_id: u16) -> [Vec<u8>; 4] {
         let (across, down) = sequence.macroblocks();
         let (width, height) = (sequence.width as usize, sequence.height as usize);

@@ -11,12 +11,20 @@ publish a version without a section in this file.
 - Linux: a PC with an NVIDIA GPU shows displays of peers on Wayland, decoded
   on the GPU (NVDEC). AMD and Intel GPUs and X11 sessions cannot show them
   yet. Never tried on a Linux desktop.
+- macOS: a Mac shows displays of peers in a panel per monitor that takes no
+  focus, decoded by VideoToolbox. Never run on a Mac yet.
 
 ### Changed
 
 - Showing a peer on a monitor without naming a size now asks for a virtual
-  display of the monitor's size in pixels, so a scaled monitor on Linux shows
-  it one to one.
+  display of the monitor's size in pixels, so a scaled monitor on Linux or a
+  Retina display shows it one to one.
+- macOS: `wsf run` and `wsf service` run as an app without a Dock icon, which
+  a window needs, and keep macOS from slowing them down while nothing of them
+  shows.
+- Linux with an NVIDIA GPU as the source: after a lost frame the picture
+  recovers from a frame the viewer has instead of a new keyframe, which is
+  smaller and sharper.
 
 ### Fixed
 

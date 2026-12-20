@@ -65,11 +65,11 @@ const REPORT: Duration = Duration::from_secs(10);
 
 type Status = i32;
 
-fn failed(what: &str, status: Status) -> Error {
+pub(super) fn failed(what: &str, status: Status) -> Error {
     Error::Video(format!("VideoToolbox: {what} failed ({status})"))
 }
 
-fn check(what: &str, status: Status) -> Result<()> {
+pub(super) fn check(what: &str, status: Status) -> Result<()> {
     match status {
         0 => Ok(()),
         status => Err(failed(what, status)),
@@ -229,7 +229,7 @@ impl Session {
     }
 }
 
-fn codec_type(codec: Codec) -> Result<CMVideoCodecType> {
+pub(super) fn codec_type(codec: Codec) -> Result<CMVideoCodecType> {
     match codec {
         Codec::H264 => Ok(kCMVideoCodecType_H264),
         Codec::Hevc => Ok(kCMVideoCodecType_HEVC),

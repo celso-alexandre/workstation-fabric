@@ -1,6 +1,6 @@
-//! What has no adapter yet: showing a display on macOS, input capture
-//! and cursor warping on Linux (the controller side), keeping the display awake
-//! and the clipboard on Linux, and everything on other OSes.
+//! What has no adapter yet: input capture and cursor warping on Linux (the
+//! controller side), keeping the display awake and the clipboard on Linux, and
+//! everything on other OSes.
 
 // Each OS uses only what it lacks.
 #![allow(dead_code)]

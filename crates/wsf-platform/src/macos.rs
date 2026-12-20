@@ -12,12 +12,17 @@
 //! That has only been type-checked.
 //!
 //! This file has screens, permissions and input. Streaming a display is in
-//! [`host`] and the modules it joins.
+//! [`host`] and the modules it joins, showing displays of peers in [`viewer`].
 
 mod capture;
 mod clipboard;
+mod decode;
 mod encode;
 mod host;
+mod present;
+#[cfg(test)]
+mod video_tests;
+mod viewer;
 mod virtual_display;
 
 use std::cell::RefCell;
@@ -62,6 +67,8 @@ use crate::{CAPTURE_QUEUE, Permission};
 
 pub use clipboard::clipboard;
 pub use host::display_host;
+pub use present::{show_test_pictures, with_app};
+pub use viewer::display_viewer;
 
 /// `kCGEventSourceUserData` of every event this process posts, so its own
 /// capture tap passes them through untouched ("WSF-INJ").

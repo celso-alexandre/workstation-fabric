@@ -254,6 +254,22 @@ rises to 41.0 and 40.9. Encode times stayed within 1.6 to 2.4 ms (720p) and
 2.8 to 4.4 ms (1080p) median, the slower presets at the top of each range.
 These pictures are generated (noise, a gradient, moving stripes), not a desktop.
 
+### A refresh from a kept frame (D44, 2026-12-20)
+
+The same test and GPU, with the encoder of D44: frame 39 lost, the refresh at
+frame 40 names frame 38, and NVDEC decodes the stream without frame 39.
+
+| Stream | Refresh before (keyframe) | Refresh now (predicted from 38) | Pictures 40 to 59 now, worst luma |
+|---|---|---|---|
+| H.264 1278x720 | 14442 bytes, 39.9 dB | 10481 bytes | 41.6 dB |
+| H.264 1920x1080 | 31584 bytes, 40.1 dB | 19431 bytes | 41.5 dB |
+| HEVC 1278x720 | 28283 bytes, 24.7 dB | 11060 bytes | 41.7 dB |
+| HEVC 1920x1080 | 59297 bytes, 23.8 dB | 20753 bytes | 41.5 dB |
+
+The "before" column is the measurement of 2026-12-17 above. Encode median 1.8 ms
+at 720p and 3.0 ms at 1080p, as
+before.
+
 ```bash
 WSF_LIVE_GPU_TESTS=1 cargo test --release -p wsf-platform gpu_nvenc_encodes -- --ignored --nocapture
 ```

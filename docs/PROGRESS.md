@@ -7,7 +7,7 @@ and the fixes made after the first. The sources on Windows (3e) and
 Linux (3f), the Windows display driver (3g) and everything about Linux desktops
 have not met real hardware. A Linux viewer for NVIDIA GPUs exists since
 2026-12-20 (its decoder and drawing tested in WSL2, its window never run); the
-macOS viewer does not exist. By the
+macOS viewer is type-checked only. By the
 priorities of 2026-12-17 the interface (Phase 5) came first: the
 background service, the tray and menu bar and the main window are built, tested
 on the Windows PC with simulated peers and compiled for Linux and macOS (Phase 5
@@ -17,6 +17,128 @@ D36). Criteria are
 from [ROADMAP.md](ROADMAP.md); levels from
 [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md). Where a status table further down
 says "simulation" or "type-checked", a hardware session may have gone further.
+
+## Batched hardware session (planned 2026-12-20)
+
+Everything that only real machines can check, in one session. Each part stands
+alone; skip any. Build each machine from the same commit of `development`
+(`git switch development`, `git pull`), except where a part installs a release.
+Commands on the test PC are for PowerShell; on the Mac and on Linux, for a
+terminal in the repository. "Expect" is what should happen; write down what
+differs. The earlier plan further down ("Next hardware session (planned)",
+Parts B to D, and the Phase 5b parts) stays open and optional.
+
+### Part 1: the Mac (about 40 minutes)
+
+The MacBook, the hub unplugged from it, the test PC paired with it.
+
+1. Install 0.1.1: download `workstation-fabric_0.1.1_aarch64.dmg` from the
+   Releases page, open it, drag Workstation Fabric to Applications, open it
+   from there. macOS refuses the first time: System Settings, Privacy &
+   Security, "Open Anyway". Expect the menu bar icon, and in a terminal
+   `"/Applications/Workstation Fabric.app/Contents/MacOS/wsf" --version`
+   printing `wsf 0.1.1`. Allow Screen Recording, Accessibility and Input
+   Monitoring when asked; write down which prompts came. Quit the app before
+   step 2.
+2. The tests that need no other machine:
+   `cargo test -p wsf-platform` and `cargo test -p wsf-cli --test demo`. Expect
+   all to pass, and no Dock icon while the demo tests run `wsf run` and
+   `wsf service`.
+3. `WSF_LIVE_GPU_TESTS=1 cargo test -p wsf-platform -- --ignored --nocapture gpu_videotoolbox_round_trip`.
+   Expect "40 pictures, one per frame" per codec and size, worst luma above
+   32 dB. "VideoToolbox gave a picture of 1920x1088" means the decoder needs
+   cropping; "box ... in BGR" means wrong colors.
+4. `WSF_LIVE_GPU_TESTS=1 RUST_LOG=info cargo test -p wsf-platform -- --ignored --nocapture gpu_colors_follow_the_stream`.
+   Expect a pass; keep the logged "full range ..., matrix ..." lines.
+5. `WSF_LIVE_GPU_TESTS=1 cargo test -p wsf-platform --test macos_window`.
+   For 3 s a screen (the external one if connected) shows a white square at
+   the top left, an even gray checkerboard in the middle and an orange box
+   moving right; then the same smaller with black bars. The menu bar and the
+   Dock are covered on that screen, the frontmost app keeps the keyboard,
+   clicks go through. Write down an upside-down picture, a fade, and what the
+   cursor shows over it.
+6. The Mac as a source still works (the change to `wsf run` touches it).
+   Build both with `cargo build --release`. On the Mac
+   `RUST_LOG=info target/release/wsf run`, then `allow <PC>` and
+   `allow <PC> extend`; on the PC `.\target\release\wsf.exe run --kvm`, then
+   `keymap <Mac> use ctrl-is-command mac-functions` and `view <Mac> on 2`.
+   Expect the Mac's virtual display on the PC within a few seconds, as in the
+   first session.
+7. F keys, with Music playing, through the picture: F3 Mission Control, F4
+   Spotlight, F5 dictation, F6 Do Not Disturb, F7 to F9 previous, pause, next,
+   F10 mute, F11 and F12 volume. Write down which do nothing.
+8. Lock the Mac with Alt+Ctrl+Q through the picture, move the pointer back to
+   the PC's monitor, type the password on the Mac's own keyboard. Write down
+   whether it unlocks.
+9. The Mac as the viewer, once a source other than the test PC is there (the
+   Linux PC of Part 2 or the spare PC of Part 3; the test PC's own screen is
+   never captured): on that source `allow <Mac> extend` (Linux) or
+   `allow <Mac> view` (Windows), then on the Mac `view <source> on 1`
+   (Linux) or `view <source> on 1 screen 1` (Windows). Expect the picture full
+   screen on the Mac within a few seconds, sharp at the Mac's own pixel size,
+   the Mac's focus unchanged. With `allow <Mac>` on a Windows source, move the
+   pointer into the picture: it controls that PC; the Mac's arrow stays
+   visible in the middle of that screen (known, D45). `unview 1` closes the
+   panel.
+
+### Part 2: a Linux desktop with an NVIDIA GPU (about 20 minutes)
+
+NVIDIA's driver, Ubuntu 24.04 or later in a GNOME Wayland session, on the same
+network as the Mac. Build with `cargo build --release`.
+
+1. `RUST_LOG=info target/release/wsf run`. Expect `decoding with NVDEC on
+   <GPU>` and no line "this device cannot show displays of peers".
+2. Pair with the Mac. On the Mac `allow <linux> extend`.
+3. On Linux `view <Mac> on 1`. Expect within a few seconds a fullscreen
+   picture of a new display of the Mac. Write down whether the window took
+   the keyboard focus.
+4. Text is sharp. At a desktop scale of 125 % or 150 %, `displays` on Linux
+   shows the stream at the monitor's full pixel size.
+5. Move a window there, play a video: smooth, no tearing, colors as on the
+   Mac. `unview 1` closes the window; do `view` and `unview` five times.
+6. If an X11 session is offered: log in to it; `wsf run` says that showing
+   displays needs a Wayland session.
+7. Then this PC as the source, with the test PC as the viewer: "Manual tests
+   for Phase 3f" further down, at least steps 1, 2 (NVIDIA), 4, 5 and 18. In
+   step 15 (loss over Wi-Fi), `displays` on the viewer should show few
+   keyframes after losses (D44).
+
+### Part 3: a Windows PC as the source, on a machine nobody uses (about 20 minutes)
+
+The source records its whole screen, so use a spare Windows PC, with the test
+PC or the Mac as the viewer. Build there, `wsf run`, pair, `allow <viewer> view`.
+Then "Manual tests for Phase 3e" steps 1 to 5 further down: the desktop within
+about a second, sharp text, the pointer in the picture. With an AMD or Intel
+GPU there, also its step 13.
+
+### Part 4: the display driver in a test-signed virtual machine (setup only, about 30 minutes)
+
+A Windows 11 virtual machine with Secure Boot off, never the test PC.
+
+1. In the VM, in an elevated prompt: `bcdedit /set testsigning on`, then
+   restart.
+2. On the test PC: `drivers\windows-display\build.cmd`; copy
+   `target\windows-display\package` into the VM.
+3. In the VM, steps 2 to 4 of
+   [drivers/windows-display/README.md](../drivers/windows-display/README.md):
+   sign the catalog with a test certificate, `devcon install`. Expect
+   "Workstation Fabric Virtual Display" under Display adapters, no warning
+   sign, no new monitor.
+4. Stop there; the tests of "Phase 3g status" are for a later session.
+
+### Part 5: updating the test PC from 0.1.1 (about 5 minutes, after the next release)
+
+Needs a release newer than 0.1.1, which needs an explicit approval of that
+release. 0.1.1 is installed on the test PC.
+
+1. Open Workstation Fabric, Settings, Check for updates. Expect the new
+   version with its notes.
+2. Install. Expect the app to close, the setup to run without questions and
+   the app to open again by itself.
+3. Settings shows the new version, and
+   `& "$env:LOCALAPPDATA\Workstation Fabric\wsf.exe" --version` prints it.
+4. The paired devices and their permissions are unchanged.
+5. If something failed: `& "$env:LOCALAPPDATA\Workstation Fabric\wsf.exe" update --check --json`.
 
 ## Updater (R2) status (2026-12-18)
 
@@ -564,6 +686,20 @@ odd picture sizes, no control through the picture (Linux has no input
 capture), nothing keeps the display awake, and the window probably takes the
 focus when it opens.
 
+## macOS viewer status (2026-12-20)
+
+D45. Built on 2026-12-20 on the test PC; type-checked for both macOS targets
+(`scripts/macos-typecheck/run.sh`), which neither links nor runs anything.
+
+| Item | Status | Evidence |
+|---|---|---|
+| Splitting frames into parameter sets and units (`bitstream::split`) | Done in simulation | Tests on every OS: the inverse of `annex_b`, each refusal and limit, 6000 seeded random and damaged frames without a panic |
+| Decoder (`macos/decode.rs`, VideoToolbox) | Implemented | Gated tests written for the Mac (`gpu_videotoolbox_round_trip`, `gpu_colors_follow_the_stream`), never run |
+| Panel (`macos/present.rs`), AppKit on the main thread of `wsf run` and `wsf service` | Implemented | A test program for the Mac (`tests/macos_window.rs`), never run. The change to `main` touches the Mac as a source too |
+| `display_viewer`, `native_mode` in pixels | Implemented | |
+
+Not built: hiding the cursor over the picture (needs private API).
+
 ## Phase 3b status (2026-12-17)
 
 | Item | Status | Evidence |
@@ -858,8 +994,8 @@ properties that it refuses are only logged. Record numbers in
 | RGB to NV12 | Done in simulation | `convert` unit tests; time in [PERFORMANCE.md](PERFORMANCE.md) |
 | Parameter sets and slice headers | Done in simulation | `h264` unit tests; on Windows `MfDecoder` decodes pictures behind them in three profiles, also of 318x242 |
 | Encoding (VA-API, H.264) | Compiled, never run on a GPU | Struct sizes, offsets and bit fields pinned to those of the C headers. The calls ran once through the real libva into a stand-in driver that checked and printed what it got (not in the repository). The test `gpu_encodes_h264` is ignored and gated by `WSF_LIVE_GPU_TESTS=1` |
-| Encoding (NVENC, H.264) | Done in simulation | `gpu_nvenc_encodes`, gated by `WSF_LIVE_GPU_TESTS=1`, ran under WSL2 on a GeForce RTX 3080 (driver 610.57 on the Linux side): 60 generated pictures each at 1278x720 and 1920x1080, encoded on another thread than the one that opened the encoder. Keyframes only at the start and at the refresh, both with parameter sets, smaller frames after the bitrate cut. On Windows `nvenc_streams_decode` decoded these streams with Microsoft's CPU decoder: full range (it reports BT.709 whether or not a stream says so, so the matrix is not checked), worst picture 39.9 and 40.1 dB luma, 48.3 and 47.1 dB chroma, the picture before it 7.8 dB. Struct sizes, offsets and versions pinned to the C header. The choice between NVENC and VA-API is unit-tested on every OS. WSL2 is no Linux desktop: nothing was captured |
-| Encoding (NVENC, HEVC) | Encodes, not offered | The same test encodes HEVC, but its refresh keyframe comes out coarse: 24.7 and 23.8 dB. Presets, two-pass, the keyframe scale and adaptive quantization do not change that; a cap on the intra quantizer does, with keyframes 3.5 times the size of H.264's, and HEVC's P frames were no better. Kept off by decision. See [DECISIONS.md](DECISIONS.md) D34 and [PERFORMANCE.md](PERFORMANCE.md) |
+| Encoding (NVENC, H.264) | Done in simulation | `gpu_nvenc_encodes`, gated by `WSF_LIVE_GPU_TESTS=1`, ran under WSL2 on a GeForce RTX 3080 (driver 610.57 on the Linux side): 60 generated pictures each at 1278x720 and 1920x1080, encoded on another thread than the one that opened the encoder. A keyframe only at the start, with parameter sets, smaller frames after the bitrate cut. Since 2026-12-20 (D44) the refresh at frame 40, which names frame 38, is a frame predicted from 38 instead of a keyframe; the same test then decodes the stream without frame 39 with NVDEC: at 1278x720 the refresh has 10481 bytes and every later picture at least 41.6 dB, at 1920x1080 19431 bytes and 41.5 dB. Microsoft's decoders on Windows (CPU and GPU) decoded such streams without frame 39 too, in a throwaway test (59 pictures, no error). On Windows `nvenc_streams_decode` decoded these streams with Microsoft's CPU decoder: full range (it reports BT.709 whether or not a stream says so, so the matrix is not checked), worst picture 39.9 and 40.1 dB luma, 48.3 and 47.1 dB chroma, the picture before it 7.8 dB. Struct sizes, offsets and versions pinned to the C header. The choice between NVENC and VA-API is unit-tested on every OS. WSL2 is no Linux desktop: nothing was captured |
+| Encoding (NVENC, HEVC) | Encodes, not offered | The same test encodes HEVC. Its keyframe after the bitrate cut comes out coarse: 24.7 and 23.8 dB. Since D44 a refresh after a loss is no keyframe: 11060 bytes and at least 41.7 dB at 1278x720, 20753 bytes and 41.5 dB at 1920x1080, decoded by NVDEC without frame 39. A keyframe after the cut is still coarse. Presets, two-pass, the keyframe scale and adaptive quantization do not change that; a cap on the intra quantizer does, with keyframes 3.5 times the size of H.264's, and HEVC's P frames were no better. Kept off by decision. See [DECISIONS.md](DECISIONS.md) D34 and [PERFORMANCE.md](PERFORMANCE.md) |
 | ScreenCast portal, tokens, refusals | Compiled, never run on a desktop | Ran once against a stand-in portal on a private bus (not in the repository): session, restored token, refusal, the end by the portal, the fd to the PipeWire client |
 | Virtual displays and existing screens | Compiled, never run | `live_virtual_display` in `linux/host.rs`, ignored and gated by `WSF_LIVE_DISPLAY_TESTS=1`. Matching a stream with a pointer region is unit-tested |
 | DMA-BUF, HEVC, choice of references, X11 | Not started | [DECISIONS.md](DECISIONS.md) D34 |

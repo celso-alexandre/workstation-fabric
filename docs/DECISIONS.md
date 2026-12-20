@@ -622,7 +622,8 @@ real hardware ask for it.
     H.264 keyframe at 40 dB. HEVC's P frames were within 0.3 dB of H.264's at
     the same bitrate, and worse after the refresh. Decided: keep
     H.264 as the only codec of NVENC on Linux. HEVC returns if real desktop
-    content shows a gain; the cap is the setting to start from.
+    content shows a gain; the cap is the setting to start from. Since D44 a
+    refresh after a loss is no keyframe, in either codec.
 - X11 sessions are `Unsupported`: there are no virtual displays to extend onto.
 - The portal restores a permission with a single-use token. Every screen and
   every virtual display has its own. After a refused or unanswered dialog none
@@ -1015,3 +1016,77 @@ Decided without review on 2026-12-20.
 Would change: a Linux PC with an AMD or Intel GPU to test on (VA-API
 decoding), a compositor that refuses the window or its size, or a measurement
 that asks for the copies to go.
+
+## D44. NVENC answers a refresh from a frame the viewer has (2026-12-20)
+
+Decided without review on 2026-12-20.
+
+Until now every refresh from NVENC on Linux was a keyframe, and HEVC's
+keyframe after a bitrate cut came out coarse (D34). NVENC can take frames out
+of use (`nvEncInvalidateRefFrames`). The encoder now keeps as many earlier
+frames as level 5.1 allows at the stream's size (16 for H.264 at 1920x1080,
+12 at 2560x1440, 5 at 3840x2160; 15, 11 and 5 for HEVC), and answers
+`Refresh::From(n)` for a frame `n` it still keeps by dropping the frames after
+`n` and predicting from `n`. Any other refresh is a keyframe, as before.
+
+Measured on 2026-12-20 in WSL2 on the RTX 3080 with the generated pictures of
+D34, frame 39 lost and a refresh from frame 38 at frame 40, after the bitrate
+cut: H.264 at 1278x720 10481 bytes (the keyframe before: 14442 bytes,
+39.9 dB), HEVC 11060 bytes (before: 28283 bytes, 24.7 dB), and from the
+refresh on every picture at least 41.5 dB. NVDEC decoded these streams without
+frame 39. Microsoft's decoders on the CPU and on the GPU decoded such streams, made with four kept frames, H.264 and
+HEVC (59 pictures, no error, frame 40 at 41.5 and 41.8 dB). VideoToolbox was
+not tried. Encode times stayed as before (median 1.8 ms at 720p, 3.0 ms at
+1080p).
+
+HEVC stays off: a refresh after a loss is now as good as with H.264, but a
+keyframe, which a stream still needs after a decode error or when the frame
+named is no longer kept, is still coarse after a bitrate cut, and HEVC's P
+frames were no better than H.264's on these pictures. It returns if real
+desktop content shows a gain.
+
+Rejected for now: NVENC's long-term references, as VideoToolbox uses them
+(D25): they reach back further but need more declarations and their own
+bookkeeping; kept frames cover a refresh that comes within the frames above.
+
+Would change: a refresh that names a frame older than those kept in real
+streams, or a decoder that refuses a stream with a lost frame.
+
+## D45. The macOS viewer: VideoToolbox and a panel per monitor (2026-12-20)
+
+Decided without review on 2026-12-20.
+
+1. **Decoding:** `VTDecompressionSession`, synchronous, from the stream's own
+   parameter sets (split off in `bitstream`, with limits on their number and
+   size and seeded damaged-input tests on every OS), into BGRA pixel buffers
+   backed by IOSurfaces. VideoToolbox converts with the color description that
+   Core Media reads from the stream. One picture per frame; anything else, an
+   error status, a dropped frame or a picture of another size than the stream
+   is damage, after which the session is dropped and a keyframe is needed
+   (D42's rule). The coded and shown sizes are checked against 8192 pixels
+   before a session is made.
+2. **Showing:** a borderless, non-activating `NSPanel` per viewed monitor,
+   above the menu bar and the Dock, on all spaces, ignoring the mouse, never
+   key; the picture is the contents of a layer without animation, one to one
+   with nearest filtering at the monitor's pixel size, else scaled on black.
+3. **The main thread:** AppKit needs it, and `wsf` used it for tokio. On
+   macOS only, `wsf run` and `wsf service` now run AppKit's loop on the main
+   thread as an accessory app (no Dock icon, no menu bar) and the runtime on
+   another thread; the exit codes and messages stay. Other commands, and a
+   process without a login session (over SSH), keep the old path. This touches
+   the only path proven on hardware (the Mac as a source) and has not run.
+4. **App Nap:** the process holds an activity that keeps macOS from slowing
+   it (user initiated, idle system sleep still allowed). Rejected: leaving it
+   to App Nap, which slows the timers of apps that show nothing.
+5. **Cursor:** the panel cannot hide the cursor. While the Mac controls a peer
+   through the picture, the local arrow stays parked in the middle of that
+   monitor (D28), on top of the peer's cursor in the picture (D32). Hiding it
+   from a background app needs private API.
+6. **Default size:** `native_mode` gives the monitor's size in pixels at
+   100 % scale, as on Linux. Asking a peer for a HiDPI display instead (so
+   that text keeps its size) is left open.
+7. **Sizes:** `decoders()` reports 8192 for each codec that decodes in
+   hardware; VideoToolbox gives no limits.
+
+Would change: the Mac tests (PROGRESS.md) showing a picture upside down, a
+fade, wrong colors, a stolen focus, or the Mac as a source behaving otherwise.

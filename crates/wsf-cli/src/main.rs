@@ -151,14 +151,16 @@ fn main() -> ExitCode {
                 .unwrap_or_else(|_| default_filter.into()),
         )
         .init();
-    let result = tokio::runtime::Runtime::new()
-        .context("cannot start the async runtime")
-        .and_then(|rt| {
-            let result = rt.block_on(run(cli));
-            // An adapter stuck in the OS must not keep the process alive.
-            rt.shutdown_background();
-            result
-        });
+    // Showing displays of peers on macOS needs AppKit's loop on the main
+    // thread. Only the node's commands start it.
+    #[cfg(target_os = "macos")]
+    let result = if matches!(cli.command, Command::Run(_) | Command::Service(_)) {
+        wsf_platform::with_app(move || on_runtime(cli))
+    } else {
+        on_runtime(cli)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let result = on_runtime(cli);
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -166,6 +168,17 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn on_runtime(cli: Cli) -> Result<()> {
+    tokio::runtime::Runtime::new()
+        .context("cannot start the async runtime")
+        .and_then(|rt| {
+            let result = rt.block_on(run(cli));
+            // An adapter stuck in the OS must not keep the process alive.
+            rt.shutdown_background();
+            result
+        })
 }
 
 async fn run(cli: Cli) -> Result<()> {
