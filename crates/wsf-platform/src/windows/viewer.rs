@@ -46,7 +46,7 @@ impl DisplayViewer for WindowsViewer {
     }
 
     fn open(
-        &mut self,
+        &self,
         config: &StreamConfig,
         monitor: &ScreenInfo,
         title: &str,

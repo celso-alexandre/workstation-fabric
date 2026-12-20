@@ -280,7 +280,7 @@ impl DisplayViewer for SyntheticViewer {
     }
 
     fn open(
-        &mut self,
+        &self,
         _config: &StreamConfig,
         _monitor: &ScreenInfo,
         _title: &str,
@@ -301,7 +301,7 @@ mod tests {
         let mut host: Box<dyn DisplayHost> = Box::new(SyntheticHost { changes: Some(3) });
         let viewer = SyntheticViewer::default();
         let presenter = viewer.presenter.clone();
-        let mut viewer: Box<dyn DisplayViewer> = Box::new(viewer);
+        let viewer: Box<dyn DisplayViewer> = Box::new(viewer);
         let mode = DisplayMode {
             width: 320,
             height: 200,

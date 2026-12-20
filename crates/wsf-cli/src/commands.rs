@@ -234,12 +234,13 @@ fn screen_number(screens: &[ScreenInfo], number: &str) -> Result<ScreenInfo> {
 }
 
 /// `view <id-prefix> on <n>`, followed by `what` to show there.
-fn view(node: &Node, prefix: &str, number: &str, what: &[&str]) -> Result<()> {
+fn view(svc: &Service, prefix: &str, number: &str, what: &[&str]) -> Result<()> {
+    let node = &svc.node;
     let peer = node.resolve(prefix)?;
     let (local, peers) = node.screens();
     let monitor = screen_number(&local, number)?;
     let target = match what {
-        [] => DisplayTarget::Virtual(node.native_mode(&monitor)),
+        [] => DisplayTarget::Virtual(svc.native_mode(&monitor)),
         ["screen", number] => {
             let screens = peers.into_iter().find(|(id, _)| *id == peer);
             let screens = screens.map(|(_, screens)| screens).unwrap_or_default();
@@ -568,7 +569,7 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
         ("control", [prefix]) => node.control(node.resolve(prefix)?)?,
         ("stop", []) => node.stop_control()?,
         ("release", []) => node.release()?,
-        ("view", [prefix, "on", number, what @ ..]) => view(node, prefix, number, what)?,
+        ("view", [prefix, "on", number, what @ ..]) => view(svc, prefix, number, what)?,
         ("unview", [number]) => node.unview(&screen_number(&node.screens().0, number)?)?,
         ("displays", []) => print_displays(&mut out, node),
         ("screens", []) => {

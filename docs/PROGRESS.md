@@ -518,7 +518,8 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
    display is shown or a peer is controlled. Changed since: `wsf run` holds a
    power request on Windows and a power assertion on macOS while a stream runs
    here or a device is controlled. Compiled on Windows, where a unit test
-   creates one; type-checked on macOS; nothing on Linux. Second session: the
+   creates one; type-checked on macOS; on Linux the Inhibit portal since a
+   later session on 2026-12-20 (D46), compiled only. Second session: the
    Mac held its assertion during the stream. The PC's request was not looked
    at, and no session lasted long enough for a screen saver to start.
 7. **The Mac's own keyboard did nothing on its lock screen** after it was locked
@@ -561,6 +562,20 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
    flush. The gated GPU test passed once afterwards with H.264 and HEVC on the
    RTX 3080 and on the CPU. Tests now compare each picture with the frame it
    names.
+   On 2026-12-20, under 24 busy loops, one run of 20 of the Windows video and
+   source tests timed out in `a_stream_between_two_nodes_shows_the_picture`
+   (30 s), in the code before the label check (see "Review of the decoding and
+   display code").
+9. **The console demo test `two_nodes_pair_ping_restart_unpair` failed under
+   heavy load** (2026-12-20): after `beta` restarted, `alpha` reported the
+   session but `beta` did not within 20 s. It failed in one `scripts/check.sh`
+   run and in 2 of 3 runs alone, while 24 busy loops, the Linux gate in WSL and
+   a second workspace build shared the CPU. Afterwards neither the build before
+   that day's changes (f9b2a98) nor the one with them failed: 0 of 8 runs each
+   with 24 busy loops, 0 of 6 each with the Windows decoder tests looping
+   beside them. Those changes do not touch sessions. Not found: whether the
+   duplicate-session rule (`Inner::register`) can leave one side without a
+   session for longer than 20 s when both devices dial at once under load.
 
 ### Not tried yet
 
@@ -683,8 +698,8 @@ D43. Built on 2026-12-20; nothing of it has run on a Linux desktop.
 
 Limits: no AMD or Intel GPU (VA-API decoding is not built), no X11 session, no
 odd picture sizes, no control through the picture (Linux has no input
-capture), nothing keeps the display awake, and the window probably takes the
-focus when it opens.
+capture), and the window probably takes the focus when it opens. Since
+2026-12-20 the Inhibit portal keeps the display awake (D46), compiled only.
 
 ## Review of the decoding and display code (2026-12-20)
 
@@ -711,19 +726,35 @@ an unbounded allocation or a panic across a C boundary. Fixed after them:
   165 Hz and at 3840x2160 at 60 Hz, 6.0 at 2560x1440 at 165 Hz, read from the
   stream in WSL2). HEVC's level was not read; HEVC is not offered.
 
-Left as they are, each unlikely or minor:
+Left as they were, each unlikely or minor, and fixed in a later session on
+2026-12-20:
 
-- `view` without a size in the console asks the viewer for the monitor's size
-  on an async thread, which waits while another view's window opens.
-- On Linux the screen poll asks the compositor for its outputs while holding
-  the viewer's lock; a compositor that stops answering would block new
-  windows too.
-- A Linux window gets no events before its first picture, so closing it does
-  nothing until then.
-- Windows, from before: once a decoder has started, a picture is not compared
-  with the frame it names; a late picture was never seen after the start
-  (D42).
-- macOS, for the Mac tests: whether VideoToolbox returns pictures of the shown
+- `view` without a size in the console asked the viewer for the monitor's size
+  on an async thread, which waited while another view's window opened. It now
+  takes the size the screen poll keeps.
+- On Linux the screen poll asked the compositor for its outputs while holding
+  the viewer's lock, so a compositor that stopped answering would have blocked
+  new windows too. The viewer is now shared and taken out of the lock before
+  use; a separate lock still opens one window at a time.
+- A Linux window got no events before its first picture, so closing it did
+  nothing until then. The playing thread now lets the window handle its events
+  while it waits for the first picture.
+- Windows: once a decoder had started, a picture was not compared with the
+  frame it names. It is now, and a picture of another frame counts as damage
+  (D42, amended). Traced first without the check, under 24 busy loops: in 40
+  runs of `after_damaged_frames_the_next_keyframe_decodes` and 20 runs of the
+  Windows video and source tests, 47,257 pictures carried the frame given and 60
+  did not, each of those from the same damaged predicted frame, which brought
+  back the picture before it. Every keyframe after the start gave its own
+  picture. With the check that frame is refused, which the test allows; its
+  next keyframe then takes the path of a flushed decoder, which the test
+  already passed. One run of the 20 timed out in
+  `a_stream_between_two_nodes_shows_the_picture` (30 s) under that load, in the
+  code before the check
+
+Still open, for the Mac tests:
+
+- macOS: whether VideoToolbox returns pictures of the shown
   or of the coded size (the decoder refuses the latter), and whether it gives
   each picture inside its decode call.
 

@@ -377,9 +377,10 @@ administrator prompt (it refuses otherwise), lists a display and a system
 request of `wsf.exe` with the reason "Workstation Fabric is showing or
 streaming a display, or a device is controlled", and on macOS
 `pmset -g assertions` lists a `PreventUserIdleDisplaySleep` assertion with
-that name. It does not stop the user from locking the screen or putting the
-device to sleep. Linux has no such request yet. Compiled on Windows and
-type-checked on macOS, not tried in a session.
+that name. On Linux it is an Inhibit request through the desktop portal
+(D46). It does not stop the user from locking the screen or putting the
+device to sleep. Compiled on Windows and Linux and type-checked on macOS; not
+tried in a session.
 
 ### Windows display streaming (Phase 3e)
 

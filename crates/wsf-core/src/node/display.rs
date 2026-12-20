@@ -202,10 +202,10 @@ impl Node {
     }
 
     /// The virtual display that the local screen `monitor` shows one to one.
-    /// Waits while a viewer window opens.
+    /// May ask the window system, so call it from a blocking thread.
     pub fn native_mode(&self, monitor: &ScreenInfo) -> DisplayMode {
-        let viewer = lock(&self.inner.display_viewer);
-        match viewer.as_ref() {
+        let viewer = lock(&self.inner.display_viewer).clone();
+        match viewer {
             Some(viewer) => viewer.native_mode(monitor),
             None => monitor_mode(monitor),
         }
@@ -600,8 +600,8 @@ async fn request(
     inner.lock().pending_media.insert(key, tx);
     let adapter = inner.clone();
     let probe = move || {
-        let viewer = lock(&adapter.display_viewer);
-        viewer.as_ref().map(|v| v.decoders()).unwrap_or_default()
+        let viewer = lock(&adapter.display_viewer).clone();
+        viewer.map(|v| v.decoders()).unwrap_or_default()
     };
     let decoders = inner.rt.spawn_blocking(probe).await;
     let decoders: Vec<CodecCaps> = decoders.map_err(|e| e.to_string())?;
@@ -718,10 +718,9 @@ async fn show(
     let name = inner.lock().trust.get(peer).map(|p| p.name.clone());
     let adapter = inner.clone();
     let open = move || {
-        let mut viewer = lock(&adapter.display_viewer);
-        let viewer = viewer
-            .as_mut()
-            .ok_or_else(|| Error::Closed("node stopped".into()))?;
+        let _one = lock(&adapter.opening);
+        let viewer = lock(&adapter.display_viewer).clone();
+        let viewer = viewer.ok_or_else(|| Error::Closed("node stopped".into()))?;
         viewer.open(&config, &monitor, &name.unwrap_or_default())
     };
     // Not interrupted by an end, so that the window closes before the next

@@ -563,18 +563,22 @@ async fn keep_awake(svc: Service) {
             .any(|d| d.state == DisplayState::Running);
         let busy = streaming || node.ownership() != Ownership::Local;
         if !busy {
-            held = None;
+            // Taking and dropping it can wait for the desktop portal on Linux.
+            if let Some(guard) = held.take() {
+                let _ = tokio::task::spawn_blocking(move || drop(guard)).await;
+            }
         } else if held.is_none() {
-            match wsf_platform::keep_awake(KEEP_AWAKE_REASON) {
-                Ok(guard) => held = Some(guard),
-                Err(e) if !warned => {
+            let take = || wsf_platform::keep_awake(KEEP_AWAKE_REASON);
+            match tokio::task::spawn_blocking(take).await {
+                Ok(Ok(guard)) => held = Some(guard),
+                Ok(Err(e)) if !warned => {
                     svc.line(
                         LineKind::Other,
                         format!("cannot keep the display awake: {e}"),
                     );
                     warned = true;
                 }
-                Err(_) => {}
+                _ => {}
             }
         }
     }

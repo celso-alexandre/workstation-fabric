@@ -131,7 +131,7 @@ impl MfDecoder {
     }
 
     /// Feeds one frame and takes everything that comes out; the newest picture
-    /// wins. Once the decoder has given a picture, a frame without one is
+    /// wins. Once the decoder has given a picture, a frame without its own is
     /// damaged. Before that its first keyframe may come with a later frame.
     fn run(&mut self, frame: &EncodedFrame) -> Result<Option<Picture>> {
         if !self.started && self.starting.is_empty() && frame.reference.is_some() {
@@ -151,6 +151,12 @@ impl MfDecoder {
                 Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {
                     if self.started {
                         let sample = newest.ok_or_else(|| Error::new(E_FAIL, "no picture"))?;
+                        // Damaged input can bring back an earlier picture
+                        // (D42); it is not this frame's.
+                        // SAFETY: plain call on a sample that we own.
+                        if unsafe { sample.GetSampleTime() }? != i64::from(frame.frame) {
+                            return Err(Error::new(E_FAIL, "a picture of another frame"));
+                        }
                         return self.picture(frame.frame, sample).map(Some);
                     }
                     self.starting.push(frame.frame);

@@ -25,11 +25,19 @@ publish a version without a section in this file.
 - Linux with an NVIDIA GPU as the source: after a lost frame the picture
   recovers from a frame the viewer has instead of a new keyframe, which is
   smaller and sharper.
+- Linux: while a display stream runs or a device is controlled, the screen
+  saver, the display timeout and suspend are held off through the desktop
+  portal, as on Windows and macOS. Never tried on a Linux desktop.
 
 ### Fixed
 
 - Windows: when the PC was busy, the first picture of a shown display could
   be lost, which cost a new keyframe; it now comes with the next frame.
+- Windows: a damaged frame that brought back an earlier picture showed it as
+  its own; it now counts as damage and the viewer waits for a keyframe.
+- `view` without a size no longer waits while another display's window
+  opens, and on Linux a slow compositor no longer holds up new windows.
+- Linux: a viewer window can be closed before its first picture arrives.
 
 ## [0.1.1] - 2026-12-19
 

@@ -27,7 +27,8 @@
 //! - [`permissions`]: OS permissions the adapters need and whether they are
 //!   granted (macOS and Linux; empty on Windows).
 //! - [`keep_awake`]: keeps the display on and the system awake while a
-//!   display is streamed or a device is controlled (Windows and macOS).
+//!   display is streamed or a device is controlled (Windows, macOS, and
+//!   Linux through the Inhibit portal).
 //! - [`clipboard`]: the local clipboard as plain text, for sharing it with
 //!   peers (Windows and macOS). Content an app marked as private reads as
 //!   no text.
@@ -61,7 +62,9 @@ pub use macos::show_test_pictures;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{display_host, display_viewer, injector, permissions, screens};
+pub use linux::{
+    KeepAwake, display_host, display_viewer, injector, keep_awake, permissions, screens,
+};
 
 mod unsupported;
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -71,7 +74,9 @@ pub use unsupported::display_host;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::display_viewer;
 #[cfg(not(any(windows, target_os = "macos")))]
-pub use unsupported::{Capture, KeepAwake, keep_awake, warp_cursor};
+pub use unsupported::{Capture, warp_cursor};
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub use unsupported::{KeepAwake, keep_awake};
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::{injector, screens};
 

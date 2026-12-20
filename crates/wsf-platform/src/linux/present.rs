@@ -477,6 +477,13 @@ fn present_mode(offered: &[wgpu::PresentMode]) -> Option<wgpu::PresentMode> {
 impl Presenter for WindowPresenter {
     type Frame = Picture;
 
+    fn poll(&mut self) -> Result<Presented> {
+        match self.window.poll()? {
+            true => Ok(Presented::Closed),
+            false => Ok(Presented::Shown),
+        }
+    }
+
     fn present(&mut self, picture: &Picture) -> Result<Presented> {
         if self.window.poll()? {
             return Ok(Presented::Closed);

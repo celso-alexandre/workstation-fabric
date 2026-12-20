@@ -140,6 +140,10 @@ pub trait Presenter {
     type Frame;
 
     fn present(&mut self, frame: &Self::Frame) -> Result<Presented>;
+    /// Handles the window's events while there is no picture yet.
+    fn poll(&mut self) -> Result<Presented> {
+        Ok(Presented::Shown)
+    }
 }
 
 /// What the node plays into. Runs on its own thread.
@@ -182,7 +186,7 @@ where
     fn present(&mut self) -> Result<Presented> {
         match &self.picture {
             Some(picture) => self.presenter.present(picture),
-            None => Ok(Presented::Shown),
+            None => self.presenter.poll(),
         }
     }
 }
@@ -306,7 +310,8 @@ pub fn monitor_mode(monitor: &ScreenInfo) -> DisplayMode {
 }
 
 /// Opens sinks: the part of a platform that shows displays.
-pub trait DisplayViewer: Send {
+/// Shared, so that asking for modes never waits for a window that opens.
+pub trait DisplayViewer: Send + Sync {
     fn decoders(&self) -> Vec<CodecCaps>;
     /// The virtual display that `monitor` shows one to one: its size in
     /// pixels, which differs from its size in pointer units where those are
@@ -314,9 +319,9 @@ pub trait DisplayViewer: Send {
     fn native_mode(&self, monitor: &ScreenInfo) -> DisplayMode {
         monitor_mode(monitor)
     }
-    /// Opens a window that covers `monitor`.
+    /// Opens a window that covers `monitor`. The node opens one at a time.
     fn open(
-        &mut self,
+        &self,
         config: &StreamConfig,
         monitor: &ScreenInfo,
         title: &str,

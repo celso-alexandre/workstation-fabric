@@ -2,7 +2,7 @@
 //! pictures. The normal run uses only the CPU. The `gpu_` tests need
 //! `--ignored` and `WSF_LIVE_GPU_TESTS=1`. Nothing here captures the screen.
 
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D11::{ID3D11ShaderResourceView, ID3D11Texture2D};
@@ -447,7 +447,7 @@ const LOOP: u32 = 12;
 /// Draws in memory and returns the pixels when somebody asked for them.
 struct Offscreen {
     canvas: Canvas,
-    asked: mpsc::Receiver<mpsc::Sender<Vec<[u8; 3]>>>,
+    asked: Asked,
 }
 
 // SAFETY: as for `WindowPresenter`, whose Direct3D objects are the same.
@@ -474,10 +474,13 @@ impl Presenter for Offscreen {
     }
 }
 
+/// Where `Offscreen` gets its question from, once.
+type Asked = mpsc::Receiver<mpsc::Sender<Vec<[u8; 3]>>>;
+
 struct TestViewer {
-    gpu: Gpu,
+    gpu: Mutex<Gpu>,
     codec: Codec,
-    asked: Option<mpsc::Receiver<mpsc::Sender<Vec<[u8; 3]>>>>,
+    asked: Mutex<Option<Asked>>,
 }
 
 impl DisplayViewer for TestViewer {
@@ -491,16 +494,17 @@ impl DisplayViewer for TestViewer {
         }]
     }
 
-    fn open(
-        &mut self,
-        config: &StreamConfig,
-        _: &ScreenInfo,
-        _: &str,
-    ) -> Result<Box<dyn VideoSink>> {
-        let decoder = MfDecoder::new(self.gpu.clone(), config.codec, &config.mode)?;
+    fn open(&self, config: &StreamConfig, _: &ScreenInfo, _: &str) -> Result<Box<dyn VideoSink>> {
+        let gpu = self.gpu.lock().unwrap().clone();
+        let decoder = MfDecoder::new(gpu.clone(), config.codec, &config.mode)?;
         let presenter = Offscreen {
-            canvas: Canvas::new(&self.gpu, config.mode.width, config.mode.height),
-            asked: self.asked.take().expect("the stream does not start again"),
+            canvas: Canvas::new(&gpu, config.mode.width, config.mode.height),
+            asked: self
+                .asked
+                .lock()
+                .unwrap()
+                .take()
+                .expect("the stream does not start again"),
         };
         Ok(Box::new(Player::new(decoder, presenter)))
     }
@@ -548,9 +552,9 @@ async fn stream_between_nodes(setup: Setup, viewer_gpu: Gpu) {
     let viewer = NodeConfig {
         manual_addrs: vec![source.local_addr()],
         display_viewer: Some(Box::new(TestViewer {
-            gpu: viewer_gpu,
+            gpu: Mutex::new(viewer_gpu),
             codec: caps.codec,
-            asked: Some(asked),
+            asked: Mutex::new(Some(asked)),
         })),
         ..config(&viewer_home, source_id)
     };

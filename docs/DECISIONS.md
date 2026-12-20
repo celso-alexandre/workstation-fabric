@@ -964,6 +964,12 @@ frame later under load; before, the stream lost it and asked for a keyframe.
 Would change: a late picture after the first one, or more than four frames
 before it, in any run.
 
+Amended on 2026-12-20: after the first picture, a picture whose sample time is
+not the frame just given is damage as well. Under load, in 60 runs of the
+Windows decoder tests, one damaged predicted frame per run brought back the
+picture before it, which was shown as its own; no keyframe ever did
+(PROGRESS.md, "Review of the decoding and display code").
+
 ## D43. The Linux viewer: NVDEC and a Wayland window drawn with wgpu (2026-12-20)
 
 Decided without review on 2026-12-20.
@@ -1093,3 +1099,30 @@ Decided without review on 2026-12-20.
 
 Would change: the Mac tests (PROGRESS.md) showing a picture upside down, a
 fade, wrong colors, a stolen focus, or the Mac as a source behaving otherwise.
+
+## D46. Linux keeps the display awake through the Inhibit portal (2026-12-20)
+
+Decided without review on 2026-12-20.
+
+While a display stream runs or a device is controlled, `wsf run` and
+`wsf service` hold a request that keeps the screen saver, the display timeout
+and suspend away, as on Windows and macOS. On Linux it is the `Inhibit` call of
+the desktop portal (`org.freedesktop.portal.Inhibit`, flags idle and suspend)
+through `ashpd`, already in the tree for the screen cast and remote desktop
+portals; its `inhibit` feature adds no crate to `Cargo.lock`. The request is
+closed when the stream and control end, and the portal also drops it when the
+connection that made it closes.
+
+Rejected:
+
+- `org.freedesktop.ScreenSaver.Inhibit` on the session bus: not every desktop
+  offers it, and it does not cover suspend.
+- The Wayland idle inhibit protocol: it holds only while a surface of the
+  client is visible, so it covers a viewer's window but neither a source nor a
+  controlled device.
+- `systemd-inhibit` or logind's `Inhibit`: they keep the system from sleeping,
+  not the screen from blanking.
+
+Would change: a desktop without the portal's Inhibit interface (wlroots
+compositors without a backend that implements it), where `wsf` prints that it
+cannot keep the display awake, as before.

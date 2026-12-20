@@ -354,7 +354,11 @@ struct Inner {
     warp: Mutex<Option<input::Warp>>,
     /// Locked only on blocking threads: an adapter may wait for the user.
     display_host: Mutex<Option<Box<dyn DisplayHost>>>,
-    display_viewer: Mutex<Option<Box<dyn DisplayViewer>>>,
+    /// Taken out of the lock before use: asking for modes must not wait for a
+    /// window that opens, nor a window for a compositor that is slow to answer.
+    display_viewer: Mutex<Option<Arc<dyn DisplayViewer>>>,
+    /// Windows open one at a time.
+    opening: Mutex<()>,
     can_stream: bool,
     can_extend: bool,
     can_view: bool,
@@ -451,7 +455,8 @@ impl Node {
             can_extend: cfg.display_host.as_ref().is_some_and(|h| h.can_extend()),
             can_view: cfg.display_viewer.is_some(),
             display_host: Mutex::new(cfg.display_host),
-            display_viewer: Mutex::new(cfg.display_viewer),
+            display_viewer: Mutex::new(cfg.display_viewer.map(Arc::from)),
+            opening: Mutex::new(()),
             display_ended: Notify::new(),
             has_clipboard: cfg.clipboard.is_some(),
             clipboard: Mutex::new(cfg.clipboard.map(clipboard::Local::new)),

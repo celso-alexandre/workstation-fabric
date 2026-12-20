@@ -57,7 +57,7 @@ impl DisplayViewer for LinuxViewer {
     }
 
     fn open(
-        &mut self,
+        &self,
         config: &StreamConfig,
         monitor: &ScreenInfo,
         title: &str,

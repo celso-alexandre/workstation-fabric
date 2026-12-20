@@ -571,14 +571,7 @@ fn after_damaged_frames_the_next_keyframe_decodes() {
                 }),
                 _ => {}
             }
-            let r = decoder.decode(&frame);
-            eprintln!(
-                "DBG damaged {} key {} -> {:?}",
-                frame.frame,
-                frame.reference.is_none(),
-                r.as_ref().map(|p| p.as_ref().map(|p| p.frame))
-            );
-            match r {
+            match decoder.decode(&frame) {
                 Ok(Some(picture)) => {
                     let crop = picture.crop;
                     assert!(
@@ -599,9 +592,7 @@ fn after_damaged_frames_the_next_keyframe_decodes() {
             .find_map(|k| {
                 let frame = next(&frames[k]);
                 let keyframe = *keyframe.get_or_insert(frame.frame);
-                eprintln!("DBG good {} key {}", frame.frame, frame.reference.is_none());
                 let picture = decoded(&mut decoder, &frame)?;
-                eprintln!("DBG   -> {}", picture.frame);
                 (picture.frame >= keyframe).then_some((picture, keyframe))
             })
             .expect("a picture");
@@ -1174,7 +1165,7 @@ fn gpu_window_shows_a_stream_without_taking_the_focus() {
     let monitor = monitors.iter().find(|monitor| !monitor.primary);
     let monitor = *monitor.expect("a second monitor");
     let start = Instant::now();
-    let mut viewer = super::display_viewer().unwrap();
+    let viewer = super::display_viewer().unwrap();
     eprintln!("{:?} in {:.0?}", viewer.decoders(), start.elapsed());
 
     let config = StreamConfig {

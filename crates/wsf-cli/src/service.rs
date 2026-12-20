@@ -67,6 +67,11 @@ impl Service {
         self.state().native_modes = modes;
     }
 
+    /// What `screen` shows one to one, from the cache without asking the viewer.
+    pub fn native_mode(&self, screen: &ScreenInfo) -> DisplayMode {
+        native_mode(&self.state().native_modes, screen)
+    }
+
     pub fn new(
         node: Arc<Node>,
         home: PathBuf,
@@ -273,12 +278,8 @@ impl Service {
             })
             .collect();
         let st = self.state();
-        let native_modes = local_screens
-            .iter()
-            .map(|screen| {
-                let cached = st.native_modes.iter().find(|(s, _)| s == screen);
-                cached.map_or_else(|| monitor_mode(screen), |(_, mode)| *mode)
-            })
+        let native_modes = (local_screens.iter())
+            .map(|screen| native_mode(&st.native_modes, screen))
             .collect();
         let secs_left = st
             .window_until
@@ -378,6 +379,12 @@ impl Handler for Service {
     fn shutdown(&self) {
         Service::shutdown(self);
     }
+}
+
+/// The cached mode of `screen`, else its size in pointer units.
+fn native_mode(cached: &[(ScreenInfo, DisplayMode)], screen: &ScreenInfo) -> DisplayMode {
+    let found = cached.iter().find(|(s, _)| s == screen);
+    found.map_or_else(|| monitor_mode(screen), |(_, mode)| *mode)
 }
 
 #[cfg(test)]

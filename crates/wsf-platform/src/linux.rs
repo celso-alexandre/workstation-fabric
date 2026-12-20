@@ -40,8 +40,9 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use ashpd::desktop::inhibit::{InhibitFlags, InhibitOptions, InhibitProxy};
 use ashpd::desktop::remote_desktop::{DeviceType, RemoteDesktop, SelectDevicesOptions};
-use ashpd::desktop::{PersistMode, ResponseError, Session};
+use ashpd::desktop::{PersistMode, Request, ResponseError, Session};
 use futures_util::StreamExt;
 use reis::ei;
 use reis::event::{Connection as EiConnection, Device, DeviceCapability, EiEvent};
@@ -353,6 +354,41 @@ fn ask_portal<T: Send>(question: impl AsyncFnOnce() -> ashpd::Result<T> + Send) 
     };
     // Its own thread: the caller may already be inside a tokio runtime.
     std::thread::scope(|s| s.spawn(ask).join().ok().flatten())
+}
+
+/// Keeps the screen saver, the display timeout and suspend away through the
+/// Inhibit portal (GNOME, KDE; D46) until it is dropped.
+pub struct KeepAwake {
+    request: Option<Request<()>>,
+    /// The portal ends the inhibition when this connection closes.
+    _bus: ashpd::zbus::Connection,
+}
+
+/// Keeps the display on and the system awake while the result lives.
+pub fn keep_awake(reason: &str) -> Result<KeepAwake> {
+    let reason = reason.to_owned();
+    let held = ask_portal(async move || {
+        let bus = bus().await?;
+        let proxy = InhibitProxy::with_connection(bus.clone()).await?;
+        let flags = InhibitFlags::IDLE | InhibitFlags::SUSPEND;
+        let options = InhibitOptions::default().set_reason(reason.as_str());
+        Ok((proxy.inhibit(None, flags, options).await?, bus))
+    });
+    let (request, bus) = held.ok_or_else(|| {
+        Error::Unsupported("keeping the display awake: no Inhibit portal answered".into())
+    })?;
+    Ok(KeepAwake {
+        request: Some(request),
+        _bus: bus,
+    })
+}
+
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        if let Some(request) = self.request.take() {
+            ask_portal(async move || request.close().await);
+        }
+    }
 }
 
 /// Whether the RemoteDesktop portal can give keyboard and pointer over EI.
