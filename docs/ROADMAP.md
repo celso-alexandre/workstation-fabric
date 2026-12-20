@@ -23,7 +23,11 @@ The phases below keep their content, but the work goes in this order:
    unless an app cannot run without them.
 3. **Phase 3, where it stopped:** the next hardware session in
    [PROGRESS.md](PROGRESS.md), viewers on macOS and Linux, the PC and Linux as
-   sources, the display driver.
+   sources, the display driver. Since 2026-12-20: viewers on Linux (NVIDIA,
+   Wayland; D43) and macOS (D45) built and untested on hardware, NVENC's
+   refresh from a kept frame (D44), and one batched hardware session planned
+   in [PROGRESS.md](PROGRESS.md). Next: that session, then VA-API decoding for
+   AMD and Intel viewers on Linux.
 4. **Then Phases 4, 6 and 7** in order.
 
 This departs from the rule above that every phase lands on all three systems
