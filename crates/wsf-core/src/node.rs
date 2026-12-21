@@ -34,7 +34,7 @@ use tokio::time::{Instant, sleep, timeout};
 use tracing::{debug, info, warn};
 
 use crate::audio::{AudioConfig, AudioHost, AudioSource};
-use crate::context::{ContextAction, ContextId, ContextReport, ContextStore};
+use crate::context::{ContextAction, ContextId, ContextReport, ContextStore, ItemReport};
 use crate::desktop::{Desktop, DesktopAbilities, Monitor};
 use crate::discovery::{self, DiscoveredPeer, Discovery};
 use crate::kvm::{InputInjector, Layout, Lease, Ownership, Side};
@@ -108,6 +108,9 @@ pub struct Timeouts {
     /// window of the program, trying every `window_retry`.
     pub window_wait: Duration,
     pub window_retry: Duration,
+    /// Bounds a call to the desktop adapter; asking for the monitors gets
+    /// twice as long.
+    pub desktop_call: Duration,
 }
 
 impl Default for Timeouts {
@@ -130,6 +133,7 @@ impl Default for Timeouts {
             context_reply: Duration::from_secs(20),
             window_wait: Duration::from_secs(10),
             window_retry: Duration::from_millis(250),
+            desktop_call: Duration::from_secs(15),
         }
     }
 }
@@ -286,6 +290,9 @@ pub enum NodeEvent {
         op: ContextAction,
         changed: usize,
         failed: usize,
+        /// The items that failed, with this device's own texts: they stay
+        /// here, while the peer gets generic ones for the actions.
+        failures: Vec<ItemReport>,
     },
     /// Holding this device's notifications (`on`) or letting them show again
     /// failed. Once per change.

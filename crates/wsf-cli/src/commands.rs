@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use wsf_core::audio::{AudioConfig, AudioSource, Destination};
-use wsf_core::context::{Action, ContextAction, ContextId, ContextReport, DeviceOutcome, counts};
+use wsf_core::context::{
+    Action, ContextAction, ContextId, ContextReport, DeviceOutcome, ItemReport, counts,
+};
 use wsf_core::control::{LineKind, PairingPrompt, ServiceSettings};
 use wsf_core::ddc;
 use wsf_core::desktop::Area;
@@ -290,13 +292,14 @@ pub fn describe_event(node: &Node, event: &NodeEvent) -> (LineKind, String) {
             op,
             changed,
             failed,
+            failures,
             ..
         } => {
             let peer = peer_name(node, *by);
             let text = match op {
                 ContextAction::Switch => format!(
                     "{peer} switched this device to context {name}: {}",
-                    describe_counts(*changed, *failed)
+                    with_failures(describe_counts(*changed, *failed), failures)
                 ),
                 ContextAction::Save | ContextAction::Update => {
                     format!("{peer} saved this device's setup in context {name}")
@@ -310,6 +313,32 @@ pub fn describe_event(node: &Node, event: &NodeEvent) -> (LineKind, String) {
             (Contexts, text)
         }
     }
+}
+
+/// Failures listed after an item count.
+const MAX_FAILURES_SHOWN: usize = 5;
+
+fn describe_item(i: &ItemReport) -> String {
+    match &i.error {
+        Some(e) => format!("{}: {e}", i.item),
+        None => i.item.clone(),
+    }
+}
+
+/// `counts`, then at most [`MAX_FAILURES_SHOWN`] failed items and how many
+/// more failed.
+fn with_failures(counts: String, items: &[ItemReport]) -> String {
+    let failed: Vec<&ItemReport> = items.iter().filter(|i| i.error.is_some()).collect();
+    if failed.is_empty() {
+        return counts;
+    }
+    let mut shown: Vec<String> = (failed.iter().take(MAX_FAILURES_SHOWN))
+        .map(|i| describe_item(i))
+        .collect();
+    if failed.len() > MAX_FAILURES_SHOWN {
+        shown.push(format!("and {} more", failed.len() - MAX_FAILURES_SHOWN));
+    }
+    format!("{counts}: {}", shown.join("; "))
 }
 
 /// A paired device's name, else its short ID.
@@ -341,31 +370,20 @@ pub fn describe_report(report: &ContextReport) -> Vec<String> {
 }
 
 fn describe_outcome(op: ContextAction, outcome: &DeviceOutcome) -> String {
-    let item = |i: &wsf_core::context::ItemReport| match &i.error {
-        Some(e) => format!("{}: {e}", i.item),
-        None => i.item.clone(),
-    };
     match outcome {
         DeviceOutcome::Done { items } if op == ContextAction::Switch => {
             let (changed, failed) = counts(items);
             if changed + failed == 0 {
                 return "nothing to change".into();
             }
-            let failures: Vec<String> = (items.iter())
-                .filter(|i| i.error.is_some())
-                .map(item)
-                .collect();
-            match failures.is_empty() {
-                true => describe_counts(changed, failed),
-                false => format!(
-                    "{}: {}",
-                    describe_counts(changed, failed),
-                    failures.join("; ")
-                ),
-            }
+            with_failures(describe_counts(changed, failed), items)
         }
         DeviceOutcome::Done { items } if items.is_empty() => "done".into(),
-        DeviceOutcome::Done { items } => items.iter().map(item).collect::<Vec<_>>().join("; "),
+        DeviceOutcome::Done { items } => items
+            .iter()
+            .map(describe_item)
+            .collect::<Vec<_>>()
+            .join("; "),
         DeviceOutcome::NotAllowed => {
             "not allowed; allow this device to switch contexts there".into()
         }

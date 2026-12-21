@@ -670,9 +670,11 @@ delete this device's parts of contexts that name it. From Phase 6's actions
 on, a switch from that peer also runs the actions this device saved in that
 context. It is off by default, pairing does not grant it, `allow <peer>
 contexts` and `deny <peer> contexts` change it, and unpairing removes it with
-the peer. Withdrawing it ends nothing, because nothing runs on it. A request
-for a context that does not name the requester is answered as if the context
-did not exist.
+the peer. Withdrawing it ends nothing, because nothing runs on it, and a
+request that waits for the context lock is checked again once it gets the
+lock: one whose permission or pairing went in the meantime is refused. A
+request for a context that does not name the requester is answered as if the
+context did not exist.
 
 Changing this device's displays and sound is a different trust from driving
 its keyboard, so the `control` permission does not cover it.
@@ -690,10 +692,12 @@ A device applies only its own part and forwards nothing: no chains (D15).
 ### What a peer may touch
 
 - Save: replaces only the setup of this device's part with this device's
-  current setup, and its name and devices. It never creates, changes or
-  removes this device's own settings (the clipboard pause); those are set
-  only on the device itself. A context here that does not name the peer is
-  refused.
+  current setup, and its name. The devices of a part that exists never
+  change, so a peer cannot add another peer that could then switch it; only
+  a new part takes the request's list, with the requester first. It never
+  creates, changes or removes this device's own settings (the clipboard
+  pause, actions, quiet); those are set only on the device itself. A context
+  here that does not name the peer is refused.
 - Switch: applies this device's part. Views and listens are requests that
   their sources accept or refuse with their own permissions.
 - Rename: changes the name only.
@@ -716,10 +720,16 @@ allow. It holds after a restart while the context stays active.
 
 Everything from a peer is untrusted, on both ends: names are sanitized,
 capped at 40 characters and become `Unnamed` when empty; device lists lose
-repeats and are capped at 16; of a reply at most 64 items are kept, capped at
-160 characters, with errors capped at 200. A device keeps at most 32 contexts.
-A file edited by hand is bounded the same way when it loads. Each request to
-a peer is bounded by 20 s.
+repeats and are capped at 16; of a reply at most 64 items are kept, each
+capped at 160 characters and 320 bytes, with errors capped at 200 characters
+and 400 bytes, and at most 8 KiB of text in all (one last item says how many
+more there were). A device sanitizes its own reply the same way before it
+sends it. The console lists at most 5 failed items per device, and an event
+line is cut at 2 KiB. A device keeps at most 32 contexts. A file edited by hand
+is bounded the same way when it loads, with the clipboard pause, placements,
+views and key maps bounded too. Each request to a peer is bounded by 20 s, and
+a request that waited that long for the receiver's context lock is refused
+there without being applied: its requester has given up.
 
 ### Visible on both ends
 
@@ -740,12 +750,16 @@ characters, at most 32 arguments, a valid screen, an input from 1 to 255).
 
 - No shell: the program and its arguments go to the OS as they are, with
   standard input and output closed. There is no command line to inject into,
-  and a launch is skipped while the program runs.
-- Nothing about them crosses the network. A peer's request names a context,
+  and a launch is skipped while the program runs. `.bat` and `.cmd` files
+  are refused, since Windows would run them through `cmd.exe`.
+- Their contents never cross the network. A peer's request names a context,
   never an action; a peer's save never changes them, and a peer's delete
   keeps a part that holds some. A switch from a peer runs them only if this
-  device allows that peer `contexts`, which the permission's text says; the
-  report lists them like the setup's items.
+  device allows that peer `contexts`, which the permission's text says. The
+  reply to that peer says per action only its number, its kind and whether
+  it failed (`action 2: open a program`, `failed; the details are on this
+  device`): no program, argument, monitor or error text. This device's own
+  event line lists the failures in full.
 - Placing windows moves only windows of processes whose image is the
   program, and cannot move windows of an elevated process on Windows (UIPI);
   on macOS it uses the Accessibility permission `wsf` already holds for
@@ -757,7 +771,12 @@ DDC/CI writes go only to a monitor the user picked: an action holds the key
 of a monitor from the user's own `monitors` list (or typed by hand), and
 only VCP 0x60 (the input source) is written. Nothing probes monitors at
 start or for a snapshot; only `monitors` and a running action open the
-channel. Everything a monitor sends (EDID, replies, the capabilities string)
+channel. `monitors` sends Get VCP and capabilities requests to every
+monitor that answers on a connected connector's bus (and NVIDIA's buses, which
+have no connector links); no other bus of a graphics card is probed.
+Identical monitors without a serial number share a key, and an action
+switches the first one found. Every adapter call is bounded (15 s, 30 s for
+`monitors`). Everything a monitor sends (EDID, replies, the capabilities string)
 is parsed as untrusted: checksums are checked, lengths bounded (35 data
 bytes, 32 per capability fragment, 8 KiB of capabilities, 256 fragments) and
 malformed input is an error. On Linux `wsf` installs no udev rule; access to

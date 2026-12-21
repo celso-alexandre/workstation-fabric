@@ -38,6 +38,7 @@ pub fn timeouts() -> Timeouts {
         context_reply: Duration::from_secs(5),
         window_wait: Duration::from_millis(600),
         window_retry: Duration::from_millis(20),
+        desktop_call: Duration::from_secs(5),
     }
 }
 

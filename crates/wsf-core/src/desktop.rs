@@ -73,14 +73,18 @@ impl Default for DesktopAbilities {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Launched {
     Started,
+    /// Started without knowing whether it ran already: its path gives no
+    /// process image to compare (a Windows app execution alias, a Linux link
+    /// to a file of another name).
+    StartedUnchecked,
     /// A process of the program runs already; nothing was started.
     AlreadyRunning,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Placed {
-    /// This many windows were moved.
-    Moved(usize),
+    /// This many windows were moved, of which `not_sized` kept their size.
+    Moved { windows: usize, not_sized: usize },
     /// The program has no window that can be placed (yet).
     NoWindow,
 }

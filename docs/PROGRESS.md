@@ -21,7 +21,7 @@ from [ROADMAP.md](ROADMAP.md); levels from
 [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md). Where a status table further down
 says "simulation" or "type-checked", a hardware session may have gone further.
 
-## Never run on real hardware (2026-12-20)
+## Never run on real hardware (2026-12-21)
 
 Built and tested as the status sections below say, but never run on the
 machine it is for. Testing happens by using installed releases; this is a
@@ -114,7 +114,7 @@ setting changed.
 | Notifications held while controlled (the node's policy) | Done in simulation | `tests/contexts.rs` with a recording injector: no call while not controlled, held when control starts, shown again when it ends and when the policy is turned off during control; only changes call the adapter |
 | DDC/CI and EDID parsing | Unit-tested | The specification's checksum vectors byte for byte, requests, replies, capability fragments, capabilities strings with real quirks, input names, the EDID and the key, 5000 random and every truncated input |
 | Running-process check | Tested on the OS (read only) | Windows and WSL: the test's own executable counts as running, a missing path does not |
-| Linux sysfs discovery | Unit-tested | A folder tree in WSL: a GPU's bus found, an SMBus and a virtual bus skipped, a connected connector's EDID read |
+| Linux sysfs discovery | Unit-tested | A folder tree in WSL: a connected connector's `ddc` and AUX buses and an NVIDIA bus found; a disconnected connector's bus, another bus of the GPU and an SMBus skipped; a connected connector's EDID read |
 | GNOME restore rule | Unit-tested | Turned off only when shown, left alone when already off, turned on only with the restore file |
 | Console | Unit-tested | Double quotes make one word for paths with spaces; existing commands unchanged |
 | App: the actions, the quiet switch, cards that open, the busy line for any operation (pass 3b) | Unit-tested | Model tests on Windows: the actions numbered with the line that removes each, why this OS cannot run one, the programs offered for placing, the quiet switch locked with the reason, paths and monitor keys in double quotes and one with a double quote refused, the monitors with their inputs named and what the chooser says before, while and after finding; an item's live state by its kind. `tests/contexts.rs`: a switch says that it waits for devices as an event. Rendered offscreen in WSL light and dark, with the input chooser open and another card opened. The file chooser was never opened and nothing was clicked |
@@ -131,6 +131,15 @@ Limits of pass 3:
   monitor found on a bus counts only if a connected connector has its EDID.
 - Windows skips a display monitor with several physical monitors (clone
   mode).
+- The running check cannot see every program: a Linux link to a file of
+  another name (snaps) and a Windows path that cannot be resolved (app
+  execution aliases) are started each time, with a note; a wrapper script
+  runs as its interpreter, so it is started again too.
+- Identical monitors without a serial number share a key; an action switches
+  the first one found.
+- A call to the system that does not answer in time is given up by the node,
+  but its thread and the adapter stay busy until it returns; later actions
+  then wait for it, each within its own bound.
 
 ### Limits (Phase 6, passes 1 and 2)
 
@@ -145,6 +154,86 @@ Limits of pass 3:
   in the active context.
 - A device that was not connected during an operation is reported as such and
   is not caught up later.
+- A peer's save or rename may give two contexts the same name here (names
+  are unique only for what is saved or renamed on this device). The app
+  shows both, and `<ctx>` by ID or ID prefix tells them apart.
+
+## Review of the contexts code (2026-12-21)
+
+Two reviews with fresh eyes of d705a7e: one of peer data and context
+operations (A), one of the actions, DDC/CI, windows and notifications (B).
+Neither found a way for a peer to create or edit an action, a lock held
+across a wait, or an unchecked length in the DDC/CI and EDID parsers. Fixed
+after them, each with a test that failed before the fix where one can run
+here; OS code that cannot run here is compiled (Windows, Linux) or
+type-checked (macOS):
+
+- A1. A peer's reply could grow the snapshot and the event lines past the
+  control channel's 1 MiB line (64 items of 4-byte characters per device).
+  Items and errors are now capped in bytes too (320 and 400), a reply at
+  8 KiB of text with one item saying how many more there were, the console
+  lists at most 5 failures per device and an event line is cut at 2 KiB.
+  Test: `a_peers_reply_is_trimmed` with 64 items of 4-byte characters.
+- A2. The `contexts` permission was checked before a request waited for the
+  context lock, not after. It is checked again, with the pairing, once the
+  lock is taken. Test: `a_permission_withdrawn_while_a_request_waits_is_honoured`
+  (a switch on the receiver holds the lock while the permission goes).
+- A3. A switch that could not store the active context only logged it. It now
+  reports a failed item `make it the active context`. Test:
+  `a_switch_that_cannot_store_the_active_context_says_so`.
+- A4 and B (cross-scope). A peer's save replaced the devices of an existing
+  part, so a peer could add another peer that could then switch a part with
+  actions, and could drop itself. Only a new part takes the request's list,
+  the requester first. Test: `a_peers_save_never_changes_the_devices_of_a_part`.
+- A5. A receiver applied a request after its requester had given up, and did
+  not cap its own reply. A request that waited `context_reply` (20 s) or more
+  for the lock is refused, applying nothing, and the receiver sanitizes its
+  reply as the requester does. Test:
+  `a_request_its_requester_gave_up_on_is_not_applied`.
+- A6. A peer's save or rename may bring a name a context here already has.
+  Left as it is; listed under the limits above.
+- A7. `contexts.json` did not bound the clipboard pause or the setup. Now the
+  pause loses this device and repeats and keeps 16, and a setup keeps 4
+  placements, 16 displays and 64 key maps (`layout.json` too). Test: the load
+  test `actions_are_checked_and_read_from_later_versions`.
+- A8. Development builds with audio but without contexts also said protocol
+  minor 1 and would have closed the session on a context request. Contexts
+  moved to minor 2 (`PROTOCOL_MINOR` 2). Test:
+  `audio_is_asked_only_of_peers_that_know_it`.
+- B1. A peer that switched got this device's action texts (program paths,
+  arguments, errors) in the reply. It now gets `action N: <kind>` and, on a
+  failure, `failed; the details are on this device`; the full texts are in
+  this device's event line. Test:
+  `a_peer_runs_only_this_devices_actions_and_cannot_change_them`.
+- B2. The running check was wrong for Linux links to a file of another name
+  (snaps: never started while `snap` ran) and could not resolve Windows app
+  execution aliases. Such programs are now started without a check, with a
+  note. Test on Linux: `links_to_a_file_of_another_name_cannot_be_checked`;
+  the Windows rule is compiled only.
+- B3. macOS cast another app's `AXWindows` value to an array of elements
+  without checking. It is now checked as an array and each element as an
+  element. Type-checked only.
+- B4. Windows set a pool thread's DPI awareness and left it. It is put back
+  when the placement returns. Compiled only.
+- B5. macOS counted a window only when both its position and size were set. A
+  moved window now counts, and a size it refused is noted. Type-checked
+  only.
+- B6. On KDE a failed `UnInhibit` left the node believing notifications were
+  held, so the next episode never held them. The adapter closes the
+  connection, which ends the hold, and reports success. Compiled only (it
+  needs a Plasma session bus).
+- B7. Linux wrote the EDID offset to every bus under a graphics card. Only
+  connected connectors' buses (their `ddc` link and `i2c-N` folders) and
+  NVIDIA's named buses are probed now. Test:
+  `buses_of_connected_monitors_and_connector_edids`.
+- B8. Docs: identical monitors share a key, `monitors` asks every monitor
+  that answers, and `.bat` and `.cmd` programs are refused (Windows runs them
+  through `cmd.exe`). Test for the refusal:
+  `actions_are_checked_and_read_from_later_versions`.
+- B9 and A (cross-scope). An adapter call could hang and hold the context
+  lock for good. Every call is bounded (`Timeouts::desktop_call`, 15 s, twice
+  that for the monitors), and inside the Linux adapter `gsettings` and the
+  D-Bus calls get 5 s. Test: `a_hung_adapter_call_is_given_up`.
 
 ## Phase 4 status (2026-12-20)
 

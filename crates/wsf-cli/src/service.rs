@@ -12,8 +12,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, watch};
 use wsf_core::control::{
     AudioInfo, AudioOutputInfo, ContextInfo, DeviceInfo, DisplayInfo, Event, EventLine, Handler,
-    KeyMapInfo, LineKind, MAX_LINES, OsPermission, OwnershipInfo, PairingInfo, PairingPrompt,
-    PeerInfo, PeerScreens, Running, ServiceSettings, SessionView, Snapshot,
+    KeyMapInfo, LineKind, MAX_LINE_TEXT, MAX_LINES, OsPermission, OwnershipInfo, PairingInfo,
+    PairingPrompt, PeerInfo, PeerScreens, Running, ServiceSettings, SessionView, Snapshot,
 };
 use wsf_core::keymap::key_name;
 use wsf_core::kvm::Ownership;
@@ -100,7 +100,14 @@ impl Service {
     }
 
     /// Publishes a line and keeps it for snapshots.
-    pub fn line(&self, kind: LineKind, text: String) {
+    pub fn line(&self, kind: LineKind, mut text: String) {
+        if text.len() > MAX_LINE_TEXT {
+            let mut end = MAX_LINE_TEXT;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+        }
         let line = EventLine {
             time_ms: SystemTime::now()
                 .duration_since(UNIX_EPOCH)

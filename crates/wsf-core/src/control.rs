@@ -35,6 +35,8 @@ pub const MAX_LINE: usize = 1 << 20;
 pub const MAX_CLIENTS: usize = 16;
 /// Event lines the service keeps for snapshots.
 pub const MAX_LINES: usize = 200;
+/// Longest text of an event line, in bytes; longer ones are cut.
+pub const MAX_LINE_TEXT: usize = 2048;
 /// The service's settings file in the node home.
 pub const SETTINGS_FILE: &str = "service.json";
 

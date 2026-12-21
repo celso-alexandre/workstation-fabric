@@ -798,7 +798,10 @@ encoder is `NvEncoder` where NVENC can encode the stream, else `VaEncoder`
 - `node/desktop.rs` runs them. A switch, local or from a peer allowed
   `contexts`, applies the setup, then runs the actions in order, each an
   item of the report. Every adapter call runs on tokio's blocking pool with
-  the adapter behind a mutex. A placement of a program that the same switch
+  the adapter behind a mutex, within `Timeouts::desktop_call` (15 s, twice
+  that for the monitors). A peer's reply carries per action only its number,
+  kind and whether it failed; the full items go to this device's
+  `ContextApplied` event. A placement of a program that the same switch
   started tries every `Timeouts::window_retry` (250 ms) while the adapter
   answers `NoWindow`, until one deadline for the whole switch: `window_wait`
   (10 s) after the first program it started; otherwise once.

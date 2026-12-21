@@ -11,6 +11,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 use tracing::{info, warn};
 use wsf_core::ddc::{self, DDC_ADDRESS, EDID_ADDRESS, EDID_LEN, Edid, REPLY_DELAY, SET_DELAY};
 use wsf_core::desktop::{Area, Desktop, DesktopAbilities, Launched, Monitor, Placed};
@@ -27,6 +28,8 @@ const GNOME_SCHEMA: &str = "org.gnome.desktop.notifications";
 const TRIES: usize = 3;
 /// Capability fragments read at most.
 const MAX_FRAGMENTS: usize = 256;
+/// How long `gsettings` and a D-Bus call to the notification service get.
+const SETTLE_TIME: Duration = Duration::from_secs(5);
 
 const NO_PLACE: &str = "Linux desktops give no app a way to place another app's windows on Wayland (sway, Hyprland and KWin each have their own, GNOME none)";
 
@@ -88,7 +91,8 @@ impl Desktop for LinuxDesktop {
     }
 
     fn launch(&mut self, program: &Path, args: &[String]) -> Result<Launched> {
-        if is_running(Path::new("/proc"), program) {
+        let running = is_running(Path::new("/proc"), program);
+        if running == Some(true) {
             return Ok(Launched::AlreadyRunning);
         }
         let mut command = Command::new(program);
@@ -107,7 +111,10 @@ impl Desktop for LinuxDesktop {
         // ponytail: one waiting thread per started program, so it leaves no
         // zombie; a reaper for all of them if programs are started often.
         std::thread::spawn(move || child.wait());
-        Ok(Launched::Started)
+        Ok(match running {
+            Some(_) => Launched::Started,
+            None => Launched::StartedUnchecked,
+        })
     }
 
     fn place(&mut self, _: &Path, _: &ScreenInfo, _: Area) -> Result<Placed> {
@@ -151,7 +158,14 @@ impl Desktop for LinuxDesktop {
                 Ok(())
             }
             Notifications::Kde => match self.inhibit.take() {
-                Some((bus, cookie)) => kde_uninhibit(bus, cookie),
+                // Plasma lifts the hold when the connection closes, which
+                // dropping it does, so a failed `UnInhibit` still ends it.
+                Some((bus, cookie)) => {
+                    if let Err(e) = kde_uninhibit(bus, cookie) {
+                        warn!("UnInhibit failed, the connection is closed instead: {e}");
+                    }
+                    Ok(())
+                }
                 None => Ok(()),
             },
             Notifications::Gnome => gnome_quiet(&self.restore, on),
@@ -160,59 +174,62 @@ impl Desktop for LinuxDesktop {
     }
 }
 
-/// Whether a process runs `program`, by the targets of `<proc>/<pid>/exe`.
-/// Processes of other users cannot be read and do not count.
-pub(crate) fn is_running(proc: &Path, program: &Path) -> bool {
-    let Ok(program) = std::fs::canonicalize(program) else {
-        return false;
-    };
+/// What `/proc/<pid>/exe` shows for a process of `program`: the program's
+/// path resolved. `None` when it resolves to a file of another name, such as
+/// a snap's link to `/usr/bin/snap`: its processes run another image, so
+/// whether it runs cannot be told.
+pub(crate) fn expected_exe(program: &Path) -> Option<PathBuf> {
+    let resolved = std::fs::canonicalize(program).ok()?;
+    (resolved.file_name() == program.file_name()).then_some(resolved)
+}
+
+/// Whether a process runs `program`, by the targets of `<proc>/<pid>/exe`;
+/// `None` when that cannot be told ([`expected_exe`]). Processes of other
+/// users cannot be read and do not count.
+pub(crate) fn is_running(proc: &Path, program: &Path) -> Option<bool> {
+    let program = expected_exe(program)?;
     let Ok(entries) = std::fs::read_dir(proc) else {
-        return false;
+        return Some(false);
     };
     let pids = entries.flatten().filter(|e| {
         e.file_name()
             .to_str()
             .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
     });
-    pids.filter_map(|e| std::fs::read_link(e.path().join("exe")).ok())
-        .any(|exe| exe == program)
+    let mut exes = pids.filter_map(|e| std::fs::read_link(e.path().join("exe")).ok());
+    Some(exes.any(|exe| exe == program))
 }
 
-/// The numbers of the I2C buses that belong to a display adapter: a device
-/// above the bus has a PCI class starting with `0x03`.
+/// The I2C buses of connected monitors: each connected DRM connector's `ddc`
+/// link and its own `i2c-N` folders (DisplayPort AUX), and the buses NVIDIA's
+/// driver names "NVIDIA i2c adapter", as it links none. Other buses of a
+/// graphics card (its power controller, for example) are never probed.
 pub(crate) fn display_buses(sysfs: &Path) -> Vec<u32> {
-    let Ok(entries) = std::fs::read_dir(sysfs.join("bus/i2c/devices")) else {
-        return Vec::new();
+    let number = |path: &Path| {
+        let name = path.file_name()?.to_str()?;
+        name.strip_prefix("i2c-")?.parse::<u32>().ok()
     };
-    let mut buses: Vec<u32> = entries
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().into_string().ok()?;
-            let number = name.strip_prefix("i2c-")?.parse().ok()?;
-            let path = std::fs::canonicalize(e.path()).ok()?;
-            display_parent(sysfs, &path).then_some(number)
-        })
-        .collect();
-    buses.sort_unstable();
-    buses
-}
-
-/// Whether a folder above `path`, inside `sysfs`, is a display adapter.
-fn display_parent(sysfs: &Path, path: &Path) -> bool {
-    let sysfs = std::fs::canonicalize(sysfs).unwrap_or_else(|_| sysfs.to_path_buf());
-    let mut at = path.parent();
-    // Bounded: sysfs is a few levels deep.
-    for _ in 0..16 {
-        let Some(dir) = at.filter(|d| d.starts_with(&sysfs) && *d != sysfs) else {
-            return false;
-        };
-        let class = std::fs::read_to_string(dir.join("class")).unwrap_or_default();
-        if class.trim().starts_with("0x03") {
-            return true;
+    let read = |dir: PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut buses = Vec::new();
+    for connector in read(sysfs.join("class/drm")) {
+        let dir = connector.path();
+        let status = std::fs::read_to_string(dir.join("status")).unwrap_or_default();
+        if status.trim() != "connected" {
+            continue;
         }
-        at = dir.parent();
+        let link = std::fs::canonicalize(dir.join("ddc")).ok();
+        buses.extend(link.as_deref().and_then(number));
+        buses.extend(read(dir).filter_map(|e| number(&e.path())));
     }
-    false
+    for bus in read(sysfs.join("bus/i2c/devices")) {
+        let name = std::fs::read_to_string(bus.path().join("name")).unwrap_or_default();
+        if name.starts_with("NVIDIA i2c adapter") {
+            buses.extend(number(&bus.path()));
+        }
+    }
+    buses.sort_unstable();
+    buses.dedup();
+    buses
 }
 
 /// The EDIDs of the connected DRM connectors (`/sys/class/drm/*/edid`).
@@ -394,20 +411,42 @@ fn gnome_quiet(restore: &Path, on: bool) -> Result<()> {
     }
 }
 
+/// `gsettings` with `args`, given [`SETTLE_TIME`] before it is stopped.
 fn gsettings(args: &[&str]) -> Result<String> {
-    let output = Command::new("gsettings")
+    let mut child = Command::new("gsettings")
         .args(args)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| Error::Desktop(format!("cannot run gsettings: {e}")))?;
-    if !output.status.success() {
-        let error = String::from_utf8_lossy(&output.stderr);
+    let deadline = Instant::now() + SETTLE_TIME;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Error::Desktop("gsettings did not answer in time".into()));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // Both are a line or two, well within a pipe's buffer.
+    let (mut out, mut error) = (String::new(), String::new());
+    if let Some(mut pipe) = child.stdout.take() {
+        let _ = pipe.read_to_string(&mut out);
+    }
+    if let Some(mut pipe) = child.stderr.take() {
+        let _ = pipe.read_to_string(&mut error);
+    }
+    if !status.success() {
         return Err(Error::Desktop(format!(
             "gsettings failed: {}",
             error.trim()
         )));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    Ok(out.trim().to_string())
 }
 
 fn banners_shown() -> Result<bool> {
@@ -427,8 +466,12 @@ const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
 fn on_bus<T: Send>(exchange: impl AsyncFnOnce() -> ashpd::zbus::Result<T> + Send) -> Result<T> {
     let run = || {
         let rt = super::runtime()?;
-        rt.block_on(exchange())
-            .map_err(|e| Error::Desktop(format!("the notification service: {e}")))
+        match rt.block_on(tokio::time::timeout(SETTLE_TIME, exchange())) {
+            Err(_) => Err(Error::Desktop(
+                "the notification service did not answer in time".into(),
+            )),
+            Ok(done) => done.map_err(|e| Error::Desktop(format!("the notification service: {e}"))),
+        }
     };
     std::thread::scope(|s| s.spawn(run).join())
         .unwrap_or_else(|_| Err(Error::Desktop("the D-Bus call stopped".into())))
@@ -483,46 +526,74 @@ mod tests {
     #[test]
     fn the_test_itself_counts_as_running() {
         let me = std::env::current_exe().unwrap();
-        assert!(is_running(Path::new("/proc"), &me));
-        assert!(!is_running(
-            Path::new("/proc"),
-            &me.with_file_name("no-such-program")
-        ));
+        assert_eq!(is_running(Path::new("/proc"), &me), Some(true));
+        let missing = me.with_file_name("no-such-program");
+        assert_eq!(is_running(Path::new("/proc"), &missing), None);
     }
 
-    /// A folder tree shaped like sysfs: a GPU with a bus and a connector, an
-    /// SMBus controller with a bus, and a bus without a device above it.
+    /// A program, a link to it under the same name, and a link to a file of
+    /// another name, as snaps install them.
     #[test]
-    fn buses_of_display_adapters_and_connector_edids() {
+    fn links_to_a_file_of_another_name_cannot_be_checked() {
+        use std::os::unix::fs::symlink;
+        let dir = temp("links");
+        let (real, bin) = (dir.join("opt/app"), dir.join("bin"));
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(real.join("app"), b"").unwrap();
+        std::fs::write(real.join("snap"), b"").unwrap();
+        symlink(real.join("app"), bin.join("app")).unwrap();
+        symlink(real.join("snap"), bin.join("firefox")).unwrap();
+        let resolved = std::fs::canonicalize(real.join("app")).unwrap();
+        assert_eq!(expected_exe(&real.join("app")), Some(resolved.clone()));
+        assert_eq!(expected_exe(&bin.join("app")), Some(resolved));
+        assert_eq!(expected_exe(&bin.join("firefox")), None);
+        assert_eq!(expected_exe(&bin.join("missing")), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A folder tree shaped like sysfs: a GPU with a connected connector (a
+    /// `ddc` link and an AUX bus), a disconnected one, a bus of the GPU that
+    /// no connector uses, an SMBus controller's bus and an NVIDIA bus.
+    #[test]
+    fn buses_of_connected_monitors_and_connector_edids() {
         use std::os::unix::fs::symlink;
         let sysfs = temp("sysfs");
         let gpu = sysfs.join("devices/pci0000:00/0000:01:00.0");
         let smbus = sysfs.join("devices/pci0000:00/0000:00:1f.4");
-        for (dir, class) in [(&gpu, "0x030000\n"), (&smbus, "0x0c0500\n")] {
-            std::fs::create_dir_all(dir).unwrap();
-            std::fs::write(dir.join("class"), class).unwrap();
-        }
-        let gpu_bus = gpu.join("drm/card1/card1-DP-1/i2c-7");
-        let smbus_bus = smbus.join("i2c-0");
-        let virtual_bus = sysfs.join("devices/virtual/i2c-9");
+        let nvidia = sysfs.join("devices/pci0000:00/0000:02:00.0");
         let devices = sysfs.join("bus/i2c/devices");
         std::fs::create_dir_all(&devices).unwrap();
-        for (bus, name) in [
-            (&gpu_bus, "i2c-7"),
-            (&smbus_bus, "i2c-0"),
-            (&virtual_bus, "i2c-9"),
-        ] {
-            std::fs::create_dir_all(bus).unwrap();
-            symlink(bus, devices.join(name)).unwrap();
-        }
-        assert_eq!(display_buses(&sysfs), [7]);
+        let bus = |parent: &Path, n: u32, name: &str| {
+            let dir = parent.join(format!("i2c-{n}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("name"), format!("{name}\n")).unwrap();
+            symlink(&dir, devices.join(format!("i2c-{n}"))).unwrap();
+            dir
+        };
+        let connected_ddc = bus(&gpu, 5, "AMDGPU DM i2c hw bus 0");
+        let disconnected_ddc = bus(&gpu, 6, "AMDGPU DM i2c hw bus 1");
+        bus(&gpu, 3, "AMDGPU SMU 0");
+        bus(&smbus, 0, "SMBus I801 adapter");
+        bus(&nvidia, 9, "NVIDIA i2c adapter 1 at 2:00.0");
 
         let drm = sysfs.join("class/drm");
-        std::fs::create_dir_all(drm.join("card1-DP-1")).unwrap();
-        std::fs::create_dir_all(drm.join("card1-HDMI-A-1")).unwrap();
-        std::fs::write(drm.join("card1-DP-1/edid"), edid()).unwrap();
+        let (dp, hdmi) = (drm.join("card1-DP-1"), drm.join("card1-HDMI-A-1"));
+        for (connector, ddc, status) in [
+            (&dp, &connected_ddc, "connected"),
+            (&hdmi, &disconnected_ddc, "disconnected"),
+        ] {
+            std::fs::create_dir_all(connector).unwrap();
+            std::fs::write(connector.join("status"), format!("{status}\n")).unwrap();
+            symlink(ddc, connector.join("ddc")).unwrap();
+        }
+        // The DisplayPort connector's AUX bus.
+        std::fs::create_dir_all(dp.join("i2c-7")).unwrap();
+        assert_eq!(display_buses(&sysfs), [5, 7, 9]);
+
+        std::fs::write(dp.join("edid"), edid()).unwrap();
         // Not connected: an empty file.
-        std::fs::write(drm.join("card1-HDMI-A-1/edid"), b"").unwrap();
+        std::fs::write(hdmi.join("edid"), b"").unwrap();
         let found = connector_edids(&sysfs);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].key(), "DEL-a0b1-CN0ABC123");

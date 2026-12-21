@@ -1,6 +1,6 @@
 # Wire protocol
 
-Protocol major version 1, minor version 1. This document describes what is
+Protocol major version 1, minor version 2. This document describes what is
 implemented; change it in the same commit as the code.
 
 Until the first release (0.1.0) the protocol stays at 1.0 even when it
@@ -8,7 +8,7 @@ changes: there are no deployed peers to stay compatible with. Phase 2a added
 `Control::Screens`, the input stream and pointer datagrams, Phase 3b display
 requests and media connections, without bumping the minor version. From the
 first release on, the minor version rules below apply: minor version 1 added
-audio streams and workstation contexts.
+audio streams, minor version 2 workstation contexts.
 
 ## Transport
 
@@ -132,7 +132,7 @@ enum StreamOpen {
     Display(DisplayRequest),       // see "Display streams"
     Clipboard,                     // see "Clipboard"
     Audio(AudioRequest),           // minor 1, see "Audio streams"
-    Context(ContextRequest),       // minor 1, see "Contexts"
+    Context(ContextRequest),       // minor 2, see "Contexts"
 }
 ```
 
@@ -146,11 +146,14 @@ in minor version N is sent only when the effective minor version is at least
 N. Variants are only ever appended, never reordered or removed within a major
 version. Receiving an unknown variant is a `PROTOCOL_ERROR`.
 
-The minor version is 1. Minor version 1 added `StreamOpen::Audio` and
-`StreamOpen::Context`; a node opens such a stream only on a session whose peer
-announced at least 1 in its `Hello`, and otherwise reports that the peer's
-version cannot stream audio or does not know contexts. A 0.1.1 build (minor 0)
-would close the whole session on either.
+The minor version is 2. Minor version 1 added `StreamOpen::Audio` and minor
+version 2 `StreamOpen::Context`; a node opens such a stream only on a session
+whose peer announced at least that minor version in its `Hello`, and otherwise
+reports that the peer's version cannot stream audio or does not know contexts.
+A 0.1.1 build (minor 0) would close the whole session on either, and a
+development build that had audio but not contexts (it said 1) on a context
+request; contexts were moved to minor 2 for that reason (amended on
+2026-12-21 after a review).
 
 The variants added while the minor version was 0 were not gated: nothing was
 released then. `Control::Clipboard` is the exception that matters between
@@ -836,13 +839,13 @@ only its own part in `contexts.json`, under a context ID that all devices of
 the context share: 16 random bytes made by the device that saved it first. A
 peer never sends a part: a request carries an ID, a name and an operation, and
 the receiver saves, applies, renames or deletes its own part. Added in minor
-version 1. Implemented in `wsf-core` (`context.rs`, `node/context.rs`).
+version 2. Implemented in `wsf-core` (`context.rs`, `node/context.rs`).
 Decisions D58 to D60 in [DECISIONS.md](DECISIONS.md).
 
 ### Context request
 
 The requester opens a bidirectional stream on the session connection, only to
-a peer whose `Hello` says minor version 1 or later (see "Minor versions"),
+a peer whose `Hello` says minor version 2 or later (see "Minor versions"),
 writes one frame and finishes its side. The receiver answers with one frame
 and finishes its side.
 
@@ -874,18 +877,28 @@ The receiver:
 1. Answers `NotAllowed` if the requester lacks the `contexts` permission
    (see [SECURITY.md](SECURITY.md)).
 2. Takes its context lock: one request or local operation on its parts at a
-   time.
+   time. Once it has it, it checks the permission and the pairing again, and
+   answers `NotAllowed` if either went while the request waited; it answers
+   `Failed`, applying nothing, if the request waited 20 s
+   (`Timeouts::context_reply`) or more, since its requester has given up.
 3. By operation:
    - `Switch`: if a context with that ID is here and names the requester, it
-     makes this device's setup that part's setup (see "Switching"), makes the
-     context active and answers `Done` with one item per change. Otherwise
+     makes this device's setup that part's setup (see "Switching"), runs the
+     part's local actions, makes the context active and answers `Done` with
+     one item per change and one per action. An action's item says only its
+     number and kind (`action 2: open a program`), and when it failed the
+     error `failed; the details are on this device`: the program, its
+     arguments, the monitor and the error stay on the receiver. A context
+     that cannot be stored as the active one adds the item `make it the
+     active context` with that error too. Otherwise
      `Unknown`, also when the ID is here but does not name the requester.
    - `Save`: a context with that ID that does not name the requester:
      `NotAllowed`. One that does: its setup becomes this device's current
-     setup, its name the request's, its devices the request's list without
-     this device. None: a new one with this device's current setup, or
-     `TooMany` when there are 32. A save never creates, changes or removes
-     this device's own settings (the clipboard pause). `Done` with one item:
+     setup and its name the request's; its devices stay as they are. None: a
+     new one with this device's current setup and the request's devices
+     without this device, the requester first, or `TooMany` when there are
+     32. A save never creates, changes or removes this device's own settings
+     (the clipboard pause, actions, quiet). `Done` with one item:
      what the part holds now.
    - `Rename`: if it is here and names the requester, the name changes and
      the answer is `Done` without items. Otherwise `Unknown`.
@@ -901,10 +914,12 @@ The receiver:
 
 Everything in a request and a reply is untrusted, on both ends. A name is
 sanitized ("Untrusted strings"), capped at 40 characters and `Unnamed` when
-empty. `devices` loses repeats, gets the requester if it lacks it, and is
-capped at 16. Of a reply at most 64 items are kept, each item capped at 160
-characters and each error at 200 after sanitizing. The frame cap (64 KiB)
-bounds the rest.
+empty. `devices` loses repeats, gets the requester first, and is capped at 16.
+Of a reply at most 64 items are kept, each item capped at 160 characters and
+320 bytes and each error at 200 characters and 400 bytes after sanitizing,
+and at most 8 KiB of text in all; past that one last item says how many more
+there were. The receiver applies the same caps to its reply before sending
+it. The frame cap (64 KiB) bounds the rest.
 
 ### Switching
 
@@ -933,7 +948,7 @@ The requester does its own part first under its context lock, releases the
 lock, then asks every device of the context in parallel. Each exchange, from
 opening the stream to reading the reply, is bounded by 20 s
 (`Timeouts::context_reply`). A device that is not connected, whose minor
-version is 0, that does not answer in time, or whose stream or frame fails is
+version is below 2, that does not answer in time, or whose stream or frame fails is
 reported as such and is not caught up later. A receiver forwards nothing.
 
 No lock is held while waiting for a peer, so two devices that switch at the

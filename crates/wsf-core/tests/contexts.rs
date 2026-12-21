@@ -9,8 +9,8 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use support::*;
 use wsf_core::context::{
@@ -220,6 +220,7 @@ async fn a_saved_context_switches_both_devices_back() {
             op: ContextAction::Switch,
             changed: 1,
             failed: 0,
+            failures: vec![],
         }
     })
     .await;
@@ -381,7 +382,7 @@ async fn a_device_the_context_does_not_name_cannot_touch_it() {
     let b = start_at(b_home.clone(), localhost(), "ctx-b").await;
     allow_contexts(&b, c.id());
     let endpoint = raw_endpoint();
-    let (conn, _send, _recv, _) = raw_session_minor(&endpoint, &c, b.local_addr(), 1)
+    let (conn, _send, _recv, _) = raw_session_minor(&endpoint, &c, b.local_addr(), 2)
         .await
         .unwrap();
     let unknown = ContextReply::Rejected {
@@ -575,15 +576,27 @@ async fn unpairing_removes_the_device_from_every_context() {
 /// A desktop that records its calls instead of touching the OS. `place`
 /// answers `NoWindow` as often as `no_window` says, then moves one window.
 #[derive(Clone, Default)]
-struct FakeDesktop(Arc<(Mutex<Fake>, tokio::sync::Notify)>);
+/// While `held`, `launch` waits after recording its call, so a switch holds
+/// the context lock. A program named `broken` fails to start.
+struct FakeDesktop(Arc<(Mutex<Fake>, tokio::sync::Notify, Condvar)>);
 
 #[derive(Default)]
 struct Fake {
     calls: Vec<String>,
     no_window: usize,
+    held: bool,
 }
 
 impl FakeDesktop {
+    fn hold(&self) {
+        self.0.0.lock().unwrap().held = true;
+    }
+
+    fn release(&self) {
+        self.0.0.lock().unwrap().held = false;
+        self.0.2.notify_all();
+    }
+
     fn no_window(&self, times: usize) {
         self.0.0.lock().unwrap().no_window = times;
     }
@@ -632,7 +645,17 @@ impl Desktop for FakeDesktop {
 
     fn launch(&mut self, program: &std::path::Path, args: &[String]) -> wsf_core::Result<Launched> {
         self.call(format!("launch {} {}", name_of(program), args.join(" ")));
-        Ok(Launched::Started)
+        let mut fake = self.0.0.lock().unwrap();
+        while fake.held {
+            fake = self.0.2.wait(fake).unwrap();
+        }
+        match name_of(program).as_str() {
+            "broken" => Err(wsf_core::Error::Desktop(format!(
+                "cannot start {}: secret",
+                program.display()
+            ))),
+            _ => Ok(Launched::Started),
+        }
     }
 
     fn place(
@@ -652,7 +675,10 @@ impl Desktop for FakeDesktop {
         let left = fake.no_window;
         fake.no_window = left.saturating_sub(1);
         Ok(if left == 0 {
-            Placed::Moved(1)
+            Placed::Moved {
+                windows: 1,
+                not_sized: 0,
+            }
         } else {
             Placed::NoWindow
         })
@@ -825,7 +851,8 @@ async fn a_peer_runs_only_this_devices_actions_and_cannot_change_them() {
         None,
     );
     let b_part = context(id, "Desk", &[a_id], Setup::default());
-    let b_part = with_actions(b_part, vec![launch("on-b"), input(0x0F)], true);
+    let b_actions = vec![launch("on-b"), input(0x0F), launch("broken")];
+    let b_part = with_actions(b_part, b_actions, true);
     write_contexts(&b_home, std::slice::from_ref(&b_part), None);
     let (fa, fb) = (FakeDesktop::default(), FakeDesktop::default());
     let (a, b) = connect(&a_home, &b_home, desktop(&fa), desktop(&fb)).await;
@@ -837,20 +864,44 @@ async fn a_peer_runs_only_this_devices_actions_and_cannot_change_them() {
     assert!(fb.calls().is_empty());
 
     allow_contexts(&b, a_id);
+    let mut eb = b.subscribe();
     let report = a.switch_context(id).await.unwrap();
-    let on_b = outcome(&report, b_id);
-    no_errors(on_b);
+    // a learns what kind each action is and whether it failed, nothing more.
+    let on_b = items(outcome(&report, b_id));
+    let generic = |item: &str, error: Option<&str>| ItemReport {
+        item: item.into(),
+        error: error.map(String::from),
+    };
+    let details = Some("failed; the details are on this device");
     assert_eq!(
-        texts(on_b),
+        on_b,
         [
-            format!("open {} --new", program("on-b")),
-            "switch DELL U2720Q to DisplayPort 1".to_string()
+            generic("action 1: open a program", None),
+            generic("action 2: switch a monitor's input", None),
+            generic("action 3: open a program", details),
         ]
     );
+    // b keeps the details.
+    let event = wait_for(&mut eb, "b's event", |e| {
+        matches!(e, NodeEvent::ContextApplied { failed: 1, .. })
+    })
+    .await;
+    let NodeEvent::ContextApplied { failures, .. } = event else {
+        unreachable!()
+    };
+    assert_eq!(
+        failures[0].item,
+        format!("open {} --new", program("broken"))
+    );
+    assert!(failures[0].error.as_deref().unwrap().ends_with("secret"));
     // b ran its own actions, a its own again; neither ran the other's.
     assert_eq!(
         fb.calls(),
-        ["launch on-b --new", "input DEL-a0b1-CN0ABC123 15"]
+        [
+            "launch on-b --new",
+            "input DEL-a0b1-CN0ABC123 15",
+            "launch broken --new"
+        ]
     );
     assert_eq!(fa.calls(), ["launch on-a --new", "launch on-a --new"]);
 
@@ -907,4 +958,196 @@ async fn notifications_are_held_only_while_a_peer_controls_this_device() {
     a.shutdown().await;
     b.shutdown().await;
     assert_eq!(fake.calls(), all, "only changes call the adapter");
+}
+
+/// `b` holds a context `Slow` whose launch waits (its own switch holds the
+/// context lock) and `Desk`, which places `a` on the right; `a` holds `Desk`.
+async fn slow_pair(
+    tag: &str,
+    a_setup: impl FnOnce(&mut NodeConfig),
+    b_setup: impl FnOnce(&mut NodeConfig),
+) -> (Node, Node, FakeDesktop, ContextId, ContextId) {
+    let ((a_home, a_id), (b_home, b_id)) = homes(tag);
+    let (slow, desk) = (ContextId([10; 16]), ContextId([11; 16]));
+    write_contexts(
+        &a_home,
+        &[context(desk, "Desk", &[b_id], Setup::default())],
+        None,
+    );
+    let slow_part = context(slow, "Slow", &[], Setup::default());
+    let b_parts = [
+        with_actions(slow_part, vec![launch("slow")], false),
+        context(desk, "Desk", &[a_id], placed(a_id, Side::Right)),
+    ];
+    write_contexts(&b_home, &b_parts, None);
+    let fake = FakeDesktop::default();
+    let b_config = {
+        let fake = fake.clone();
+        move |cfg: &mut NodeConfig| {
+            cfg.desktop = Some(Box::new(fake));
+            b_setup(cfg);
+        }
+    };
+    let (a, b) = connect(&a_home, &b_home, a_setup, b_config).await;
+    allow_contexts(&b, a_id);
+    (a, b, fake, slow, desk)
+}
+
+/// Starts `b`'s slow switch and returns once it holds the context lock.
+async fn hold_lock(
+    b: &Arc<Node>,
+    fake: &FakeDesktop,
+    slow: ContextId,
+) -> tokio::task::JoinHandle<()> {
+    fake.hold();
+    let node = b.clone();
+    let task = tokio::spawn(async move {
+        node.switch_context(slow).await.unwrap();
+    });
+    fake.wait_for(&["launch slow --new"]).await;
+    task
+}
+
+#[tokio::test]
+async fn a_permission_withdrawn_while_a_request_waits_is_honoured() {
+    let (a, b, fake, slow, desk) = slow_pair("ctx-recheck", |_| {}, |_| {}).await;
+    let (a, b) = (Arc::new(a), Arc::new(b));
+    let (a_id, b_id) = (a.id(), b.id());
+    let held = hold_lock(&b, &fake, slow).await;
+    let mut ea = a.subscribe();
+    let node = a.clone();
+    let asked = tokio::spawn(async move { node.switch_context(desk).await.unwrap() });
+    wait_for(&mut ea, "a asks b", |e| {
+        matches!(e, NodeEvent::ContextWaiting { .. })
+    })
+    .await;
+    // Round trips on the same connection: the request has reached b and
+    // waits for its context lock.
+    a.ping(b_id, 3).await.unwrap();
+    b.set_allow(a_id, Capability::Contexts, false).unwrap();
+    fake.release();
+    held.await.unwrap();
+    let report = asked.await.unwrap();
+    assert_eq!(outcome(&report, b_id), &DeviceOutcome::NotAllowed);
+    assert_eq!(placement(&b, a_id), None, "nothing applied");
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_request_its_requester_gave_up_on_is_not_applied() {
+    // b gives up sooner than a, so a request that a timed out has waited
+    // longer than b's bound by the time it gets the lock.
+    let reply =
+        |ms| move |cfg: &mut NodeConfig| cfg.timeouts.context_reply = Duration::from_millis(ms);
+    let (a, b, fake, slow, desk) = slow_pair("ctx-late", reply(500), reply(200)).await;
+    let b = Arc::new(b);
+    let (a_id, b_id) = (a.id(), b.id());
+    let held = hold_lock(&b, &fake, slow).await;
+    let report = a.switch_context(desk).await.unwrap();
+    assert_eq!(outcome(&report, b_id), &DeviceOutcome::TimedOut);
+    fake.release();
+    held.await.unwrap();
+    // Queued behind a's request on the context lock: once it is done, so is
+    // the request.
+    b.rename_context(slow, "Slower").await.unwrap();
+    assert_eq!(placement(&b, a_id), None, "nothing applied");
+    let active: Vec<_> = b
+        .contexts()
+        .contexts
+        .into_iter()
+        .filter(|c| c.active)
+        .collect();
+    assert_eq!(active[0].context.id, slow);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_hung_adapter_call_is_given_up() {
+    let ((a_home, _), (b_home, _)) = homes("ctx-hung");
+    let id = ContextId([12; 16]);
+    let part = context(id, "Hung", &[], Setup::default());
+    write_contexts(
+        &a_home,
+        &[with_actions(part, vec![launch("slow")], false)],
+        None,
+    );
+    let fake = FakeDesktop::default();
+    fake.hold();
+    let a_setup = {
+        let fake = fake.clone();
+        move |cfg: &mut NodeConfig| {
+            cfg.desktop = Some(Box::new(fake));
+            cfg.timeouts.desktop_call = Duration::from_millis(200);
+        }
+    };
+    let (a, b) = connect(&a_home, &b_home, a_setup, |_| {}).await;
+    let report = tokio::time::timeout(WAIT, a.switch_context(id)).await;
+    let report = report.expect("the switch ended").unwrap();
+    let on_a = items(outcome(&report, a.id()));
+    assert_eq!(
+        on_a[0].error.as_deref(),
+        Some("the system did not answer in time")
+    );
+    fake.release();
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_switch_that_cannot_store_the_active_context_says_so() {
+    let (home, _) = new_home("ctx-unstored");
+    let id = ContextId([13; 16]);
+    write_contexts(&home, &[context(id, "Desk", &[], Setup::default())], None);
+    let a = start_at(home.clone(), localhost(), "ctx-a").await;
+    // contexts.json cannot be replaced while a folder has its name.
+    std::fs::remove_file(home.join("contexts.json")).unwrap();
+    std::fs::create_dir(home.join("contexts.json")).unwrap();
+    let report = a.switch_context(id).await.unwrap();
+    let on_a = items(outcome(&report, a.id()));
+    let last = on_a.last().unwrap();
+    assert_eq!(last.item, "make it the active context");
+    let error = last.error.as_deref().unwrap();
+    assert!(error.starts_with("cannot make it active: "), "{error}");
+    assert!(!a.contexts().contexts[0].active);
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_peers_save_never_changes_the_devices_of_a_part() {
+    let c = Identity::generate().unwrap();
+    let (b_home, _) = new_home("ctx-save-devices");
+    let other = Identity::generate().unwrap().id();
+    trust(&b_home, c.id());
+    let id = ContextId([14; 16]);
+    let work = context(id, "Work", &[c.id()], Setup::default());
+    write_contexts(&b_home, std::slice::from_ref(&work), None);
+    let b = start_at(b_home.clone(), localhost(), "ctx-b").await;
+    allow_contexts(&b, c.id());
+    let endpoint = raw_endpoint();
+    let (conn, _send, _recv, _) = raw_session_minor(&endpoint, &c, b.local_addr(), 2)
+        .await
+        .unwrap();
+    let save = |id, devices| ContextRequest {
+        id,
+        name: "Work".into(),
+        op: ContextOp::Save { devices },
+    };
+    // An existing part: `other` is not added.
+    let reply = raw_request(&conn, save(id, vec![c.id(), b.id(), other])).await;
+    assert!(matches!(reply, ContextReply::Done { .. }), "{reply:?}");
+    assert_eq!(part(&b, id).unwrap().devices, [c.id()]);
+    // A new part takes the list, the requester first, even when the list
+    // leaves it out and fills every place.
+    let new = ContextId([15; 16]);
+    let many: Vec<DeviceId> = (1..40).map(|n| DeviceId([n; 32])).collect();
+    let reply = raw_request(&conn, save(new, many.clone())).await;
+    assert!(matches!(reply, ContextReply::Done { .. }), "{reply:?}");
+    let devices = part(&b, new).unwrap().devices;
+    assert_eq!(devices[0], c.id());
+    assert_eq!(devices.len(), 16);
+    assert_eq!(devices[1..], many[..15]);
+    conn.close(0u32.into(), b"");
+    b.shutdown().await;
 }

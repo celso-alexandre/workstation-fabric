@@ -32,6 +32,11 @@ pub const MAX_REPORT_ITEMS: usize = 64;
 /// Longest item and error kept from a peer's reply, in characters.
 pub const MAX_ITEM_CHARS: usize = 160;
 pub const MAX_ERROR_CHARS: usize = 200;
+/// The same in UTF-8 bytes.
+pub const MAX_ITEM_BYTES: usize = 320;
+pub const MAX_ERROR_BYTES: usize = 400;
+/// Text kept from one reply in all, in bytes.
+pub const MAX_REPLY_BYTES: usize = 8192;
 /// Shortest ID prefix accepted in commands.
 pub const MIN_CONTEXT_PREFIX: usize = 4;
 
@@ -157,6 +162,15 @@ pub enum Action {
 }
 
 impl Action {
+    /// What it does without its details, for a peer's report.
+    pub fn generic(&self) -> &'static str {
+        match self {
+            Action::Launch { .. } => "open a program",
+            Action::Place { .. } => "place a program's windows",
+            Action::MonitorInput { .. } => "switch a monitor's input",
+        }
+    }
+
     /// An absolute program path and short texts without control characters,
     /// a valid screen, an input value from 1 to 255.
     pub fn validate(&self) -> Result<()> {
@@ -170,6 +184,10 @@ impl Action {
             {
                 bad(format!("{program:?} is not the full path of a program"))
             }
+            Action::Launch { program, .. } if is_batch(program) => bad(
+                "a .bat or .cmd file runs through cmd.exe, a shell, so it cannot be an action"
+                    .into(),
+            ),
             Action::Launch { args, .. } if args.len() > MAX_ARGS => {
                 bad(format!("at most {MAX_ARGS} arguments"))
             }
@@ -190,6 +208,12 @@ impl Action {
             _ => Ok(()),
         }
     }
+}
+
+/// Windows runs `.bat` and `.cmd` files through `cmd.exe` even without a shell.
+fn is_batch(program: &str) -> bool {
+    let extension = Path::new(program).extension().and_then(|e| e.to_str());
+    extension.is_some_and(|e| e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd"))
 }
 
 /// `"C:\Program Files\App\app.exe"` in double quotes when it holds a space.
@@ -277,14 +301,47 @@ pub struct ItemReport {
 }
 
 /// A peer's items made safe to show: at most [`MAX_REPORT_ITEMS`], control
-/// characters removed, texts capped.
+/// characters removed, each text capped by characters and by bytes, and at
+/// most [`MAX_REPLY_BYTES`] of text in all. Items past that are dropped and
+/// one last item says how many.
 pub fn sanitize_items(items: Vec<ItemReport>) -> Vec<ItemReport> {
-    let items = items.into_iter().take(MAX_REPORT_ITEMS);
-    let item = |i: ItemReport| ItemReport {
-        item: clean(&i.item, MAX_ITEM_CHARS),
-        error: i.error.map(|e| clean(&e, MAX_ERROR_CHARS)),
-    };
-    items.map(item).collect()
+    let total = items.len();
+    let (mut kept, mut bytes) = (Vec::new(), 0);
+    for i in items.into_iter().take(MAX_REPORT_ITEMS) {
+        let i = ItemReport {
+            item: capped(&i.item, MAX_ITEM_CHARS, MAX_ITEM_BYTES),
+            error: i
+                .error
+                .map(|e| capped(&e, MAX_ERROR_CHARS, MAX_ERROR_BYTES)),
+        };
+        let size = i.item.len() + i.error.as_ref().map_or(0, String::len);
+        if bytes + size > MAX_REPLY_BYTES {
+            break;
+        }
+        bytes += size;
+        kept.push(i);
+    }
+    if kept.len() < total {
+        if kept.len() == MAX_REPORT_ITEMS {
+            kept.pop();
+        }
+        kept.push(ItemReport {
+            item: format!("{} more items not shown", total - kept.len()),
+            error: None,
+        });
+    }
+    kept
+}
+
+/// [`clean`], then cut to at most `bytes` at a character boundary.
+fn capped(text: &str, chars: usize, bytes: usize) -> String {
+    let mut text = clean(text, chars);
+    let mut end = bytes.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text
 }
 
 /// A context name typed on this device: cleaned, capped, not empty.
@@ -405,7 +462,9 @@ impl ContextStore {
             c.devices.retain(|d| *d != me);
             dedup(&mut c.devices);
             c.devices.truncate(MAX_CONTEXT_DEVICES);
+            c.clipboard_off.retain(|d| *d != me);
             dedup(&mut c.clipboard_off);
+            c.clipboard_off.truncate(MAX_CONTEXT_DEVICES);
             c.setup.normalize();
             c.actions.retain(|a| a.validate().is_ok());
             c.actions.truncate(MAX_ACTIONS);
@@ -1097,6 +1156,14 @@ mod tests {
                 args: vec!["a\nb".into()],
             },
             Action::Launch {
+                program: format!("{}.CMD", program()),
+                args: vec![],
+            },
+            Action::Launch {
+                program: format!("{}.bat", program()),
+                args: vec![],
+            },
+            Action::Launch {
                 program: program(),
                 args: vec!["a".into(); MAX_ARGS + 1],
             },
@@ -1128,9 +1195,29 @@ mod tests {
             serde_json::json!({"kind": "place", "program": program(), "monitor": monitor(0, 1000), "area": "top"}),
         ];
         actions.extend((0..20).map(|_| serde_json::to_value(input(0x0F)).unwrap()));
+        // Settings edited by hand: this device and repeats in the pause, more
+        // placements, views and key maps than can exist.
+        let mut paused = vec![ME, A, A];
+        paused.extend((10..40).map(|n| DeviceId([n; 32])));
+        let setup = Setup {
+            peers: (0..6)
+                .map(|n| Placement {
+                    id: DeviceId([n; 32]),
+                    side: Side::Left,
+                })
+                .collect(),
+            views: (0..20).map(|n| view(n, A, n as i32 * 2560)).collect(),
+            keys: (0..70)
+                .map(|n| PeerKeys {
+                    peer: DeviceId([n; 32]),
+                    map: KeyMap::presets(&["ctrl-is-command"]).unwrap(),
+                })
+                .collect(),
+            listens: vec![],
+        };
         let file = serde_json::json!({"contexts": [{
-            "id": ContextId([1; 16]), "name": "Work", "setup": Setup::default(),
-            "actions": actions, "quiet": true,
+            "id": ContextId([1; 16]), "name": "Work", "setup": setup,
+            "actions": actions, "quiet": true, "clipboard_off": paused,
         }]});
         let home = crate::temp_dir("contexts-actions");
         std::fs::write(home.join("contexts.json"), file.to_string()).unwrap();
@@ -1140,6 +1227,11 @@ mod tests {
         assert_eq!(c.actions[0], launch);
         assert_eq!(c.actions[1], input(0x0F));
         assert!(c.quiet && c.has_own_settings());
+        assert_eq!(c.clipboard_off.len(), MAX_CONTEXT_DEVICES);
+        assert_eq!(c.clipboard_off[0], A, "without this device and repeats");
+        assert!(!c.clipboard_off[1..].contains(&A));
+        let s = &c.setup;
+        assert_eq!((s.peers.len(), s.views.len(), s.keys.len()), (4, 16, 64));
     }
 
     #[test]
@@ -1151,12 +1243,32 @@ mod tests {
             })
             .collect();
         let items = sanitize_items(items);
-        assert_eq!(items.len(), MAX_REPORT_ITEMS);
         assert_eq!(items[0].item.chars().count(), MAX_ITEM_CHARS);
         assert!(items[0].item.starts_with("[2Jiii"), "{}", items[0].item);
         let error = items[0].error.as_ref().unwrap();
         assert_eq!(error.chars().count(), MAX_ERROR_CHARS);
         assert!(!error.contains('\u{202E}'));
-        assert_eq!(counts(&items), (0, MAX_REPORT_ITEMS));
+        // 360 bytes each: 22 fit in the reply, one more item says the rest.
+        let last = items.last().unwrap();
+        assert_eq!(items.len(), 23);
+        assert_eq!(last.item, "78 more items not shown");
+
+        // 4-byte characters: capped by bytes as well, the reply in all too.
+        let wide = "\u{1F600}".repeat(MAX_ERROR_CHARS);
+        let items: Vec<ItemReport> = (0..MAX_REPORT_ITEMS)
+            .map(|_| ItemReport {
+                item: wide.clone(),
+                error: Some(wide.clone()),
+            })
+            .collect();
+        let items = sanitize_items(items);
+        assert!(items.len() <= MAX_REPORT_ITEMS);
+        assert!(items[0].item.len() <= MAX_ITEM_BYTES);
+        assert!(items[0].error.as_ref().unwrap().len() <= MAX_ERROR_BYTES);
+        let size = |i: &ItemReport| i.item.len() + i.error.as_ref().map_or(0, String::len);
+        let total: usize = items.iter().map(size).sum();
+        let note = items.last().unwrap();
+        assert!(total <= MAX_REPLY_BYTES + note.item.len(), "{total}");
+        assert!(note.item.ends_with("more items not shown"));
     }
 }

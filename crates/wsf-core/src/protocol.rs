@@ -12,11 +12,13 @@ use crate::{DeviceId, Error, Result};
 pub const ALPN_SESSION: &[u8] = b"wsf/1";
 pub const ALPN_PAIR: &[u8] = b"wsf-pair/1";
 pub const ALPN_MEDIA: &[u8] = b"wsf-media/1";
-pub const PROTOCOL_MINOR: u16 = 1;
+pub const PROTOCOL_MINOR: u16 = 2;
 /// The minor version that added audio streams (`StreamOpen::Audio`).
 pub const AUDIO_MINOR: u16 = 1;
 /// The minor version that added workstation contexts (`StreamOpen::Context`).
-pub const CONTEXT_MINOR: u16 = 1;
+/// 2, not 1: development builds that had audio but not contexts said 1, and a
+/// peer closes the session on a variant it does not know.
+pub const CONTEXT_MINOR: u16 = 2;
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Largest accepted frame payload.
@@ -191,7 +193,7 @@ pub enum StreamOpen {
     /// Minor version 1: sent only to a peer for which [`audio_supported`]
     /// holds.
     Audio(AudioRequest),
-    /// Minor version 1: sent only to a peer for which [`contexts_supported`]
+    /// Minor version 2: sent only to a peer for which [`contexts_supported`]
     /// holds.
     Context(ContextRequest),
 }
@@ -916,7 +918,9 @@ mod tests {
         assert!(audio_supported(1));
         assert!(audio_supported(7));
         assert!(!contexts_supported(0));
-        assert!(contexts_supported(1));
+        // Development builds with audio but not contexts said minor 1.
+        assert!(!contexts_supported(1));
+        assert!(contexts_supported(2));
     }
 
     #[test]

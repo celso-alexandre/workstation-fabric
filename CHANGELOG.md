@@ -145,6 +145,17 @@ publish a version without a section in this file.
 - `view` without a size no longer waits while another display's window
   opens, and on Linux a slow compositor no longer holds up new windows.
 - Linux: a viewer window can be closed before its first picture arrives.
+- Contexts, after a review: a peer that switches a context learns of this
+  device's actions only their kind and whether they failed, never their
+  programs, arguments, monitors or errors; a peer's save no longer changes
+  which devices an existing context names; a request waiting while its
+  permission is withdrawn, or after its sender gave up, is refused; a reply
+  is capped in bytes as well as characters; a switch that cannot store the
+  active context says so; the system calls behind actions are bounded in
+  time; `.bat` and `.cmd` programs are refused. Contexts now need protocol
+  minor version 2, so development builds that only had audio are reported as
+  older instead of dropping the connection. Linux asks only the buses of
+  connected monitors over DDC/CI.
 
 ## [0.1.1] - 2026-12-19
 

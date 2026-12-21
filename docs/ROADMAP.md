@@ -37,11 +37,14 @@ feature is reachable from the app.
    sound per application, and virtual microphones on Linux (a PipeWire
    source) and macOS (a plug-in the app installs). Nothing of it has played
    a sound on a real machine yet.
-5. **Then Phases 6 and 7** in order. Phase 6 started on 2026-12-21 (D58 to
-   D60): contexts in the core, the protocol and the console, each device
-   keeping and applying only its own part, behind a new `contexts`
-   permission; tested on one PC. The app's Contexts page and tray menu followed
-   (D61); the actions come next.
+5. **Then Phases 6 and 7** in order. Phase 6 was built on 2026-12-21 as far
+   as it goes without hardware (D58 to D63): contexts saved and switched
+   across devices, each device keeping and applying only its own part, behind
+   a new `contexts` permission; the app's Contexts page and tray menu; local
+   actions (open a program, place its windows on Windows and macOS, switch a
+   monitor's input over DDC/CI) and a notification policy (Linux only); a
+   fresh-context review and its fixes. Contexts ran between nodes on one PC;
+   no action has run on a real machine ([PROGRESS.md](PROGRESS.md)).
 
 This departs from the rule above that every phase lands on all three systems
 before the next: Phase 3 stays open meanwhile. See D36.
@@ -228,11 +231,17 @@ never run is listed in [PROGRESS.md](PROGRESS.md).
 - Saved configurations with display, input and audio routing, application
   launch, window placement, monitor switching over DDC/CI, notification and
   clipboard policies, partial-failure handling.
-- Started on 2026-12-21 (D58 to D60): a context is saved and switched across
+- Built on 2026-12-21 (D58 to D63): a context is saved and switched across
   devices, each keeping only its own part (placements, key maps, displays
   shown, sounds played) with a clipboard pause per context; a switch applies
   what it can and reports the rest; the app has a Contexts page and a tray
-  menu (D61). Applications, windows, DDC/CI and notifications come later.
+  menu (D61). Each device's part also holds local actions that only it runs:
+  open a program, place its windows (Windows and macOS; Wayland allows no
+  such thing), switch a monitor's input over DDC/CI (Windows, Linux, Apple
+  silicon Macs), and holding notifications while another device controls it
+  (GNOME and KDE Plasma; Windows and macOS have no public way). Nothing of the
+  actions has run on a real machine; what has not is listed in
+  [PROGRESS.md](PROGRESS.md).
 
 ## Phase 7: production readiness
 

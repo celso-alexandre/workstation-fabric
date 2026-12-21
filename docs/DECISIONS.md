@@ -2020,6 +2020,13 @@ Decided without review on 2026-12-21. Research in
 6. **Limits.** 32 contexts per device, 16 devices per context, names of 1 to
    40 characters, unique on a device when saved or renamed there. Unpairing a
    device removes it from every context, as it is removed from `layout.json`.
+   A file edited by hand is bounded when it loads: the devices and the
+   clipboard pause without this device, without repeats and at most 16 each,
+   and the setup at most 4 placements, 16 displays and 64 key maps
+   (`layout.json` too). A name is unique only where it was given: a peer's
+   save or rename may bring a name that a context here already has, which the
+   app and an ID or ID prefix still tell apart (amended on 2026-12-21 after a
+   review).
 
 Prior art ([research/contexts.md](research/contexts.md)): PowerToys
 Workspaces, autorandr, kanshi and DisplayFusion each keep the setup of one
@@ -2041,11 +2048,14 @@ a need to catch up a device that was offline during a switch.
 
 Decided without review on 2026-12-21.
 
-1. **`StreamOpen::Context`**, appended in protocol minor 1, which no release
+1. **`StreamOpen::Context`**, appended in protocol minor 2, which no release
    speaks (0.1.0 and 0.1.1 speak minor 0, as `main` does): a request (ID, name,
    operation) and one reply. Operations: save (with the devices of the
    context), switch, rename, delete. Sent only to a peer whose `Hello` says at
-   least minor 1; an older peer is reported as such.
+   least minor 2; an older peer is reported as such. Minor 2 rather than 1
+   because development builds with audio but without contexts said 1 and
+   would close the session on the request (amended on 2026-12-21 after a
+   review).
 2. **A new permission, `contexts`**, per peer and off by default, as every
    capability (SECURITY.md, "Rules for later phases"): the peer may save,
    switch, rename and delete this device's parts of contexts that name it, and,
@@ -2053,14 +2063,19 @@ Decided without review on 2026-12-21.
    saved in that context. A request for a context that does not name the
    requester is answered as if the context did not exist.
 3. **What a peer may touch.** A peer's save replaces only the setup of this
-   device's part, never its policies or actions; those are set only on the
-   device itself. A peer's delete removes a part that holds no policy or action
+   device's part and its name, never its devices, policies or actions; those
+   are set only on the device itself. Only a new part takes the request's
+   devices, the requester first, so a peer cannot add another peer that could
+   then switch a part with actions (amended on 2026-12-21 after a review). A peer's delete removes a part that holds no policy or action
    of this device; one that holds some stays, without the requester in its
    devices, and the report says so.
 4. **Order.** The device that saves or switches does its own part first under
    a lock, releases the lock, then asks the devices of the context in parallel,
    each within 20 s. A device applies only its own part and forwards nothing
-   (no chains, D15). Because no lock is held while waiting, two devices that
+   (no chains, D15). The receiver checks the permission again once it
+   has its context lock, and refuses a request that waited 20 s or more for
+   it, applying nothing, as its requester has given up (amended on 2026-12-21
+   after a review). Because no lock is held while waiting, two devices that
    switch at once cannot wait on each other; their setups may end up crossed,
    a known limit.
 5. **Partial failure.** Every item that can be applied is applied, nothing is
@@ -2069,7 +2084,10 @@ Decided without review on 2026-12-21.
    failed. A device that was not connected is not caught up later. Both ends
    print an event line: the device that switches, and each device switched by
    a peer. The report and every string in it are untrusted: sanitized and
-   capped (64 items, 160 and 200 characters).
+   capped (64 items, 160 and 200 characters, 320 and 400 bytes, 8 KiB of
+   text per device), by the receiver before it sends too; the console lists
+   at most 5 failures per device and cuts an event line at 2 KiB (amended on
+   2026-12-21 after a review).
 6. **Who is asked.** A new context names every device connected when it is
    saved (at most 15, so 16 with the device that saves), also one that
    refused, so that an update after the permission is granted fills its part.
@@ -2193,15 +2211,23 @@ Windows; the text below says what was built.
    monitor's input (D63). At most 16 per context. They are created only on
    this device, from its console or its app, and a peer's save never touches
    them (D59); a peer's delete keeps a part that holds some. No shell: the
-   program and its arguments go to the OS as they are, and nothing about them
-   crosses the network.
+   program and its arguments go to the OS as they are, and `.bat` and `.cmd`
+   files, which Windows runs through `cmd.exe`, are refused. Their contents
+   never cross the network: a peer that switches learns per action only its
+   number, its kind and whether it failed; the device that ran them keeps the
+   details in its event line (amended on 2026-12-21 after a review).
 2. **When they run.** After the setup items of a switch, in order, each
    reported like an item. A switch from a peer runs them only if this device
    allows that peer `contexts` (D59), which says so.
 3. **Launch.** Skipped when a process of that program already runs, by the
    path of running processes (on macOS, for an app, any executable inside its
    bundle). On macOS an app that does not run is opened with
-   `/usr/bin/open -a`.
+   `/usr/bin/open -a`. A path whose processes run another image cannot be
+   checked and is started each time, with a note that whether it ran could
+   not be told: on Linux a link to a file of another name (snaps), on Windows
+   a path that cannot be resolved (app execution aliases). A wrapper script
+   runs as its interpreter, so it is started again too (amended on
+   2026-12-21 after a review).
 4. **Place.** After a launch of the same program in the same switch it waits
    for a window until 10 s after the first program the switch started
    (PowerToys Workspaces waits as long; one deadline for all, so a switch
@@ -2225,6 +2251,10 @@ Windows; the text below says what was built.
 5. **Never at start, never in tests.** Nothing of this touches the OS until an
    action runs or the user asks for the list of monitors; the tests use a
    stand-in. The one exception is GNOME's restore file of D60 point 2.
+   Every call to the adapter is bounded (15 s, 30 s for the monitors), and
+   so are `gsettings` and the D-Bus calls inside it (5 s), so a system that
+   does not answer cannot hold a switch (amended on 2026-12-21 after a
+   review).
 
 Rejected: commands with a shell (arbitrary command lines); actions sent by a
 peer (SECURITY.md: no arbitrary remote command execution); finding windows
@@ -2250,8 +2280,11 @@ Decided without review on 2026-12-21. Research in
    `i2c-linux` from 2018, `ddc-macos` on `core-foundation`, `io-kit-sys` and
    `mach2`) and nothing for identifying monitors.
 2. **The channel per OS.** Windows: the Monitor Configuration API in
-   `dxva2`. Linux: `/dev/i2c-N` of buses that belong to a display adapter,
-   found through sysfs. macOS on Apple silicon: the private `IOAVService`
+   `dxva2`. Linux: `/dev/i2c-N` of the buses of connected monitors, found
+   through sysfs: each connected DRM connector's `ddc` link and its own
+   `i2c-N` folders, and the buses NVIDIA's driver names "NVIDIA i2c adapter"
+   (it links none); no other bus of a graphics card is probed (amended on
+   2026-12-21 after a review). macOS on Apple silicon: the private `IOAVService`
    functions, looked up at run time with `dlsym`, so a macOS without them only
    loses monitor switching; this is the same kind of risk as
    `CGVirtualDisplay`, accepted for the same reason (no public API exists).
@@ -2275,6 +2308,9 @@ Decided without review on 2026-12-21. Research in
    module; `wsf` installs no udev rule (that needs an administrator) and says
    what is missing. Nothing probes monitors at start or for the snapshot:
    only the user's "find monitors" (`monitors`) and an action that runs.
+   `monitors` reads the EDID and sends Get VCP and capabilities requests to
+   every monitor that answers on those buses (amended on 2026-12-21 after a
+   review).
 7. **Known limits.** A monitor switched away may leave this device
    (DisplayPort), so switching back is the other device's part of a context.
    Docks, DisplayLink and the built-in HDMI port of M1 Macs often carry no

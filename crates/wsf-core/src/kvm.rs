@@ -494,6 +494,12 @@ fn full_volume() -> u8 {
 
 /// Sounds of peers this device plays, in total. One per peer and source.
 pub const MAX_LISTENS: usize = 16;
+/// Placed peers: one per side.
+pub const MAX_PLACEMENTS: usize = 4;
+/// Local monitors that show a peer.
+pub const MAX_VIEWS: usize = 16;
+/// Key maps, one per peer.
+pub const MAX_KEYMAPS: usize = 64;
 
 /// What `layout.json` holds, and what a workstation context keeps as this
 /// device's part of a setup.
@@ -509,12 +515,16 @@ pub struct Setup {
 }
 
 impl Setup {
-    /// Bounds a setup from a file that may have been edited by hand: no
-    /// empty key maps, one listen per peer and source (the first), at most
+    /// Bounds a setup from a file that may have been edited by hand: at most
+    /// [`MAX_PLACEMENTS`], [`MAX_VIEWS`] and [`MAX_KEYMAPS`], no empty key
+    /// maps, one listen per peer and source (the first), at most
     /// [`MAX_LISTENS`], volumes up to 100.
     pub fn normalize(&mut self) {
+        self.peers.truncate(MAX_PLACEMENTS);
+        self.views.truncate(MAX_VIEWS);
         // Left empty by names that were skipped.
         self.keys.retain(|k| !k.map.is_empty());
+        self.keys.truncate(MAX_KEYMAPS);
         let mut seen = Vec::new();
         self.listens.retain(|l| {
             let new = !seen.contains(&(l.peer, l.source));

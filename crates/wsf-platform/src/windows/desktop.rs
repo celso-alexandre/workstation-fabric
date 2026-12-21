@@ -29,7 +29,7 @@ use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
@@ -70,7 +70,8 @@ impl Desktop for WindowsDesktop {
     }
 
     fn launch(&mut self, program: &Path, args: &[String]) -> Result<Launched> {
-        if !pids_of(program)?.is_empty() {
+        let running = pids_of(program)?;
+        if running.as_ref().is_some_and(|pids| !pids.is_empty()) {
             return Ok(Launched::AlreadyRunning);
         }
         let mut command = Command::new(program);
@@ -88,16 +89,22 @@ impl Desktop for WindowsDesktop {
         );
         command
             .spawn()
-            .map(|_| Launched::Started)
+            .map(|_| match running {
+                Some(_) => Launched::Started,
+                // An app execution alias, for example: no image to compare.
+                None => Launched::StartedUnchecked,
+            })
             .map_err(|e| Error::Desktop(format!("cannot start it: {e}")))
     }
 
     fn place(&mut self, program: &Path, screen: &ScreenInfo, area: Area) -> Result<Placed> {
         dpi_aware();
-        // SAFETY: takes a constant context; the blocking thread keeps the
-        // awareness the process has anyway.
-        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-        let pids = pids_of(program)?;
+        // SAFETY: takes a constant context and returns the thread's previous
+        // one, which the guard puts back on this pool thread.
+        let _dpi = ThreadDpi(unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+        });
+        let pids = pids_of(program)?.unwrap_or_default();
         let windows: Vec<HWND> = top_level_windows()?
             .into_iter()
             .filter(|w| pids.contains(&window_pid(*w)))
@@ -151,7 +158,10 @@ impl Desktop for WindowsDesktop {
         });
         let moved = moved.count();
         match windows.len() - moved {
-            0 => Ok(Placed::Moved(moved)),
+            0 => Ok(Placed::Moved {
+                windows: moved,
+                not_sized: 0,
+            }),
             stuck => Err(Error::Desktop(format!(
                 "{stuck} of its {} windows did not move; it may run as administrator, and a window of a program that does cannot be moved from here",
                 windows.len()
@@ -196,6 +206,17 @@ impl Desktop for WindowsDesktop {
     }
 }
 
+/// Puts a thread's DPI awareness back when dropped.
+struct ThreadDpi(DPI_AWARENESS_CONTEXT);
+
+impl Drop for ThreadDpi {
+    fn drop(&mut self) {
+        // SAFETY: restores the context this thread had; a null one (the set
+        // failed) makes the call fail harmlessly.
+        unsafe { SetThreadDpiAwarenessContext(self.0) };
+    }
+}
+
 /// `\\?\C:\X` and `C:\x` as the same lowercase text.
 fn comparable(path: &Path) -> String {
     let text = path.to_string_lossy().to_lowercase();
@@ -205,17 +226,18 @@ fn comparable(path: &Path) -> String {
     }
 }
 
-/// The processes whose image is `program`. None for a path that does not
-/// exist.
-pub(crate) fn pids_of(program: &Path) -> Result<Vec<u32>> {
+/// The processes whose image is `program`. `None` for a path that cannot be
+/// resolved: missing, or an app execution alias, whose processes run another
+/// image.
+pub(crate) fn pids_of(program: &Path) -> Result<Option<Vec<u32>>> {
     let Ok(program) = std::fs::canonicalize(program) else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let wanted = comparable(&program);
     let pids = processes()?
         .into_iter()
         .filter(|pid| image_path(*pid).is_some_and(|image| comparable(&image) == wanted));
-    Ok(pids.collect())
+    Ok(Some(pids.collect()))
 }
 
 fn processes() -> Result<Vec<u32>> {
@@ -513,8 +535,9 @@ mod tests {
     #[test]
     fn the_test_itself_counts_as_running() {
         let me = std::env::current_exe().unwrap();
-        assert!(pids_of(&me).unwrap().contains(&std::process::id()));
+        let running = pids_of(&me).unwrap().unwrap();
+        assert!(running.contains(&std::process::id()));
         let missing = me.with_file_name("no-such-program-here.exe");
-        assert!(pids_of(&missing).unwrap().is_empty());
+        assert_eq!(pids_of(&missing).unwrap(), None);
     }
 }

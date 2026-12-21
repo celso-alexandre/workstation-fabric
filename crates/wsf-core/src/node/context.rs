@@ -214,7 +214,7 @@ impl Node {
             let context = context.ok_or_else(|| unknown(id))?;
             let mut items = inner.apply_setup(&context.setup);
             items.extend(inner.run_actions(&context.actions).await);
-            inner.activate(id);
+            items.extend(inner.activate(id).err());
             (context, items)
         };
         let report = inner.ask_devices(ContextAction::Switch, &context, items, ContextOp::Switch);
@@ -339,13 +339,20 @@ impl Inner {
         self.set_clipboard_pause(st, paused);
     }
 
-    /// Stores `id` as the active context and applies its clipboard pause.
-    fn activate(self: &Arc<Self>, id: ContextId) {
+    /// Stores `id` as the active context and applies its policies. When
+    /// `contexts.json` cannot be saved the old context stays active, and the
+    /// failed item says so.
+    fn activate(self: &Arc<Self>, id: ContextId) -> Result<(), ItemReport> {
         let mut st = self.lock();
-        if let Err(e) = st.contexts.edit(|_, active| *active = Some(id)) {
-            warn!("cannot save contexts.json: {e}");
-        }
+        let stored = st.contexts.edit(|_, active| *active = Some(id));
         self.refresh_policies(&mut st);
+        stored.map_err(|e| {
+            warn!("cannot save contexts.json: {e}");
+            ItemReport {
+                item: ACTIVATE.into(),
+                error: Some(format!("cannot make it active: {e}")),
+            }
+        })
     }
 
     /// `Save` with every device of the context, this one included.
@@ -487,21 +494,34 @@ impl Inner {
         }
     }
 
-    /// A peer's request: what this device did with its own part.
+    /// Whether `peer` is paired and allowed `contexts` now.
+    fn allows_contexts(&self, peer: DeviceId) -> bool {
+        let st = self.lock();
+        st.trust.get(peer).is_some_and(|p| p.allow_contexts)
+    }
+
+    /// A peer's request: what this device did with its own part. The
+    /// permission is checked again once the context lock is taken, as it may
+    /// have been withdrawn while the request waited; a request that waited
+    /// as long as a requester waits for its reply is refused, since nobody
+    /// waits for its result any more.
     async fn answer(self: &Arc<Self>, peer: DeviceId, request: ContextRequest) -> ContextReply {
-        let allowed = self
-            .lock()
-            .trust
-            .get(peer)
-            .is_some_and(|p| p.allow_contexts);
-        if !allowed {
-            info!(peer = %peer.short(), "context request refused: not allowed");
-            return ContextReply::Rejected {
-                reason: ContextReject::NotAllowed,
-            };
+        let refused = |reason| {
+            info!(peer = %peer.short(), ?reason, "context request refused");
+            ContextReply::Rejected { reason }
+        };
+        if !self.allows_contexts(peer) {
+            return refused(ContextReject::NotAllowed);
         }
         let (id, name) = (request.id, peer_name(&request.name));
+        let asked = Instant::now();
         let one = self.context_lock.lock().await;
+        if !self.allows_contexts(peer) {
+            return refused(ContextReject::NotAllowed);
+        }
+        if asked.elapsed() >= self.timeouts.context_reply {
+            return refused(ContextReject::Failed);
+        }
         let done = match request.op {
             ContextOp::Switch => self.switched_by(peer, id).await,
             ContextOp::Save { devices } => self.saved_by(peer, id, name, devices),
@@ -510,9 +530,10 @@ impl Inner {
         };
         drop(one);
         match done {
-            Ok((op, name, items)) => {
+            Ok((op, name, items, reply)) => {
                 let (changed, failed) = counts(&items);
                 info!(peer = %peer.short(), context = %id.short(), %op, changed, failed, "context changed by a peer");
+                let failures = items.into_iter().filter(|i| i.error.is_some()).collect();
                 self.emit(NodeEvent::ContextApplied {
                     by: peer,
                     id,
@@ -520,13 +541,13 @@ impl Inner {
                     op,
                     changed,
                     failed,
+                    failures,
                 });
-                ContextReply::Done { items }
+                ContextReply::Done {
+                    items: sanitize_items(reply),
+                }
             }
-            Err(reason) => {
-                info!(peer = %peer.short(), context = %id.short(), ?reason, "context request refused");
-                ContextReply::Rejected { reason }
-            }
+            Err(reason) => refused(reason),
         }
     }
 
@@ -538,12 +559,27 @@ impl Inner {
     }
 
     /// Applies this device's part and runs its actions: allowed by `contexts`.
+    /// The peer learns what kind each action is and whether it failed, never
+    /// its program, arguments, monitor or error (D62); those stay here.
     async fn switched_by(self: &Arc<Self>, peer: DeviceId, id: ContextId) -> Applied {
         let context = self.part_for(peer, id)?;
-        let mut items = self.apply_setup(&context.setup);
-        items.extend(self.run_actions(&context.actions).await);
-        self.activate(id);
-        Ok((ContextAction::Switch, context.name, items))
+        let setup = self.apply_setup(&context.setup);
+        let actions = self.run_actions(&context.actions).await;
+        let activated = self.activate(id).err();
+        let details = || Some("failed; the details are on this device".to_string());
+        let generic =
+            (context.actions.iter().zip(&actions).enumerate()).map(|(i, (a, done))| ItemReport {
+                item: format!("action {}: {}", i + 1, a.generic()),
+                error: done.error.as_ref().and_then(|_| details()),
+            });
+        let not_active = activated.iter().map(|_| ItemReport {
+            item: ACTIVATE.into(),
+            error: details(),
+        });
+        let reply = setup.iter().cloned().chain(generic).chain(not_active);
+        let reply = reply.collect();
+        let local = setup.into_iter().chain(actions).chain(activated).collect();
+        Ok((ContextAction::Switch, context.name, local, reply))
     }
 
     /// Saves this device's setup as its part. A context here that does not
@@ -555,12 +591,11 @@ impl Inner {
         name: String,
         mut devices: Vec<DeviceId>,
     ) -> Applied {
+        // Only a new part takes the request's devices, the requester first.
         let me = self.identity.id();
+        devices.retain(|d| *d != me && *d != peer);
+        devices.insert(0, peer);
         dedup(&mut devices);
-        devices.retain(|d| *d != me);
-        if !devices.contains(&peer) {
-            devices.insert(0, peer);
-        }
         devices.truncate(MAX_CONTEXT_DEVICES);
         let mut st = self.lock();
         let setup = st.layout.setup().clone();
@@ -570,9 +605,9 @@ impl Inner {
             let full = list.len() >= MAX_CONTEXTS;
             match list.iter_mut().find(|c| c.id == id) {
                 Some(c) if !c.names(peer) => return Err(ContextReject::NotAllowed),
-                Some(c) => {
-                    (c.setup, c.name, c.devices, c.saved_at) = (setup, name.clone(), devices, now);
-                }
+                // An existing part keeps its devices: a peer cannot add another
+                // peer that could then switch it.
+                Some(c) => (c.setup, c.name, c.saved_at) = (setup, name.clone(), now),
                 None if full => return Err(ContextReject::TooMany),
                 None => list.push(Context {
                     id,
@@ -588,7 +623,7 @@ impl Inner {
             Ok(())
         });
         match saved {
-            Ok(result) => result.map(|()| (ContextAction::Save, name, vec![item])),
+            Ok(result) => result.map(|()| same(ContextAction::Save, name, vec![item])),
             Err(e) => {
                 warn!("cannot save contexts.json: {e}");
                 Err(ContextReject::Failed)
@@ -608,7 +643,7 @@ impl Inner {
             warn!("cannot save contexts.json: {e}");
             ContextReject::Failed
         })?;
-        Ok((ContextAction::Rename, name, Vec::new()))
+        Ok(same(ContextAction::Rename, name, Vec::new()))
     }
 
     /// Deletes this device's part, unless it holds settings only this device
@@ -637,13 +672,25 @@ impl Inner {
             }],
             false => Vec::new(),
         };
-        Ok((ContextAction::Delete, context.name, items))
+        Ok(same(ContextAction::Delete, context.name, items))
     }
 }
 
-/// What a peer's request did here: the action, the context's name and the
-/// items.
-type Applied = Result<(ContextAction, String, Vec<ItemReport>), ContextReject>;
+/// What a peer's request did here: the action, the context's name, the items
+/// as this device reports them and the items the reply carries.
+type Applied = Result<(ContextAction, String, Vec<ItemReport>, Vec<ItemReport>), ContextReject>;
+
+/// An outcome whose items the peer may see as they are.
+fn same(
+    op: ContextAction,
+    name: String,
+    items: Vec<ItemReport>,
+) -> (ContextAction, String, Vec<ItemReport>, Vec<ItemReport>) {
+    (op, name, items.clone(), items)
+}
+
+/// The item of a switch whose context could not be stored as the active one.
+const ACTIVATE: &str = "make it the active context";
 
 /// Answers one request from `peer` with one reply frame.
 pub(super) async fn serve(

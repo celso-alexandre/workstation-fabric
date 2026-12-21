@@ -53,7 +53,8 @@ impl Node {
         if let Some(reason) = &inner.desktop_abilities.monitors {
             return Err(Error::Desktop(reason.clone()));
         }
-        let list = inner.desktop_call(|d| d.monitors()).await?;
+        let limit = inner.timeouts.desktop_call * 2;
+        let list = inner.desktop_call(limit, |d| d.monitors()).await?;
         inner.lock().monitors = Some((list.clone(), unix_now()));
         Ok(list)
     }
@@ -110,9 +111,12 @@ impl Node {
 }
 
 impl Inner {
-    /// Runs `call` with the adapter on a blocking thread.
+    /// Runs `call` with the adapter on a blocking thread, within `limit`. A
+    /// call that does not return in time keeps its thread and the adapter,
+    /// but the node goes on.
     async fn desktop_call<T: Send + 'static>(
         self: &Arc<Self>,
+        limit: Duration,
         call: impl FnOnce(&mut dyn Desktop) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let inner = self.clone();
@@ -120,8 +124,10 @@ impl Inner {
             Some(adapter) => call(adapter),
             None => Err(Error::Desktop("this device has no desktop adapter".into())),
         };
-        let joined = self.rt.spawn_blocking(run).await;
-        joined.map_err(|e| Error::Desktop(format!("the call stopped: {e}")))?
+        match timeout(limit, self.rt.spawn_blocking(run)).await {
+            Err(_) => Err(Error::Desktop("the system did not answer in time".into())),
+            Ok(joined) => joined.map_err(|e| Error::Desktop(format!("the call stopped: {e}")))?,
+        }
     }
 
     /// Runs a context's actions in order, each reported as an item. A
@@ -136,12 +142,17 @@ impl Inner {
             let result = match action {
                 Action::Launch { program, args } => {
                     let launched = self.launch(program, args).await;
-                    if launched == Ok(Launched::Started) {
+                    if matches!(launched, Ok(Launched::Started | Launched::StartedUnchecked)) {
                         started.push(program);
                         deadline.get_or_insert_with(|| Instant::now() + self.timeouts.window_wait);
                     }
-                    launched
-                        .map(|l| (l == Launched::AlreadyRunning).then(|| "it runs already".into()))
+                    launched.map(|l| match l {
+                        Launched::Started => None,
+                        Launched::AlreadyRunning => Some("it runs already".into()),
+                        Launched::StartedUnchecked => {
+                            Some("cannot tell whether it ran already".into())
+                        }
+                    })
                 }
                 Action::Place {
                     program,
@@ -180,7 +191,9 @@ impl Inner {
         }
         let (program, args) = (program.to_string(), args.to_vec());
         let call = move |d: &mut dyn Desktop| d.launch(Path::new(&program), &args);
-        self.desktop_call(call).await.map_err(|e| e.to_string())
+        self.desktop_call(self.timeouts.desktop_call, call)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     /// One try, or with a deadline tries every `window_retry` while the
@@ -199,9 +212,23 @@ impl Inner {
         loop {
             let program = program.to_string();
             let call = move |d: &mut dyn Desktop| d.place(Path::new(&program), &monitor, area);
-            match self.desktop_call(call).await.map_err(|e| e.to_string())? {
-                Placed::Moved(1) => return Ok(None),
-                Placed::Moved(n) => return Ok(Some(format!("{n} windows"))),
+            match self
+                .desktop_call(self.timeouts.desktop_call, call)
+                .await
+                .map_err(|e| e.to_string())?
+            {
+                Placed::Moved { windows, not_sized } => {
+                    let mut notes = Vec::new();
+                    if windows > 1 {
+                        notes.push(format!("{windows} windows"));
+                    }
+                    match not_sized {
+                        0 => {}
+                        1 => notes.push("1 kept its size".into()),
+                        n => notes.push(format!("{n} kept their size")),
+                    }
+                    return Ok((!notes.is_empty()).then(|| notes.join(", ")));
+                }
                 Placed::NoWindow if Instant::now() < until => {
                     sleep(self.timeouts.window_retry).await
                 }
@@ -226,7 +253,10 @@ impl Inner {
         }
         let key = key.to_string();
         let call = move |d: &mut dyn Desktop| d.set_input(&key, input);
-        let back = self.desktop_call(call).await.map_err(|e| e.to_string())?;
+        let back = self
+            .desktop_call(self.timeouts.desktop_call, call)
+            .await
+            .map_err(|e| e.to_string())?;
         Ok(match back {
             Some(back) if same_input(back, input) => None,
             Some(back) => Some(format!(

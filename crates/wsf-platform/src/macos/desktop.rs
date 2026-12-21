@@ -40,9 +40,14 @@ impl Desktop for MacDesktop {
     }
 
     fn launch(&mut self, program: &Path, args: &[String]) -> Result<Launched> {
-        if !pids_of(program).is_empty() {
+        let running = pids_of(program);
+        if running.as_ref().is_some_and(|pids| !pids.is_empty()) {
             return Ok(Launched::AlreadyRunning);
         }
+        let started = match running {
+            Some(_) => Launched::Started,
+            None => Launched::StartedUnchecked,
+        };
         if is_app(program) {
             let status = Command::new("/usr/bin/open")
                 .arg("-a")
@@ -59,7 +64,7 @@ impl Desktop for MacDesktop {
                 .status()
                 .map_err(|e| Error::Desktop(format!("cannot run open: {e}")))?;
             return match status.success() {
-                true => Ok(Launched::Started),
+                true => Ok(started),
                 false => Err(Error::Desktop(format!(
                     "open could not start it ({status})"
                 ))),
@@ -81,7 +86,7 @@ impl Desktop for MacDesktop {
         // ponytail: one waiting thread per started program, so it leaves no
         // zombie; a reaper for all of them if programs are started often.
         std::thread::spawn(move || child.wait());
-        Ok(Launched::Started)
+        Ok(started)
     }
 
     fn place(&mut self, program: &Path, screen: &ScreenInfo, area: Area) -> Result<Placed> {
@@ -106,21 +111,24 @@ impl Desktop for MacDesktop {
             Area::Left => (x, (w / 2.0).floor()),
             Area::Right => (x + (w / 2.0).floor(), w - (w / 2.0).floor()),
         };
-        let mut moved = 0;
-        for pid in pids_of(program) {
+        // A window counts as placed once it moved; a size it refuses (a
+        // fixed-size window) is noted.
+        let (mut moved, mut not_sized) = (0, 0);
+        for pid in pids_of(program).unwrap_or_default() {
             for window in standard_windows(pid)? {
                 let position = CGPoint::new(x, y);
                 let size = CGSize::new(w, h);
-                if set_value(&window, "AXPosition", AXValueType::CGPoint, &position)
-                    && set_value(&window, "AXSize", AXValueType::CGSize, &size)
-                {
+                if set_value(&window, "AXPosition", AXValueType::CGPoint, &position) {
                     moved += 1;
+                    if !set_value(&window, "AXSize", AXValueType::CGSize, &size) {
+                        not_sized += 1;
+                    }
                 }
             }
         }
         Ok(match moved {
             0 => Placed::NoWindow,
-            n => Placed::Moved(n),
+            windows => Placed::Moved { windows, not_sized },
         })
     }
 
@@ -163,11 +171,10 @@ fn is_app(program: &Path) -> bool {
 }
 
 /// The processes that run `program`: its executable, or for an app any
-/// executable inside its `Contents/MacOS`.
-fn pids_of(program: &Path) -> Vec<i32> {
-    let Ok(program) = std::fs::canonicalize(program) else {
-        return Vec::new();
-    };
+/// executable inside its `Contents/MacOS`. `None` for a path that cannot be
+/// resolved.
+fn pids_of(program: &Path) -> Option<Vec<i32>> {
+    let program = std::fs::canonicalize(program).ok()?;
     let inside = program.join("Contents/MacOS");
     let matches = |path: &Path| match is_app(&program) {
         true => path.starts_with(&inside),
@@ -176,7 +183,7 @@ fn pids_of(program: &Path) -> Vec<i32> {
     let pids = all_pids()
         .into_iter()
         .filter(|pid| pid_path(*pid).is_some_and(|p| matches(&p)));
-    pids.collect()
+    Some(pids.collect())
 }
 
 fn all_pids() -> Vec<i32> {
@@ -227,10 +234,16 @@ fn standard_windows(pid: i32) -> Result<Vec<CFRetained<AXUIElement>>> {
     let Some(windows) = attribute(&app, "AXWindows") else {
         return Ok(Vec::new());
     };
-    // SAFETY: AXWindows is an array of AXUIElements.
-    let windows = unsafe { CFRetained::cast_unchecked::<CFArray<AXUIElement>>(windows) };
+    // Another app's data: checked to be an array, and each element to be
+    // an element.
+    let Ok(windows) = windows.downcast::<CFArray>() else {
+        return Ok(Vec::new());
+    };
+    // SAFETY: an array the Accessibility API made holds CF objects.
+    let windows = unsafe { CFRetained::cast_unchecked::<CFArray<CFType>>(windows) };
     let standard = (0..windows.len())
         .filter_map(|i| windows.get(i))
+        .filter_map(|w| w.downcast::<AXUIElement>().ok())
         .filter(|w| {
             attribute(w, "AXSubrole")
                 .and_then(|s| s.downcast::<CFString>().ok())
