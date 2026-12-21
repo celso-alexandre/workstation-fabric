@@ -117,6 +117,40 @@ OTHER DEALINGS IN THE SOFTWARE.
 NVIDIA's driver libraries (`libcuda.so.1`, `libnvidia-encode.so.1`) are not
 included. They are opened at run time where the driver installed them.
 
+## wlroots virtual keyboard protocol
+
+`crates/wsf-platform/protocols/virtual-keyboard-unstable-v1.xml` is wlroots'
+`protocol/virtual-keyboard-unstable-v1.xml`, unchanged, as of commit
+`91ef4ce2081fec77d060ce2e9879535697e23b91`
+(<https://gitlab.freedesktop.org/wlroots/wlroots/-/blob/91ef4ce2081fec77d060ce2e9879535697e23b91/protocol/virtual-keyboard-unstable-v1.xml>).
+`wayland-scanner` generates the Rust interface from it at build time.
+
+```text
+Copyright © 2008-2011  Kristian Høgsberg
+Copyright © 2010-2013  Intel Corporation
+Copyright © 2012-2013  Collabora, Ltd.
+Copyright © 2018       Purism SPC
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next
+paragraph) shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
 ## GPUI text input example
 
 `crates/wsf-app/src/field.rs` and the name field in `crates/wsf-app/src/ui.rs`

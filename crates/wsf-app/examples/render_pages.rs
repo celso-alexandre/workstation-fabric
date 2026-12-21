@@ -244,12 +244,12 @@ mod linux {
             contexts: contexts(mac, linux),
             context_report: Some(context_report(this, mac, linux)),
             context_busy: false,
-            // As on Linux: no window placement. Monitors found once.
+            // As on GNOME: no window placement. Monitors found once.
             desktop: DesktopAbilities {
                 launch: None,
                 place: Some(
-                    "Linux desktops give no app a way to place another app's windows on \
-                     Wayland (sway, Hyprland and KWin each have their own, GNOME none)"
+                    "this desktop gives no app a way to place another app's windows (wsf can \
+                     on sway, Hyprland and KDE Plasma; GNOME has none)"
                         .into(),
                 ),
                 monitors: None,

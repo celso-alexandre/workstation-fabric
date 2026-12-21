@@ -930,6 +930,11 @@ fn print_keymap(out: &mut String, node: &Node, id: DeviceId) {
         FKeys::Mac => "mac (F1 to F12 send the Mac's top-row functions)",
     };
     say!(out, "  fkeys {fkeys}");
+    if map.media {
+        say!(out, "  media keys act on {peer} (media-keys)");
+    } else {
+        say!(out, "  media keys act on this device");
+    }
     say!(out, "  all other keys unchanged");
 }
 
@@ -947,7 +952,11 @@ fn keymap(out: &mut String, node: &Node, args: &[&str]) -> Result<()> {
             for (map, peer) in maps {
                 let count = map.entries().count();
                 let (id, name, fkeys) = (peer.id.short(), peer.name, map.fkeys);
-                say!(out, "{id} {name} {count} keys changed, fkeys {fkeys}");
+                let media = if map.media { ", media keys sent" } else { "" };
+                say!(
+                    out,
+                    "{id} {name} {count} keys changed, fkeys {fkeys}{media}"
+                );
             }
             return Ok(());
         }

@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Runs the compositor tests of wsf-platform against private headless
+# compositors: sway for the wlroots virtual pointer and keyboard and for
+# window placement, then, if WSF_KWIN_PREFIX is set, KWin for placement
+# through its scripts. Each compositor gets a runtime folder of its own,
+# the headless backend, no input devices and no Xwayland; WAYLAND_DISPLAY,
+# DISPLAY and the other session variables are unset before it starts, so
+# nothing reaches the desktop this runs on (WSLg included). The script
+# stops if the socket it would use is outside its own folder.
+# Uses the installed sway (and kwin_wayland), or those of packages unpacked
+# with `dpkg -x` into the folders that WSF_SWAY_PREFIX and WSF_KWIN_PREFIX
+# name. KWin also needs dbus-run-session, for a private session bus.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# Without the libraries below, which are not for cargo.
+test=$(cargo test -p wsf-platform --locked --no-run --message-format=json |
+  grep -o '"executable":"[^"]*wsf_platform-[^"]*"' | cut -d'"' -f4)
+
+unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY SWAYSOCK I3SOCK HYPRLAND_INSTANCE_SIGNATURE
+unset DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP
+
+home=
+pid=
+stop() {
+  [ -n "$pid" ] && kill "$pid" 2>/dev/null && wait "$pid" 2>/dev/null || true
+  pid=
+  [ -n "$home" ] && rm -rf "$home"
+  home=
+}
+trap stop EXIT
+
+fresh() {
+  home=$(mktemp -d)
+  chmod 700 "$home"
+  export XDG_RUNTIME_DIR=$home XDG_CONFIG_HOME=$home/config XDG_STATE_HOME=$home XDG_CACHE_HOME=$home
+}
+
+# Fails unless $1 is a socket inside this run's own folder.
+own_socket() {
+  local socket
+  socket=$(readlink -f "$1")
+  case "$socket" in
+  "$home"/*) [ -S "$socket" ] ;;
+  *) echo "refusing to use $1: it is not in $home" >&2; return 1 ;;
+  esac
+}
+
+run() {
+  timeout 120 "$test" --ignored --exact --nocapture "$1" || {
+    cat "$home"/*.log
+    exit 1
+  }
+}
+
+# sway, headless, software rendering, one 1280x720 output.
+fresh
+if [ -n "${WSF_SWAY_PREFIX:-}" ]; then
+  export LD_LIBRARY_PATH=$WSF_SWAY_PREFIX/usr/lib/$(uname -m)-linux-gnu
+  sway=$WSF_SWAY_PREFIX/usr/bin/sway
+else
+  sway=sway
+fi
+cat >"$home/sway.conf" <<'CONF'
+xwayland disable
+swaybg_command -
+output HEADLESS-1 resolution 1280x720 position 0 0 scale 1
+default_border none
+default_floating_border none
+focus_follows_mouse no
+CONF
+WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=1 \
+  "$sway" -c "$home/sway.conf" >"$home/sway.log" 2>&1 &
+pid=$!
+for _ in $(seq 100); do
+  ls "$home"/sway-ipc.*.sock >/dev/null 2>&1 && ls "$home"/wayland-* >/dev/null 2>&1 && break
+  sleep 0.1
+done
+display=$(cd "$home" && ls wayland-* | grep -v lock | head -1)
+own_socket "$home/$display"
+socket=$(ls "$home"/sway-ipc.*.sock | head -1)
+own_socket "$socket"
+WAYLAND_DISPLAY=$display SWAYSOCK=$socket XDG_SESSION_TYPE=wayland WSF_WLROOTS_TESTS=1 \
+  run linux::compositor_tests::wlroots_sway_injects_and_places
+stop
+unset LD_LIBRARY_PATH
+
+[ -n "${WSF_KWIN_PREFIX:-}" ] || {
+  echo "KWin skipped (set WSF_KWIN_PREFIX)"
+  exit 0
+}
+
+# KWin, headless (virtual backend, QPainter), on a private session bus.
+fresh
+lib=$WSF_KWIN_PREFIX/usr/lib/$(uname -m)-linux-gnu
+export LD_LIBRARY_PATH=$lib:$lib/libproxy QT_PLUGIN_PATH=$lib/qt6/plugins
+export QML2_IMPORT_PATH=$lib/qt6/qml XDG_DATA_DIRS=$WSF_KWIN_PREFIX/usr/share:/usr/share
+export KWIN_COMPOSE=Q
+cat >"$home/kwin.sh" <<'INNER'
+set -euo pipefail
+"$KWIN" --virtual --no-lockscreen --no-global-shortcuts --socket wsf-kwin \
+  --width 1280 --height 720 >"$XDG_RUNTIME_DIR/kwin.log" 2>&1 &
+kwin=$!
+for _ in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/wsf-kwin" ] && break; sleep 0.1; done
+# Its D-Bus interface comes up after the socket.
+for _ in $(seq 100); do
+  dbus-send --session --print-reply --dest=org.kde.KWin /Scripting \
+    org.freedesktop.DBus.Introspectable.Introspect >/dev/null 2>&1 && break
+  sleep 0.1
+done
+status=0
+WAYLAND_DISPLAY=wsf-kwin XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE WSF_KWIN_TESTS=1 \
+  LD_LIBRARY_PATH= timeout 120 "$TEST" --ignored --exact --nocapture \
+  linux::compositor_tests::kwin_places_windows || status=$?
+kill "$kwin"
+wait "$kwin" || true
+[ "$status" -eq 0 ] || cat "$XDG_RUNTIME_DIR/kwin.log"
+exit "$status"
+INNER
+KWIN=$WSF_KWIN_PREFIX/usr/bin/kwin_wayland TEST=$test dbus-run-session -- bash "$home/kwin.sh"
+echo "compositor tests passed"

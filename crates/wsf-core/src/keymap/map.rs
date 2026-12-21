@@ -61,7 +61,7 @@ const MAC_FKEYS: [(u16, u16); 12] = [
 ];
 
 /// Ready-made maps: name and description.
-pub const PRESETS: [(&str, &str); 4] = [
+pub const PRESETS: [(&str, &str); 5] = [
     (
         "swap-ctrl-command",
         "Ctrl and Windows/Command swap places, on both sides",
@@ -78,10 +78,20 @@ pub const PRESETS: [(&str, &str); 4] = [
         "mac-functions",
         "F1 to F12 send the Mac's top-row functions (fkeys mac)",
     ),
+    (
+        "media-keys",
+        "Play/Pause, Next, Previous, Stop, Mute and the volume keys act on the controlled device instead of this one",
+    ),
 ];
 
-fn preset(name: &str) -> Option<(&'static [(u16, u16)], FKeys)> {
-    Some(match name {
+/// A preset's key entries, its `fkeys` and whether it forwards media keys.
+type Preset = (&'static [(u16, u16)], FKeys, bool);
+
+fn preset(name: &str) -> Option<Preset> {
+    if name == "media-keys" {
+        return Some((&[], FKeys::Plain, true));
+    }
+    let (keys, fkeys): (&'static [(u16, u16)], FKeys) = match name {
         "swap-ctrl-command" => (
             &[
                 (LEFT_CTRL, LEFT_META),
@@ -110,7 +120,8 @@ fn preset(name: &str) -> Option<(&'static [(u16, u16)], FKeys)> {
         ),
         "mac-functions" => (&[], FKeys::Mac),
         _ => return None,
-    })
+    };
+    Some((keys, fkeys, false))
 }
 
 /// Which key goes out for which captured key. Keys without an entry go out
@@ -120,15 +131,18 @@ fn preset(name: &str) -> Option<(&'static [(u16, u16)], FKeys)> {
 pub struct KeyMap {
     keys: BTreeMap<u16, u16>,
     pub fkeys: FKeys,
+    /// Media keys ([`is_media`]) go to the peer. Without it the capture
+    /// leaves them to this device, also while it controls the peer.
+    pub media: bool,
 }
 
 impl KeyMap {
     /// The presets `names` merged in order: later entries replace earlier
-    /// ones, `fkeys` is `mac` if any preset sets it.
+    /// ones, `fkeys` is `mac` and `media` on if any preset sets them.
     pub fn presets(names: &[&str]) -> Result<KeyMap> {
         let mut map = KeyMap::default();
         for name in names {
-            let Some((keys, fkeys)) = preset(name) else {
+            let Some((keys, fkeys, media)) = preset(name) else {
                 let known: Vec<&str> = PRESETS.iter().map(|p| p.0).collect();
                 return Err(Error::Config(format!(
                     "unknown preset {name:?}; use {}",
@@ -141,6 +155,7 @@ impl KeyMap {
             if fkeys == FKeys::Mac {
                 map.fkeys = FKeys::Mac;
             }
+            map.media |= media;
         }
         Ok(map)
     }
@@ -176,17 +191,18 @@ impl KeyMap {
         self.keys.iter().map(|(k, v)| (*k, *v))
     }
 
-    /// The presets whose every entry this map has, and `fkeys mac` if the
-    /// preset sets it.
+    /// The presets whose every entry this map has, and `fkeys mac` and
+    /// `media` if the preset sets them.
     pub fn contained_presets(&self) -> Vec<&'static str> {
         let contains = |name| {
-            let Some((keys, fkeys)) = preset(name) else {
+            let Some((keys, fkeys, media)) = preset(name) else {
                 return false;
             };
             let mac = fkeys == FKeys::Plain || self.fkeys == FKeys::Mac;
-            mac && keys
-                .iter()
-                .all(|(from, to)| self.keys.get(from) == Some(to))
+            mac && (!media || self.media)
+                && keys
+                    .iter()
+                    .all(|(from, to)| self.keys.get(from) == Some(to))
         };
         PRESETS
             .iter()
@@ -197,7 +213,7 @@ impl KeyMap {
 
     /// Whether the map changes nothing.
     pub fn is_empty(&self) -> bool {
-        self.keys.is_empty() && self.fkeys == FKeys::Plain
+        self.keys.is_empty() && self.fkeys == FKeys::Plain && !self.media
     }
 
     /// The usage to send for the captured key `usage`.
@@ -221,13 +237,18 @@ struct Stored {
     fkeys: String,
     #[serde(default)]
     map: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    media: bool,
 }
 
 /// Names the program does not know (a newer version, a typing error) are
 /// skipped with a warning instead of failing the load.
 impl From<Stored> for KeyMap {
     fn from(stored: Stored) -> KeyMap {
-        let mut map = KeyMap::default();
+        let mut map = KeyMap {
+            media: stored.media,
+            ..KeyMap::default()
+        };
         if !stored.fkeys.is_empty() {
             match stored.fkeys.parse() {
                 Ok(fkeys) => map.fkeys = fkeys,
@@ -249,6 +270,7 @@ impl From<KeyMap> for Stored {
         let name = |usage| code_name(usage).map(String::from);
         Stored {
             fkeys: map.fkeys.to_string(),
+            media: map.media,
             map: map
                 .entries()
                 .filter_map(|(from, to)| Some((name(from)?, name(to)?)))
@@ -421,6 +443,8 @@ mod tests {
             ("dictation", DICTATION),
             ("Do Not Disturb", DO_NOT_DISTURB),
             ("dnd", DO_NOT_DISTURB),
+            ("stop", STOP),
+            ("Media Stop", STOP),
         ] {
             assert_eq!(parse_key(name).ok(), Some(usage), "{name}");
         }
@@ -497,6 +521,12 @@ mod tests {
             ["mac-positions", "mac-functions"]
         );
         assert!(KeyMap::default().contained_presets().is_empty());
+        // media-keys forwards the media keys and maps nothing.
+        let media = KeyMap::presets(&["ctrl-is-command", "media-keys"]).unwrap();
+        assert!(media.media && !ctrl_is_command.media);
+        assert_eq!(media.apply(LEFT_CTRL), LEFT_META);
+        assert_eq!(media.apply(PLAY_PAUSE), PLAY_PAUSE);
+        assert_eq!(media.contained_presets(), ["ctrl-is-command", "media-keys"]);
         assert!(KeyMap::presets(&["no-such-preset"]).is_err());
         for (name, _) in PRESETS {
             assert!(!KeyMap::presets(&[name]).unwrap().is_empty(), "{name}");
@@ -547,9 +577,16 @@ mod tests {
         map.set(F3, MISSION_CONTROL).unwrap();
         map.set(F5, DO_NOT_DISTURB).unwrap();
         map.set(F6, DICTATION).unwrap();
+        let plain = serde_json::to_value(&map).unwrap();
+        assert!(
+            plain.get("media").is_none(),
+            "files without it stay as they were"
+        );
         map.fkeys = FKeys::Mac;
+        map.media = true;
         let json = serde_json::to_value(&map).unwrap();
         assert_eq!(json["fkeys"], "mac");
+        assert_eq!(json["media"], true);
         assert_eq!(json["map"]["ControlLeft"], "MetaLeft");
         assert_eq!(json["map"]["F3"], "mission-control");
         assert_eq!(json["map"]["F5"], "do-not-disturb");

@@ -243,6 +243,14 @@ struct WindowsInjector;
 impl InputInjector for WindowsInjector {
     fn inject(&mut self, event: &InjectEvent) -> Result<()> {
         let inputs: Vec<INPUT> = match *event {
+            // Media keys by their virtual key, as keyboards send them.
+            InjectEvent::Key { usage, down } if let Some(vk) = media_vk(usage) => {
+                let mut flags = KEYEVENTF_EXTENDEDKEY;
+                if !down {
+                    flags |= KEYEVENTF_KEYUP;
+                }
+                vec![keyboard(vk, 0, flags)]
+            }
             InjectEvent::Key { usage, .. } if keymap::is_function(usage) => {
                 tracing::debug!("Mac function {usage:#x} skipped: Windows has none");
                 return Ok(());
@@ -259,7 +267,7 @@ impl InputInjector for WindowsInjector {
                 if !down {
                     flags |= KEYEVENTF_KEYUP;
                 }
-                vec![keyboard(scan, flags)]
+                vec![keyboard(0, scan, flags)]
             }
             InjectEvent::Button { button, down } => {
                 let (flags, data) = button_flags(button, down);
@@ -310,12 +318,12 @@ impl InputInjector for WindowsInjector {
     }
 }
 
-fn keyboard(scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+fn keyboard(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
-                wVk: VIRTUAL_KEY(0),
+                wVk: VIRTUAL_KEY(vk),
                 wScan: scan,
                 dwFlags: flags,
                 time: 0,
@@ -339,6 +347,29 @@ fn mouse(dx: i32, dy: i32, data: u32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
             },
         },
     }
+}
+
+/// Media keys: virtual key code (`VK_MEDIA_*`, `VK_VOLUME_*`) and the usage
+/// they travel as (D69).
+const MEDIA_KEYS: [(u16, u16); 7] = [
+    (0xb3, keymap::PLAY_PAUSE),
+    (0xb0, keymap::NEXT_TRACK),
+    (0xb1, keymap::PREVIOUS_TRACK),
+    (0xb2, keymap::STOP),
+    (0xad, keymap::MUTE),
+    (0xae, keymap::VOLUME_DOWN),
+    (0xaf, keymap::VOLUME_UP),
+];
+
+fn media_usage(vk: u32) -> Option<u16> {
+    MEDIA_KEYS
+        .iter()
+        .find(|m| u32::from(m.0) == vk)
+        .map(|m| m.1)
+}
+
+fn media_vk(usage: u16) -> Option<u16> {
+    MEDIA_KEYS.iter().find(|m| m.1 == usage).map(|m| m.0)
 }
 
 /// A table scan code (`0xe0xx` for E0-prefixed keys) as `wScan` plus the
@@ -480,8 +511,10 @@ fn on_key(info: &KBDLLHOOKSTRUCT) -> bool {
             return fake_ctrl(&mut state.fake_ctrl, down, state.lease.active());
         }
         let native = native_scan(info.scanCode, info.flags.contains(LLKHF_EXTENDED));
-        // Keys outside the table stay local.
-        let Some(usage) = keymap::windows_to_hid(native) else {
+        // Media keys by their virtual key; other keys outside the table
+        // stay local.
+        let usage = keymap::windows_to_hid(native).or_else(|| media_usage(info.vkCode));
+        let Some(usage) = usage else {
             return false;
         };
         let verdict = state.filter.key(usage, down, &state.lease);
@@ -750,6 +783,22 @@ mod tests {
                 "{usage:#x}"
             );
         }
+    }
+
+    #[test]
+    fn media_keys_travel_by_virtual_key() {
+        // VK_MEDIA_PLAY_PAUSE, VK_MEDIA_STOP and VK_VOLUME_MUTE.
+        assert_eq!(media_usage(0xb3), Some(keymap::PLAY_PAUSE));
+        assert_eq!(media_usage(0xb2), Some(keymap::STOP));
+        assert_eq!(media_usage(0xad), Some(keymap::MUTE));
+        assert_eq!(media_usage(0x41), None, "VK A");
+        for (vk, usage) in MEDIA_KEYS {
+            assert!(keymap::is_media(usage), "{usage:#x}");
+            assert_eq!(media_vk(usage), Some(vk));
+        }
+        // The other Mac functions stay skipped.
+        assert_eq!(media_vk(keymap::MISSION_CONTROL), None);
+        assert_eq!(media_vk(keymap::BRIGHTNESS_UP), None);
     }
 
     #[test]

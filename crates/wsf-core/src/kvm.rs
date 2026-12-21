@@ -93,6 +93,9 @@ pub fn lease_active(deadline: u64, now: u64) -> bool {
 pub struct Lease {
     deadline: AtomicU64,
     latched: AtomicBool,
+    /// Media keys go to the peer in this episode (its key map's
+    /// `media-keys`); otherwise they stay local while suppressing.
+    media: AtomicBool,
 }
 
 impl Lease {
@@ -131,6 +134,15 @@ impl Lease {
         !self.latched.load(Ordering::SeqCst)
             && lease_active(self.deadline.load(Ordering::SeqCst), now_ms())
     }
+
+    /// Whether media keys go to the peer; set when an episode starts.
+    pub fn set_forward_media(&self, on: bool) {
+        self.media.store(on, Ordering::SeqCst);
+    }
+
+    pub fn forwards_media(&self) -> bool {
+        self.media.load(Ordering::SeqCst)
+    }
 }
 
 /// What a capture hook does with one event.
@@ -153,6 +165,7 @@ const PASS: Verdict = Verdict {
 /// - suppresses only while the lease is active;
 /// - keys and buttons already down when suppression starts stay local: their
 ///   repeats and releases pass to the OS and are not forwarded;
+/// - media keys stay local unless the lease forwards them (D69);
 /// - tracks Ctrl, Alt and Shift from the events it sees (swallowed ones
 ///   included) and on Ctrl+Alt+Shift+F12 trips the lease itself (cleared and
 ///   latched), swallows the F12 press and reports [`Captured::Hotkey`];
@@ -210,7 +223,8 @@ impl CaptureFilter {
         } else {
             self.local_keys.remove(&usage)
         };
-        if !active || local {
+        let media_here = keymap::is_media(usage) && !lease.forwards_media();
+        if !active || local || media_here {
             return PASS;
         }
         Verdict {
@@ -939,6 +953,25 @@ mod tests {
             swallowed_key(keymap::LEFT_CTRL, true)
         );
         assert!(f.button(Button::Left, true, &lease).suppress);
+    }
+
+    #[test]
+    fn media_keys_stay_local_unless_the_key_map_forwards_them() {
+        let mut f = CaptureFilter::default();
+        let lease = on();
+        for usage in [keymap::PLAY_PAUSE, keymap::STOP, keymap::VOLUME_DOWN] {
+            assert_eq!(f.key(usage, true, &lease), PASS, "{usage:#x}");
+            assert_eq!(f.key(usage, false, &lease), PASS, "{usage:#x}");
+        }
+        assert_eq!(f.key(A, true, &lease), swallowed_key(A, true));
+        lease.set_forward_media(true);
+        for usage in [keymap::PLAY_PAUSE, keymap::MUTE, keymap::NEXT_TRACK] {
+            assert_eq!(f.key(usage, true, &lease), swallowed_key(usage, true));
+            assert_eq!(f.key(usage, false, &lease), swallowed_key(usage, false));
+        }
+        // Not suppressing: local either way.
+        lease.clear();
+        assert_eq!(f.key(keymap::PLAY_PAUSE, true, &lease), PASS);
     }
 
     #[test]

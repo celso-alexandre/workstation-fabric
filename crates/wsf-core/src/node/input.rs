@@ -431,7 +431,11 @@ impl Inner {
             last_seq: None,
         });
         info!(peer = %peer.short(), episode, ?at, "requesting control");
-        let keys = Mapping::new(st.layout.keymap(peer).cloned().unwrap_or_default());
+        let map = st.layout.keymap(peer).cloned().unwrap_or_default();
+        // The capture hook decides on media keys, so it learns before the
+        // lease turns on whether this peer gets them.
+        self.lease.set_forward_media(map.media);
+        let keys = Mapping::new(map);
         self.rt.spawn(run_controller(
             self.clone(),
             peer,

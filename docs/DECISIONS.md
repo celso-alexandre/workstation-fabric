@@ -2507,6 +2507,11 @@ Decided without review on 2026-12-21. Research in
    only where neither the portal nor the wlroots protocols exist (Weston,
    COSMIC's pointer, login screens).
 
+Amended on 2026-12-21 when built: `axis_discrete` is sent from version 1 of
+the virtual pointer, which declares it there; a seat without a keyboard (the
+headless sway of the tests) gets the fallback keymap, so the seat's own
+keymap path has not run.
+
 Would change: InputCapture in xdg-desktop-portal-wlr (its pull request
 #359); a compositor that gates the wlroots protocols by consent; users on
 desktops without either way.
@@ -2547,6 +2552,14 @@ Rejected: fullscreen for "the whole screen" (it hides panels and differs
 from the other OSes' maximized window); keeping only one Hyprland syntax
 (the version in Ubuntu 26.04 and the current release take different ones).
 
+Amended on 2026-12-21 when built: KWin is built, since `kwin_wayland
+--virtual` 6.6.7 ran here from unpacked packages on a private session bus;
+its script also carries `wsf`'s own unique bus name (checked as
+`:digits.digits`) so that it can report how many windows it placed. The Lua
+form of Hyprland's float uses the action `enable`; a version `wsf` cannot
+read tries Lua, then the classic form. Hyprland never ran here (it needs a
+DRM device), so its requests are tested only as text.
+
 Would change: Hyprland changing its IPC again; requests to keep tiled
 windows tiled.
 
@@ -2583,6 +2596,10 @@ Decided without review on 2026-12-21. Research in
      Developer ID (D70); a Linux PipeWire camera node would need no driver,
      but a camera stream is a new pipeline end to end for one OS.
    - USB over IP: a kernel driver on every OS.
+
+Amended on 2026-12-21 when built: Stop is also a named function that a key
+map can send; the macOS receiver skips it, since macOS has no
+system-defined event for it.
 
 Would change: a request for a camera of another device in calls; a
 user-mode virtual gamepad on Windows.

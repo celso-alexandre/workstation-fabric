@@ -104,6 +104,36 @@ pub fn system_data1(key_type: u8, down: bool) -> isize {
     (isize::from(key_type) << 16) | (state << 8)
 }
 
+/// `NX_SUBTYPE_AUX_CONTROL_BUTTONS`: a system-defined event of a media,
+/// volume or brightness key.
+pub const AUX_CONTROL_BUTTONS: i16 = 8;
+
+/// The media key a captured system-defined event (`NX_SYSDEFINED`) carries,
+/// and whether it is down: the `NX_KEYTYPE_*` key in bits 16 to 23 of
+/// `data1`, 0xa (down) or 0xb (up) in bits 8 to 15. Fast and rewind count as
+/// next and previous, as [`mac_function`] sends them. Other keys
+/// (brightness, Caps Lock, eject) are `None` and stay local.
+pub fn system_media_key(subtype: i16, data1: isize) -> Option<(u16, bool)> {
+    if subtype != AUX_CONTROL_BUTTONS {
+        return None;
+    }
+    let down = match (data1 >> 8) & 0xff {
+        0xa => true,
+        0xb => false,
+        _ => return None,
+    };
+    let usage = match (data1 >> 16) & 0xff {
+        0 => keymap::VOLUME_UP,
+        1 => keymap::VOLUME_DOWN,
+        7 => keymap::MUTE,
+        16 => keymap::PLAY_PAUSE,
+        17 | 19 => keymap::NEXT_TRACK,
+        18 | 20 => keymap::PREVIOUS_TRACK,
+        _ => return None,
+    };
+    Some((usage, down))
+}
+
 const CAPS_LOCK: u16 = 0x39;
 const LEFT_GUI: u16 = 0xe3;
 const RIGHT_GUI: u16 = 0xe7;
@@ -483,6 +513,48 @@ mod tests {
         assert_eq!(system_data1(16, true), 0x10_0a00);
         assert_eq!(system_data1(16, false), 0x10_0b00);
         assert_eq!(system_data1(0, true), 0x0a00);
+    }
+
+    #[test]
+    fn captured_system_events_become_media_keys() {
+        let event = |key_type: isize, state: isize| (key_type << 16) | (state << 8);
+        // NX_KEYTYPE_PLAY down, with the repeat bit, and up.
+        assert_eq!(
+            system_media_key(8, event(16, 0xa) | 1),
+            Some((keymap::PLAY_PAUSE, true))
+        );
+        assert_eq!(
+            system_media_key(8, event(16, 0xb)),
+            Some((keymap::PLAY_PAUSE, false))
+        );
+        for (key_type, usage) in [
+            (0, keymap::VOLUME_UP),
+            (1, keymap::VOLUME_DOWN),
+            (7, keymap::MUTE),
+            (17, keymap::NEXT_TRACK),
+            (18, keymap::PREVIOUS_TRACK),
+            (19, keymap::NEXT_TRACK),
+            (20, keymap::PREVIOUS_TRACK),
+        ] {
+            assert_eq!(
+                system_media_key(8, event(key_type, 0xa)),
+                Some((usage, true))
+            );
+        }
+        // What the injector posts decodes back to the same key.
+        for usage in [keymap::PLAY_PAUSE, keymap::MUTE, keymap::NEXT_TRACK] {
+            let Some(MacFunction::System(key_type)) = mac_function(usage) else {
+                panic!("{usage:#x}");
+            };
+            assert_eq!(
+                system_media_key(8, system_data1(key_type, false)),
+                Some((usage, false))
+            );
+        }
+        // Brightness up stays local; another subtype; no key state.
+        assert_eq!(system_media_key(8, event(2, 0xa)), None);
+        assert_eq!(system_media_key(7, event(16, 0xa)), None);
+        assert_eq!(system_media_key(8, event(16, 0)), None);
     }
 
     #[test]

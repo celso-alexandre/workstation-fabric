@@ -2613,6 +2613,7 @@ fn preset_title(name: &'static str) -> &'static str {
         "ctrl-is-command" => "Ctrl is Command",
         "mac-positions" => "Mac positions",
         "mac-functions" => "Mac functions",
+        "media-keys" => "Media keys",
         other => other,
     }
 }
@@ -5244,6 +5245,11 @@ mod tests {
                     "Mac functions",
                     true,
                     format!("keymap {id} use ctrl-is-command")
+                ),
+                (
+                    "Media keys",
+                    false,
+                    format!("keymap {id} use ctrl-is-command mac-functions media-keys")
                 ),
             ]
         );

@@ -1,8 +1,11 @@
 //! Key code tables: USB HID keyboard page (0x07) usages, which travel on the
 //! wire, and the native codes of each OS. Pure data, compiled and tested on
 //! every platform. The table is generated from Chromium, see `keymap/table.rs`.
-//! Besides the keys, twelve Mac functions travel as HID usages, all but Do Not
-//! Disturb from the consumer page (see [`MISSION_CONTROL`] and the others).
+//! Besides the keys, thirteen functions travel as HID usages, all but Do Not
+//! Disturb from the consumer page: the Mac's twelve top-row functions (see
+//! [`MISSION_CONTROL`] and the others) and Stop. Seven of them are media keys
+//! ([`is_media`]), which every receiver performs and Windows and macOS also
+//! capture; the others only the macOS receiver performs.
 //! The key map a controller applies, its presets and the key names are in
 //! `keymap/map.rs`.
 //!
@@ -28,13 +31,16 @@ pub const RIGHT_SHIFT: u16 = 0xe5;
 pub const RIGHT_ALT: u16 = 0xe6;
 pub const RIGHT_META: u16 = 0xe7;
 
-// Mac functions: `0xc000 |` a HID consumer page (0x0c) usage, except
-// `DO_NOT_DISTURB`. Only a key map produces them; only the macOS receiver
-// performs them.
+// Functions: `0xc000 |` a HID consumer page (0x0c) usage, except
+// `DO_NOT_DISTURB`. A key map produces them, and the media keys also come
+// from the capture on Windows and macOS. Only the macOS receiver performs
+// the ones that are not media keys.
 pub const BRIGHTNESS_UP: u16 = 0xc06f;
 pub const BRIGHTNESS_DOWN: u16 = 0xc070;
 pub const NEXT_TRACK: u16 = 0xc0b5;
 pub const PREVIOUS_TRACK: u16 = 0xc0b6;
+/// Not on a Mac's top row; macOS has no system-defined event for it.
+pub const STOP: u16 = 0xc0b7;
 pub const PLAY_PAUSE: u16 = 0xc0cd;
 pub const MUTE: u16 = 0xc0e2;
 pub const VOLUME_UP: u16 = 0xc0e9;
@@ -52,7 +58,7 @@ pub const DICTATION: u16 = 0xc0d8;
 pub const DO_NOT_DISTURB: u16 = 0x019b;
 
 /// Function usage, names (the first is the one stored), label.
-const FUNCTIONS: [(u16, &[&str], &str); 12] = [
+const FUNCTIONS: [(u16, &[&str], &str); 13] = [
     (BRIGHTNESS_DOWN, &["brightness-down"], "Brightness Down"),
     (BRIGHTNESS_UP, &["brightness-up"], "Brightness Up"),
     (MISSION_CONTROL, &["mission-control"], "Mission Control"),
@@ -70,14 +76,25 @@ const FUNCTIONS: [(u16, &[&str], &str); 12] = [
         &["next", "media-next", "next-track"],
         "Next Track",
     ),
+    (STOP, &["stop", "media-stop"], "Stop"),
     (MUTE, &["mute"], "Mute"),
     (VOLUME_DOWN, &["volume-down"], "Volume Down"),
     (VOLUME_UP, &["volume-up"], "Volume Up"),
 ];
 
-/// Whether `usage` is one of the Mac functions.
+/// Whether `usage` is one of the functions.
 pub fn is_function(usage: u16) -> bool {
     FUNCTIONS.iter().any(|f| f.0 == usage)
+}
+
+/// Whether `usage` is a media key: Play/Pause, Next, Previous, Stop, Mute,
+/// Volume Up or Volume Down. They act on the controlling device unless its
+/// key map for the peer has `media-keys` (DECISIONS.md D69).
+pub fn is_media(usage: u16) -> bool {
+    matches!(
+        usage,
+        PLAY_PAUSE | NEXT_TRACK | PREVIOUS_TRACK | STOP | MUTE | VOLUME_UP | VOLUME_DOWN
+    )
 }
 
 /// Whether `usage` is a key or function this product forwards.

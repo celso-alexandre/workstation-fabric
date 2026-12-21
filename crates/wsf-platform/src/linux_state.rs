@@ -1,6 +1,7 @@
 //! Pure helpers of the Linux adapter, without OS calls. Compiled and tested
 //! on every OS, so this logic runs in the Windows and macOS test runs too.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use wsf_core::keymap;
@@ -43,9 +44,26 @@ pub fn session_kind(
     }
 }
 
+/// evdev `KEY_*` code of a HID usage: the key table, and the media keys
+/// (D69; `KEY_PLAYPAUSE` and the others of linux/input-event-codes.h).
+/// The other Mac functions have none.
+pub fn evdev_key(usage: u16) -> Option<u16> {
+    let media = match usage {
+        keymap::MUTE => 113,
+        keymap::VOLUME_DOWN => 114,
+        keymap::VOLUME_UP => 115,
+        keymap::NEXT_TRACK => 163,
+        keymap::PLAY_PAUSE => 164,
+        keymap::PREVIOUS_TRACK => 165,
+        keymap::STOP => 166,
+        _ => return keymap::hid_to_evdev(usage),
+    };
+    Some(media)
+}
+
 /// X keycode (evdev code + 8) of a HID usage.
 pub fn x_keycode(usage: u16) -> Option<u8> {
-    keymap::hid_to_evdev(usage).and_then(|code| u8::try_from(code.checked_add(8)?).ok())
+    evdev_key(usage).and_then(|code| u8::try_from(code.checked_add(8)?).ok())
 }
 
 /// X core pointer button.
@@ -83,6 +101,144 @@ pub fn wheel_clicks(x: i32, y: i32) -> [(u8, u32); 2] {
 /// A coordinate for X11's 16-bit protocol fields.
 pub fn to_i16(v: i32) -> i16 {
     v.clamp(i16::MIN.into(), i16::MAX.into()) as i16
+}
+
+/// The keymap a virtual keyboard gets when the seat has no keyboard to take
+/// one from: evdev key codes and a US layout, which the compositor compiles.
+pub const FALLBACK_KEYMAP: &str = "xkb_keymap { xkb_keycodes { include \"evdev+aliases(qwerty)\" }; xkb_types { include \"complete\" }; xkb_compat { include \"complete\" }; xkb_symbols { include \"pc+us+inet(evdev)\" }; };";
+
+/// Whether an XKB keymap (as text) makes the right Alt key
+/// `ISO_Level3_Shift` (AltGr), which XKB puts on Mod5, instead of an Alt.
+pub fn ralt_is_level3(keymap: &str) -> bool {
+    keymap.match_indices("<RALT>").any(|(at, _)| {
+        let is_key = keymap[..at].trim_end().ends_with("key");
+        let block = &keymap[at..];
+        let block = &block[..block.find('}').unwrap_or(block.len())];
+        is_key && block.contains("ISO_Level3_Shift")
+    })
+}
+
+// Real modifier masks of XKB keymaps (`Shift`, `Lock`, `Control`, `Mod1`
+// to `Mod5`), in which a virtual keyboard reports its modifiers.
+pub const MOD_SHIFT: u32 = 0x01;
+pub const MOD_LOCK: u32 = 0x02;
+pub const MOD_CONTROL: u32 = 0x04;
+pub const MOD_ALT: u32 = 0x08;
+pub const MOD_NUM_LOCK: u32 = 0x10;
+pub const MOD_SUPER: u32 = 0x40;
+pub const MOD_LEVEL3: u32 = 0x80;
+
+const KEY_LEFTCTRL: u32 = 29;
+const KEY_LEFTSHIFT: u32 = 42;
+const KEY_RIGHTSHIFT: u32 = 54;
+const KEY_LEFTALT: u32 = 56;
+const KEY_CAPSLOCK: u32 = 58;
+const KEY_NUMLOCK: u32 = 69;
+const KEY_RIGHTCTRL: u32 = 97;
+const KEY_RIGHTALT: u32 = 100;
+const KEY_LEFTMETA: u32 = 125;
+const KEY_RIGHTMETA: u32 = 126;
+
+/// The keys a wlroots virtual keyboard holds and the modifier state it must
+/// send itself: wlroots and Hyprland never derive it from its keys (D67).
+#[derive(Debug, Default)]
+pub struct VirtualKeys {
+    held: BTreeSet<u32>,
+    locked: u32,
+    ralt_level3: bool,
+}
+
+impl VirtualKeys {
+    /// `ralt_level3`: the keymap makes the right Alt AltGr
+    /// ([`ralt_is_level3`]).
+    pub fn new(ralt_level3: bool) -> VirtualKeys {
+        VirtualKeys {
+            ralt_level3,
+            ..VirtualKeys::default()
+        }
+    }
+
+    fn mask(&self, code: u32) -> u32 {
+        match code {
+            KEY_LEFTSHIFT | KEY_RIGHTSHIFT => MOD_SHIFT,
+            KEY_LEFTCTRL | KEY_RIGHTCTRL => MOD_CONTROL,
+            KEY_RIGHTALT if self.ralt_level3 => MOD_LEVEL3,
+            KEY_LEFTALT | KEY_RIGHTALT => MOD_ALT,
+            KEY_LEFTMETA | KEY_RIGHTMETA => MOD_SUPER,
+            _ => 0,
+        }
+    }
+
+    /// Records an evdev key event. For a modifier or lock key, the modifiers
+    /// to send after it: depressed and locked masks. Caps Lock and Num Lock
+    /// toggle their lock on a press, not on a repeat.
+    pub fn key(&mut self, code: u32, down: bool) -> Option<(u32, u32)> {
+        let repeat = down && !self.held.insert(code);
+        if !down {
+            self.held.remove(&code);
+        }
+        let lock = match code {
+            KEY_CAPSLOCK => MOD_LOCK,
+            KEY_NUMLOCK => MOD_NUM_LOCK,
+            _ => 0,
+        };
+        if down && !repeat {
+            self.locked ^= lock;
+        }
+        (lock != 0 || self.mask(code) != 0).then(|| (self.depressed(), self.locked))
+    }
+
+    fn depressed(&self) -> u32 {
+        self.held
+            .iter()
+            .fold(0, |mods, &code| mods | self.mask(code))
+    }
+
+    /// Forgets every held key and returns them, to release.
+    pub fn release_all(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.held).into_iter().collect()
+    }
+
+    pub fn locked(&self) -> u32 {
+        self.locked
+    }
+}
+
+/// The rectangle around `screens` (x, y, width, height), `None` without one.
+pub fn bounding_box(screens: &[ScreenInfo]) -> Option<(i32, i32, u32, u32)> {
+    let left = screens.iter().map(|s| i64::from(s.x)).min()?;
+    let top = screens.iter().map(|s| i64::from(s.y)).min()?;
+    let right = screens.iter().map(|s| i64::from(s.right())).max()?;
+    let bottom = screens
+        .iter()
+        .map(|s| i64::from(s.y) + i64::from(s.height))
+        .max()?;
+    let side = |v: i64| u32::try_from(v).ok().filter(|&v| v > 0);
+    Some((
+        i32::try_from(left).ok()?,
+        i32::try_from(top).ok()?,
+        side(right - left)?,
+        side(bottom - top)?,
+    ))
+}
+
+/// `motion_absolute`'s position and extents for a point in a bounding box,
+/// clamped into it.
+pub fn absolute_in(bbox: (i32, i32, u32, u32), x: i32, y: i32) -> (u32, u32, u32, u32) {
+    let (left, top, width, height) = bbox;
+    let at = |v: i32, origin: i32, side: u32| {
+        let offset = i64::from(v) - i64::from(origin);
+        offset.clamp(0, i64::from(side.max(1)) - 1) as u32
+    };
+    (at(x, left, width), at(y, top, height), width, height)
+}
+
+/// Wheel steps for whole scroll lines (positive right and up on the wire),
+/// as Wayland axes count them (positive right and down): vertical, then
+/// horizontal, each capped at [`MAX_WHEEL_CLICKS`].
+pub fn wheel_steps(x: i32, y: i32) -> (i32, i32) {
+    let cap = MAX_WHEEL_CLICKS as i32;
+    (y.saturating_neg().clamp(-cap, cap), x.clamp(-cap, cap))
 }
 
 /// Screens from EI absolute-pointer regions (x, y, width, height in logical
@@ -277,6 +433,113 @@ mod tests {
         assert_eq!(x_keycode(keymap::LEFT_SHIFT), Some(50));
         assert_eq!(x_keycode(keymap::F12), Some(96));
         assert_eq!(x_keycode(0xffff), None, "unknown usage");
+    }
+
+    #[test]
+    fn media_keys_have_evdev_codes() {
+        // linux/input-event-codes.h: KEY_MUTE 113, KEY_VOLUMEDOWN 114,
+        // KEY_VOLUMEUP 115, KEY_NEXTSONG 163, KEY_PLAYPAUSE 164,
+        // KEY_PREVIOUSSONG 165, KEY_STOPCD 166.
+        for (usage, code) in [
+            (keymap::MUTE, 113),
+            (keymap::VOLUME_DOWN, 114),
+            (keymap::VOLUME_UP, 115),
+            (keymap::NEXT_TRACK, 163),
+            (keymap::PLAY_PAUSE, 164),
+            (keymap::PREVIOUS_TRACK, 165),
+            (keymap::STOP, 166),
+        ] {
+            assert_eq!(evdev_key(usage), Some(code), "{usage:#x}");
+            assert_eq!(keymap::evdev_to_hid(code), None, "{code} is no table key");
+        }
+        assert_eq!(x_keycode(keymap::PLAY_PAUSE), Some(172), "XF86AudioPlay");
+        assert_eq!(evdev_key(0x04), Some(30), "KeyA from the table");
+        assert_eq!(evdev_key(keymap::MISSION_CONTROL), None);
+        assert_eq!(evdev_key(keymap::BRIGHTNESS_UP), None);
+    }
+
+    /// The right Alt's block as xkbcommon writes a compiled keymap.
+    #[test]
+    fn altgr_is_found_in_the_keymap() {
+        let us = "xkb_keycodes \"(unnamed)\" {\n\t<RALT> = 108;\n};\nxkb_symbols \"(unnamed)\" {\n\tkey <RALT>                {\n\t\ttype= \"TWO_LEVEL\",\n\t\tsymbols[1]= [           Alt_R,          Meta_R ]\n\t};\n\tkey <LVL3>                {\t[ ISO_Level3_Shift ] };\n\tmodifier_map Mod5 { <LVL3> };\n};";
+        let de = us.replace(
+            "type= \"TWO_LEVEL\",\n\t\tsymbols[1]= [           Alt_R,          Meta_R ]",
+            "type= \"ONE_LEVEL\",\n\t\tsymbols[1]= [ ISO_Level3_Shift ]",
+        );
+        assert!(!ralt_is_level3(us), "US: right Alt is an Alt");
+        assert!(ralt_is_level3(&de), "German: AltGr");
+        assert!(!ralt_is_level3(FALLBACK_KEYMAP));
+    }
+
+    #[test]
+    fn a_virtual_keyboard_reports_its_modifiers() {
+        let mut keys = VirtualKeys::new(false);
+        assert_eq!(keys.key(30, true), None, "A is no modifier");
+        assert_eq!(keys.key(KEY_LEFTSHIFT, true), Some((MOD_SHIFT, 0)));
+        assert_eq!(
+            keys.key(KEY_LEFTSHIFT, true),
+            Some((MOD_SHIFT, 0)),
+            "repeat"
+        );
+        assert_eq!(
+            keys.key(KEY_RIGHTCTRL, true),
+            Some((MOD_SHIFT | MOD_CONTROL, 0))
+        );
+        assert_eq!(keys.key(KEY_LEFTSHIFT, false), Some((MOD_CONTROL, 0)));
+        assert_eq!(keys.key(KEY_RIGHTCTRL, false), Some((0, 0)));
+        // Caps Lock locks on its press; a repeat does not toggle it back.
+        assert_eq!(keys.key(KEY_CAPSLOCK, true), Some((0, MOD_LOCK)));
+        assert_eq!(keys.key(KEY_CAPSLOCK, true), Some((0, MOD_LOCK)));
+        assert_eq!(keys.key(KEY_CAPSLOCK, false), Some((0, MOD_LOCK)));
+        assert_eq!(
+            keys.key(KEY_NUMLOCK, true),
+            Some((0, MOD_LOCK | MOD_NUM_LOCK))
+        );
+        keys.key(KEY_NUMLOCK, false);
+        assert_eq!(keys.key(KEY_CAPSLOCK, true), Some((0, MOD_NUM_LOCK)));
+        keys.key(KEY_CAPSLOCK, false);
+        for (code, mask) in [
+            (KEY_LEFTALT, MOD_ALT),
+            (KEY_RIGHTALT, MOD_ALT),
+            (KEY_LEFTMETA, MOD_SUPER),
+            (KEY_RIGHTMETA, MOD_SUPER),
+        ] {
+            assert_eq!(keys.key(code, true), Some((mask, MOD_NUM_LOCK)));
+            keys.key(code, false);
+        }
+        let mut altgr = VirtualKeys::new(true);
+        assert_eq!(altgr.key(KEY_RIGHTALT, true), Some((MOD_LEVEL3, 0)));
+        altgr.key(30, true);
+        let mut held = altgr.release_all();
+        held.sort_unstable();
+        assert_eq!(held, [30, KEY_RIGHTALT]);
+        assert!(altgr.release_all().is_empty());
+    }
+
+    #[test]
+    fn absolute_motion_covers_the_outputs() {
+        let screen = |x, y, width, height| ScreenInfo {
+            x,
+            y,
+            width,
+            height,
+            scale_milli: 1000,
+            primary: false,
+        };
+        let bbox = bounding_box(&[screen(0, 0, 1920, 1080), screen(-1280, 200, 1280, 1024)]);
+        assert_eq!(bbox, Some((-1280, 0, 3200, 1224)));
+        let bbox = bbox.unwrap();
+        assert_eq!(absolute_in(bbox, 0, 0), (1280, 0, 3200, 1224));
+        assert_eq!(absolute_in(bbox, -5000, 5000), (0, 1223, 3200, 1224));
+        assert_eq!(absolute_in(bbox, 1919, 1079), (3199, 1079, 3200, 1224));
+        assert_eq!(bounding_box(&[]), None);
+        // One notch up is one step up on Wayland's axis (negative).
+        assert_eq!(wheel_steps(0, 1), (-1, 0));
+        assert_eq!(wheel_steps(2, -3), (3, 2));
+        assert_eq!(
+            wheel_steps(i32::MAX, i32::MIN),
+            (MAX_WHEEL_CLICKS as i32, MAX_WHEEL_CLICKS as i32)
+        );
     }
 
     #[test]

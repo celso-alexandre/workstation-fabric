@@ -139,6 +139,8 @@ mod convert;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod h264;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod linux_place;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod linux_state;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod spa;

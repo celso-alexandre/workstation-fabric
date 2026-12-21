@@ -272,6 +272,27 @@ async fn the_key_map_of_the_controller_applies_per_episode() {
                 ]
         })
         .await;
+    // Media keys stay on the controller unless the map sends them.
+    assert!(!capture.key(keymap::PLAY_PAUSE, true), "not swallowed");
+    assert!(!capture.key(keymap::PLAY_PAUSE, false));
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
+    a.stop_control().unwrap();
+    wait_for(&mut eb, "b ended", is_control_ended(a.id())).await;
+    wait_for(&mut ea, "a ended", is_control_ended(b.id())).await;
+    let media = KeyMap::presets(&["media-keys"]).unwrap();
+    a.set_keymap(b.id(), Some(media)).unwrap();
+    take_control(&a, &b).await;
+    assert!(capture.key(keymap::PLAY_PAUSE, true), "swallowed");
+    assert!(capture.key(keymap::PLAY_PAUSE, false));
+    recorder
+        .wait_for("Play/Pause", |_| {
+            recorder.actions()[6..]
+                == [
+                    key(keymap::PLAY_PAUSE, true),
+                    key(keymap::PLAY_PAUSE, false),
+                ]
+        })
+        .await;
     assert!(a.set_keymap(a.id(), None).is_err(), "only paired peers");
     a.shutdown().await;
     b.shutdown().await;

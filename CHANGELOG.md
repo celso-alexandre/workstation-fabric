@@ -129,6 +129,18 @@ publish a version without a section in this file.
   run` stop with exit code 3 and one line, and the app shows that line with
   "Try again" and "Make a new identity…". The Diagnostics page and `wsf id`
   say where the key is. Never clicked: unit tests only.
+- Linux: peers can control sway, Hyprland and other wlroots desktops, which
+  have no remote desktop portal, through their virtual pointer and keyboard.
+  Nothing asks the user there; the control permission is the gate. Tested
+  against a headless sway, never on a desktop.
+- Linux: "Place an app's windows" works on sway, Hyprland and KDE Plasma
+  through their own interfaces. Tested against a headless sway and KWin;
+  never on Hyprland or a desktop.
+- Media keys (Play/Pause, Next, Previous, Stop, Mute, the volume keys) act on
+  the controlled device with the new key map preset `media-keys` (Key maps
+  page, or `keymap <device> use media-keys`); without it they stay on this
+  device, as before. Captured on Windows and macOS, performed on all three.
+  Never tried with real keys.
 
 ### Changed
 

@@ -754,8 +754,10 @@ const LINUX_PERMISSION_HELP: &str = "\
 peers can control this device in a GNOME 45+ or KDE Plasma 6.1+ Wayland
 session (xdg-desktop-portal with its GNOME or KDE backend; a dialog asks once
 per login, or never again where the desktop keeps the grant) or in an X11
-session (XTEST). Hyprland, Sway and other wlroots compositors lack the
-RemoteDesktop portal and are not supported yet.
+session (XTEST). On sway, Hyprland and other wlroots compositors, which lack
+the RemoteDesktop portal, wsf uses their virtual pointer and keyboard
+protocols: they ask nobody, so the control permission of a peer is the only
+gate (with Hyprland's permission system on, allow wsf's virtual keyboard).
 Peers can view its screens and extend its desktop in a Wayland session with the
 ScreenCast portal and PipeWire (libpipewire-0.3). The desktop asks once per
 screen or virtual display. An NVIDIA GPU encodes through NVENC

@@ -79,6 +79,11 @@ Windows PC, key maps, locking, pairing and reconnection.
   quarantine attribute on a Mac and the permission prompt macOS may show to
   `wsf` for the Downloads folder; the Mark of the Web on a real install,
   opened from Explorer.
+- Linux compositors (D67, D68): a real sway or Hyprland desktop, the wlroots
+  injector there with a seat's own keymap, Hyprland at all (its placement
+  never ran, nor 0.57's Lua dispatch), placement on a real KDE Plasma.
+- Media keys (D69) on every OS: captured on Windows and macOS, performed on
+  Windows, macOS and Linux.
 
 ## Phase 7 status (2026-12-21)
 
@@ -133,7 +138,31 @@ no file chooser was opened.
 
 ### Linux compositors
 
-Not built yet. Out of proportion for Phase 7 and not built: input capture on
+D67 and D68. Input on wlroots compositors through their virtual pointer and
+keyboard protocols when no RemoteDesktop portal answers, and window placement
+through the interfaces of sway, Hyprland and KWin. Tested on 2026-12-21 in WSL
+(Ubuntu 26.04) against private headless compositors from unpacked packages
+(`scripts/linux-wlroots-test.sh`): sway 1.11 (wlroots 0.19, headless backend,
+pixman, no input devices) and KWin 6.6.7 (`kwin_wayland --virtual`, QPainter,
+a private session bus), each with a runtime folder of its own. Hyprland 0.53.3
+did not start here: it needs a DRM device for its renderer, and this user has
+none (its backend failed even nested in the private sway).
+
+| Item | Status | Evidence |
+|---|---|---|
+| wlroots injector: the portal first, then both wlroots protocols, else an error naming both ways (D67) | Tested on a private headless sway | Gated test `wlroots_sway_injects_and_places` (`WSF_WLROOTS_TESTS=1`): `injector()` with no session bus and no portal returns the wlroots injector; a test window of its own receives pointer motion at the expected surface position, a left click, a notch up and one to the right (`axis` -15 and 15), `a`, Shift+`a` with Shift in `wl_keyboard.modifiers` between the key events, Ctrl+`c` with Control, Caps Lock locked, Play/Pause as `KEY_PLAYPAUSE`, and the release of a key still down when the injector is dropped. Ran three times in a row |
+| Keymap: the seat's own, taken once, or a keymap of includes; AltGr on Mod5 only when the keymap says so | Unit-tested; the fallback ran | Unit tests of the right Alt's block (a US and a German compiled keymap, the fallback) and of the modifier state machine (Shift, Control, Alt, Super, AltGr, Caps Lock and Num Lock with repeats). The headless sway has no keyboard, so the test ran with the fallback keymap; a seat's own keymap was never taken |
+| Pointer: absolute motion over the outputs' bounding box, buttons, wheel steps | Unit-tested and on sway | Unit tests of the box, the clamping and the steps; the gated test above |
+| Placement on sway: `GET_TREE`, `RUN_COMMAND` per window (D68) | Tested on a private headless sway | Unit tests of the framing, the command, the tree's windows by process ID and the replies (recorded JSON). The gated test places its own window at the left half, the right half and the whole output and reads each rectangle back from `GET_TREE` |
+| Placement on KWin: a script of numbers loaded, run and unloaded over D-Bus | Tested on a private headless KWin | Unit test of the script (numbers only, the reply name checked). Gated test `kwin_places_windows` (`WSF_KWIN_TESTS=1`): left half, right half and whole output, read back with a second script |
+| Placement on Hyprland: `j/version`, `j/clients`, batched dispatches in the syntax of the version, the other once | Unit-tested only | Unit tests of the version decision (before 0.55 classic, 0.57 Lua, 0.55 and 0.56 Lua then classic), the requests (addresses only as `0x` and hex digits) and the replies. Never ran: Hyprland does not start here |
+| The app unlocks "Place an app's windows…" where placement works | Unit-tested | The app follows `abilities().place`, which is now none on sway, Hyprland and KDE Plasma on Wayland; unchanged model tests |
+
+Fixed on the way: the D-Bus helper of the Linux desktop adapter made its
+timer outside its runtime and panicked on every call (KDE's `Inhibit` too);
+found by the KWin test.
+
+Out of proportion for Phase 7 and not built: input capture on
 Linux (D67 point 5). Linux has no capture on any desktop; the InputCapture
 portal needs a second capture model in the core (barriers held by the
 compositor, then relative motion), and no compositor that offers it can run
@@ -142,8 +171,20 @@ stays deferred (D67 point 6).
 
 ### Media keys
 
-Not built yet. Out of scope, with the reasons in D69: virtual gamepads,
-pen and touch, webcams, USB over IP.
+D69. Play/Pause, Next, Previous, Stop, Mute, Volume Up and Volume Down go to
+the controlled device only with the key map preset `media-keys` for that peer;
+without it they stay on the controlling device, also while it controls.
+
+| Item | Status | Evidence |
+|---|---|---|
+| The preset, its storage and the decision in the capture filter | Done in simulation | Unit tests: the preset merges and is listed, `layout.json` keeps files without it unchanged, the capture filter passes media keys while suppressing unless the lease forwards them. Loopback test `the_key_map_of_the_controller_applies_per_episode`: Play/Pause stays local without the preset and reaches the peer with it. Run on Windows and in WSL |
+| Capture on Windows by virtual key, injection with `SendInput` and the virtual key | Compiled | Unit test of the table against Microsoft's virtual-key codes. No key was captured or injected |
+| Capture on macOS from system-defined events (subtype 8) | Type-checked | Unit test of the decoding, also of what the injector posts. The tap never ran with it |
+| Injection on Linux as evdev codes through EI, XTest and the wlroots keyboard | Unit-tested; wlroots on sway | Unit test of the codes; Play/Pause reached a window through the wlroots keyboard on the private sway. EI and XTest never ran |
+| The app's Key maps page lists the preset; `keymap <id> use media-keys` | Unit-tested | Model test of the preset rows and their console lines |
+
+Out of scope, with the reasons in D69: virtual gamepads, pen and touch,
+webcams, USB over IP.
 
 ### Code signing
 

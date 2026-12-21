@@ -250,6 +250,20 @@ cannot tell a mapped key from a pressed one.
   this app without a dialog, so it is as sensitive as the user's session.
   An invalid or revoked token makes the portal show the dialog again.
   Never commit or share the node home.
+- On sway, Hyprland and other wlroots compositors, which have no
+  RemoteDesktop portal, `wsf` injects through their virtual pointer and
+  keyboard protocols (D67). They ask nobody: sway and Hyprland give them to
+  every client that is not sandboxed, so on these desktops the `control`
+  permission a peer needs on this device is the only gate, and nothing on
+  the screen says that input arrives. Hyprland's optional permission system
+  (`enforce_permissions`) can deny new keyboards by device name; a
+  configuration that ends with a deny rule needs an allow rule for `wsf`'s
+  virtual keyboard (`hl-virtual-keyboard`, or with
+  `misc:name_vk_after_proc` that name and the program's). The virtual
+  pointer is never gated there. The portal stays first where it exists,
+  because it asks the user. Keys and buttons still held are released when
+  the injector goes, and the compositor has to confirm it read them before
+  the connection closes.
 - On X11 there is no consent step and no isolation between clients: XTest
   injection works for any client of the display, and any other client can
   inject or read input the same way. Injected keys can reach screen lockers.
@@ -772,6 +786,18 @@ characters, at most 32 arguments, a valid screen, an input from 1 to 255).
   program, and cannot move windows of an elevated process on Windows (UIPI);
   on macOS it uses the Accessibility permission `wsf` already holds for
   input.
+- On Linux, placing windows goes through the compositor's own interface
+  (D68): sway's IPC socket (`$SWAYSOCK`), Hyprland's request socket in
+  the user's runtime folder, or a KWin script loaded over the session bus.
+  These are open to every process of the user anyway, and `wsf` adds no
+  rights. What goes into a request is numbers and process IDs, and Hyprland
+  window addresses only in the form `0x` and hex digits; a window title or
+  anything from a peer never does. The KWin script is made from those
+  numbers alone, written to a folder of its own (mode 0700) under the
+  temporary folder, loaded under a unique name, run, unloaded and deleted;
+  it reports how many windows it placed to `wsf`'s own bus name. Replies
+  are read with a 5 s timeout and at most 16 MiB. GNOME has no interface
+  and stays without placement.
 
 ### Monitor inputs (DDC/CI)
 

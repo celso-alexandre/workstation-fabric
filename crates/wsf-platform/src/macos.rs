@@ -65,6 +65,7 @@ use wsf_core::{Error, Result};
 use crate::macos_state::{
     Clicks, FlagsChange, MacFunction, Modifiers, Scroll, button_from_number, button_number,
     flags_changed, key_flags, mac_fallback, mac_function, notch_units, session_away, system_data1,
+    system_media_key,
 };
 use crate::{CAPTURE_QUEUE, Permission};
 
@@ -648,6 +649,22 @@ fn on_event(kind: CGEventType, event: &CGEvent) -> bool {
                 state.apply(verdict)
             })
         }
+        SYSTEM_DEFINED => {
+            // Media keys; NSEvent decodes the subtype and data1.
+            let decoded = event.and_then(|e| {
+                autoreleasepool(|_| {
+                    let e = NSEvent::eventWithCGEvent(e)?;
+                    system_media_key(e.subtype().0, e.data1())
+                })
+            });
+            let Some((usage, down)) = decoded else {
+                return false;
+            };
+            with_tap(|state| {
+                let verdict = state.filter.key(usage, down, &state.lease);
+                state.apply(verdict)
+            })
+        }
         _ => false,
     }
 }
@@ -670,8 +687,12 @@ unsafe extern "C-unwind" fn tap_callback(
 
 const TAP_CALLBACK: CGEventTapCallBack = Some(tap_callback);
 
+/// `NX_SYSDEFINED`, which `CGEventType` does not name: media, volume and
+/// brightness keys.
+const SYSTEM_DEFINED: CGEventType = CGEventType(14);
+
 /// Event types the tap receives.
-const TAP_EVENTS: [CGEventType; 14] = [
+const TAP_EVENTS: [CGEventType; 15] = [
     CGEventType::KeyDown,
     CGEventType::KeyUp,
     CGEventType::FlagsChanged,
@@ -686,6 +707,7 @@ const TAP_EVENTS: [CGEventType; 14] = [
     CGEventType::OtherMouseDown,
     CGEventType::OtherMouseUp,
     CGEventType::ScrollWheel,
+    SYSTEM_DEFINED,
 ];
 
 /// The run loop of the tap thread, stopped from the thread dropping the

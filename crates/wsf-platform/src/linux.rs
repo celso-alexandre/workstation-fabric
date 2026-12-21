@@ -8,6 +8,9 @@
 //!   emulated over EI (`reis`). The session runs on its own thread; screens
 //!   are the regions of its absolute pointer device, in logical pixels, or
 //!   without it the outputs' logical rectangles.
+//! - Wayland without that portal (sway, Hyprland and other wlroots
+//!   compositors): the wlroots virtual pointer and keyboard protocols
+//!   (`wlroots`), with the outputs' logical rectangles as screens (D67).
 //! - X11: XTest for input and RandR for screens (`x11rb`), in X pixels.
 //!
 //! Capture (controlling peers from Linux) and cursor warping are not
@@ -21,6 +24,8 @@
 //! `linux_state`, `spa`, `convert` and `h264` and is tested on every OS.
 
 mod audio;
+#[cfg(test)]
+mod compositor_tests;
 mod cuda;
 mod desktop;
 mod host;
@@ -35,6 +40,7 @@ mod vaapi;
 mod video_tests;
 mod viewer;
 mod wayland;
+mod wlroots;
 
 pub use audio::audio_host;
 pub use desktop::desktop;
@@ -56,7 +62,6 @@ use reis::event::{Connection as EiConnection, Device, DeviceCapability, EiEvent}
 use reis::tokio::EiConvertEventStream;
 use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
-use wsf_core::keymap;
 use wsf_core::kvm::{InjectEvent, InputInjector};
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::{Error, Result};
@@ -68,8 +73,8 @@ use x11rb::rust_connection::RustConnection;
 
 use crate::Permission;
 use crate::linux_state::{
-    Regions, SessionKind, TOKEN_FILE, evdev_button, mark_primary, read_token, region_screens,
-    session_kind, to_i16, wheel_clicks, write_token, x_button, x_keycode,
+    Regions, SessionKind, TOKEN_FILE, evdev_button, evdev_key, mark_primary, read_token,
+    region_screens, session_kind, to_i16, wheel_clicks, write_token, x_button, x_keycode,
 };
 use crate::macos_state::Scroll;
 
@@ -83,7 +88,10 @@ const EI_READY: Duration = Duration::from_secs(10);
 /// How long a portal may take to answer where no user is asked.
 const PORTAL_CHECK: Duration = Duration::from_secs(5);
 
-const NO_PORTAL: &str = "this Wayland compositor has no RemoteDesktop portal (GNOME and KDE have one; Hyprland and Sway do not, and their wlroots virtual input protocols are not implemented yet)";
+const NO_PORTAL: &str =
+    "this Wayland compositor has no RemoteDesktop portal (GNOME and KDE have one)";
+
+const NO_WLROOTS: &str = "nor the wlroots virtual pointer and keyboard protocols (sway, Hyprland and other wlroots compositors have them)";
 
 fn session() -> Option<SessionKind> {
     let var = |key| std::env::var(key).ok();
@@ -130,11 +138,23 @@ fn output_screens() -> Result<Vec<ScreenInfo>> {
 /// Injects through XTest on X11, or through a RemoteDesktop portal session
 /// on Wayland. On Wayland this starts the session and blocks until the user
 /// answers the permission dialog (none appears with a valid restore token
-/// in `home`).
+/// in `home`). A Wayland compositor without the portal gets the wlroots
+/// virtual devices if it has them.
 pub fn injector(home: &Path) -> Result<Box<dyn InputInjector>> {
     match session() {
         Some(SessionKind::X11) => Ok(Box::new(X11Injector::connect()?)),
-        Some(SessionKind::Wayland) => wayland_injector(home),
+        Some(SessionKind::Wayland) => match wayland_injector(home) {
+            Err(Error::Unsupported(portal)) => match wlroots::Wlroots::connect()? {
+                Some(injector) => {
+                    tracing::info!(
+                        "input through the wlroots virtual pointer and keyboard ({portal})"
+                    );
+                    Ok(Box::new(injector))
+                }
+                None => Err(Error::Unsupported(format!("{portal}, {NO_WLROOTS}"))),
+            },
+            other => other,
+        },
         None => Err(no_session()),
     }
 }
@@ -147,10 +167,16 @@ pub fn permissions() -> Vec<Permission> {
             "an X display with the XTEST extension (X11 session)",
             X11Injector::connect().is_ok(),
         ),
-        Some(SessionKind::Wayland) => (
-            "the xdg-desktop-portal RemoteDesktop portal, version 2 with keyboard and pointer (Wayland session)",
-            portal_available(),
-        ),
+        Some(SessionKind::Wayland) => match portal_available() {
+            false if wlroots::available() => (
+                "the wlroots virtual pointer and keyboard protocols (Wayland session; they ask nobody, the control permission is the gate)",
+                true,
+            ),
+            granted => (
+                "the xdg-desktop-portal RemoteDesktop portal, version 2 with keyboard and pointer, or the wlroots virtual pointer and keyboard (Wayland session)",
+                granted,
+            ),
+        },
         None => ("a graphical session (WAYLAND_DISPLAY or DISPLAY)", false),
     };
     let mut permissions = vec![Permission {
@@ -528,7 +554,10 @@ type Started = (RemoteDesktop, Session<RemoteDesktop>, Ei);
 /// Creates the session, shows the permission dialog unless the stored
 /// restore token is accepted, stores the new token and connects to EIS.
 async fn start_session(home: &Path) -> Result<Started> {
-    let connection = bus().await.map_err(portal_error)?;
+    // Without a session bus there is no portal either.
+    let connection = bus()
+        .await
+        .map_err(|e| Error::Unsupported(format!("{NO_PORTAL} (no session bus: {e})")))?;
     let proxy = RemoteDesktop::with_connection(connection)
         .await
         .map_err(portal_error)?;
@@ -721,7 +750,7 @@ impl Ei {
         let missing = || format!("EI device without its {capability:?} interface");
         match *event {
             InjectEvent::Key { usage, down } => {
-                let Some(code) = keymap::hid_to_evdev(usage) else {
+                let Some(code) = evdev_key(usage) else {
                     return Err(format!("no evdev code for HID usage {usage:#x}"));
                 };
                 let state = if down {
@@ -791,7 +820,7 @@ mod tests {
         for down in [true, false] {
             injector
                 .inject(&InjectEvent::Key {
-                    usage: keymap::LEFT_SHIFT,
+                    usage: wsf_core::keymap::LEFT_SHIFT,
                     down,
                 })
                 .unwrap();

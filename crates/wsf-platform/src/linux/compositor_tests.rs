@@ -1,0 +1,565 @@
+//! Tests against a private headless compositor, which
+//! `scripts/linux-wlroots-test.sh` starts with a runtime folder of its own:
+//! sway (`WSF_WLROOTS_TESTS=1`) for the wlroots injector and placement, and
+//! KWin (`WSF_KWIN_TESTS=1`) for placement. Each opens a small window of its
+//! own and checks what it receives or where it ends up. Ignored otherwise;
+//! never run against a desktop someone uses.
+
+use std::os::fd::AsFd;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use wayland_client::globals::{GlobalListContents, registry_queue_init};
+use wayland_client::protocol::wl_buffer::WlBuffer;
+use wayland_client::protocol::wl_compositor::WlCompositor;
+use wayland_client::protocol::wl_keyboard::{self, KeyState, WlKeyboard};
+use wayland_client::protocol::wl_pointer::{self, Axis, ButtonState, WlPointer};
+use wayland_client::protocol::wl_registry::WlRegistry;
+use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
+use wayland_client::protocol::wl_shm::{Format, WlShm};
+use wayland_client::protocol::wl_shm_pool::WlShmPool;
+use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
+use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
+use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
+use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
+use wsf_core::desktop::{Area, Placed};
+use wsf_core::kvm::InjectEvent;
+use wsf_core::protocol::{Button, ScreenInfo};
+
+use crate::linux_place::{GET_TREE, sway_windows};
+
+/// What the window saw.
+#[derive(Debug, Clone, PartialEq)]
+enum Seen {
+    Motion(f64, f64),
+    Button(u32, bool),
+    Axis(Axis, f64),
+    Key(u32, bool),
+    Modifiers { depressed: u32, locked: u32 },
+}
+
+#[derive(Default)]
+struct Win {
+    _seat: Option<WlSeat>,
+    pointer: Option<WlPointer>,
+    keyboard: Option<WlKeyboard>,
+    focused: bool,
+    /// Configured and not yet answered with a buffer.
+    configure: Option<(i32, i32)>,
+    size: (i32, i32),
+    mapped: bool,
+    seen: Vec<Seen>,
+}
+
+impl Dispatch<WlRegistry, GlobalListContents> for Win {
+    fn event(
+        _: &mut Self,
+        _: &WlRegistry,
+        _: <WlRegistry as Proxy>::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<WlSeat, ()> for Win {
+    fn event(
+        state: &mut Self,
+        seat: &WlSeat,
+        event: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        queue: &QueueHandle<Self>,
+    ) {
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(caps),
+        } = event
+        {
+            if caps.contains(Capability::Pointer) && state.pointer.is_none() {
+                state.pointer = Some(seat.get_pointer(queue, ()));
+            }
+            if caps.contains(Capability::Keyboard) && state.keyboard.is_none() {
+                state.keyboard = Some(seat.get_keyboard(queue, ()));
+            }
+        }
+    }
+}
+
+impl Dispatch<WlPointer, ()> for Win {
+    fn event(
+        state: &mut Self,
+        _: &WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let seen = match event {
+            wl_pointer::Event::Enter {
+                surface_x,
+                surface_y,
+                ..
+            }
+            | wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => Seen::Motion(surface_x, surface_y),
+            wl_pointer::Event::Button {
+                button,
+                state: WEnum::Value(s),
+                ..
+            } => Seen::Button(button, s == ButtonState::Pressed),
+            wl_pointer::Event::Axis {
+                axis: WEnum::Value(axis),
+                value,
+                ..
+            } => Seen::Axis(axis, value),
+            _ => return,
+        };
+        state.seen.push(seen);
+    }
+}
+
+impl Dispatch<WlKeyboard, ()> for Win {
+    fn event(
+        state: &mut Self,
+        _: &WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_keyboard::Event::Enter { .. } => state.focused = true,
+            wl_keyboard::Event::Leave { .. } => state.focused = false,
+            wl_keyboard::Event::Key {
+                key,
+                state: WEnum::Value(s),
+                ..
+            } => state.seen.push(Seen::Key(key, s == KeyState::Pressed)),
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                mods_locked,
+                ..
+            } => state.seen.push(Seen::Modifiers {
+                depressed: mods_depressed,
+                locked: mods_locked,
+            }),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<XdgWmBase, ()> for Win {
+    fn event(
+        _: &mut Self,
+        base: &XdgWmBase,
+        event: xdg_wm_base::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            base.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<XdgToplevel, ()> for Win {
+    fn event(
+        state: &mut Self,
+        _: &XdgToplevel,
+        event: xdg_toplevel::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_toplevel::Event::Configure { width, height, .. } = event {
+            state.size = (width, height);
+        }
+    }
+}
+
+impl Dispatch<XdgSurface, ()> for Win {
+    fn event(
+        state: &mut Self,
+        surface: &XdgSurface,
+        event: xdg_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            surface.ack_configure(serial);
+            let side = |v: i32, default| if v > 0 { v.min(MAX_SIDE) } else { default };
+            state.configure = Some((side(state.size.0, 640), side(state.size.1, 480)));
+        }
+    }
+}
+
+delegate_noop!(Win: WlCompositor);
+delegate_noop!(Win: ignore WlSurface);
+delegate_noop!(Win: ignore WlShm);
+delegate_noop!(Win: WlShmPool);
+delegate_noop!(Win: ignore WlBuffer);
+
+/// Largest side of the window's buffer, which the pool is sized for.
+const MAX_SIDE: i32 = 2048;
+
+/// A toplevel with a blank shared-memory buffer that answers every
+/// configure with a buffer of the size asked for.
+struct TestWindow {
+    connection: Connection,
+    queue: EventQueue<Win>,
+    win: Win,
+    surface: WlSurface,
+    pool: WlShmPool,
+    _xdg: (XdgSurface, XdgToplevel),
+}
+
+impl TestWindow {
+    fn open() -> TestWindow {
+        let connection = Connection::connect_to_env().expect("the private compositor's socket");
+        let (globals, queue) = registry_queue_init::<Win>(&connection).unwrap();
+        let handle = queue.handle();
+        let compositor: WlCompositor = globals.bind(&handle, 4..=5, ()).unwrap();
+        let base: XdgWmBase = globals.bind(&handle, 1..=5, ()).unwrap();
+        let shm: WlShm = globals.bind(&handle, 1..=1, ()).unwrap();
+        let mut win = Win {
+            _seat: Some(globals.bind(&handle, 5..=7, ()).unwrap()),
+            ..Win::default()
+        };
+        let size = MAX_SIDE * MAX_SIDE * 4;
+        let fd =
+            rustix::fs::memfd_create("wsf-test-window", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
+        rustix::fs::ftruncate(&fd, size as u64).unwrap();
+        let pool = shm.create_pool(fd.as_fd(), size, &handle, ());
+        let surface = compositor.create_surface(&handle, ());
+        let xdg = base.get_xdg_surface(&surface, &handle, ());
+        let toplevel = xdg.get_toplevel(&handle, ());
+        toplevel.set_title("wsf test window".into());
+        toplevel.set_app_id("wsf-test".into());
+        surface.commit();
+        let mut window = TestWindow {
+            connection,
+            queue,
+            win: std::mem::take(&mut win),
+            surface,
+            pool,
+            _xdg: (xdg, toplevel),
+        };
+        window.wait("the window to show", |w| w.mapped);
+        window
+    }
+
+    /// Handles what arrived, waiting at most 50 ms for it.
+    fn pump(&mut self) {
+        self.connection.flush().unwrap();
+        if let Some(guard) = self.queue.prepare_read() {
+            use rustix::event::{PollFd, PollFlags, Timespec, poll};
+            let fd = guard.connection_fd();
+            let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+            let wait = Timespec {
+                tv_sec: 0,
+                tv_nsec: 50_000_000,
+            };
+            if poll(&mut fds, Some(&wait)).unwrap() > 0 {
+                guard.read().unwrap();
+            }
+        }
+        self.queue.dispatch_pending(&mut self.win).unwrap();
+        if let Some((w, h)) = self.win.configure.take() {
+            let handle = self.queue.handle();
+            let buffer = self
+                .pool
+                .create_buffer(0, w, h, w * 4, Format::Argb8888, &handle, ());
+            self.surface.attach(Some(&buffer), 0, 0);
+            self.surface.damage(0, 0, w, h);
+            self.surface.commit();
+            self.win.mapped = true;
+        }
+    }
+
+    fn wait(&mut self, what: &str, done: impl Fn(&Win) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done(&self.win) {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {what}: {:?}",
+                self.win.seen
+            );
+            self.pump();
+        }
+    }
+
+    /// Waits until the window saw `expected` after what it saw so far.
+    fn expect(&mut self, from: usize, expected: &[Seen]) {
+        let what = format!("{expected:?}");
+        self.wait(&what, |w| contains_in_order(&w.seen[from..], expected));
+    }
+}
+
+fn contains_in_order(seen: &[Seen], expected: &[Seen]) -> bool {
+    let mut rest = seen.iter();
+    expected.iter().all(|e| rest.any(|s| s == e))
+}
+
+fn gate(var: &str) -> bool {
+    if std::env::var(var).as_deref() == Ok("1") {
+        return true;
+    }
+    eprintln!("skipped: run it through scripts/linux-wlroots-test.sh, which sets {var}=1");
+    false
+}
+
+fn temp_home(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("wsf-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The only output of the private compositor.
+fn output() -> ScreenInfo {
+    let outputs = super::wayland::outputs().unwrap();
+    assert_eq!(outputs.len(), 1, "{outputs:?}");
+    outputs[0].screen
+}
+
+/// The rectangles a placement should give, as the compositor reports them.
+fn areas(screen: &ScreenInfo) -> [(Area, (i64, i64, i64, i64)); 3] {
+    let (x, y, w, h) = (
+        i64::from(screen.x),
+        i64::from(screen.y),
+        i64::from(screen.width),
+        i64::from(screen.height),
+    );
+    [
+        (Area::Left, (x, y, w / 2, h)),
+        (Area::Right, (x + w / 2, y, w - w / 2, h)),
+        (Area::Full, (x, y, w, h)),
+    ]
+}
+
+fn key(usage: u16, down: bool) -> InjectEvent {
+    InjectEvent::Key { usage, down }
+}
+
+/// Injection through the wlroots devices into a window of this test, then
+/// placement of it, on the private sway.
+#[test]
+#[ignore = "needs the private headless sway of scripts/linux-wlroots-test.sh"]
+fn wlroots_sway_injects_and_places() {
+    if !gate("WSF_WLROOTS_TESTS") {
+        return;
+    }
+    let mut window = TestWindow::open();
+    let screen = output();
+    let home = temp_home("wlroots");
+    // No portal and no session bus here: the wlroots way.
+    let mut injector = super::injector(&home).unwrap();
+    assert!(
+        format!("{injector:?}").starts_with("Wlroots"),
+        "{injector:?}"
+    );
+    window.wait("the keyboard focus and a pointer", |w| {
+        w.focused && w.pointer.is_some()
+    });
+    let mut inject = |event| injector.inject(&event).unwrap();
+
+    // The window covers the output (no borders): surface = layout position.
+    let from = window.win.seen.len();
+    inject(InjectEvent::MoveTo { x: 300, y: 200 });
+    window.expect(from, &[Seen::Motion(300.0, 200.0)]);
+    inject(InjectEvent::Button {
+        button: Button::Left,
+        down: true,
+    });
+    inject(InjectEvent::Button {
+        button: Button::Left,
+        down: false,
+    });
+    // A notch up, then one to the right: Wayland counts down and right.
+    inject(InjectEvent::Scroll { dx: 0, dy: 120 });
+    inject(InjectEvent::Scroll { dx: 120, dy: 0 });
+    window.expect(
+        from,
+        &[
+            Seen::Button(0x110, true),
+            Seen::Button(0x110, false),
+            Seen::Axis(Axis::VerticalScroll, -15.0),
+            Seen::Axis(Axis::HorizontalScroll, 15.0),
+        ],
+    );
+
+    const A: u16 = 0x04;
+    const C: u16 = 0x06;
+    const CAPS_LOCK: u16 = 0x39;
+    let (key_a, key_c, key_shift, key_ctrl) = (30, 46, 42, 29);
+    let from = window.win.seen.len();
+    inject(key(A, true));
+    inject(key(A, false));
+    inject(key(wsf_core::keymap::LEFT_SHIFT, true));
+    inject(key(A, true));
+    inject(key(A, false));
+    inject(key(wsf_core::keymap::LEFT_SHIFT, false));
+    inject(key(wsf_core::keymap::LEFT_CTRL, true));
+    inject(key(C, true));
+    inject(key(C, false));
+    inject(key(wsf_core::keymap::LEFT_CTRL, false));
+    inject(key(CAPS_LOCK, true));
+    inject(key(CAPS_LOCK, false));
+    // A media key (D69) as KEY_PLAYPAUSE.
+    inject(key(wsf_core::keymap::PLAY_PAUSE, true));
+    inject(key(wsf_core::keymap::PLAY_PAUSE, false));
+    let mods = |depressed, locked| Seen::Modifiers { depressed, locked };
+    window.expect(
+        from,
+        &[
+            Seen::Key(key_a, true),
+            Seen::Key(key_a, false),
+            Seen::Key(key_shift, true),
+            mods(0x1, 0),
+            Seen::Key(key_a, true),
+            Seen::Key(key_a, false),
+            Seen::Key(key_shift, false),
+            mods(0, 0),
+            Seen::Key(key_ctrl, true),
+            mods(0x4, 0),
+            Seen::Key(key_c, true),
+            Seen::Key(key_c, false),
+            Seen::Key(key_ctrl, false),
+            mods(0, 0),
+            mods(0, 0x2),
+            Seen::Key(164, true),
+            Seen::Key(164, false),
+        ],
+    );
+    // A key still down when the injector goes is released.
+    let from = window.win.seen.len();
+    inject(key(0x05, true));
+    drop(injector);
+    window.expect(from, &[Seen::Key(48, true), Seen::Key(48, false)]);
+
+    // Placement: floating, at each area of the output, by sway's tree.
+    let socket = PathBuf::from(std::env::var_os("SWAYSOCK").unwrap());
+    let exe = std::env::current_exe().unwrap();
+    let mut desktop = super::desktop(&home);
+    assert_eq!(desktop.abilities().place, None);
+    let me = std::process::id();
+    for (area, rect) in areas(&screen) {
+        let placed = desktop.place(&exe, &screen, area).unwrap();
+        assert_eq!(
+            placed,
+            Placed::Moved {
+                windows: 1,
+                not_sized: 0
+            },
+            "{area}"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            window.pump();
+            let tree = super::desktop::sway_request(&socket, GET_TREE, "").unwrap();
+            let ids = sway_windows(&tree, &[me]);
+            assert_eq!(ids.len(), 1);
+            let now = sway_rect(&tree, ids[0]);
+            if now == Some(rect) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{area}: {now:?}, wanted {rect:?}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// The `rect` of node `id` in sway's tree.
+fn sway_rect(tree: &serde_json::Value, id: u64) -> Option<(i64, i64, i64, i64)> {
+    let mut stack = vec![tree];
+    while let Some(node) = stack.pop() {
+        if node["id"].as_u64() == Some(id) {
+            let r = &node["rect"];
+            return Some((
+                r["x"].as_i64()?,
+                r["y"].as_i64()?,
+                r["width"].as_i64()?,
+                r["height"].as_i64()?,
+            ));
+        }
+        for key in ["nodes", "floating_nodes"] {
+            stack.extend(node[key].as_array().into_iter().flatten());
+        }
+    }
+    None
+}
+
+/// Placement through a KWin script, on a private headless KWin; another
+/// script reports where the window is.
+#[test]
+#[ignore = "needs the private headless KWin of scripts/linux-wlroots-test.sh"]
+fn kwin_places_windows() {
+    if !gate("WSF_KWIN_TESTS") {
+        return;
+    }
+    let mut window = TestWindow::open();
+    let screen = output();
+    let home = temp_home("kwin");
+    let exe = std::env::current_exe().unwrap();
+    let mut desktop = super::desktop(&home);
+    assert_eq!(desktop.abilities().place, None);
+    let me = std::process::id();
+    // What KWin knows of the windows, for the messages below.
+    let windows = || {
+        super::desktop::kwin_run(|reply| {
+            Some(format!(
+                "callDBus(\"{reply}\", \"{}\", \"{}\", \"Placed\", workspace.windowList().map(w => [w.pid, w.normalWindow, w.resourceClass].join(\":\")).join(\";\"));\n",
+                crate::linux_place::KWIN_REPLY_PATH,
+                crate::linux_place::KWIN_REPLY_INTERFACE,
+            ))
+        })
+    };
+    window.wait("KWin to list the window", |_| {
+        windows().unwrap().contains(&format!("{me}:"))
+    });
+    for (area, rect) in areas(&screen) {
+        let placed = desktop.place(&exe, &screen, area).unwrap();
+        let known = windows();
+        assert_eq!(
+            placed,
+            Placed::Moved {
+                windows: 1,
+                not_sized: 0
+            },
+            "{area}, me {me}: {known:?}"
+        );
+        let wanted = format!("{},{},{},{}", rect.0, rect.1, rect.2, rect.3);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            window.pump();
+            let now = super::desktop::kwin_run(|reply| {
+                Some(format!(
+                    "const out = [];\n\
+                     for (const w of workspace.windowList()) {{\n\
+                     \x20   if (w.pid != {me}) continue;\n\
+                     \x20   const g = w.frameGeometry;\n\
+                     \x20   out.push([g.x, g.y, g.width, g.height].join(\",\"));\n\
+                     }}\n\
+                     callDBus(\"{reply}\", \"{}\", \"{}\", \"Placed\", out.join(\";\"));\n",
+                    crate::linux_place::KWIN_REPLY_PATH,
+                    crate::linux_place::KWIN_REPLY_INTERFACE,
+                ))
+            })
+            .unwrap();
+            if now == wanted {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{area}: {now}, wanted {wanted}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(home);
+}

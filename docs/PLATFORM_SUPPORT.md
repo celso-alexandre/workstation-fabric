@@ -162,7 +162,7 @@ OS. Pass 3b: the app's part of the actions.
 | Notifications held while a peer controls this device: the node's policy (D60 point 2) | 5 | 3 | 5 | Loopback test with a fake desktop adapter and a recording injector: no call while not controlled, held when control starts, shown again when it ends and when the policy is turned off during control, only changes call the adapter. Run on Windows and in WSL on 2026-12-21. macOS: type-checked only |
 | Notifications held: the OS side (D60 point 2) | n/a | n/a | 4 | Windows and macOS have no public interface; they report it. Linux: KDE Plasma `Inhibit` on the session bus and GNOME `show-banners` through `gsettings` with the restore file; compiled and linted in WSL, the restore rule unit-tested. Never run on a desktop |
 | Open a program (D62) | 4 | 3 | 4 | No shell; skipped while a process of it runs. Windows: `DETACHED_PROCESS`, the running check by process image path; Linux: a process group of its own, the check through `/proc/<pid>/exe`. The running check is tested on Windows and in WSL (the test's own executable runs, a missing path does not); nothing was started. macOS: `open -a` for apps, `proc_pidpath` for the check; type-checked only |
-| Place a program's windows on a local screen (D62) | 4 | 3 | n/a | Windows: `EnumWindows` with PowerToys' filter, `SetWindowPos` on a per-monitor aware thread without activation, maximized for the whole screen, a window that did not move reported (UIPI); compiled only. macOS: the Accessibility API on standard windows; type-checked only. Linux: not built (Wayland has no way; D62). No window was moved |
+| Place a program's windows on a local screen (D62) | 4 | 3 | see Phase 7 | Windows: `EnumWindows` with PowerToys' filter, `SetWindowPos` on a per-monitor aware thread without activation, maximized for the whole screen, a window that did not move reported (UIPI); compiled only. macOS: the Accessibility API on standard windows; type-checked only. Linux: sway, Hyprland and KWin in Phase 7 (D68). No window was moved |
 | DDC/CI packets, capabilities string, input names, EDID (D63) | 5 | 3 | 5 | `wsf_core::ddc`, unit tests: the specification's checksum vectors as ddcutil quotes them, byte for byte, the requests, VCP replies with the low byte, capability fragments, capabilities strings with the quirks real monitors show, the EDID base block and the monitor key, and 5000 random and every truncated input without a panic. Run on Windows and in WSL on 2026-12-21. macOS: type-checked only |
 | Switch a monitor's input over DDC/CI (D63) | 4 | 3 | 4 | Windows: `QueryDisplayConfig` for the key and name, the Monitor Configuration API, one physical monitor per display monitor (clone mode skipped); compiled only. Linux: the buses of connected connectors (their `ddc` link and AUX buses) and NVIDIA's named buses, and connectors' EDIDs, from sysfs (tested on a folder tree in WSL: a connected connector's two buses and an NVIDIA bus found; a disconnected connector's bus, another bus of the GPU and an SMBus skipped; a connector's EDID read), `/dev/i2c-N` with `I2C_SLAVE`; the bus I/O compiled only. macOS on Apple silicon: `IOAVService` through `dlsym`; type-checked only; Intel Macs not built. No monitor was asked or switched |
 
@@ -189,14 +189,18 @@ OS. Pass 3b: the app's part of the actions.
 
 | Capability | Windows | macOS | Linux | Evidence |
 |---|---|---|---|---|
-| Input injection on wlroots compositors (D67) | n/a | n/a | 2 | Researched |
-| Window placement on sway, Hyprland, KWin (D68) | n/a | n/a | 2 | Researched |
+| Input injection on wlroots compositors: virtual pointer and keyboard when no RemoteDesktop portal answers (D67) | n/a | n/a | 5 | Gated test on a private headless sway 1.11 in WSL (Ubuntu 26.04), 2026-12-21: a test window received motion, a click, both wheel axes, keys with Shift and Control in its modifiers, Caps Lock locked, Play/Pause, and the release of a key held when the injector went. Unit tests of the modifier state, the AltGr rule and the pointer math. Only the fallback keymap ran (the headless seat has no keyboard). Never on a desktop; Hyprland did not start here |
+| Window placement on sway (D68) | n/a | n/a | 5 | Gated test on the private headless sway: its own window at the left half, right half and whole output, read back from `GET_TREE`. Unit tests of the framing, commands and replies |
+| Window placement on KDE Plasma, through KWin scripts (D68) | n/a | n/a | 5 | Gated test on a private headless KWin 6.6.7 (`--virtual`, a private session bus): the three areas, read back with a second script. Unit test of the script |
+| Window placement on Hyprland (D68) | n/a | n/a | 4 | Compiled; unit tests of the version decision, the requests and the replies. Hyprland 0.53.3 needs a DRM device to start and has none here; 0.57's Lua dispatch never ran anywhere |
 
 ### Media keys
 
 | Capability | Windows | macOS | Linux | Evidence |
 |---|---|---|---|---|
-| Media keys to the controlled device (D69) | 2 | 2 | 2 | Researched |
+| Media keys go to the peer only with the key map preset `media-keys` (D69) | 5 | 3 | 5 | Capture filter unit tests and a loopback test (stays local without the preset, reaches the peer with it), run on Windows and in WSL on 2026-12-21. macOS: type-checked only |
+| Media keys captured | 4 | 3 | n/a | Windows: the hook's virtual key code (table unit-tested); compiled only. macOS: system-defined events in the tap (decoding unit-tested); type-checked only. Linux has no capture |
+| Media keys performed | 4 | 3 | 5 | Windows: `SendInput` with the virtual key; compiled only. macOS: the system-defined events it already posted; type-checked only. Linux: evdev codes through EI, XTest and the wlroots keyboard (unit-tested; Play/Pause reached a window on the private sway); EI and XTest never ran |
 
 ## Later phases
 
@@ -206,7 +210,7 @@ All at level 2 (researched). Details and sources in
 | Capability | Windows | macOS | Linux |
 |---|---|---|---|
 | Input capture | Phase 2a above | Phase 2b above | InputCapture portal (GNOME, KDE, Hyprland), XInput2 on X11; Sway needs edge-window capture |
-| Input injection | Phase 2a above; not into elevated windows without a service | Phase 2b above | Phase 2c above (GNOME, KDE, X11); wlroots virtual pointer and keyboard (Hyprland, Sway) and an admin-installed uinput fallback later |
+| Input injection | Phase 2a above; not into elevated windows without a service | Phase 2b above | Phase 2c above (GNOME, KDE, X11) and Phase 7 above (wlroots virtual pointer and keyboard: sway, Hyprland); an admin-installed uinput fallback later |
 | Secure desktop, login screen | Signed system service needed | Login window unverified | Compositor-dependent |
 | Virtual displays | Own IddCx driver (user mode), Microsoft signing required | `CGVirtualDisplay` (private API) | ScreenCast portal virtual source (GNOME, KDE), compositor IPC (Sway, Hyprland), EVDI fallback |
 | Screen capture | Desktop Duplication, Windows.Graphics.Capture | ScreenCaptureKit | PipeWire through the portal |
@@ -229,5 +233,12 @@ All at level 2 (researched). Details and sources in
   and any other X client could do the same or read input. XTest through
   Xwayland on a Wayland desktop reaches only X clients and asks through the
   portal every session, so wsf uses the portal directly in Wayland sessions.
+- The wlroots virtual pointer and keyboard ask nobody: sway and Hyprland
+  give them to every client that is not sandboxed, so on those compositors
+  the `control` permission is the only gate. Hyprland's optional permission
+  system can deny new keyboards by device name; with a final deny rule it
+  needs an allow rule for wsf's virtual keyboard (`hl-virtual-keyboard`, or
+  `hl-virtual-keyboard-` and the program's name with `misc:name_vk_after_proc`). Hyprland before
+  0.56 drops wheel events from virtual pointers.
 - Anti-cheat systems may ignore or flag injected input.
 - Protected content (DRM video) is not captured.

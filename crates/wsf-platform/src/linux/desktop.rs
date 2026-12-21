@@ -1,14 +1,18 @@
-//! The desktop adapter on Linux (D60 point 2, D62, D63): starting programs,
-//! switching monitor inputs over `/dev/i2c-N`, and holding notifications on
-//! KDE Plasma (`Inhibit`) and GNOME (`show-banners`). Placing windows is not
-//! built: Wayland gives no client a way to place another's windows. Compiled
-//! and linted in WSL, the sysfs discovery and the GNOME rule tested; none of
-//! the OS calls has run.
+//! The desktop adapter on Linux (D60 point 2, D62, D63, D68): starting
+//! programs, placing windows on sway, Hyprland and KWin through their own
+//! interfaces (Wayland gives no client a common way), switching monitor
+//! inputs over `/dev/i2c-N`, and holding notifications on KDE Plasma
+//! (`Inhibit`) and GNOME (`show-banners`). Compiled and linted in WSL, the
+//! sysfs discovery and the GNOME rule tested, placement on a private
+//! headless sway and KWin; the other OS calls have not run.
 
+use futures_util::StreamExt;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -17,6 +21,13 @@ use wsf_core::ddc::{self, DDC_ADDRESS, EDID_ADDRESS, EDID_LEN, Edid, REPLY_DELAY
 use wsf_core::desktop::{Area, Desktop, DesktopAbilities, Launched, Monitor, Placed};
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::{Error, Result};
+
+use super::SessionKind;
+use crate::linux_place::{
+    GET_TREE, I3_HEADER, KWIN_REPLY_PATH, MAX_REPLY, RUN_COMMAND, Rect, area_rect, dispatch_order,
+    hyprland_batch, hyprland_ok, hyprland_version, hyprland_windows, i3_header, i3_message,
+    kwin_script, sway_command, sway_success, sway_windows,
+};
 
 /// `ioctl` request that sets the I2C address of later reads and writes.
 const I2C_SLAVE: u64 = 0x0703;
@@ -31,7 +42,9 @@ const MAX_FRAGMENTS: usize = 256;
 /// How long `gsettings` and a D-Bus call to the notification service get.
 const SETTLE_TIME: Duration = Duration::from_secs(5);
 
-const NO_PLACE: &str = "Linux desktops give no app a way to place another app's windows on Wayland (sway, Hyprland and KWin each have their own, GNOME none)";
+const NO_PLACE: &str = "this desktop gives no app a way to place another app's windows (wsf can on sway, Hyprland and KDE Plasma; GNOME has none)";
+/// How long a compositor's IPC socket may take to answer.
+const IPC_TIME: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Notifications {
@@ -50,6 +63,193 @@ fn notifications() -> Notifications {
     }
 }
 
+/// A compositor `wsf` can place windows on (D68), found by its environment
+/// when the adapter is made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Placer {
+    /// sway's IPC socket.
+    Sway(PathBuf),
+    /// Hyprland's request socket.
+    Hyprland(PathBuf),
+    /// KWin on Wayland, through scripts loaded over D-Bus.
+    Kwin,
+}
+
+fn placer() -> Option<Placer> {
+    let var = |key| std::env::var_os(key).filter(|v| !v.is_empty());
+    if let Some(socket) = var("SWAYSOCK") {
+        return Some(Placer::Sway(socket.into()));
+    }
+    if let (Some(instance), Some(runtime)) =
+        (var("HYPRLAND_INSTANCE_SIGNATURE"), var("XDG_RUNTIME_DIR"))
+    {
+        let socket = Path::new(&runtime)
+            .join("hypr")
+            .join(instance)
+            .join(".socket.sock");
+        return Some(Placer::Hyprland(socket));
+    }
+    let wayland = super::session() == Some(SessionKind::Wayland);
+    (wayland && notifications() == Notifications::Kde).then_some(Placer::Kwin)
+}
+
+fn ipc_error(what: &str) -> impl Fn(std::io::Error) -> Error + '_ {
+    move |e| Error::Desktop(format!("{what}: {e}"))
+}
+
+/// One sway IPC request on a connection of its own, and its JSON reply.
+pub(super) fn sway_request(socket: &Path, kind: u32, payload: &str) -> Result<Value> {
+    let failed = ipc_error("sway's IPC socket");
+    let mut stream = UnixStream::connect(socket).map_err(&failed)?;
+    stream.set_read_timeout(Some(IPC_TIME)).map_err(&failed)?;
+    stream.set_write_timeout(Some(IPC_TIME)).map_err(&failed)?;
+    stream
+        .write_all(&i3_message(kind, payload.as_bytes()))
+        .map_err(&failed)?;
+    let mut header = [0; I3_HEADER];
+    stream.read_exact(&mut header).map_err(&failed)?;
+    let (len, _) = i3_header(&header).map_err(Error::Desktop)?;
+    let mut body = vec![0; len];
+    stream.read_exact(&mut body).map_err(&failed)?;
+    serde_json::from_slice(&body).map_err(|e| Error::Desktop(format!("sway's reply: {e}")))
+}
+
+/// Floats and places each window of `pids`; returns how many.
+fn sway_place(socket: &Path, pids: &[u32], rect: Rect) -> Result<usize> {
+    let windows = sway_windows(&sway_request(socket, GET_TREE, "")?, pids);
+    for &window in &windows {
+        let reply = sway_request(socket, RUN_COMMAND, &sway_command(window, rect))?;
+        sway_success(&reply).map_err(Error::Desktop)?;
+    }
+    Ok(windows.len())
+}
+
+/// One Hyprland request on a connection of its own (Hyprland waits for
+/// nothing else while one is open), read to its end.
+fn hyprland_request(socket: &Path, request: &str) -> Result<String> {
+    let failed = ipc_error("Hyprland's socket");
+    let mut stream = UnixStream::connect(socket).map_err(&failed)?;
+    stream.set_read_timeout(Some(IPC_TIME)).map_err(&failed)?;
+    stream.set_write_timeout(Some(IPC_TIME)).map_err(&failed)?;
+    stream.write_all(request.as_bytes()).map_err(&failed)?;
+    let mut reply = Vec::new();
+    (&mut stream)
+        .take(MAX_REPLY as u64 + 1)
+        .read_to_end(&mut reply)
+        .map_err(&failed)?;
+    if reply.len() > MAX_REPLY {
+        return Err(Error::Desktop("Hyprland's reply is too long".into()));
+    }
+    Ok(String::from_utf8_lossy(&reply).into_owned())
+}
+
+/// Floats and places the windows of `pids` in the syntax Hyprland's version
+/// takes, trying the other once where either may apply.
+fn hyprland_place(socket: &Path, pids: &[u32], rect: Rect) -> Result<usize> {
+    let json = |request| -> Result<Value> {
+        let reply = hyprland_request(socket, request)?;
+        serde_json::from_str(&reply).map_err(|e| Error::Desktop(format!("Hyprland's reply: {e}")))
+    };
+    let version = json("j/version").ok().and_then(|v| hyprland_version(&v));
+    let windows = hyprland_windows(&json("j/clients")?, pids);
+    if windows.is_empty() {
+        return Ok(0);
+    }
+    let mut refusal = String::new();
+    for &dispatch in dispatch_order(version) {
+        let reply = hyprland_request(socket, &hyprland_batch(dispatch, &windows, rect))?;
+        if hyprland_ok(&reply) {
+            return Ok(windows.len());
+        }
+        refusal = reply.trim().chars().take(200).collect();
+    }
+    Err(Error::Desktop(format!("Hyprland refused it: {refusal}")))
+}
+
+const KWIN: &str = "org.kde.KWin";
+
+/// Places the windows of `pids` with a KWin script ([`kwin_script`]), which
+/// reports how many it placed.
+fn kwin_place(pids: &[u32], rect: Rect) -> Result<usize> {
+    let count = kwin_run(|reply_to| kwin_script(pids, rect, reply_to))?;
+    count
+        .parse()
+        .map_err(|_| Error::Desktop(format!("the KWin script answered {count:?}")))
+}
+
+/// Runs a KWin script: written to a folder of its own, loaded, run and
+/// unloaded over D-Bus, all within [`SETTLE_TIME`]. `script` makes its text
+/// for the unique bus name it reports its one string to, with `callDBus`
+/// to [`KWIN_REPLY_PATH`], method `Placed`; that string is returned.
+pub(super) fn kwin_run(script: impl FnOnce(&str) -> Option<String> + Send) -> Result<String> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static SCRIPTS: AtomicU32 = AtomicU32::new(0);
+    let n = SCRIPTS.fetch_add(1, Ordering::Relaxed);
+    let name = format!("wsf-place-{}-{n}", std::process::id());
+    let dir = std::env::temp_dir().join(&name);
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&dir)
+        .map_err(ipc_error("a folder for the KWin script"))?;
+    let file = dir.join("script.js");
+    let answer = on_bus("KWin", async move || {
+        use ashpd::zbus::{Connection, Error as BusError, MessageStream, message::Type};
+        const SCRIPTING: &str = "org.kde.kwin.Scripting";
+        let bus = Connection::session().await?;
+        let me = bus.unique_name().map(|n| n.to_string()).unwrap_or_default();
+        let text =
+            script(&me).ok_or_else(|| BusError::Failure(format!("unexpected bus name {me:?}")))?;
+        std::fs::write(&file, text).map_err(|e| BusError::Failure(e.to_string()))?;
+        // Listening before the script runs, so its answer cannot be missed.
+        let mut messages = MessageStream::from(&bus);
+        let path = file.to_string_lossy().into_owned();
+        let body = (path.as_str(), name.as_str());
+        let loaded = bus
+            .call_method(
+                Some(KWIN),
+                "/Scripting",
+                Some(SCRIPTING),
+                "loadScript",
+                &body,
+            )
+            .await?;
+        let id: i32 = loaded.body().deserialize()?;
+        let ran = async {
+            if id < 0 {
+                return Err(BusError::Failure("KWin did not load the script".into()));
+            }
+            let object = format!("/Scripting/Script{id}");
+            bus.call_method(Some(KWIN), object, Some("org.kde.kwin.Script"), "run", &())
+                .await?;
+            while let Some(message) = messages.next().await {
+                let message = message?;
+                let header = message.header();
+                let ours = message.message_type() == Type::MethodCall
+                    && header.path().is_some_and(|p| p.as_str() == KWIN_REPLY_PATH)
+                    && header.member().is_some_and(|m| m.as_str() == "Placed");
+                if ours {
+                    let answer: String = message.body().deserialize()?;
+                    let _ = bus.reply(&header, &()).await;
+                    return Ok(answer);
+                }
+            }
+            Err(BusError::Failure("the bus closed".into()))
+        };
+        let answer = ran.await;
+        let body = (name.as_str(),);
+        bus.call_method(
+            Some(KWIN),
+            "/Scripting",
+            Some(SCRIPTING),
+            "unloadScript",
+            &body,
+        )
+        .await?;
+        answer
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    answer
+}
+
 /// The adapter. If GNOME's banners were left off by a `wsf` that stopped
 /// without turning them on again, they are turned on here.
 pub fn desktop(home: &Path) -> Box<dyn Desktop> {
@@ -63,6 +263,7 @@ pub fn desktop(home: &Path) -> Box<dyn Desktop> {
     Box::new(LinuxDesktop {
         restore,
         notifications: notifications(),
+        placer: placer(),
         inhibit: None,
     })
 }
@@ -70,6 +271,7 @@ pub fn desktop(home: &Path) -> Box<dyn Desktop> {
 struct LinuxDesktop {
     restore: PathBuf,
     notifications: Notifications,
+    placer: Option<Placer>,
     /// KDE: the bus connection and the cookie of the inhibition. Plasma lifts
     /// it when the connection closes.
     inhibit: Option<(ashpd::zbus::Connection, u32)>,
@@ -79,7 +281,10 @@ impl Desktop for LinuxDesktop {
     fn abilities(&self) -> DesktopAbilities {
         DesktopAbilities {
             launch: None,
-            place: Some(NO_PLACE.into()),
+            place: match self.placer {
+                Some(_) => None,
+                None => Some(NO_PLACE.into()),
+            },
             monitors: None,
             quiet: match self.notifications {
                 Notifications::Kde | Notifications::Gnome => None,
@@ -117,8 +322,31 @@ impl Desktop for LinuxDesktop {
         })
     }
 
-    fn place(&mut self, _: &Path, _: &ScreenInfo, _: Area) -> Result<Placed> {
-        Err(Error::Desktop(NO_PLACE.into()))
+    fn place(&mut self, program: &Path, screen: &ScreenInfo, area: Area) -> Result<Placed> {
+        let Some(placer) = &self.placer else {
+            return Err(Error::Desktop(NO_PLACE.into()));
+        };
+        let Some(pids) = pids_of(Path::new("/proc"), program) else {
+            return Err(Error::Desktop(
+                "its processes run another image (a link to a file of another name, or a script), so its windows cannot be found".into(),
+            ));
+        };
+        if pids.is_empty() {
+            return Ok(Placed::NoWindow);
+        }
+        let rect = area_rect(screen, area);
+        let windows = match placer {
+            Placer::Sway(socket) => sway_place(socket, &pids, rect)?,
+            Placer::Hyprland(socket) => hyprland_place(socket, &pids, rect)?,
+            Placer::Kwin => kwin_place(&pids, rect)?,
+        };
+        Ok(match windows {
+            0 => Placed::NoWindow,
+            windows => Placed::Moved {
+                windows,
+                not_sized: 0,
+            },
+        })
     }
 
     fn monitors(&mut self) -> Result<Vec<Monitor>> {
@@ -183,21 +411,26 @@ pub(crate) fn expected_exe(program: &Path) -> Option<PathBuf> {
     (resolved.file_name() == program.file_name() && !script).then_some(resolved)
 }
 
-/// Whether a process runs `program`, by the targets of `<proc>/<pid>/exe`;
+/// Whether a process runs `program` ([`pids_of`]).
+pub(crate) fn is_running(proc: &Path, program: &Path) -> Option<bool> {
+    pids_of(proc, program).map(|pids| !pids.is_empty())
+}
+
+/// The processes that run `program`, by the targets of `<proc>/<pid>/exe`;
 /// `None` when that cannot be told ([`expected_exe`]). Processes of other
 /// users cannot be read and do not count.
-pub(crate) fn is_running(proc: &Path, program: &Path) -> Option<bool> {
+pub(crate) fn pids_of(proc: &Path, program: &Path) -> Option<Vec<u32>> {
     let program = expected_exe(program)?;
     let Ok(entries) = std::fs::read_dir(proc) else {
-        return Some(false);
+        return Some(Vec::new());
     };
-    let pids = entries.flatten().filter(|e| {
-        e.file_name()
-            .to_str()
-            .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
-    });
-    let mut exes = pids.filter_map(|e| std::fs::read_link(e.path().join("exe")).ok());
-    Some(exes.any(|exe| exe == program))
+    let pids = entries
+        .flatten()
+        .filter_map(|e| Some((e.file_name().to_str()?.parse::<u32>().ok()?, e.path())));
+    let runs = |(_, dir): &(u32, PathBuf)| {
+        std::fs::read_link(dir.join("exe")).is_ok_and(|exe| exe == program)
+    };
+    Some(pids.filter(runs).map(|(pid, _)| pid).collect())
 }
 
 /// The I2C buses of connected monitors: each connected DRM connector's `ddc`
@@ -458,19 +691,22 @@ fn set_banners(shown: bool) -> Result<()> {
     gsettings(&["set", GNOME_SCHEMA, "show-banners", value]).map(drop)
 }
 
+const NOTIFICATION_SERVICE: &str = "the notification service";
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
 const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
 
 /// Runs a D-Bus exchange on a thread and runtime of its own: the caller is
 /// a blocking thread of the node's runtime.
-fn on_bus<T: Send>(exchange: impl AsyncFnOnce() -> ashpd::zbus::Result<T> + Send) -> Result<T> {
+fn on_bus<T: Send>(
+    what: &str,
+    exchange: impl AsyncFnOnce() -> ashpd::zbus::Result<T> + Send,
+) -> Result<T> {
     let run = || {
         let rt = super::runtime()?;
-        match rt.block_on(tokio::time::timeout(SETTLE_TIME, exchange())) {
-            Err(_) => Err(Error::Desktop(
-                "the notification service did not answer in time".into(),
-            )),
-            Ok(done) => done.map_err(|e| Error::Desktop(format!("the notification service: {e}"))),
+        // The timer is made inside the runtime: tokio's timers need one.
+        match rt.block_on(async { tokio::time::timeout(SETTLE_TIME, exchange()).await }) {
+            Err(_) => Err(Error::Desktop(format!("{what} did not answer in time"))),
+            Ok(done) => done.map_err(|e| Error::Desktop(format!("{what}: {e}"))),
         }
     };
     std::thread::scope(|s| s.spawn(run).join())
@@ -479,7 +715,7 @@ fn on_bus<T: Send>(exchange: impl AsyncFnOnce() -> ashpd::zbus::Result<T> + Send
 
 /// Plasma's `Inhibit`, on a connection kept while it holds.
 fn kde_inhibit() -> Result<(ashpd::zbus::Connection, u32)> {
-    on_bus(async || {
+    on_bus(NOTIFICATION_SERVICE, async || {
         let bus = ashpd::zbus::Connection::session().await?;
         let hints: HashMap<&str, ashpd::zbus::Variant<'_>> = HashMap::new();
         let body = ("wsf", "Another device controls this one", hints);
@@ -498,7 +734,7 @@ fn kde_inhibit() -> Result<(ashpd::zbus::Connection, u32)> {
 }
 
 fn kde_uninhibit(bus: ashpd::zbus::Connection, cookie: u32) -> Result<()> {
-    on_bus(async move || {
+    on_bus(NOTIFICATION_SERVICE, async move || {
         let body = (cookie,);
         let call = bus.call_method(
             Some(NOTIFICATIONS),
