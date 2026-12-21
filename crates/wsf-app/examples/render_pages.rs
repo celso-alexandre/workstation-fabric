@@ -27,14 +27,15 @@ mod linux {
     use wsf_app::ui::{MainWindow, Page, Store};
     use wsf_core::audio::{AudioSource, Destination, VirtualMicrophone};
     use wsf_core::context::{
-        ContextAction, ContextId, ContextItem, ContextReport, DeviceOutcome, DeviceReport,
-        ItemReport,
+        Action, ContextAction, ContextId, ContextItem, ContextReport, DeviceOutcome, DeviceReport,
+        ItemKind, ItemReport,
     };
     use wsf_core::control::{
         AudioInfo, AudioOutputInfo, ContextInfo, DeviceInfo, DisplayInfo, EventLine, KeyMapInfo,
         LineKind, OwnershipInfo, PairingInfo, PairingPrompt, PeerInfo, PeerScreens, Running,
         ServiceSettings, SessionView, Snapshot,
     };
+    use wsf_core::desktop::{Area, DesktopAbilities, Monitor};
     use wsf_core::kvm::Side;
     use wsf_core::protocol::ScreenInfo;
     use wsf_core::video::{DisplayMode, DisplayTarget};
@@ -241,47 +242,96 @@ mod linux {
             contexts: contexts(mac, linux),
             context_report: Some(context_report(this, mac, linux)),
             context_busy: false,
+            // As on Linux: no window placement. Monitors found once.
+            desktop: DesktopAbilities {
+                launch: None,
+                place: Some(
+                    "Linux desktops give no app a way to place another app's windows on \
+                     Wayland (sway, Hyprland and KWin each have their own, GNOME none)"
+                        .into(),
+                ),
+                monitors: None,
+                quiet: None,
+            },
+            monitors: vec![
+                Monitor {
+                    key: "DEL-a0b1-5CD2V83".into(),
+                    name: "DELL U2723QE".into(),
+                    inputs: vec![0x0F, 0x10, 0x11],
+                    current: Some(0x0F),
+                },
+                Monitor {
+                    key: "GSM-5b7f-0".into(),
+                    name: "LG HDR 4K".into(),
+                    inputs: vec![0x0F, 0x11, 0x12],
+                    current: Some(0x11),
+                },
+            ],
+            monitors_at: Some(1_797_400_100),
         }
     }
+
+    const WORK: &str = "3f9a0c27d1e84b6a9c5d2e1f0a7b8c6d";
+    const GAMING: &str = "a41c6e0b93f25d7880e1c4b2f6d93a05";
 
     /// "Work", active and changed since: a view the Mac refuses and the
     /// Mac's sound playing. "Gaming" names only the Mac.
     fn contexts(mac: DeviceId, linux: DeviceId) -> Vec<ContextInfo> {
-        let item = |text: &str, state: Option<&str>| ContextItem {
+        let item = |kind, text: &str, state: Option<&str>| ContextItem {
             text: text.into(),
             state: state.map(String::from),
+            kind,
         };
+        let editor = "/usr/share/code/code".to_string();
         vec![
             ContextInfo {
-                id: "3f9a0c27d1e84b6a9c5d2e1f0a7b8c6d".into(),
+                id: WORK.into(),
                 name: "Work".into(),
                 devices: vec![mac, linux],
                 active: true,
                 matches: false,
                 items: vec![
-                    item("MacBook Pro placed on the left", None),
-                    item("key map for MacBook Pro", None),
+                    item(ItemKind::Placement, "MacBook Pro placed on the left", None),
+                    item(ItemKind::KeyMap, "key map for MacBook Pro", None),
                     item(
+                        ItemKind::Display,
                         "screen 2560x1440 at 2560,0 shows a new 2560x1440 display of MacBook Pro",
                         Some("waiting (refused: not allowed)"),
                     ),
                     item(
+                        ItemKind::Sound,
                         "MacBook Pro's sound plays on the speakers, volume 70",
                         Some("running"),
                     ),
                 ],
                 clipboard_off: vec![linux],
                 saved_at: 1_797_400_000,
-                actions: Vec::new(),
-                quiet: false,
+                actions: vec![
+                    Action::Launch {
+                        program: editor.clone(),
+                        args: Vec::new(),
+                    },
+                    Action::Place {
+                        program: editor,
+                        monitor: screen(2560),
+                        area: Area::Left,
+                    },
+                    Action::MonitorInput {
+                        monitor: "GSM-5b7f-0".into(),
+                        name: "LG HDR 4K".into(),
+                        input: 0x12,
+                    },
+                ],
+                quiet: true,
             },
             ContextInfo {
-                id: "a41c6e0b93f25d7880e1c4b2f6d93a05".into(),
+                id: GAMING.into(),
                 name: "Gaming".into(),
                 devices: vec![mac],
                 active: false,
                 matches: false,
                 items: vec![item(
+                    ItemKind::Display,
                     "screen 2560x1440 at 0,0 shows screen 1512x982 at 0,0 of MacBook Pro",
                     None,
                 )],
@@ -429,6 +479,21 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
         height: f32,
         path: &Path,
     ) {
+        render_with(cx, snapshot, page, dark, edit, |_| {}, height, path);
+    }
+
+    /// `view_edit` changes the window after it opened.
+    #[allow(clippy::too_many_arguments)]
+    fn render_with(
+        cx: &mut HeadlessAppContext,
+        snapshot: Snapshot,
+        page: Page,
+        dark: bool,
+        edit: impl FnOnce(&mut Store),
+        view_edit: impl FnOnce(&mut MainWindow),
+        height: f32,
+        path: &Path,
+    ) {
         let store = cx.update(|cx| {
             cx.new(|_| {
                 let mut store = Store::new(Bridge::detached(), None, false);
@@ -443,6 +508,7 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 cx.new(|cx| {
                     let mut view = MainWindow::new(store, window, cx);
                     view.show(page, dark);
+                    view_edit(&mut view);
                     view
                 })
             })
@@ -493,7 +559,7 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 Page::Contexts,
                 dark,
                 |_| {},
-                1100.,
+                1600.,
                 &path,
             );
             let path = dir.join(format!("contexts-save-{theme}.png"));
@@ -504,6 +570,30 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 dark,
                 |s| s.save_context = true,
                 720.,
+                &path,
+            );
+            // "Switch a monitor's input…" with the monitors found.
+            let path = dir.join(format!("contexts-input-{theme}.png"));
+            render_with(
+                &mut cx,
+                fixture(false),
+                Page::Contexts,
+                dark,
+                |_| {},
+                |view| view.choose_input(WORK, "GSM-5b7f-0", 0x12),
+                1900.,
+                &path,
+            );
+            // "Gaming" opened instead of the active "Work".
+            let path = dir.join(format!("contexts-other-{theme}.png"));
+            render_with(
+                &mut cx,
+                fixture(false),
+                Page::Contexts,
+                dark,
+                |_| {},
+                |view| view.open_card(GAMING),
+                1100.,
                 &path,
             );
             // The Devices page down to the contexts permission.

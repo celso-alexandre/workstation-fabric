@@ -736,7 +736,7 @@ section.screen + section.screen { margin-top: 56px; }
     <section class="screen" id="contexts">
       <h2>7. Contexts</h2>
       <p class="lead">A context is a saved setup of this PC and the devices it names: where devices sit, their key maps, the displays shown here and the sounds played here. Each device keeps and applies only its own part, so switching asks every device of the context to apply its own. A context combines what the pages before it set, so it comes after them in the rail.</p>
-      <div class="backing">Backed today by <code>contexts</code> <code>context save &lt;name&gt;</code> <code>context update|switch|delete &lt;ctx&gt;</code> <code>context rename &lt;ctx&gt; &lt;name&gt;</code> <code>context &lt;ctx&gt; clipboard &lt;peer&gt; on|off</code> <code>context &lt;ctx&gt; forget &lt;peer&gt;</code> <code>allow … contexts</code></div>
+      <div class="backing">Backed today by <code>contexts</code> <code>context save &lt;name&gt;</code> <code>context update|switch|delete &lt;ctx&gt;</code> <code>context rename &lt;ctx&gt; &lt;name&gt;</code> <code>context &lt;ctx&gt; clipboard &lt;peer&gt; on|off</code> <code>context &lt;ctx&gt; forget &lt;peer&gt;</code> <code>context &lt;ctx&gt; launch|place|input|quiet|remove …</code> <code>monitors</code> <code>allow … contexts</code></div>
       <div class="stage">
         <div class="win">
           <div class="titlebar"><div class="t"><svg class="ico" style="width:16px;height:16px;color:var(--w-accent)"><use href="#i-fabric"/></svg>Workstation Fabric</div><div class="caps"><span>─</span><span>▢</span><span>✕</span></div></div>
@@ -763,7 +763,7 @@ section.screen + section.screen { margin-top: 56px; }
               <div class="label">Saved here</div>
               <div class="card pad" style="border-color:var(--w-accent)">
                 <div class="row between">
-                  <div class="row"><b style="font-size:15px">Work</b><span class="chip" style="background:var(--w-side);color:var(--w-muted);border-color:transparent">Active, changed since</span></div>
+                  <div class="row"><span class="muted" title="Details of Work" aria-expanded="true">▾</span><b style="font-size:15px">Work</b><span class="chip" style="background:var(--w-side);color:var(--w-muted);border-color:transparent">Active, changed since</span></div>
                   <div class="row" style="gap:8px;opacity:.55"><span class="btn">Switch</span><span class="btn">Update from current setup</span><span class="btn">Rename</span><span class="btn danger">Delete</span></div>
                 </div>
                 <div class="row" style="gap:6px;margin-top:8px"><span class="chip"><span class="dot ok"></span>MacBook Pro · connected</span><span class="chip"><span class="dot off"></span>Linux workstation · offline</span></div>
@@ -779,10 +779,26 @@ section.screen + section.screen { margin-top: 56px; }
                 <div class="label">Devices</div>
                 <div class="row between" style="padding:5px 0"><span>MacBook Pro</span><span class="btn">Remove from this context</span></div>
                 <div class="row between" style="padding:5px 0;border-top:1px solid var(--w-line)"><span>Linux workstation</span><span class="btn">Remove from this context</span></div>
+                <div class="label">Actions on this PC</div>
+                <div class="row between" style="padding:5px 0"><span>1. Open "C:\Program Files\Microsoft VS Code\Code.exe"</span><span class="btn">Remove</span></div>
+                <div class="row between" style="padding:5px 0;border-top:1px solid var(--w-line)"><span>2. Place "C:\Program Files\Microsoft VS Code\Code.exe" on screen 2560x1440 at 2560,0, left half</span><span class="btn">Remove</span></div>
+                <div class="row between" style="padding:5px 0;border-top:1px solid var(--w-line)"><span>3. Switch LG HDR 4K to HDMI 2</span><span class="btn">Remove</span></div>
+                <div class="row" style="gap:8px;margin-top:8px"><span class="btn">Open an app…</span><span class="btn">Place an app's windows…</span><span class="btn">Switch a monitor's input…</span></div>
+                <div class="small muted" style="margin-top:6px">On Linux "Place an app's windows…" is locked: Linux desktops give no app a way to place another app's windows on Wayland (sway, Hyprland and KWin each have their own, GNOME none).</div>
+                <div style="margin-top:12px;padding:14px;border:1px solid var(--w-line);border-radius:8px;background:var(--w-bg)">
+                  <b>Switch a monitor's input</b>
+                  <div class="row" style="margin-top:10px"><span class="btn">Find monitors</span><span class="small muted">Finding monitors takes a few seconds…</span></div>
+                  <div class="row" style="margin-top:10px"><span class="muted" style="width:130px">Monitor</span><span class="seg"><span>DELL U2723QE</span><span class="on">LG HDR 4K</span></span></div>
+                  <div class="row" style="margin-top:10px"><span class="muted" style="width:130px">Input</span><span class="seg"><span>DisplayPort 1</span><span>HDMI 1</span><span class="on">HDMI 2</span></span></div>
+                  <div class="small muted" style="margin:6px 0 0 140px">Input now: HDMI 1</div>
+                  <div class="row" style="margin-top:10px"><span class="btn primary">Add</span><span class="btn">Cancel</span></div>
+                </div>
+                <div class="label">Notifications</div>
+                <div class="row between" style="padding:5px 0"><div><div>Quiet while another device controls this PC</div><div class="small muted">Windows has no public interface for Do Not Disturb (focus sessions need a token from Microsoft).</div></div><span class="toggle locked"></span></div>
               </div>
               <div class="card pad" style="margin-top:10px">
                 <div class="row between">
-                  <b style="font-size:15px">Gaming</b>
+                  <div class="row"><span class="muted" title="Details of Gaming" aria-expanded="false">▸</span><b style="font-size:15px">Gaming</b></div>
                   <div class="row" style="gap:8px;opacity:.55"><span class="btn primary">Switch</span><span class="btn">Update from current setup</span><span class="btn">Rename</span><span class="btn danger">Delete</span></div>
                 </div>
                 <div class="row" style="gap:6px;margin-top:8px"><span class="chip"><span class="dot ok"></span>MacBook Pro · connected</span></div>
@@ -808,6 +824,11 @@ section.screen + section.screen { margin-top: 56px; }
         <li>While an operation waits for devices (at most 20 s each) the page says what it waits for and the operation buttons are off.</li>
         <li>Switching from the tray's Contexts submenu works the same as Switch here.</li>
         <li>Names are typed in a one-line field: at most 40 characters, Enter saves, Escape cancels. A name with a double quote is refused.</li>
+        <li>Every card opens with its disclosure button, one at a time; the active one is open at first. An open card shows its items, clipboard switches, devices and actions, so a context can be set up without switching to it.</li>
+        <li>Actions on this PC run after the setup, in order, on this PC only, and each is reported like an item. A switch from another device runs them only while that device has "May switch contexts here" here. Nothing about them crosses the network: a peer learns only each item's text and error.</li>
+        <li>"Open an app…" picks a program with the system's file chooser (an app bundle on macOS); "Place an app's windows…" takes a program of the context's launch actions or another one, a monitor and Whole screen, Left half or Right half; "Switch a monitor's input…" lists the monitors "Find monitors" found and the inputs each offers. Each is locked, with the reason, where this OS cannot do it. Paths go in double quotes in the console line; a path with a double quote is refused.</li>
+        <li>"Find monitors" sends DDC/CI requests to the monitors (<code>monitors</code>) and takes a few seconds; when none answers the chooser says why, for example the permission Linux needs on <code>/dev/i2c-N</code>.</li>
+        <li>"Quiet while another device controls this PC" holds notifications on GNOME and KDE Plasma. Windows and macOS have no public way; on macOS a Shortcut that sets a Focus can be an "Open an app…" action instead (<code>/usr/bin/shortcuts</code>).</li>
       </ul></div>
     </section>
 

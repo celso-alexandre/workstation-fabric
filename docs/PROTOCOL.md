@@ -1085,9 +1085,10 @@ configuration text, volume, muted, the counters as text lines),
 (window open, seconds left, the prompt),
 `lines` (the last 200 event lines), `contexts` (this device's parts: ID, name,
 the other devices, `active`, `matches` (the setup is what switching sets),
-`items` (text, and for the active context the live state of each display and
-sound), `clipboard_off`, `saved_at`, `actions` (the texts of its local
-actions as `context show` numbers them), `quiet`), `context_report` (the last
+`items` (text, kind, and for the active context the live state of each
+display and sound), `clipboard_off`, `saved_at`, `actions` (its local
+actions in order, as `context show` numbers them, each with its `kind` and
+fields as `contexts.json` stores them), `quiet`), `context_report` (the last
 operation started here that ended: per device what it did), `context_busy`
 (an operation started here waits for devices), `desktop` (for `launch`,
 `place`, `monitors` and `quiet`: null where this device can, otherwise why

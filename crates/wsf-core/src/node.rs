@@ -265,6 +265,13 @@ pub enum NodeEvent {
         stream: u32,
         reason: String,
     },
+    /// An operation on a context started on this device did its own part and
+    /// now asks `devices` devices.
+    ContextWaiting {
+        name: String,
+        op: ContextAction,
+        devices: usize,
+    },
     /// An operation on a context started on this device ended, with what
     /// each device did.
     ContextDone {

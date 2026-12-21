@@ -409,6 +409,14 @@ impl Inner {
         request: ContextOp,
     ) -> ContextReport {
         let busy = Busy::new(self);
+        if !context.devices.is_empty() {
+            // Clients learn from it that an operation waits.
+            self.emit(NodeEvent::ContextWaiting {
+                name: context.name.clone(),
+                op,
+                devices: context.devices.len(),
+            });
+        }
         let request = ContextRequest {
             id: context.id,
             name: context.name.clone(),

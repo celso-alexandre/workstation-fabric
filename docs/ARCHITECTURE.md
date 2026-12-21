@@ -318,7 +318,9 @@ Inside the crate:
   the abilities, the event filter and the text of "Copy a report" (local
   times through `jiff`), the Contexts page (context cards with their items'
   live states, clipboard switches and devices, the report rows, the line
-  shown while an operation waits for devices, the typed name's checks), and
+  shown while an operation waits for devices, the typed name's checks, the
+  action rows and what this OS cannot run, the quoted lines of chosen
+  programs and monitors, the monitors and their inputs, the quiet switch), and
   `Command`, the console line behind every action (full device IDs and
   context IDs). The unit tests are here.
 - `field`: the text of the Contexts page's name field without GPUI types:
@@ -338,7 +340,16 @@ Inside the crate:
   page shows it while the snapshot says an operation waits and the report has
   not changed, else a general line, and the operation buttons are off. The
   tray's "Save current setup…" sets a flag in the store that the window takes
-  when it opens or is already open. Choices are segmented controls exposed as radio groups, presets as
+  when it opens or is already open. One context card is open at a time (a
+  disclosure button with its expanded state), the active one until another
+  is opened. "Open an app…" and "Other app…" ask GPUI's `prompt_for_paths`
+  for one file (on macOS also a folder, so an app bundle can be chosen;
+  on Linux it goes through the portal); the chosen path becomes one quoted
+  console line. "Find monitors" sends `monitors`; the store marks it as
+  finding until its reply, keeps the reply's error for the input chooser and
+  shows no notice for it. A service event when an operation starts waiting
+  (`ContextWaiting`) brings a new snapshot, so the busy line shows for
+  operations started anywhere. Choices are segmented controls exposed as radio groups, presets as
   check boxes. The Arrangement canvas is drawn, not dragged: placement is
   chosen per device with Left, Right, Above, Below or Nowhere. In the
   Displays chooser a size is the size the display looks like: "Sharp text

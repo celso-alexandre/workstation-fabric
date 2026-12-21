@@ -257,6 +257,23 @@ pub fn describe_event(node: &Node, event: &NodeEvent) -> (LineKind, String) {
             };
             (Audio, text)
         }
+        NodeEvent::ContextWaiting { name, op, devices } => {
+            let doing = match op {
+                ContextAction::Save => "saving",
+                ContextAction::Update => "saving again",
+                ContextAction::Switch => "switching",
+                ContextAction::Rename => "renaming",
+                ContextAction::Delete => "deleting",
+            };
+            let devices = match devices {
+                1 => "1 device".to_string(),
+                n => format!("{n} devices"),
+            };
+            (
+                Contexts,
+                format!("context {name}: {doing}, asking {devices}"),
+            )
+        }
         // One line per device.
         NodeEvent::ContextDone { report } => (Contexts, describe_report(report).join("\n")),
         NodeEvent::QuietFailed { on: true, reason } => (

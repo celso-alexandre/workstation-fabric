@@ -20,7 +20,7 @@ use tokio::sync::{Semaphore, broadcast, mpsc};
 use tracing::{debug, warn};
 
 use crate::audio::{AudioSource, Destination, VirtualMicrophone};
-use crate::context::{ContextItem, ContextReport};
+use crate::context::{Action, ContextItem, ContextReport};
 use crate::desktop::{DesktopAbilities, Monitor};
 use crate::kvm::Side;
 use crate::protocol::ScreenInfo;
@@ -247,9 +247,10 @@ pub struct ContextInfo {
     pub clipboard_off: Vec<DeviceId>,
     /// Seconds since the Unix epoch.
     pub saved_at: u64,
-    /// What switching runs here after the setup, as `context show` lists it.
+    /// What switching runs here after the setup, in order (`context show`
+    /// numbers them from 1).
     #[serde(default)]
-    pub actions: Vec<String>,
+    pub actions: Vec<Action>,
     /// Notifications are held while it is active and a peer controls this
     /// device.
     #[serde(default)]

@@ -393,7 +393,7 @@ impl Service {
                     items: c.items,
                     clipboard_off: c.context.clipboard_off,
                     saved_at: c.context.saved_at,
-                    actions: c.context.actions.iter().map(ToString::to_string).collect(),
+                    actions: c.context.actions.clone(),
                     quiet: c.context.quiet,
                 })
                 .collect(),

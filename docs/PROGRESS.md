@@ -57,7 +57,9 @@ Windows PC, key maps, locking, pairing and reconnection.
 - Contexts between two machines (D58 to D60): save, switch, rename and
   delete across devices, the clipboard pause.
 - The app's Contexts page and the tray's Contexts menu (D61) on any OS,
-  including typing a name with dead keys or an input method.
+  including typing a name with dead keys or an input method. Its action
+  screens: the file chooser (the portal on Linux, an app bundle on macOS),
+  "Find monitors" and the input chooser, the quiet switch.
 - The local actions of contexts (D62, D63) on every OS: opening a program
   (Windows, Linux, macOS), placing its windows (Windows, macOS), switching a
   monitor's input over DDC/CI (Windows, Linux, macOS on Apple silicon), and
@@ -98,7 +100,7 @@ D60 point 2, D62 and D63. A context's part holds local actions (open a
 program, place its windows, switch a monitor's input over DDC/CI) and a
 notification policy (hold notifications while a peer controls this device),
 run by the node through a desktop adapter per OS, with console commands and
-snapshot fields. The app's part of it is pass 3b. The OS code never ran: on
+snapshot fields. Pass 3b adds the app's part (D61 amended): any card opens, and an open card lists the actions with Remove, adds one with "Open an app…" (the OS's file chooser), "Place an app's windows…" or "Switch a monitor's input…" (with "Find monitors"), and has the quiet switch, each locked with the reason where the OS cannot. The OS code never ran: on
 Windows it is compiled, in WSL (Ubuntu 26.04) compiled and linted, on macOS
 type-checked. The tests below ran on Windows and in WSL on 2026-12-21; no
 program was started, no window moved, no monitor asked and no notification
@@ -115,6 +117,7 @@ setting changed.
 | Linux sysfs discovery | Unit-tested | A folder tree in WSL: a GPU's bus found, an SMBus and a virtual bus skipped, a connected connector's EDID read |
 | GNOME restore rule | Unit-tested | Turned off only when shown, left alone when already off, turned on only with the restore file |
 | Console | Unit-tested | Double quotes make one word for paths with spaces; existing commands unchanged |
+| App: the actions, the quiet switch, cards that open, the busy line for any operation (pass 3b) | Unit-tested | Model tests on Windows: the actions numbered with the line that removes each, why this OS cannot run one, the programs offered for placing, the quiet switch locked with the reason, paths and monitor keys in double quotes and one with a double quote refused, the monitors with their inputs named and what the chooser says before, while and after finding; an item's live state by its kind. `tests/contexts.rs`: a switch says that it waits for devices as an event. Rendered offscreen in WSL light and dark, with the input chooser open and another card opened. The file chooser was never opened and nothing was clicked |
 
 Limits of pass 3:
 
@@ -133,8 +136,7 @@ Limits of pass 3:
 
 - The Contexts page names the operation that waits for devices only when the
   app or its tray sent it; one started from the console reads "Waiting for
-  devices…". Clipboard switches and devices are shown for the active context
-  only; the console sets them for the others.
+  devices…" (its event line names it).
 
 - Two devices that switch at the same moment may end up crossed: each applies
   the request that reached it last. Neither waits for the other.

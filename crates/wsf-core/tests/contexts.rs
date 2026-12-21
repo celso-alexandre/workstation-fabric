@@ -15,7 +15,7 @@ use std::time::Instant;
 use support::*;
 use wsf_core::context::{
     Action, Context, ContextAction, ContextId, ContextReport, ContextStore, DeviceOutcome,
-    ItemReport,
+    ItemKind, ItemReport,
 };
 use wsf_core::desktop::{Area, Desktop, DesktopAbilities, Launched, Monitor, Placed};
 use wsf_core::keymap::KeyMap;
@@ -185,8 +185,17 @@ async fn a_saved_context_switches_both_devices_back() {
     a.set_keymap(b.id(), None).unwrap();
     b.place(a.id(), None).unwrap();
     assert!(!a.contexts().contexts[0].matches);
-    let mut eb = b.subscribe();
+    let (mut ea, mut eb) = (a.subscribe(), b.subscribe());
     let report = a.switch_context(id).await.unwrap();
+    // Clients learn that the switch waits for `b`.
+    wait_for(&mut ea, "a's waiting event", |e| {
+        *e == NodeEvent::ContextWaiting {
+            name: "Work".into(),
+            op: ContextAction::Switch,
+            devices: 1,
+        }
+    })
+    .await;
     assert_eq!(placement(&a, b.id()), Some(Side::Left));
     assert_eq!(a.keymap(b.id()), Some(preset()));
     assert_eq!(placement(&b, a.id()), Some(Side::Right));
@@ -341,6 +350,8 @@ async fn a_view_the_source_refuses_shows_as_refused_in_the_context() {
     );
     let items = a.contexts().contexts.remove(0).items;
     assert_eq!(items[0].state, None, "a placement has no live state");
+    let kinds: Vec<ItemKind> = items.iter().map(|i| i.kind).collect();
+    assert_eq!(kinds, [ItemKind::Placement, ItemKind::Display]);
     assert_eq!(peers_file(&a_home), a_peers);
     assert_eq!(peers_file(&b_home), b_peers);
     a.shutdown().await;

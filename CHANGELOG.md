@@ -95,6 +95,15 @@ publish a version without a section in this file.
   paths with spaces. Never run against a real program, window, monitor or
   notification service: the OS code is compiled (Windows, Linux) or
   type-checked (macOS).
+- The app's Contexts page opens any context's card, not only the active
+  one's, and an open card lists its actions with Remove and adds one with
+  "Open an app…" (the system's file chooser), "Place an app's windows…" or
+  "Switch a monitor's input…" (after "Find monitors"), and has the switch
+  "Quiet while another device controls this PC"; what this system cannot do
+  is locked with the reason. The page now also shows when an operation
+  started from the console waits for devices, and the console prints a line
+  when one starts waiting. Never clicked: unit tests and offscreen renders
+  only.
 
 ### Changed
 

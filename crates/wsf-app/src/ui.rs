@@ -11,15 +11,16 @@ use std::ops::Range;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, FontWeight, KeyBinding,
-    KeyDownEvent, Pixels, Point, Rgba, SharedString, Stateful, Subscription, Task, TitlebarOptions,
-    Toggled, UTF16Selection, Window, WindowAppearance, WindowBounds, WindowHandle, WindowOptions,
-    actions, canvas, div, prelude::*, px, rgb, rgba, size,
+    KeyDownEvent, PathPromptOptions, Pixels, Point, Rgba, SharedString, Stateful, Subscription,
+    Task, TitlebarOptions, Toggled, UTF16Selection, Window, WindowAppearance, WindowBounds,
+    WindowHandle, WindowOptions, actions, canvas, div, prelude::*, px, rgb, rgba, size,
 };
 use gpui::{Div, Role};
 use jiff::tz::TimeZone;
 use wsf_core::DeviceId;
 use wsf_core::audio::{AudioSource, Destination};
 use wsf_core::control::{MAX_LINES, OwnershipInfo, PairingPrompt, PeerInfo, Snapshot};
+use wsf_core::desktop::Area;
 
 use wsf_update::install::{self, Done, Installed, Ready};
 use wsf_update::{Https, Report};
@@ -156,6 +157,10 @@ pub struct Store {
     pub context_sent: Option<model::ContextSent>,
     /// The tray asked for the name field of the Contexts page.
     pub save_context: bool,
+    /// "Find monitors" waits for the service's answer.
+    pub finding_monitors: bool,
+    /// Why the last "Find monitors" found nothing.
+    pub monitors_error: Option<String>,
 }
 
 impl Store {
@@ -180,12 +185,18 @@ impl Store {
             ready: None,
             context_sent: None,
             save_context: false,
+            finding_monitors: false,
+            monitors_error: None,
         }
     }
 
     /// Runs a console line. For a context operation, keeps what the Contexts
     /// page says while it waits for devices.
     pub fn run(&mut self, command: &Command) {
+        if *command == Command::FindMonitors {
+            self.finding_monitors = true;
+            self.monitors_error = None;
+        }
         if let Some(s) = &self.snapshot
             && let Some(label) = model::context_busy_label(command, s)
         {
@@ -422,6 +433,10 @@ impl Store {
                 {
                     s.pairing.prompt = None;
                 }
+                // A lost connection answers no "Find monitors".
+                if state != ServiceState::Connected {
+                    self.finding_monitors = false;
+                }
                 self.state = state;
             }
             FromService::Snapshot(snapshot) => {
@@ -440,6 +455,11 @@ impl Store {
                 if let Some(s) = self.snapshot.as_mut() {
                     s.pairing.prompt = prompt;
                 }
+            }
+            // The list goes to the page, not to a notice.
+            FromService::Reply { line, result } if line == Command::FindMonitors.line() => {
+                self.finding_monitors = false;
+                self.monitors_error = result.err();
             }
             FromService::Reply { result, .. } => {
                 self.notice = match result {
@@ -617,6 +637,11 @@ pub struct MainWindow {
     name_focus: FocusHandle,
     /// The context whose Delete asks for confirmation, by ID.
     confirm_delete: Option<String>,
+    /// The context card shown open: `None`, the active one; `Some(None)`,
+    /// none.
+    open_card: Option<Option<String>>,
+    /// An open chooser of a context's card, with the context's ID.
+    action_chooser: Option<(String, ActionChooser)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -630,6 +655,22 @@ struct NameEdit {
 
 /// What the empty name field shows.
 const NAME_PLACEHOLDER: &str = "Work, Gaming, Calls…";
+
+/// "Place an app's windows…" or "Switch a monitor's input…" while open.
+#[derive(Clone)]
+enum ActionChooser {
+    Place {
+        program: Option<PathBuf>,
+        /// Counted from 1.
+        screen: usize,
+        area: Area,
+    },
+    Input {
+        /// The monitor's key.
+        monitor: Option<String>,
+        input: Option<u16>,
+    },
+}
 
 impl Drop for MainWindow {
     /// A closed window stops the polling it asked for.
@@ -670,6 +711,8 @@ impl MainWindow {
             name: None,
             name_focus: cx.focus_handle().tab_stop(true),
             confirm_delete: None,
+            open_card: None,
+            action_chooser: None,
             _subscriptions: subscriptions,
         };
         view.store_changed(window, cx);
@@ -680,6 +723,21 @@ impl MainWindow {
     pub fn show(&mut self, page: Page, dark: bool) {
         self.page = page;
         self.theme_override = Some(dark);
+    }
+
+    /// For renders: opens the card of the context with this ID.
+    pub fn open_card(&mut self, context: &str) {
+        self.open_card = Some(Some(context.to_string()));
+    }
+
+    /// For renders: opens "Switch a monitor's input…" of a context with a
+    /// monitor and an input chosen.
+    pub fn choose_input(&mut self, context: &str, monitor: &str, input: u16) {
+        let chooser = ActionChooser::Input {
+            monitor: Some(monitor.to_string()),
+            input: Some(input),
+        };
+        self.action_chooser = Some((context.to_string(), chooser));
     }
 
     /// Moves the focus into a new pairing dialog, and back when it closes.
@@ -705,6 +763,7 @@ impl MainWindow {
         self.confirm_unpair = false;
         self.confirm_delete = None;
         self.name = None;
+        self.action_chooser = None;
         cx.notify();
     }
 
@@ -772,6 +831,68 @@ impl MainWindow {
             s.run(&command);
             cx.notify();
         });
+    }
+
+    /// Sends a line built from what the user chose, or says why it cannot be
+    /// one.
+    fn send_or_refuse(&mut self, command: Result<Command, &'static str>, cx: &mut Context<Self>) {
+        match command {
+            Ok(command) => self.send(command, cx),
+            Err(why) => self.store.update(cx, |s, cx| {
+                s.notice = Some(Notice {
+                    error: true,
+                    text: why.into(),
+                });
+                cx.notify();
+            }),
+        }
+    }
+
+    /// Whether a context's card is open: the one opened, else the active one.
+    fn card_open(&self, card: &model::ContextCard) -> bool {
+        match &self.open_card {
+            None => card.active,
+            Some(open) => open.as_deref() == Some(card.id.as_str()),
+        }
+    }
+
+    /// Asks for a program with the OS's file chooser (through the portal on
+    /// Linux), then `then` with the chosen path. On macOS an app is a folder.
+    fn choose_program(
+        &mut self,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Context<Self>) + 'static,
+    ) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: cfg!(target_os = "macos"),
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                then(this, path, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn edit_action_chooser(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut ActionChooser),
+    ) {
+        if let Some((_, chooser)) = self.action_chooser.as_mut() {
+            edit(chooser);
+        }
+        cx.notify();
     }
 
     /// Keeps one 1 s timer while the Devices page shows a pairing countdown.
@@ -2828,7 +2949,7 @@ impl MainWindow {
 
         let mut cards = Vec::new();
         for (n, card) in model::context_cards(&s, os).into_iter().enumerate() {
-            cards.push(self.context_card(ui, n, card, can_send, live, window, cx));
+            cards.push(self.context_card(ui, n, card, &s, can_send, live, window, cx));
         }
 
         let report = model::context_report(&s, os).map(|(title, rows)| {
@@ -2890,14 +3011,15 @@ impl MainWindow {
     }
 
     /// One context: its name and state, the devices it names and its
-    /// buttons; the active one also with its items, clipboard switches and
-    /// devices.
+    /// buttons; when open (the active one unless another was opened) also
+    /// its items, clipboard switches, devices, actions and quiet switch.
     #[allow(clippy::too_many_arguments)]
     fn context_card(
         &self,
         ui: &Ui,
         n: usize,
         c: model::ContextCard,
+        s: &Snapshot,
         can_send: bool,
         live: bool,
         window: &Window,
@@ -2964,6 +3086,35 @@ impl MainWindow {
                 _ => chip.bg(t.side).text_color(t.muted),
             }
         });
+        let open = self.card_open(&c);
+        let disclose = div()
+            .id(eid(format!("{key}-open")))
+            .role(Role::Button)
+            .aria_label(SharedString::from(format!("Details of {}", c.name)))
+            .aria_expanded(open)
+            .focusable()
+            .tab_stop(!ui.modal)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(26.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(t.card)
+            .cursor_pointer()
+            .text_color(t.muted)
+            .hover(|s| s.bg(t.hover))
+            .focus_visible(|s| s.border_color(t.fg))
+            .child(if open { "▾" } else { "▸" })
+            .on_click({
+                let id = c.id.clone();
+                cx.listener(move |this, _, _, cx| {
+                    this.open_card = Some((!open).then(|| id.clone()));
+                    this.action_chooser = None;
+                    cx.notify();
+                })
+            });
         let top = div()
             .flex()
             .items_center()
@@ -2975,6 +3126,7 @@ impl MainWindow {
                     .items_center()
                     .gap(px(8.))
                     .min_w(px(0.))
+                    .child(disclose)
                     .child(ui.heading(eid(format!("{key}-name")), c.name.clone(), 3))
                     .children(state),
             )
@@ -3061,7 +3213,7 @@ impl MainWindow {
             .child(chips)
             .children(rename)
             .children(confirm);
-        if !c.active {
+        if !open {
             return card;
         }
 
@@ -3160,8 +3312,447 @@ impl MainWindow {
             ))
             .child(clipboard)
             .child(ui.label(eid(format!("{key}-devices-label")), "Devices"))
-            .child(devices);
+            .child(devices)
+            .child(self.actions_section(ui, &key, &c, s, live, cx));
         card
+    }
+
+    /// "Actions on this PC" of an open card: the numbered actions with
+    /// Remove, the three ways to add one (each locked with the reason where
+    /// this OS cannot), the open chooser, and the quiet switch.
+    fn actions_section(
+        &self,
+        ui: &Ui,
+        key: &str,
+        c: &model::ContextCard,
+        s: &Snapshot,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let t = ui.t;
+        let kind = model::device_kind(std::env::consts::OS);
+        let row = |i: usize| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .py(px(6.))
+                .when(i > 0, |d| d.border_t_1().border_color(t.line))
+        };
+        let actions = div()
+            .children(c.actions.iter().enumerate().map(|(i, a)| {
+                let remove = a.remove.clone();
+                row(i)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(ui.text(eid(format!("{key}-action-{i}")), a.text.clone()))
+                            .when_some(a.cannot.clone(), |d, why| {
+                                d.child(
+                                    ui.text(eid(format!("{key}-action-{i}-cannot")), why)
+                                        .text_size(px(12.))
+                                        .text_color(t.warn),
+                                )
+                            }),
+                    )
+                    .child(
+                        ui.button(
+                            eid(format!("{key}-action-{i}-remove")),
+                            "Remove",
+                            Kind::Normal,
+                        )
+                        .aria_label(SharedString::from(format!(
+                            "Remove action {} from {}",
+                            i + 1,
+                            c.name
+                        )))
+                        .when(live, |b| {
+                            b.on_click(
+                                cx.listener(move |this, _, _, cx| this.send(remove.clone(), cx)),
+                            )
+                        }),
+                    )
+            }))
+            .when(c.actions.is_empty(), |d| {
+                d.child(ui.muted(
+                    eid(format!("{key}-no-actions")),
+                    format!("None. They run after the setup, in order, on this {kind} only."),
+                ))
+            });
+
+        let can = &s.desktop;
+        let id = c.id.clone();
+        let add = |what: &str, label: &str, why: &Option<String>| {
+            let locked = why.is_some() || !live;
+            ui.button(
+                eid(format!("{key}-add-{what}")),
+                label.to_string(),
+                Kind::Normal,
+            )
+            .aria_label(SharedString::from(format!("{label} {}", c.name)))
+            .when_some(model::reason(why), |b, why| b.aria_description(why))
+            .when(locked, |b| b.opacity(0.55))
+        };
+        let open_app =
+            add("launch", "Open an app…", &can.launch).when(can.launch.is_none() && live, |b| {
+                let id = id.clone();
+                b.on_click(cx.listener(move |this, _, _, cx| {
+                    let id = id.clone();
+                    this.choose_program(cx, move |this, path, cx| {
+                        this.send_or_refuse(model::launch_command(&id, &path), cx)
+                    })
+                }))
+            });
+        let first_program = c.programs.first().map(PathBuf::from);
+        let place = add("place", "Place an app's windows…", &can.place).when(
+            can.place.is_none() && live,
+            |b| {
+                let id = id.clone();
+                b.on_click(cx.listener(move |this, _, _, cx| {
+                    let chooser = ActionChooser::Place {
+                        program: first_program.clone(),
+                        screen: 1,
+                        area: Area::Full,
+                    };
+                    this.action_chooser = Some((id.clone(), chooser));
+                    cx.notify();
+                }))
+            },
+        );
+        let first_monitor = s.monitors.first().map(|m| m.key.clone());
+        let input = add("input", "Switch a monitor's input…", &can.monitors).when(
+            can.monitors.is_none() && live,
+            |b| {
+                let id = id.clone();
+                b.on_click(cx.listener(move |this, _, _, cx| {
+                    let chooser = ActionChooser::Input {
+                        monitor: first_monitor.clone(),
+                        input: None,
+                    };
+                    this.action_chooser = Some((id.clone(), chooser));
+                    cx.notify();
+                }))
+            },
+        );
+        let reasons = [
+            ("Open an app", &can.launch),
+            ("Place an app's windows", &can.place),
+            ("Switch a monitor's input", &can.monitors),
+        ];
+        let reasons = reasons
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, (what, why))| {
+                let why = model::reason(why)?;
+                Some(ui.muted(eid(format!("{key}-cannot-{i}")), format!("{what}: {why}")))
+            });
+        let chooser = match &self.action_chooser {
+            Some((open, chooser)) if *open == c.id => {
+                Some(self.action_chooser_card(ui, key, c, chooser.clone(), s, live, cx))
+            }
+            _ => None,
+        };
+
+        let q = &c.quiet;
+        let quiet_switch = ui
+            .switch(
+                eid(format!("{key}-quiet")),
+                q.title.clone(),
+                q.detail.clone(),
+                q.on,
+                q.locked,
+            )
+            .when(live && !q.locked, |d| {
+                let command = q.command.clone();
+                d.on_click(cx.listener(move |this, _, _, cx| this.send(command.clone(), cx)))
+            });
+        let quiet = row(0)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(q.title.clone())
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(t.muted)
+                            .child(q.detail.clone()),
+                    ),
+            )
+            .child(quiet_switch);
+
+        div()
+            .flex()
+            .flex_col()
+            .child(ui.label(
+                eid(format!("{key}-actions-label")),
+                format!("Actions on this {kind}"),
+            ))
+            .child(actions)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .mt(px(8.))
+                    .child(open_app)
+                    .child(place)
+                    .child(input),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .mt(px(6.))
+                    .children(reasons),
+            )
+            .children(chooser)
+            .child(ui.label(eid(format!("{key}-quiet-label")), "Notifications"))
+            .child(quiet)
+    }
+
+    /// The open "Place an app's windows…" or "Switch a monitor's input…".
+    #[allow(clippy::too_many_arguments)]
+    fn action_chooser_card(
+        &self,
+        ui: &Ui,
+        key: &str,
+        c: &model::ContextCard,
+        chooser: ActionChooser,
+        s: &Snapshot,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let t = ui.t;
+        let id = c.id.clone();
+        let (title, rows, command): (&str, Vec<Div>, Option<Result<Command, &'static str>>) =
+            match chooser {
+                ActionChooser::Place {
+                    program,
+                    screen,
+                    area,
+                } => {
+                    let mut programs: Vec<PathBuf> = c.programs.iter().map(PathBuf::from).collect();
+                    if let Some(p) = program.as_ref().filter(|p| !programs.contains(p)) {
+                        programs.push(p.clone());
+                    }
+                    let apps = ui
+                        .segments(eid(format!("{key}-place-app")), "App")
+                        .flex_wrap()
+                        .children(programs.into_iter().enumerate().map(|(i, p)| {
+                            let label = p.file_name().map_or_else(
+                                || p.display().to_string(),
+                                |n| n.to_string_lossy().into_owned(),
+                            );
+                            let on = program.as_ref() == Some(&p);
+                            ui.segment(eid(format!("{key}-place-app-{i}")), label, on)
+                                .aria_description(SharedString::from(p.display().to_string()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let p = p.clone();
+                                    this.edit_action_chooser(cx, |c| {
+                                        if let ActionChooser::Place { program, .. } = c {
+                                            *program = Some(p);
+                                        }
+                                    })
+                                }))
+                        }))
+                        .child(
+                            ui.segment(eid(format!("{key}-place-other")), "Other app…", false)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.choose_program(cx, |this, path, cx| {
+                                        this.edit_action_chooser(cx, |c| {
+                                            if let ActionChooser::Place { program, .. } = c {
+                                                *program = Some(path);
+                                            }
+                                        })
+                                    })
+                                })),
+                        );
+                    let screens = ui
+                        .segments(eid(format!("{key}-place-screen")), "Monitor")
+                        .flex_wrap()
+                        .children(model::place_screens(s).into_iter().enumerate().map(
+                            |(i, label)| {
+                                let n = i + 1;
+                                ui.segment(
+                                    eid(format!("{key}-place-screen-{n}")),
+                                    label,
+                                    screen == n,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.edit_action_chooser(cx, |c| {
+                                            if let ActionChooser::Place { screen, .. } = c {
+                                                *screen = n;
+                                            }
+                                        })
+                                    },
+                                ))
+                            },
+                        ));
+                    let areas = ui
+                        .segments(eid(format!("{key}-place-area")), "Where")
+                        .children(
+                            [
+                                (Area::Full, "Whole screen"),
+                                (Area::Left, "Left half"),
+                                (Area::Right, "Right half"),
+                            ]
+                            .into_iter()
+                            .map(|(a, label)| {
+                                ui.segment(
+                                    eid(format!("{key}-place-area-{label}")),
+                                    label,
+                                    area == a,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.edit_action_chooser(cx, |c| {
+                                            if let ActionChooser::Place { area, .. } = c {
+                                                *area = a;
+                                            }
+                                        })
+                                    },
+                                ))
+                            }),
+                        );
+                    let command = program
+                        .as_ref()
+                        .map(|p| model::place_command(&id, p, screen, area));
+                    let rows = vec![
+                        ui.field("App", apps),
+                        ui.field("Monitor", screens),
+                        ui.field("Where", areas),
+                    ];
+                    ("Place an app's windows", rows, command)
+                }
+                ActionChooser::Input { monitor, input } => {
+                    let store = self.store.read(cx);
+                    let finding = store.finding_monitors;
+                    let note = model::monitors_note(s, finding, store.monitors_error.as_deref());
+                    let find = ui
+                        .button(eid(format!("{key}-find")), "Find monitors", Kind::Normal)
+                        .aria_description("Asks each monitor over DDC/CI; takes a few seconds")
+                        .when(finding || !live, |b| b.opacity(0.55))
+                        .when(!finding && live, |b| {
+                            b.on_click(
+                                cx.listener(|this, _, _, cx| this.send(Command::FindMonitors, cx)),
+                            )
+                        });
+                    let mut rows = vec![
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .child(find)
+                            .when_some(note, |d, note| {
+                                d.child(ui.muted(eid(format!("{key}-monitors-note")), note))
+                            }),
+                    ];
+                    let monitors = model::monitor_rows(s);
+                    let chosen = monitors.iter().find(|m| monitor.as_ref() == Some(&m.key));
+                    if !monitors.is_empty() {
+                        let list = ui
+                            .segments(eid(format!("{key}-input-monitor")), "Monitor")
+                            .flex_wrap()
+                            .children(monitors.iter().enumerate().map(|(i, m)| {
+                                let monitor_key = m.key.clone();
+                                let on = chosen.is_some_and(|c| c.key == m.key);
+                                ui.segment(
+                                    eid(format!("{key}-input-monitor-{i}")),
+                                    m.name.clone(),
+                                    on,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        let k = monitor_key.clone();
+                                        this.edit_action_chooser(cx, |c| {
+                                            if let ActionChooser::Input { monitor, input } = c {
+                                                *monitor = Some(k);
+                                                *input = None;
+                                            }
+                                        })
+                                    },
+                                ))
+                            }));
+                        rows.push(ui.field("Monitor", list));
+                    }
+                    if let Some(m) = chosen {
+                        let inputs = match m.inputs.is_empty() {
+                            true => ui
+                                .muted(
+                                    eid(format!("{key}-input-none")),
+                                    "This monitor lists no inputs; the console's `context … input` takes a number.",
+                                )
+                                .into_any_element(),
+                            false => ui
+                                .segments(eid(format!("{key}-input-value")), "Input")
+                                .flex_wrap()
+                                .children(m.inputs.iter().map(|(value, name)| {
+                                    let value = *value;
+                                    ui.segment(
+                                        eid(format!("{key}-input-value-{value}")),
+                                        name.clone(),
+                                        input == Some(value),
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.edit_action_chooser(cx, |c| {
+                                            if let ActionChooser::Input { input, .. } = c {
+                                                *input = Some(value);
+                                            }
+                                        })
+                                    }))
+                                }))
+                                .into_any_element(),
+                        };
+                        rows.push(ui.field("Input", inputs));
+                        rows.push(ui.field(
+                            "",
+                            ui.muted(eid(format!("{key}-input-now")), m.current.clone()),
+                        ));
+                    }
+                    let command = chosen
+                        .zip(input)
+                        .map(|(m, value)| model::input_command(&id, &m.key, value));
+                    ("Switch a monitor's input", rows, command)
+                }
+            };
+        let ready = command.is_some() && live;
+        let add = ui
+            .button(eid(format!("{key}-chooser-add")), "Add", Kind::Primary)
+            .when(!ready, |b| b.opacity(0.55))
+            .when_some(command.filter(|_| live), |b, command| {
+                b.on_click(cx.listener(move |this, _, _, cx| {
+                    this.action_chooser = None;
+                    this.send_or_refuse(command.clone(), cx);
+                }))
+            });
+        let cancel = ui
+            .button(eid(format!("{key}-chooser-cancel")), "Cancel", Kind::Normal)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.action_chooser = None;
+                cx.notify();
+            }));
+        div()
+            .mt(px(12.))
+            .p(px(14.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(t.line)
+            .bg(t.bg)
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(ui.heading(eid(format!("{key}-chooser-title")), title, 3))
+            .children(rows)
+            .child(div().flex().gap(px(10.)).child(add).child(cancel))
     }
 
     /// The name field with its Name label, the button that sends it, Cancel,

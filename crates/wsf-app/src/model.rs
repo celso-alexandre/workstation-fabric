@@ -2,16 +2,21 @@
 //! labels, the console line behind each action, list order and the settings
 //! rows. No GPUI types here, so another toolkit could reuse it (D11).
 
+use std::path::Path;
+
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use wsf_core::audio::{AudioSource, Destination, VirtualMicrophone};
 use wsf_core::context::{
-    self, ContextAction, ContextItem, ContextReport, DeviceOutcome, ItemReport, MAX_CONTEXT_NAME,
+    self, Action, ContextAction, ContextItem, ContextReport, DeviceOutcome, ItemKind, ItemReport,
+    MAX_CONTEXT_NAME,
 };
 use wsf_core::control::{
     AudioInfo, ContextInfo, DisplayInfo, EventLine, KeyMapInfo, LineKind, OwnershipInfo,
     PairingPrompt, PeerInfo, ServiceSettings, Snapshot,
 };
+use wsf_core::ddc;
+use wsf_core::desktop::{Area, DesktopAbilities, Monitor};
 use wsf_core::keymap::{self, PRESETS};
 use wsf_core::kvm::Side;
 use wsf_core::protocol::ScreenInfo;
@@ -163,6 +168,35 @@ pub enum Command {
         id: String,
         peer: DeviceId,
     },
+    /// Open `program` (a full path) when switching to the context.
+    ContextLaunch {
+        id: String,
+        program: String,
+    },
+    /// Place `program`'s windows on local screen `screen`, counted from 1.
+    ContextPlace {
+        id: String,
+        program: String,
+        screen: usize,
+        area: Area,
+    },
+    /// Switch the monitor with this key to `input` (VCP 0x60).
+    ContextInput {
+        id: String,
+        monitor: String,
+        input: u16,
+    },
+    ContextQuiet {
+        id: String,
+        on: bool,
+    },
+    /// Remove action `number`, counted from 1.
+    ContextRemoveAction {
+        id: String,
+        number: usize,
+    },
+    /// Ask the monitors for their inputs over DDC/CI.
+    FindMonitors,
 }
 
 /// A switch of `service.json`.
@@ -273,6 +307,28 @@ impl Command {
                 format!("context {id} clipboard {peer} {on}")
             }
             Command::ContextForget { id, peer } => format!("context {id} forget {peer}"),
+            Command::ContextLaunch { id, program } => format!("context {id} launch \"{program}\""),
+            Command::ContextPlace {
+                id,
+                program,
+                screen,
+                area,
+            } => {
+                let area = match area {
+                    Area::Full => "full",
+                    Area::Left => "left",
+                    Area::Right => "right",
+                };
+                format!("context {id} place \"{program}\" on {screen} {area}")
+            }
+            Command::ContextInput { id, monitor, input } => {
+                format!("context {id} input \"{monitor}\" {input}")
+            }
+            Command::ContextQuiet { id, on } => {
+                format!("context {id} quiet {}", if *on { "on" } else { "off" })
+            }
+            Command::ContextRemoveAction { id, number } => format!("context {id} remove {number}"),
+            Command::FindMonitors => "monitors".into(),
         }
     }
 }
@@ -829,14 +885,15 @@ pub struct ItemRow {
     pub running: bool,
 }
 
-/// A clipboard switch of the active context: shared as the permission
-/// allows, or paused while the context is active.
+/// A switch of a context: a clipboard switch (shared as the permission
+/// allows, or paused while the context is active) or the quiet switch.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClipboardRow {
+pub struct SwitchRow {
     pub title: String,
     pub detail: String,
     pub on: bool,
-    /// The clipboard permission is off: nothing to pause.
+    /// It cannot be changed: the clipboard permission is off, or this OS
+    /// cannot hold notifications.
     pub locked: bool,
     pub command: Command,
 }
@@ -864,7 +921,13 @@ pub struct ContextCard {
     /// What switching to it sets on this device.
     pub items: Vec<ItemRow>,
     /// A switch per paired device.
-    pub clipboard: Vec<ClipboardRow>,
+    pub clipboard: Vec<SwitchRow>,
+    /// What switching runs on this device after the setup, in order.
+    pub actions: Vec<ActionRow>,
+    /// The programs of its launch actions, for "Place an app's windows…".
+    pub programs: Vec<String>,
+    /// "Quiet while another device controls this PC".
+    pub quiet: SwitchRow,
 }
 
 impl ContextCard {
@@ -897,7 +960,7 @@ pub fn context_cards(snapshot: &Snapshot, os: &str) -> Vec<ContextCard> {
         let clipboard = paired_in_order(snapshot).into_iter().map(|p| {
             let (peer, allowed) = (p.peer.id, p.peer.allow_clipboard);
             let shared = !c.clipboard_off.contains(&peer);
-            ClipboardRow {
+            SwitchRow {
                 title: format!("Share with {}", p.peer.name),
                 detail: match (allowed, shared) {
                     (false, _) => format!("Not allowed on this {kind}"),
@@ -925,20 +988,186 @@ pub fn context_cards(snapshot: &Snapshot, os: &str) -> Vec<ContextCard> {
             devices: devices.collect(),
             items: c.items.iter().map(item_row).collect(),
             clipboard: clipboard.collect(),
+            actions: (c.actions.iter().enumerate())
+                .map(|(i, a)| action_row(&id, i + 1, a, &snapshot.desktop))
+                .collect(),
+            programs: launch_programs(&c.actions),
+            quiet: quiet_row(&id, c.quiet, &snapshot.desktop, os),
         }
     });
     cards.collect()
 }
 
 fn item_row(item: &ContextItem) -> ItemRow {
-    // A sound reads "MacBook Pro's sound plays on the speakers" (wsf-core's
-    // `describe_listen`); every other item with a state is a display.
-    let sound = item.text.contains(" plays on ");
-    let running = if sound { "Playing" } else { "Showing" };
+    let running = match item.kind {
+        ItemKind::Sound => "Playing",
+        _ => "Showing",
+    };
     ItemRow {
         text: capitalized(&item.text),
         state: item.state.as_deref().map(|s| stream_state(s, running)),
         running: item.state.as_deref() == Some("running"),
+    }
+}
+
+/// A local action of a context, numbered as `context <ctx> remove` takes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionRow {
+    /// "1. Open "C:\Program Files\App\app.exe"".
+    pub text: String,
+    /// Why this device cannot run it, if it cannot.
+    pub cannot: Option<String>,
+    pub remove: Command,
+}
+
+fn action_row(id: &str, number: usize, action: &Action, can: &DesktopAbilities) -> ActionRow {
+    let cannot = match ItemKind::from(action) {
+        ItemKind::Launch => &can.launch,
+        ItemKind::Place => &can.place,
+        _ => &can.monitors,
+    };
+    ActionRow {
+        text: format!("{number}. {}", capitalized(&action.to_string())),
+        cannot: reason(cannot),
+        remove: Command::ContextRemoveAction {
+            id: id.to_string(),
+            number,
+        },
+    }
+}
+
+/// What the app shows for a reason the service gives: capitalized, with a
+/// full stop.
+pub fn reason(why: &Option<String>) -> Option<String> {
+    why.as_deref().map(|w| format!("{}.", capitalized(w)))
+}
+
+/// The programs of the launch actions, once each.
+fn launch_programs(actions: &[Action]) -> Vec<String> {
+    let mut programs: Vec<String> = Vec::new();
+    for action in actions {
+        if let Action::Launch { program, .. } = action
+            && !programs.contains(program)
+        {
+            programs.push(program.clone());
+        }
+    }
+    programs
+}
+
+fn quiet_row(id: &str, on: bool, can: &DesktopAbilities, os: &str) -> SwitchRow {
+    let kind = device_kind(os);
+    SwitchRow {
+        title: format!("Quiet while another device controls this {kind}"),
+        detail: reason(&can.quiet).unwrap_or_else(|| {
+            format!("Holds this {kind}'s notifications while this context is active and a peer controls it")
+        }),
+        on,
+        locked: can.quiet.is_some(),
+        command: Command::ContextQuiet {
+            id: id.to_string(),
+            on: !on,
+        },
+    }
+}
+
+/// A path as a console line takes it, in double quotes: the console has no
+/// escapes, so a path with a double quote is refused.
+fn console_text(text: &str) -> Result<String, &'static str> {
+    match text.contains('"') {
+        true => Err("A path or name with a double quote cannot go in a console line."),
+        false => Ok(text.to_string()),
+    }
+}
+
+fn console_path(path: &Path) -> Result<String, &'static str> {
+    console_text(path.to_str().ok_or("This path is not valid Unicode.")?)
+}
+
+/// "Open an app…": the line that adds the chosen program.
+pub fn launch_command(id: &str, program: &Path) -> Result<Command, &'static str> {
+    Ok(Command::ContextLaunch {
+        id: id.to_string(),
+        program: console_path(program)?,
+    })
+}
+
+/// "Place an app's windows…": the line that adds the placement.
+pub fn place_command(
+    id: &str,
+    program: &Path,
+    screen: usize,
+    area: Area,
+) -> Result<Command, &'static str> {
+    Ok(Command::ContextPlace {
+        id: id.to_string(),
+        program: console_path(program)?,
+        screen,
+        area,
+    })
+}
+
+/// "Switch a monitor's input…": the line that adds the switch.
+pub fn input_command(id: &str, monitor: &str, input: u16) -> Result<Command, &'static str> {
+    Ok(Command::ContextInput {
+        id: id.to_string(),
+        monitor: console_text(monitor)?,
+        input,
+    })
+}
+
+/// The local screens a program's windows can go to, as the Displays page
+/// numbers them.
+pub fn place_screens(snapshot: &Snapshot) -> Vec<String> {
+    let screens = snapshot.local_screens.iter().enumerate();
+    let label = |(i, s): (usize, &ScreenInfo)| {
+        format!("Monitor {}, {}", i + 1, size_label(s.width, s.height))
+    };
+    screens.map(label).collect()
+}
+
+/// A monitor that answered DDC/CI, with the inputs it offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitorRow {
+    pub key: String,
+    pub name: String,
+    /// "Input now: HDMI 1".
+    pub current: String,
+    /// Each input it offers, with its name.
+    pub inputs: Vec<(u16, String)>,
+}
+
+/// The monitors the last "Find monitors" found.
+pub fn monitor_rows(snapshot: &Snapshot) -> Vec<MonitorRow> {
+    let row = |m: &Monitor| MonitorRow {
+        key: m.key.clone(),
+        name: m.name.clone(),
+        current: match m.current {
+            Some(input) => format!("Input now: {}", ddc::input_name(input)),
+            None => "Input now: unknown".into(),
+        },
+        inputs: (m.inputs.iter())
+            .map(|v| (*v, ddc::input_name(*v)))
+            .collect(),
+    };
+    snapshot.monitors.iter().map(row).collect()
+}
+
+/// What the input chooser says above its list: that finding takes a while,
+/// why it found nothing, or that it was not asked yet.
+pub fn monitors_note(snapshot: &Snapshot, finding: bool, error: Option<&str>) -> Option<String> {
+    if finding {
+        return Some("Finding monitors takes a few seconds…".into());
+    }
+    if let Some(error) = error {
+        return Some(format!("No monitors found: {error}."));
+    }
+    match (snapshot.monitors_at, snapshot.monitors.is_empty()) {
+        (None, _) => {
+            Some("Find monitors asks each monitor over DDC/CI which inputs it has.".into())
+        }
+        (Some(_), true) => Some("No monitor answered over DDC/CI.".into()),
+        (Some(_), false) => None,
     }
 }
 
@@ -3078,21 +3307,28 @@ mod tests {
         let mut mac = peer(MAC, "MacBook Pro", true);
         mac.peer.allow_clipboard = true;
         let mut s = snapshot(vec![mac, peer(LINUX, "Linux workstation", false)]);
-        let item = |text: &str, state: Option<&str>| ContextItem {
+        let item = |kind, text: &str, state: Option<&str>| ContextItem {
             text: text.into(),
             state: state.map(String::from),
+            kind,
         };
         let mut work = context(CTX, "Work", &[MAC, LINUX]);
         (work.active, work.matches) = (true, false);
         work.clipboard_off = vec![DeviceId([MAC; 32])];
         work.items = vec![
-            item("MacBook Pro placed on the left", None),
+            item(ItemKind::Placement, "MacBook Pro placed on the left", None),
             item(
+                ItemKind::Display,
                 "screen 2560x1440 at 2560,0 shows a new 2560x1440 display of MacBook Pro",
                 Some("waiting (refused: not allowed)"),
             ),
-            item("MacBook Pro's sound plays on the speakers", Some("running")),
             item(
+                ItemKind::Sound,
+                "MacBook Pro's sound plays on the speakers",
+                Some("running"),
+            ),
+            item(
+                ItemKind::Display,
                 "screen 2560x1440 at 0,0 shows screen 2560x1440 at 0,0 of Linux workstation",
                 Some("waiting (not connected)"),
             ),
@@ -3156,9 +3392,13 @@ mod tests {
         assert!(!clip[1].on && clip[1].locked);
         assert_eq!(clip[1].detail, "Not allowed on this PC");
 
-        // A sound that plays shows as playing, a display as showing.
+        // A sound that plays shows as playing, a display as showing, by its
+        // kind: a device's name may hold any words.
         let mut showing = s.clone();
-        showing.contexts[1].items[1].state = Some("running".into());
+        let display = &mut showing.contexts[1].items[1];
+        display.state = Some("running".into());
+        display.text =
+            "screen 2560x1440 at 2560,0 shows a new 2560x1440 display of Who plays on".into();
         let row = &context_cards(&showing, "windows")[0].items[1];
         assert_eq!((row.state.as_deref(), row.running), (Some("Showing"), true));
 
@@ -3305,6 +3545,132 @@ mod tests {
             Some("Renaming Work to Office…")
         );
         assert_eq!(context_busy_label(&Command::Stop, &s), None);
+    }
+
+    /// A context's actions: numbered as `remove` takes them, the programs of
+    /// its launches offered for placing, what this OS cannot run said per
+    /// action, and the quiet switch locked with the reason.
+    #[test]
+    fn actions_are_numbered_and_say_what_this_device_cannot_run() {
+        let mut s = with_contexts();
+        let app = r"C:\Program Files\App\app.exe";
+        s.contexts[1].actions = vec![
+            Action::Launch {
+                program: app.into(),
+                args: Vec::new(),
+            },
+            Action::Place {
+                program: app.into(),
+                monitor: screen(0),
+                area: Area::Left,
+            },
+            Action::Launch {
+                program: app.into(),
+                args: vec!["--new".into()],
+            },
+        ];
+        // Linux: no placing; quiet works on GNOME and KDE.
+        s.desktop = DesktopAbilities {
+            launch: None,
+            place: Some("Linux desktops give no app a way".into()),
+            monitors: None,
+            quiet: None,
+        };
+        let work = &context_cards(&s, "linux")[0];
+        let texts: Vec<&str> = work.actions.iter().map(|a| a.text.as_str()).collect();
+        assert_eq!(texts[0], format!("1. Open \"{app}\""));
+        assert!(texts[1].starts_with("2. Place \"C:"), "{}", texts[1]);
+        let cannot: Vec<Option<&str>> = work.actions.iter().map(|a| a.cannot.as_deref()).collect();
+        assert_eq!(
+            cannot,
+            [None, Some("Linux desktops give no app a way."), None]
+        );
+        assert_eq!(
+            work.actions[2].remove.line(),
+            format!("context {CTX} remove 3")
+        );
+        assert_eq!(work.programs, [app]);
+        assert!(!work.quiet.locked && !work.quiet.on);
+        assert_eq!(
+            work.quiet.title,
+            "Quiet while another device controls this PC"
+        );
+        assert_eq!(work.quiet.command.line(), format!("context {CTX} quiet on"));
+
+        // Windows cannot hold notifications: locked, with why.
+        s.desktop.quiet = Some("Windows has no public interface".into());
+        s.contexts[1].quiet = true;
+        let quiet = &context_cards(&s, "windows")[0].quiet;
+        assert!(quiet.on && quiet.locked);
+        assert_eq!(quiet.detail, "Windows has no public interface.");
+        assert_eq!(quiet.command.line(), format!("context {CTX} quiet off"));
+    }
+
+    /// Paths and monitor keys go in double quotes; one with a double quote
+    /// cannot, as the console has no escapes.
+    #[test]
+    fn chosen_programs_and_monitors_become_quoted_lines() {
+        let path = Path::new(r"C:\Program Files\App\app.exe");
+        assert_eq!(
+            launch_command(CTX, path).map(|c| c.line()),
+            Ok(format!(
+                "context {CTX} launch \"C:\\Program Files\\App\\app.exe\""
+            ))
+        );
+        assert_eq!(
+            place_command(CTX, path, 2, Area::Right).map(|c| c.line()),
+            Ok(format!(
+                "context {CTX} place \"C:\\Program Files\\App\\app.exe\" on 2 right"
+            ))
+        );
+        assert_eq!(
+            input_command(CTX, "DEL-a0b1-12345", 0x11).map(|c| c.line()),
+            Ok(format!("context {CTX} input \"DEL-a0b1-12345\" 17"))
+        );
+        assert!(launch_command(CTX, Path::new("/opt/odd\"name")).is_err());
+        assert!(input_command(CTX, "a\"b", 1).is_err());
+        assert_eq!(Command::FindMonitors.line(), "monitors");
+
+        // The monitors found, with their inputs named, and what the chooser
+        // says before, while and after finding.
+        let mut s = with_contexts();
+        assert_eq!(
+            monitors_note(&s, false, None).as_deref(),
+            Some("Find monitors asks each monitor over DDC/CI which inputs it has.")
+        );
+        assert_eq!(
+            monitors_note(&s, true, None).as_deref(),
+            Some("Finding monitors takes a few seconds…")
+        );
+        assert_eq!(
+            monitors_note(&s, false, Some("load the i2c-dev module")).as_deref(),
+            Some("No monitors found: load the i2c-dev module.")
+        );
+        s.monitors_at = Some(1);
+        assert_eq!(
+            monitors_note(&s, false, None).as_deref(),
+            Some("No monitor answered over DDC/CI.")
+        );
+        s.monitors = vec![Monitor {
+            key: "DEL-a0b1-12345".into(),
+            name: "DELL U2723QE".into(),
+            inputs: vec![0x0F, 0x11],
+            current: Some(0x0F),
+        }];
+        assert_eq!(monitors_note(&s, false, None), None);
+        let rows = monitor_rows(&s);
+        assert_eq!(rows[0].current, "Input now: DisplayPort 1");
+        assert_eq!(
+            rows[0].inputs,
+            [
+                (0x0F, "DisplayPort 1".to_string()),
+                (0x11, "HDMI 1".to_string())
+            ]
+        );
+        assert_eq!(
+            place_screens(&s),
+            ["Monitor 1, 2560×1440", "Monitor 2, 2560×1440"]
+        );
     }
 
     /// Typed names become one console line, or are refused with a reason.

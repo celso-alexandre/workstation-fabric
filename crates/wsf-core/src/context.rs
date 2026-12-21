@@ -343,6 +343,33 @@ pub struct ContextReport {
 pub struct ContextItem {
     pub text: String,
     pub state: Option<String>,
+    /// `Placement` from a service that predates it.
+    #[serde(default)]
+    pub kind: ItemKind,
+}
+
+/// What an item of a context sets or does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemKind {
+    #[default]
+    Placement,
+    KeyMap,
+    Display,
+    Sound,
+    Launch,
+    Place,
+    MonitorInput,
+}
+
+impl From<&Action> for ItemKind {
+    fn from(action: &Action) -> ItemKind {
+        match action {
+            Action::Launch { .. } => ItemKind::Launch,
+            Action::Place { .. } => ItemKind::Place,
+            Action::MonitorInput { .. } => ItemKind::MonitorInput,
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -568,13 +595,23 @@ pub fn describe_setup(
     view_state: &dyn Fn(&ViewAssignment) -> Option<String>,
     listen_state: &dyn Fn(&AudioListen) -> Option<String>,
 ) -> Vec<ContextItem> {
-    let item = |text, state| ContextItem { text, state };
-    let placements = setup
-        .peers
-        .iter()
-        .map(|p| item(describe_placement(p, name), None));
-    let keys = (setup.keys.iter()).map(|k| item(format!("key map for {}", name(k.peer)), None));
-    let views = (setup.views.iter()).map(|v| item(describe_view(v, name, screens), view_state(v)));
+    let item = |kind, text, state| ContextItem { text, state, kind };
+    let placements =
+        (setup.peers.iter()).map(|p| item(ItemKind::Placement, describe_placement(p, name), None));
+    let keys = (setup.keys.iter()).map(|k| {
+        item(
+            ItemKind::KeyMap,
+            format!("key map for {}", name(k.peer)),
+            None,
+        )
+    });
+    let views = (setup.views.iter()).map(|v| {
+        item(
+            ItemKind::Display,
+            describe_view(v, name, screens),
+            view_state(v),
+        )
+    });
     let listens = setup.listens.iter().map(|l| {
         let mut text = describe_listen(l, name);
         if l.volume != 100 {
@@ -583,7 +620,7 @@ pub fn describe_setup(
         if l.muted {
             text.push_str(", muted");
         }
-        item(text, listen_state(l))
+        item(ItemKind::Sound, text, listen_state(l))
     });
     placements.chain(keys).chain(views).chain(listens).collect()
 }
