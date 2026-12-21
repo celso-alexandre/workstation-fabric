@@ -40,6 +40,9 @@ fn an_output_gives_what_is_asked_within_the_buffer() {
     // Older PipeWire asks nothing: 10 ms.
     assert_eq!(frames_to_give(0, 8192, 8), DEFAULT_FRAMES);
     assert_eq!(frames_to_give(0, 800, 8), 100);
+    // Never more than the samples reserved when the stream opened, so the
+    // real-time thread does not allocate.
+    assert_eq!(frames_to_give(16_384, 1 << 20, 8), MAX_FRAMES);
 }
 
 /// Sizes and offsets that gcc 15.2 printed for the headers of PipeWire

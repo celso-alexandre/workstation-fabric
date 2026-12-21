@@ -256,8 +256,16 @@ impl Inner {
         st.end_displays(Some(peer), "unpaired", DisplayEnd::Unpaired);
         st.end_audio(Some(peer), "unpaired", AudioEnd::Unpaired);
         self.forget_clipboard_offer(st, peer);
+        let destinations: Vec<_> = (st.layout.listens().iter())
+            .filter(|l| l.peer == peer)
+            .map(|l| l.to)
+            .collect();
         if let Err(e) = st.layout.forget(peer) {
             warn!("cannot save layout.json: {e}");
+        }
+        // A virtual microphone kept for its listens closes once none is left.
+        for to in destinations {
+            self.release(to);
         }
         let placements = st.layout.placements().to_vec();
         st.kvm.set_layout(&placements);

@@ -133,6 +133,30 @@ pub(super) struct Outgoing {
     speaking: Option<Arc<Speaking>>,
 }
 
+/// Where a listen of a peer's sound stands, for the source side of the echo
+/// guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Listening {
+    /// Not connected, held back by the guard, or between retries.
+    Waiting,
+    /// Its request is on the way.
+    Asking,
+    Playing,
+}
+
+/// The source side of the echo guard (D53): whether this device (`me`)
+/// refuses `peer` a sound that would close a loop with its own listen of
+/// that peer, which is `listening` (the furthest along of them). A listen
+/// that plays wins; of two that ask at once, the lower device ID's; a
+/// listen that waits gives way, and its listener side holds it back.
+fn refuses_loop(listening: Option<Listening>, me: DeviceId, peer: DeviceId) -> bool {
+    match listening {
+        Some(Listening::Playing) => true,
+        Some(Listening::Asking) => me < peer,
+        Some(Listening::Waiting) | None => false,
+    }
+}
+
 /// What a peer needs to hear a source.
 fn needed(source: AudioSource) -> Capability {
     match source {
@@ -608,7 +632,7 @@ impl Inner {
 
     /// Closes the virtual microphone, off the caller's thread, if a listen
     /// on it went and nothing plays on it any more.
-    fn release(self: &Arc<Self>, to: Destination) {
+    pub(super) fn release(self: &Arc<Self>, to: Destination) {
         if to == Destination::VirtualMicrophone {
             let inner = self.clone();
             self.rt.spawn_blocking(move || inner.stop_playing(to, None));
@@ -722,12 +746,18 @@ async fn supervise_listen(
     let mut reported = String::new();
     let last = loop {
         let ready = {
-            let st = inner.lock();
-            match st.sessions.get(&listen.peer) {
+            let mut st = inner.lock();
+            let ready = match st.sessions.get(&listen.peer) {
                 None => Err(NOT_CONNECTED.to_string()),
                 Some(s) if !audio_supported(s.hello.protocol_minor) => Err(OLD_PEER.into()),
                 Some(s) => st.would_loop(&listen).map_or(Ok(s.conn.clone()), Err),
+            };
+            // Asking from here on, under the same lock as the check: the
+            // source side of the echo guard reads this state.
+            if let (Ok(_), Some(incoming)) = (&ready, st.listens.get_mut(&id)) {
+                incoming.state = DisplayState::Opening;
             }
+            ready
         };
         let session = match ready {
             Ok(session) => session,
@@ -744,7 +774,6 @@ async fn supervise_listen(
                 }
             }
         };
-        inner.update_listen(id, |l| l.state = DisplayState::Opening);
         let attempt = play_once(&inner, id, &listen, session, &mut cancelled).await;
         if attempt.cancelled {
             break attempt;
@@ -1083,10 +1112,16 @@ impl Inner {
         if !st.trust.get(peer).is_some_and(|p| p.allows(needed(source))) {
             return Err(AudioReject::NotAllowed);
         }
-        // Source side of the echo guard: this device plays a sound of the
-        // peer that would close a loop with this one.
-        let mut heard = st.layout.listens().iter().filter(|l| l.peer == peer);
-        if heard.any(|l| loops(l.source, source)) {
+        // Source side of the echo guard: this device plays, or asks for, a
+        // sound of the peer that would close a loop with this one.
+        let heard = st.listens.values().filter(|l| l.listen.peer == peer);
+        let heard = heard.filter(|l| loops(l.listen.source, source));
+        let heard = heard.map(|l| match (&l.cancel, &l.state) {
+            (Some(_), DisplayState::Running) => Listening::Playing,
+            (Some(_), DisplayState::Opening) => Listening::Asking,
+            _ => Listening::Waiting,
+        });
+        if refuses_loop(heard.max(), self.identity.id(), peer) {
             return Err(AudioReject::Loop);
         }
         if st.speaking.len() >= MAX_OUTGOING {
@@ -1212,6 +1247,7 @@ pub(super) async fn serve(
             end = &mut hang_up => return end,
         };
         let media = media.insert(dialed);
+        let mut reports = ArrivalLimit::feedback();
         let _ = speaking.media.set(media.clone());
         loop {
             select! {
@@ -1220,8 +1256,12 @@ pub(super) async fn serve(
                 datagram = media.read_datagram() => {
                     match AudioDatagram::parse(&datagram?) {
                         Ok(AudioDatagram::Feedback(report)) => {
+                            // Before the encoder's lock: a peer that floods
+                            // reports must not hold up the capture.
                             let now = speaking.start.elapsed();
-                            lock(&speaking.sender).feedback(now, report);
+                            if reports.allow(now) {
+                                lock(&speaking.sender).feedback(now, report);
+                            }
                         }
                         Ok(other) => debug!(peer = %peer.short(), "dropping {other:?}"),
                         Err(e) => debug!(peer = %peer.short(), "dropping audio feedback: {e}"),
@@ -1266,4 +1306,32 @@ pub(super) async fn serve(
         stream: request.stream,
         reason,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The source side of the echo guard (D53, as changed after the review):
+    /// a listen that plays wins, of two that ask the lower ID's, and one that
+    /// waits gives way.
+    #[test]
+    fn the_source_side_of_the_guard_follows_its_table() {
+        use Listening::{Asking, Playing, Waiting};
+        let (low, high) = (DeviceId([1; 32]), DeviceId([2; 32]));
+        let table = [
+            (None, low, high, false),
+            (Some(Waiting), low, high, false),
+            (Some(Waiting), high, low, false),
+            (Some(Asking), low, high, true),
+            (Some(Asking), high, low, false),
+            (Some(Playing), low, high, true),
+            (Some(Playing), high, low, true),
+        ];
+        for (listening, me, peer, refused) in table {
+            let case = format!("{listening:?}, me lower {}", me < peer);
+            assert_eq!(refuses_loop(listening, me, peer), refused, "{case}");
+        }
+        assert_eq!([Waiting, Playing, Asking].into_iter().max(), Some(Playing));
+    }
 }

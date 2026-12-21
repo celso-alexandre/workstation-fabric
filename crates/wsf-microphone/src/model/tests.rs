@@ -108,6 +108,17 @@ fn the_clock_counts_host_ticks_per_frame_from_the_timebase() {
     assert_eq!(ticks_per_frame(0, 0), ticks_per_frame(1, 1));
 }
 
+/// Each new time line has a new seed: the HAL learns from it that the clock
+/// started again. A second client joins the running one.
+#[test]
+fn each_start_of_io_has_a_new_seed() {
+    assert_eq!(start_io(0, 0), (1, 1));
+    assert_eq!(start_io(1, 1), (2, 1));
+    // Both stopped; the next start is a new time line.
+    assert_eq!(start_io(0, 1), (1, 2));
+    assert_eq!(start_io(0, u64::MAX), (1, 1));
+}
+
 /// One zero time stamp per ring length, from the start of IO.
 #[test]
 fn zero_time_stamps_come_once_per_ring() {

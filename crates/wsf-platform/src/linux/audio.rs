@@ -68,6 +68,12 @@ const DIRECTION_OUTPUT: c_int = 1;
 const FLAG_RT_PROCESS: u32 = 1 << 4;
 /// Frames an output gives when PipeWire does not say how many: 10 ms.
 const DEFAULT_FRAMES: usize = 480;
+/// The most frames an output gives at once: PipeWire's largest quantum. The
+/// samples of a stream are reserved for that many when it opens, so the
+/// real-time thread never allocates; a larger request gets this many, and
+/// PipeWire plays the chunk it was given. A capture, on the loop's thread,
+/// may grow its buffer past it.
+const MAX_FRAMES: usize = 8192;
 
 const OUTPUT: &CStr = c"media.type = Audio, media.category = Playback, media.role = Music, \
     node.name = wsf-output, node.description = \"Workstation Fabric\", node.latency = 480/48000";
@@ -461,7 +467,7 @@ fn frames_to_give(requested: u64, mapped: u32, stride: usize) -> usize {
     let room = mapped as usize / stride;
     match usize::try_from(requested) {
         Ok(0) | Err(_) => DEFAULT_FRAMES.min(room),
-        Ok(requested) => requested.min(room),
+        Ok(requested) => requested.min(room).min(MAX_FRAMES),
     }
 }
 
@@ -579,7 +585,7 @@ impl Stream {
             format,
             process: Mutex::new(Process {
                 work,
-                samples: Vec::new(),
+                samples: Vec::with_capacity(MAX_FRAMES * usize::from(format.channels)),
             }),
             failure,
             closing: AtomicBool::new(false),

@@ -203,6 +203,8 @@ struct State {
     running: Mutex<u32>,
     /// Host time when IO started.
     anchor: AtomicU64,
+    /// The seed of the zero time stamps, new with each time line.
+    seed: AtomicU64,
     /// Host ticks per frame, as `f64` bits.
     ticks_per_frame: AtomicU64,
 }
@@ -212,6 +214,7 @@ static STATE: State = State {
     references: AtomicU32::new(0),
     running: Mutex::new(0),
     anchor: AtomicU64::new(0),
+    seed: AtomicU64::new(0),
     ticks_per_frame: AtomicU64::new(0),
 };
 
@@ -629,12 +632,14 @@ unsafe extern "C" fn start_io(driver_ref: Driver, device: ObjectId, _client: u32
     guard(|| {
         check(driver_ref, Some(device))?;
         let mut running = STATE.running.lock().unwrap_or_else(|e| e.into_inner());
+        let (clients, seed) = model::start_io(*running, STATE.seed.load(Ordering::Relaxed));
         if *running == 0 {
             measure_ticks_per_frame();
             RING.clear();
             STATE.anchor.store(mach_absolute_time(), Ordering::Relaxed);
+            STATE.seed.store(seed, Ordering::Relaxed);
         }
-        *running = running.saturating_add(1);
+        *running = clients;
         Ok(())
     })
 }
@@ -669,7 +674,7 @@ unsafe extern "C" fn get_zero_time_stamp(
         unsafe {
             put(out_sample_time, sample_time);
             put(out_host_time, host_time);
-            put(out_seed, model::SEED);
+            put(out_seed, STATE.seed.load(Ordering::Relaxed));
         }
         Ok(())
     })

@@ -728,11 +728,46 @@ async fn two_microphones_never_make_a_loop() {
     pair.stop().await;
 }
 
+/// Whether `node` plays `source` of `peer` now.
+fn plays(node: &Node, peer: DeviceId, source: AudioSource) -> bool {
+    let statuses = node.audio();
+    let mut playing = statuses.iter().filter(|s| s.role == AudioRole::Listener);
+    playing.any(|s| (s.peer, s.source, &s.state) == (peer, source, &DisplayState::Running))
+}
+
+/// Waits until exactly one of `a` and `b` plays the other's microphone and
+/// the other's listen is held back, and returns which one plays: the echo
+/// guard lets one through (D53).
+async fn one_microphone_plays(a: &Node, b: &Node, counters: &AudioCounters) -> DeviceId {
+    let (a_id, b_id) = (a.id(), b.id());
+    let held = |node: &Node, peer| {
+        let statuses = node.audio();
+        let mut listens = statuses.iter().filter(|s| s.role == AudioRole::Listener);
+        listens.any(|s| {
+            let loop_wait = matches!(&s.state, DisplayState::Waiting(why)
+                if why.starts_with("would make a loop") || why.ends_with("it would make a loop"));
+            (s.peer, s.source) == (peer, MICROPHONE) && loop_wait
+        })
+    };
+    until(counters, "one microphone playing", || {
+        let a_plays = plays(a, b_id, MICROPHONE);
+        let b_plays = plays(b, a_id, MICROPHONE);
+        (a_plays && held(b, a_id)) || (b_plays && held(a, b_id))
+    })
+    .await;
+    assert!(!(plays(a, b_id, MICROPHONE) && plays(b, a_id, MICROPHONE)));
+    if plays(a, b_id, MICROPHONE) {
+        a_id
+    } else {
+        b_id
+    }
+}
+
 /// Listens of each other's microphone stored on both devices before they
-/// connect: each source refuses the other, so neither plays, and both say
-/// why.
+/// connect: exactly one direction plays and the other waits. Before the
+/// review both sources refused each other for good.
 #[tokio::test]
-async fn stored_listens_of_each_others_microphone_are_both_refused() {
+async fn stored_listens_of_each_others_microphone_play_one_way() {
     let (a_home, a_id) = new_home("a");
     let (b_home, b_id) = new_home("b");
     let (a, a_counters) = start_node(a_home, "a", &[b_id], &[]).await;
@@ -744,15 +779,75 @@ async fn stored_listens_of_each_others_microphone_are_both_refused() {
     b.shutdown().await;
     // Already trusted, with its permission: not trusted again.
     let (b, b_counters) = start_node(b_home, "b", &[], &[a.local_addr()]).await;
-    let refused =
-        |s: &DisplayState| *s == DisplayState::Waiting("refused: it would make a loop".into());
-    listen_state(&a, &a_counters, (b_id, MICROPHONE), refused).await;
-    listen_state(&b, &b_counters, (a_id, MICROPHONE), refused).await;
-    for counters in [&a_counters, &b_counters] {
-        assert_eq!((counters.captures(), counters.audible()), (0, 0));
-    }
+    let player = one_microphone_plays(&a, &b, &a_counters).await;
+    // The one that plays captures nothing; the other sends its microphone.
+    let (playing, sending) = match player == a_id {
+        true => (&a_counters, &b_counters),
+        false => (&b_counters, &a_counters),
+    };
+    heard(playing, TENTH).await;
+    assert_eq!((playing.captures(), sending.captures()), (0, 1));
     a.shutdown().await;
     b.shutdown().await;
+}
+
+/// The reviewer's case: the listener (B) plays the source's (A's)
+/// microphone, A adds a listen of B's microphone, which waits; then B
+/// restarts. Both listens are stored, and after the reconnection one
+/// direction plays again. Before the review each refused the other for good.
+#[tokio::test]
+async fn a_microphone_plays_again_after_a_reconnection() {
+    let pair = Pair::new(&[Capability::Microphone]).await;
+    let (b, a) = (pair.listener.id(), pair.source.id());
+    pair.listener
+        .set_allow(a, Capability::Microphone, true)
+        .unwrap();
+    pair.listen(MICROPHONE);
+    heard(&pair.played, TENTH).await;
+    pair.source.listen(b, MICROPHONE).unwrap();
+    let held = |s: &DisplayState| matches!(s, DisplayState::Waiting(why) if why.starts_with("would make a loop"));
+    listen_state(&pair.source, &pair.captured, (b, MICROPHONE), held).await;
+
+    let Pair {
+        listener,
+        listener_home,
+        source,
+        captured,
+        ..
+    } = pair;
+    listener.shutdown().await;
+    let dial = [source.local_addr()];
+    let (listener, _) = start_node(listener_home, "listener", &[], &dial).await;
+    one_microphone_plays(&source, &listener, &captured).await;
+    listener.shutdown().await;
+    source.shutdown().await;
+}
+
+/// Unpairing a device whose sound waits for the virtual microphone closes
+/// the virtual microphone; before, it stayed open until the node stopped.
+#[tokio::test]
+async fn unpairing_releases_the_virtual_microphone() {
+    let pair = Pair::new(&[Capability::Audio]).await;
+    let source = pair.source.id();
+    let vm = Destination::VirtualMicrophone;
+    pair.listener.listen_on(source, SYSTEM, vm).unwrap();
+    heard(&pair.virtual_mic, TENTH).await;
+    let Pair {
+        listener,
+        source: source_node,
+        virtual_mic,
+        ..
+    } = pair;
+    source_node.shutdown().await;
+    let waiting = |s: &DisplayState| matches!(s, DisplayState::Waiting(_));
+    listen_state(&listener, &virtual_mic, (source, SYSTEM), waiting).await;
+    assert_eq!(virtual_mic.outputs(), 1, "kept while its listen waits");
+    listener.unpair(source).await.unwrap();
+    until(&virtual_mic, "the virtual microphone closed", || {
+        virtual_mic.outputs() == 0
+    })
+    .await;
+    listener.shutdown().await;
 }
 
 /// A sound plays where the listen says. Moving it keeps its volume and mute.

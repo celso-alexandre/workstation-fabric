@@ -18,11 +18,12 @@
 //! Verification: type-checked only, from Windows. Its pure parts
 //! (`macos_state`) are tested on every OS.
 
+use std::cell::UnsafeCell;
 use std::ffi::{CStr, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
 
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchRetained};
@@ -31,18 +32,20 @@ use objc2_core_audio::{
     AudioDeviceCreateIOProcID, AudioDeviceDestroyIOProcID, AudioDeviceIOProcID, AudioDeviceStart,
     AudioDeviceStop, AudioHardwareCreateAggregateDevice, AudioHardwareCreateProcessTap,
     AudioHardwareDestroyAggregateDevice, AudioHardwareDestroyProcessTap,
-    AudioObjectAddPropertyListenerBlock, AudioObjectGetPropertyData, AudioObjectID,
-    AudioObjectPropertyAddress, AudioObjectRemovePropertyListenerBlock, CATapDescription,
-    CATapMuteBehavior, kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceIsStackedKey,
-    kAudioAggregateDeviceNameKey, kAudioAggregateDeviceTapAutoStartKey,
-    kAudioAggregateDeviceTapListKey, kAudioAggregateDeviceUIDKey,
-    kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyNominalSampleRate,
+    AudioHardwareIOProcStreamUsage, AudioObjectAddPropertyListenerBlock,
+    AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
+    AudioObjectPropertyAddress, AudioObjectRemovePropertyListenerBlock, AudioObjectSetPropertyData,
+    CATapDescription, CATapMuteBehavior, kAudioAggregateDeviceIsPrivateKey,
+    kAudioAggregateDeviceIsStackedKey, kAudioAggregateDeviceNameKey,
+    kAudioAggregateDeviceTapAutoStartKey, kAudioAggregateDeviceTapListKey,
+    kAudioAggregateDeviceUIDKey, kAudioDevicePropertyDeviceIsAlive,
+    kAudioDevicePropertyIOProcStreamUsage, kAudioDevicePropertyNominalSampleRate,
     kAudioDevicePropertyStreamFormat, kAudioHardwarePropertyDefaultInputDevice,
-    kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyTranslatePIDToProcessObject,
-    kAudioHardwarePropertyTranslateUIDToDevice, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
-    kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject, kAudioSubTapDriftCompensationKey,
-    kAudioSubTapUIDKey,
+    kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyServiceRestarted,
+    kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioHardwarePropertyTranslateUIDToDevice,
+    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
+    kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey,
 };
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp,
@@ -223,7 +226,7 @@ impl AudioHost for Host {
 fn play(device: AudioObjectID, fill: OutputFn, failed: FailedFn) -> Result<AudioStream> {
     let scope = kAudioObjectPropertyScopeOutput;
     let format = stream_format(device, scope)?;
-    let work = Work::Output(Mutex::new(fill));
+    let work = Work::Output(OnlyIoProc(UnsafeCell::new(fill)));
     let running = Running::start(device, scope, format, work, Failure::new(failed))?;
     Ok(Box::new(running))
 }
@@ -359,11 +362,20 @@ impl Drop for Tap {
     }
 }
 
+/// An output's fill, which only the IOProc calls.
+struct OnlyIoProc(UnsafeCell<OutputFn>);
+
+// SAFETY: the HAL calls an IOProc serially on its IO thread, never two calls
+// at once, and nothing else touches the fill: the listeners and the teardown
+// only read the client's other fields, and `AudioDeviceStop` returns after
+// the last call. So the fill is never used from two threads at once.
+unsafe impl Sync for OnlyIoProc {}
+
 enum Work {
     /// Into the ring of the capture's own thread, without a lock.
     Capture(Delivery),
-    /// Only the IOProc takes the lock.
-    Output(Mutex<OutputFn>),
+    /// Called by the IOProc only, without a lock.
+    Output(OnlyIoProc),
 }
 
 /// What the IOProc and the listeners work with.
@@ -376,14 +388,18 @@ struct Client {
     failure: Failure,
     /// Set when the stream is being torn down: no failure is reported after.
     closing: AtomicBool,
+    /// Set by the first failure: the next ones, as an IOProc that meets the
+    /// same wrong channel count every cycle, format and lock nothing.
+    reported: AtomicBool,
 }
 
 impl Client {
     fn fail(&self, why: &str) {
-        if !self.closing.load(Ordering::SeqCst) {
-            self.failure
-                .fail(Error::Audio(format!("Core Audio: {why}")));
+        if self.closing.load(Ordering::SeqCst) || self.reported.swap(true, Ordering::SeqCst) {
+            return;
         }
+        self.failure
+            .fail(Error::Audio(format!("Core Audio: {why}")));
     }
 }
 
@@ -476,7 +492,9 @@ unsafe extern "C-unwind" fn io_proc(
             match unsafe { first(output) } {
                 Some((count, samples)) if count == channels => {
                     let whole = samples.len() / channels * channels;
-                    let mut fill = fill.lock().unwrap_or_else(|e| e.into_inner());
+                    // SAFETY: only this IOProc uses the fill, one call at a
+                    // time (`OnlyIoProc`).
+                    let fill = unsafe { &mut *fill.0.get() };
                     fill(client.format, &mut samples[..whole]);
                 }
                 Some(_) => client.fail("the device's channels changed"),
@@ -511,6 +529,82 @@ fn device_changed(client: &Client) {
     }
 }
 
+/// `coreaudiod` restarted, as the app's Install, Update and Remove of the
+/// virtual microphone make it do: device IDs are stale and IOProcs may have
+/// stopped without a word. The stream fails, and the listener's retry opens
+/// it again.
+fn server_restarted(client: &Client) {
+    client.fail("the audio server restarted");
+}
+
+/// Turns off the device's streams in `scope` for the IOProc `proc_id`, which
+/// `AudioDeviceCreateIOProcID` turns all on. A device without streams there
+/// needs nothing.
+///
+/// # Safety
+/// `proc_id` must be an IOProc of `device`.
+unsafe fn streams_off(
+    device: AudioObjectID,
+    proc_id: AudioDeviceIOProcID,
+    scope: u32,
+) -> Result<()> {
+    let Some(proc_id) = proc_id else {
+        return Ok(());
+    };
+    let address = address(kAudioDevicePropertyIOProcStreamUsage, scope);
+    let header = std::mem::offset_of!(AudioHardwareIOProcStreamUsage, mStreamIsOn);
+    let mut size = 0u32;
+    // SAFETY: an address and an out size that live during the call.
+    let status = unsafe {
+        AudioObjectGetPropertyDataSize(
+            device,
+            NonNull::from(&address),
+            0,
+            std::ptr::null(),
+            NonNull::from(&mut size),
+        )
+    };
+    if status != 0 || size as usize <= header {
+        return Ok(());
+    }
+    // Words of 8 bytes, so that the pointer at the start is aligned.
+    let mut words = vec![0u64; (size as usize).div_ceil(8)];
+    let usage = words.as_mut_ptr().cast::<AudioHardwareIOProcStreamUsage>();
+    let proc_pointer = proc_id as *const () as *mut c_void;
+    // SAFETY: `words` holds `size` bytes, at least the header, aligned for
+    // the struct; the HAL reads `mIOProc` to know which IOProc is meant and
+    // writes the count and a flag per stream within `size`, which is also
+    // all that is read and written here.
+    unsafe {
+        (&raw mut (*usage).mIOProc).write(NonNull::new_unchecked(proc_pointer));
+        let mut read = size;
+        let status = AudioObjectGetPropertyData(
+            device,
+            NonNull::from(&address),
+            0,
+            std::ptr::null(),
+            NonNull::from(&mut read),
+            NonNull::new_unchecked(usage.cast()),
+        );
+        checked(status, "reading which streams an IOProc runs")?;
+        let room = (size as usize - header) / 4;
+        let count = ((*usage).mNumberStreams as usize).min(room);
+        let flags = (&raw mut (*usage).mStreamIsOn).cast::<u32>();
+        for n in 0..count {
+            flags.add(n).write(0);
+        }
+        let status = AudioObjectSetPropertyData(
+            device,
+            NonNull::from(&address),
+            0,
+            std::ptr::null(),
+            size,
+            NonNull::new_unchecked(usage.cast()),
+        );
+        checked(status, "turning off the streams an IOProc does not use")
+    }
+}
+
 /// A listener of a device's properties, as Core Audio calls it.
 type Listener = RcBlock<dyn Fn(u32, NonNull<AudioObjectPropertyAddress>)>;
 
@@ -521,8 +615,8 @@ struct Running {
     proc_id: AudioDeviceIOProcID,
     /// Where the listeners run, one at a time.
     queue: DispatchRetained<DispatchQueue>,
-    /// The listeners added so far, with their properties.
-    listeners: Vec<(AudioObjectPropertyAddress, Listener)>,
+    /// The listeners added so far, with their objects and properties.
+    listeners: Vec<(AudioObjectID, AudioObjectPropertyAddress, Listener)>,
 }
 
 // SAFETY: the HAL's objects and the queue are used from any thread. The
@@ -545,6 +639,7 @@ impl Running {
             work,
             failure,
             closing: AtomicBool::new(false),
+            reported: AtomicBool::new(false),
         });
         let mut running = Running {
             client: client.clone(),
@@ -565,20 +660,39 @@ impl Running {
                 NonNull::from(&mut running.proc_id),
             );
             checked(status, "creating an IOProc")?;
-            for address in watched(scope) {
+            // Only the streams of `scope` run: an output that also ran the
+            // device's input would record (a prompt, the orange dot).
+            let other = match scope == kAudioObjectPropertyScopeOutput {
+                true => kAudioObjectPropertyScopeInput,
+                false => kAudioObjectPropertyScopeOutput,
+            };
+            // A device that refuses it still plays or records; at worst an
+            // output then shows the recording indicator.
+            if let Err(e) = streams_off(device, running.proc_id, other) {
+                tracing::warn!("{e}; the IOProc keeps the device's other streams");
+            }
+            let system = kAudioObjectSystemObject as u32;
+            let restarted = address(
+                kAudioHardwarePropertyServiceRestarted,
+                kAudioObjectPropertyScopeGlobal,
+            );
+            let watched =
+                watched(scope).map(|address| (device, address, device_changed as fn(&Client)));
+            let restart = (system, restarted, server_restarted as fn(&Client));
+            for (object, address, check) in watched.into_iter().chain([restart]) {
                 let watcher = client.clone();
                 let listener: Listener =
                     RcBlock::new(move |_: u32, _: NonNull<AudioObjectPropertyAddress>| {
-                        device_changed(&watcher)
+                        check(&watcher)
                     });
                 let status = AudioObjectAddPropertyListenerBlock(
-                    device,
+                    object,
                     NonNull::from(&address),
                     Some(&running.queue),
                     RcBlock::as_ptr(&listener),
                 );
                 checked(status, "listening to the device")?;
-                running.listeners.push((address, listener));
+                running.listeners.push((object, address, listener));
             }
             checked(
                 AudioDeviceStart(device, running.proc_id),
@@ -602,9 +716,9 @@ impl Drop for Running {
                 AudioDeviceStop(device, self.proc_id);
                 AudioDeviceDestroyIOProcID(device, self.proc_id);
             }
-            for (address, listener) in &self.listeners {
+            for (object, address, listener) in &self.listeners {
                 AudioObjectRemovePropertyListenerBlock(
-                    device,
+                    *object,
                     NonNull::from(address),
                     Some(&self.queue),
                     RcBlock::as_ptr(listener),

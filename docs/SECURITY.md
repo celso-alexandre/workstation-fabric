@@ -569,8 +569,11 @@ never been loaded.
   Sound page: it runs `osascript` with `do shell script ... with
   administrator privileges`. The command that runs as root is fixed:
   `mkdir -p` of `/Library/Audio/Plug-Ins/HAL`, `rm -rf` of the installed
-  bundle, `ditto` of the bundle from the app's own `Contents/Resources`, and
-  `killall coreaudiod`, which launchd starts again. Its only variable part is
+  bundle, `ditto` of the bundle from the app's own `Contents/Resources`,
+  `chown -R root:wheel` and `chmod -R go-w` of the copy (so the plug-in that
+  `coreaudiod` loads belongs to root and no user process can change it;
+  `ditto` as root keeps the source's owner), and `killall coreaudiod`, which
+  launchd starts again. Streams of `wsf` notice the restart and open again. Its only variable part is
   the app's own path, quoted for AppleScript and for the shell; a path with a
   control character is refused. Nothing from a peer or the network reaches
   it. `wsf` and the service never install it and never ask for elevation.
@@ -639,9 +642,13 @@ loopback input: a device never both plays a peer's microphone, on any
 destination, and sends its own microphone to that peer. A listen of a peer's
 microphone waits ("would make a loop") while this device sends its microphone
 to that peer, and asks again once that stream ends; a source refuses a request
-for its microphone (`AudioReject::Loop`) from a peer whose microphone it has a
-stored listen for. Whichever came first wins; two that ask at once are both
-refused. A sound and a microphone in opposite directions stay allowed. Not
+for its microphone (`AudioReject::Loop`) from a peer whose microphone it plays,
+or asks for at that moment while its own device ID sorts lower. Whichever came
+first wins; of two that ask at once, the lower ID's listen plays and the other
+waits. (The first rule refused on any stored listen, so after a dropped stream
+two devices could refuse each other for good; changed after a review.) On
+macOS an output runs only the device's output streams, so playing into the
+virtual microphone or a headset never records. A sound and a microphone in opposite directions stay allowed. Not
 detected: loops through three or more devices, and a loop through a default
 input that is a loopback device, which records what `wsf` plays.
 

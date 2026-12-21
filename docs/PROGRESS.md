@@ -95,7 +95,7 @@ show.
 | Capture hand-offs by polling, the Windows passthrough (D52) | Unit-tested | The hand-off thread's tests (every sample through, silence for a quiet device, a panic is a failure) and a passthrough that makes up nothing. The Windows capture path is compiled, never run |
 | macOS device listeners as blocks on a serial queue, drained at teardown (D50 point 3 as amended) | Type-checked | `scripts/macos-typecheck/run.sh` |
 | Destinations and the virtual microphone in the core (D51) | Done in simulation | Loopback tests with the synthetic host: a sound on the virtual microphone and none on the speakers; moved to the speakers with its volume and mute; the virtual microphone kept open while its listen is refused, closed with the unlisten; asking for it where it is not ready fails with the reason and stores nothing. A `layout.json` without destinations loads as speakers |
-| Echo guard (D53) | Done in simulation | Unit test of the rule; loopback tests: a listen of a peer's microphone waits ("would make a loop") while that peer hears this microphone, the peer captures nothing for it, and it plays once the other listen ends; listens of each other's microphone stored before connecting are both refused; a sound and a microphone in opposite directions both play |
+| Echo guard (D53) | Done in simulation | Unit test of the rule; loopback tests: a listen of a peer's microphone waits ("would make a loop") while that peer hears this microphone, the peer captures nothing for it, and it plays once the other listen ends; listens of each other's microphone stored before connecting: exactly one plays and the other waits; after a reconnection one direction plays again; a sound and a microphone in opposite directions both play |
 | macOS virtual microphone: the plug-in `crates/wsf-microphone`, a loopback device (D56) | Type-checked | Unit tests on every OS of its `model`: the ring by sample time (reads back across its end and before 0, silence for unwritten frames, frames of another lap and after a clear, writes far ahead and behind, more frames than it holds refused), the clock (500 host ticks per frame on Apple silicon's timebase, one zero time stamp per ring, a day later still on whole rings), the factory's type and the interfaces it answers, the IO operations it does, and the property table (which object answers which selector in each scope, the object tree, owned objects by class, input a default device and output never, 48 kHz only, sizes, lists cut to whole items, short buffers refused, nothing settable). Its codes and hand-written structs are checked at compile time against `objc2-core-audio` (macOS type-check). `coreaudiod` has never loaded it |
 | macOS virtual microphone: `wsf`'s side (D56) | Type-checked | `virtual_microphone()` is ready while the HAL has the device's UID; the virtual microphone plays into the device's output through the output path; the microphone refuses a default input that is the device. Never run |
 | macOS virtual microphone: Install, Update and Remove on the Sound page; packaging and signing (D56) | Unit-tested | Tests on every OS of the command and its quoting for AppleScript and the shell (a path with quotes, a backslash, `$` and backticks), relative paths and control characters refused, the offers by version, the prompt's messages, where the bundles are, and the Sound page's row. xtask tests of the bundle's `Info.plist`, its files in the archive and both installers, the plug-in signed first with its own identifier. The administrator prompt, `coreaudiod`'s restart, `xtask package`, `installers`, `mac-sign` and `mac-check` with the plug-in, and the release workflow have not run |
@@ -161,9 +161,9 @@ Four codes or sizes changed by hand failed the macOS type-check against
   chunks (logged at debug level), and the listener starts again from the
   frames that follow.
 - Echo guard (D53): loops through three or more devices are not detected,
-  nor one through a default input that is a loopback device. Two devices
-  that ask for each other's microphone at once are both refused until one
-  listen ends.
+  nor one through a default input that is a loopback device. Of two stored
+  listens of each other's microphone, which one plays after a reconnection
+  depends on which asks first; only a true tie goes to the lower ID.
 - Virtual microphone: Windows needs a signed audio driver. On Linux (D55) it has run only against a private daemon: which
   applications list it, and how they react when it appears and goes, is
   untested. It is the default source only where there is no other source or
@@ -277,6 +277,39 @@ only:
 - `scripts/linux-pipewire-test.sh` runs the sound test only with exactly the
   config's two nodes and no module that reaches beyond the daemon, not only
   without devices; what makes no object in the daemon stays unseen.
+
+A third review with fresh eyes (2026-12-20) of passes 1 to 3 found no
+memory-safety defect. Fixed after it; the macOS code is type-checked only:
+
+- The echo guard's source side refused whenever a listen of the peer's
+  microphone was stored, so once both devices stored one (B played A's
+  microphone, A added a listen that waited, the stream dropped), each
+  refused the other for good. Now it refuses only for a listen that plays,
+  or one that asks at that moment from the lower device ID; a waiting one
+  gives way (D53). Tests: the rule's table; two stored listens of which
+  exactly one plays; one direction playing again after the listener
+  restarts. Both loopback tests timed out with the old rule.
+- Unpairing a device whose sound waited for the virtual microphone left the
+  virtual microphone open until the node stopped; unpairing now releases it
+  as `unlisten` does. Test: it closes after the unpair (timed out before).
+- A peer that flooded feedback took the encoder's lock for each datagram;
+  the source now lets one report per 50 ms through before the lock. Test:
+  10,000 at once give one, one a millisecond gives about 20 a second.
+- macOS: an output's IOProc also ran the device's input streams, so playing
+  into the virtual microphone or a headset started recording (a prompt, the
+  orange dot); each IOProc now runs only its own scope's streams. A restart
+  of `coreaudiod` (which Install, Update and Remove cause) went unnoticed;
+  it now fails the stream, which opens again. After a first failure an
+  IOProc formats and locks nothing, and the output's fill takes no lock.
+- Linux: an output could allocate on PipeWire's real-time thread; samples
+  are reserved for 8192 frames when a stream opens and an output gives at
+  most that many. Test: a larger request gets 8192 (it got all before).
+- macOS plug-in: the installed bundle kept the owner of the app's copy; the
+  install now makes it `root:wheel` and writable by no one else. Test: the
+  command. The clock's seed was constant; it grows with each new time line.
+  Test: the model's start of IO.
+- Each fix was broken once after its tests passed and a test failed
+  (`evidence/repairs-mutations.txt` in the job folder).
 
 ## Updater (R2) status (2026-12-18)
 

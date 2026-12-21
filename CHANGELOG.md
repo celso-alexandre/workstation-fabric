@@ -44,11 +44,15 @@ publish a version without a section in this file.
 - macOS: the virtual microphone is a plug-in, "Workstation Fabric Microphone",
   that the app carries and installs, updates or removes from its Sound page
   after macOS asks for an administrator. `wsf`'s microphone refuses to record
-  it. Never loaded on a Mac yet: whether macOS accepts the project's own
-  signature on it is not known.
+  it. The installed plug-in belongs to root. Sound played into it, or into a
+  headset, never starts recording on the Mac, and a restart of the audio
+  service reopens what played. Never loaded on a Mac yet: whether macOS
+  accepts the project's own signature on it is not known.
 - An echo guard: a device does not play a peer's microphone while that peer
   hears its own microphone, and refuses to send its microphone to a peer
-  whose microphone it plays. Whichever came first wins.
+  whose microphone it plays. Whichever came first wins; of two that ask at
+  once, the one with the lower device ID plays, also after the two
+  reconnect.
 - Linux sends its system sound: what each application plays, without
   `wsf`'s own sound, loopbacks, filters, or anything `wsf`'s sound reaches.
   Only the front left, front right, mono and center channels.

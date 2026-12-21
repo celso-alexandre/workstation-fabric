@@ -4,8 +4,9 @@
 //! clicks, through one administrator prompt of macOS (`osascript`'s
 //! `do shell script ... with administrator privileges`); never `wsf` or the
 //! service. The script copies the bundle with `ditto` to
-//! `/Library/Audio/Plug-Ins/HAL`, or removes it, and restarts `coreaudiod`,
-//! which launchd starts again.
+//! `/Library/Audio/Plug-Ins/HAL`, makes it root's and writable by nobody else
+//! (`ditto` as root keeps the source's owner), or removes it, and restarts
+//! `coreaudiod`, which launchd starts again.
 //!
 //! Where the bundles are, their versions, what the app offers, the script
 //! and its quoting are pure functions, compiled and tested on every OS;
@@ -120,7 +121,8 @@ pub fn shell_command(change: Change, source: Option<&Path>) -> io::Result<String
         return Err(invalid("the app's path contains a control character"));
     }
     Ok(format!(
-        "/bin/mkdir -p {dir} && /bin/rm -rf {target} && /usr/bin/ditto {source} {target} && {restart}",
+        "/bin/mkdir -p {dir} && /bin/rm -rf {target} && /usr/bin/ditto {source} {target} && \
+         /usr/sbin/chown -R root:wheel {target} && /bin/chmod -R go-w {target} && {restart}",
         dir = shell_quote(INSTALL_DIR),
         source = shell_quote(text),
     ))
@@ -252,7 +254,8 @@ mod tests {
             format!(
                 "/bin/mkdir -p '/Library/Audio/Plug-Ins/HAL' && /bin/rm -rf {target} && \
                  /usr/bin/ditto '/Apps/It'\\''s \"x\" \\ $HOME `id`.app/Contents/Resources/\
-                 WorkstationFabricMicrophone.driver' {target} && /usr/bin/killall coreaudiod"
+                 WorkstationFabricMicrophone.driver' {target} && /usr/sbin/chown -R root:wheel {target} \
+                 && /bin/chmod -R go-w {target} && /usr/bin/killall coreaudiod"
             )
         );
         assert_eq!(

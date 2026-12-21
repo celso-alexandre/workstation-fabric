@@ -372,8 +372,15 @@ pub fn ticks_per_frame(numer: u32, denom: u32) -> f64 {
     1e9 * f64::from(denom) / (f64::from(numer) * RATE)
 }
 
-/// The seed of the zero time stamps: one time line from each start of IO.
-pub const SEED: u64 = 1;
+/// A client starts IO while `running` clients run: the clients then, and the
+/// seed of the zero time stamps, which the first client's start moves to a
+/// new one, as the clock starts a new time line then (D56). Never 0.
+pub fn start_io(running: u32, seed: u64) -> (u32, u64) {
+    match running {
+        0 => (1, seed.wrapping_add(1).max(1)),
+        running => (running.saturating_add(1), seed),
+    }
+}
 
 /// The latest zero time stamp at `now`: one every [`RING_FRAMES`] frames
 /// since IO started at host time `anchor`, as (sample time, host time).

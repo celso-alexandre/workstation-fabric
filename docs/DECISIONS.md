@@ -1467,7 +1467,16 @@ the synthetic host.
    holding the stream's state; teardown sets a closing flag (no failure is
    reported after it), stops and destroys the IOProc, removes the listener
    blocks and runs an empty synchronous block on the queue, so a listener
-   that had started has returned before the state goes. Type-checked only. A denied permission gives silence, not an error: macOS has no
+   that had started has returned before the state goes. After a review on
+   2026-12-20: an IOProc runs only the streams of its own scope
+   (`kAudioDevicePropertyIOProcStreamUsage`), so playing into a device with
+   an input, such as the virtual microphone or a headset, does not record
+   (no prompt, no indicator; a device that refuses the property keeps its
+   other streams, with a warning in the log); a restart of `coreaudiod`
+   (`kAudioHardwarePropertyServiceRestarted`, which the plug-in's Install,
+   Update and Remove cause) fails the stream, which then opens again; after
+   the first failure an IOProc formats and locks nothing more, and an
+   output's IOProc calls the fill without a lock. Type-checked only. A denied permission gives silence, not an error: macOS has no
    call that tells a process whether it may record system audio, and the
    microphone's status would need `objc2-av-foundation`, which is not in the
    tree. The bundle's `Info.plist` carries `NSAudioCaptureUsageDescription`
@@ -1488,6 +1497,9 @@ the synthetic host.
    `wsf` links to each application's playback stream, leaving out its own
    and what they feed; the microphone ends when it records `wsf`'s own
    virtual microphone, which is a source node of the process.
+   After a review on 2026-12-20: a stream reserves its samples for 8192
+   frames (PipeWire's largest quantum) when it opens, and an output gives at
+   most that many at once, so the real-time thread never allocates.
 
 Checked: the pure parts (the build rule, the wave format, samples from
 unaligned bytes, the version rule of macOS, the arithmetic of point 1, the
@@ -1640,18 +1652,28 @@ microphone to that same peer. Whichever came first wins.
   make a loop: <peer> hears this device's microphone" and asks nothing. It
   asks again when that stream ends.
 - Source side: a request for this device's microphone from a peer whose
-  microphone this device has a stored listen for is refused with the new
+  microphone this device listens to is refused with the new
   `AudioReject::Loop` (appended; protocol minor 1 has not been released and
-  0.1.1 speaks minor 0, so no released peer parses audio replies). Two
-  devices that ask at the same time are both refused, which is safe; the
-  user ends one listen.
+  0.1.1 speaks minor 0, so no released peer parses audio replies) when that
+  listen plays now, or asks right now and this device's ID sorts below the
+  peer's: of two devices that ask at once, the lower ID's listen plays. A
+  listen that waits (not connected, held back by the listener side, between
+  retries) gives way, and its listener side then holds it back. A listen
+  becomes "asking" under the same lock as its listener-side check, so a
+  source never admits a request while its own listen slips out unseen.
+  Changed on 2026-12-20 after a review: the first rule refused whenever a
+  listen was stored, so once both devices stored one (B played A's
+  microphone, A added a listen that waited, then the stream dropped for a
+  restart or the network), each refused the other for good, against
+  "whichever came first wins".
 - A sound and a microphone in opposite directions, and two sounds, stay
   allowed: the main setup, a PC that plays a Mac's sound on a headset while
   the Mac hears the PC's microphone, keeps working.
-- The rule is one pure function (`audio::loops`), unit-tested; loopback
-  tests with two nodes cover the waiting listen, the one that plays once
-  the other side stops, two stored listens that are both refused, and a
-  sound and a microphone in opposite directions.
+- The rules are pure functions (`audio::loops`, and the source side's table
+  in `node/audio.rs`), unit-tested; loopback tests with two nodes cover the
+  waiting listen, the one that plays once the other side stops, two stored
+  listens of which exactly one plays, one direction playing again after a
+  reconnection, and a sound and a microphone in opposite directions.
 
 Not detected: loops through three or more devices (A plays B's microphone,
 B plays C's, C plays A's), and a loop through a system capture that leaks
@@ -1868,7 +1890,9 @@ pure parts tested on every OS.
    false for output, `...CanBeDefaultSystemDevice` false). Transport type
    virtual. Its own clock from `mach_absolute_time` at 48 kHz, starting with
    the first client's IO, with a fixed `ZeroTimeStampPeriod` equal to the
-   ring's length (16384 frames, 341 ms) and one seed per start. No volume or
+   ring's length (16384 frames, 341 ms) and one seed per start. Amended
+   2026-12-20 after a review: the seed was a constant; it now grows with
+   each first client's StartIO, as each starts a new time line. No volume or
    mute controls: applications have their own input volume. Each frame of the
    ring keeps the sample time it was written for, so reading a part that
    `wsf` has not written since the ring last went round gives silence: a
@@ -1889,7 +1913,10 @@ pure parts tested on every OS.
    administrator privileges'`, so macOS shows its own administrator prompt.
    The command copies the bundle from the app's `Contents/Resources` with
    `/usr/bin/ditto` to `/Library/Audio/Plug-Ins/HAL/` after removing the old
-   one, or removes it, and restarts `coreaudiod` (`/usr/bin/killall
+   one, then makes it `root:wheel` and writable by its owner only (`chown -R`,
+   `chmod -R go-w`; added after a review: `ditto` as root keeps the source's
+   owner, so the installed plug-in, which `coreaudiod` loads, could belong to
+   the user), or removes it, and restarts `coreaudiod` (`/usr/bin/killall
    coreaudiod`; launchd starts it again). Every path is absolute and quoted
    for both AppleScript and the shell; the app's own path is the only
    variable part, and a path with a control character is refused. Nothing

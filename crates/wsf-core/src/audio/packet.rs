@@ -74,16 +74,29 @@ impl<'a> AudioDatagram<'a> {
 /// What a listener lets through of a stream's datagrams before it takes the
 /// mixer's lock: about twice the rate a source sends (one datagram per 10 ms
 /// frame), and a second of them at once after a stall. A peer that floods
-/// loses the rest, and the other streams keep the mixer.
+/// loses the rest, and the other streams keep the mixer. On the source,
+/// [`ArrivalLimit::feedback`] does the same for reports before the encoder's
+/// lock.
 #[derive(Debug, Clone)]
 pub struct ArrivalLimit {
     tokens: f64,
     last: Option<Duration>,
+    /// Datagrams a second, and at most at once.
+    rate: f64,
+    burst: f64,
 }
 
 impl ArrivalLimit {
-    const RATE: f64 = 200.0;
-    const BURST: f64 = 100.0;
+    /// The source's limit for reports, which come every 100 ms: one per
+    /// 50 ms, none saved up.
+    pub fn feedback() -> ArrivalLimit {
+        ArrivalLimit {
+            tokens: 1.0,
+            last: None,
+            rate: 20.0,
+            burst: 1.0,
+        }
+    }
 
     /// Whether a datagram that arrived at `now` may go on.
     pub fn allow(&mut self, now: Duration) -> bool {
@@ -91,7 +104,7 @@ impl ArrivalLimit {
             .last
             .map_or(Duration::ZERO, |last| now.saturating_sub(last));
         self.last = Some(now);
-        self.tokens = (self.tokens + since.as_secs_f64() * Self::RATE).min(Self::BURST);
+        self.tokens = (self.tokens + since.as_secs_f64() * self.rate).min(self.burst);
         let allowed = self.tokens >= 1.0;
         if allowed {
             self.tokens -= 1.0;
@@ -103,8 +116,10 @@ impl ArrivalLimit {
 impl Default for ArrivalLimit {
     fn default() -> ArrivalLimit {
         ArrivalLimit {
-            tokens: ArrivalLimit::BURST,
+            tokens: 100.0,
             last: None,
+            rate: 200.0,
+            burst: 100.0,
         }
     }
 }
@@ -195,5 +210,15 @@ mod tests {
         // One every millisecond for 10 s: about 200 a second.
         let flood = (1..=10_000).filter(|n| limit.allow(ms(10_000 + n))).count();
         assert!((1999..=2001).contains(&flood), "{flood}");
+        // Reports at the source: every 100 ms all pass; a flood gets one per
+        // 50 ms.
+        let mut reports = ArrivalLimit::feedback();
+        assert!((0..100).all(|n| reports.allow(ms(n * 100))));
+        let flood = (0..10_000).filter(|_| reports.allow(ms(20_000))).count();
+        assert_eq!(flood, 1);
+        let flood = (1..=10_000)
+            .filter(|n| reports.allow(ms(20_000 + n)))
+            .count();
+        assert!((199..=201).contains(&flood), "{flood}");
     }
 }
