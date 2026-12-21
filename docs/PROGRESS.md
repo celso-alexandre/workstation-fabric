@@ -261,11 +261,13 @@ with `cargo build --release`.
 
 ## Phase 4 status (2026-12-20)
 
-D48, D49 and D50. The core, the node, the console, the app and an adapter per
-OS. Nothing has played or recorded a sound on a real machine: the Windows
+D48 to D53. The core, the node, the console, the app with its Sound page,
+the audio threads, destinations, the echo guard and an adapter per OS. Nothing has played or recorded a sound on a real machine: the Windows
 adapter is compiled, the macOS one type-checked, and the Linux one ran
 against a private PipeWire daemon without devices. The tests below ran on
 Windows and in WSL2 (Ubuntu 26.04) on 2026-12-20; macOS is type-checked only.
+The rows of D51 to D53 ran on Windows; in WSL2 that code was compiled and the
+Sound page rendered offscreen, and the Linux gate runs the rest.
 Part 6 of the batched hardware session above is the first test on real
 machines.
 
@@ -280,14 +282,19 @@ machines.
 | Mixer: channels, volume, mute, clamp | Done in simulation | Unit tests through Opus: stereo kept apart, mono to both, stereo to mono averaged, volume 50 a quarter, a muted track silent, the sum clamped |
 | The whole path over a simulated link | Done in simulation | `audio/sim.rs`, 60 s in virtual time, stereo at 128 kbit/s, the source's clock 200 ppm fast or slow, 1 ms plus 0 to 20 ms of delay and 2 % loss each way, the output at 44.1 kHz. From 10 s on (the loop settles in about 5 s): the delay within 1.6 ms of its target of about 29 ms, no late or dropped frame, concealments at most one more than the frames whose two datagrams were both lost, the mean correction within 18 ppm of the drift, a median SNR of 43 dB (Opus alone: 43 dB), and the tone at the source's 1000 Hz × (1 ± 200 ppm) within 0.25 Hz. Measured over six seeds. Without the correction the delay runs 11 ms away from its target in the same minute; a third test checks that |
 | Streams between nodes | Done in simulation | `tests/audio.rs` on loopback with the synthetic host: a tone heard after `listen` until `unlisten`, one output for two streams, each permission on its own and granted while the listener keeps asking, withdrawal ending only its stream, unpairing on either side, mute and volume 0 silent, a stored listen with its volume and mute after a restart, a peer of minor 0 never asked while the same device on minor 1 is, a source that refuses without permission, replaces a repeated request and says `Unsupported` without an audio host, and an output that fails (a pulled headset) ending its stream, which then plays on a new output |
-| Console (`listen`, `unlisten`, `volume`, `mute`, `unmute`, `audio`, `allow` and `deny` with `audio` and `microphone`, `--test-audio`) | Done in simulation | Console test with two `wsf run --test-audio` processes: refused, allowed, playing, counters, muted, withdrawn |
+| Console (`listen` with a destination, `unlisten`, `volume`, `mute`, `unmute`, `audio`, `allow` and `deny` with `audio` and `microphone`, `--test-audio`) | Done in simulation | Console test with two `wsf run --test-audio` processes: refused, allowed, playing, counters, muted, the open destination and the virtual microphone's status, moved to the virtual microphone still muted, withdrawn |
 | App: permission rows, tray checks, "Play its sound here" | Unit-tested | Model tests of the rows, the checks, the locks without a capture or an audio host and the console lines they send; the window was not opened |
 | A capture that gives nothing turns into silence (`audio::Gaps`, the capture thread of Linux and macOS) | Done in simulation | Unit tests: silence at the device's rate once it gives nothing for longer than 20 ms or two of its packets, then at every check; a minute of 20 ms steps is exactly a minute of frames, also at 44.1 kHz; frames a device reports as skipped filled once, less what was made up; none made up for packets every 21.3 ms with 5 ms of jitter (a first version made up 3.8 s a minute there); the watch thread passes samples through and fills a quiet device |
 | Windows adapter: process loopback without `wsf`'s own sound, microphone, output (WASAPI) | Compiled | Unit tests of the build rule (20348), the wave format and samples from unaligned bytes. The test that plays and records (`live_audio_endpoints`, `WSF_LIVE_AUDIO_TESTS=1`) has not run |
 | macOS adapter: process tap without `wsf`'s process, microphone, output (Core Audio); the bundle's usage texts | Type-checked | Unit tests of the version rule (14.2) and of interleaving buffer lists, on every OS; xtask tests that the bundle's `Info.plist` and the `.dmg`'s extra plist carry `NSAudioCaptureUsageDescription` and `NSMicrophoneUsageDescription` |
 | Linux adapter: output and microphone through PipeWire; no system audio | Done in simulation | WSL2, a private PipeWire 1.6.2 daemon with only a dummy driver and a null sink, no route to a device or to WSLg's sound (`scripts/linux-pipewire-test.sh`): a 1 kHz tone played into the sink came back from its monitor at amplitude 0.25 with the right channel order; a microphone stream without a source delivered silence at 48 kHz; 20 outputs opened and closed left no file or thread behind. Unit tests of the format's POD words (pinned against gcc) and of which bytes of a buffer are read |
-| Mixer page in the app | Not started | Next |
-| Virtual microphone | Not started | Not built (D49) |
+| Sound page in the app, tray volume and microphone entries (D51) | Unit-tested | Model tests of the rows (online first, sound and microphone), their states in plain words, volume steps of 10, mute, "Play on" shown and locked by the virtual microphone's status, who hears this device, what it can do, the tray's checks and volume submenu, and the console lines each sends. Rendered offscreen in WSL2, light and dark, with a sound playing, a microphone held by the echo guard, a stream heard by a peer and a ready virtual microphone (`render_pages`); the window was not opened |
+| Playback thread and ring (D52) | Done in simulation | Unit tests in virtual time: through the ring the tone starts after the jitter buffer's delay as when the callback mixed itself, within 5 ms (rendering for the refill's time put it 20 ms later); no gap at the start or while the thread keeps up, 7 or 8 gaps for ten calls while it stalls; after a change of format 30 ms of silence, then the tone at the new rate at over 30 dB. Every loopback test plays through it |
+| Capture hand-offs by polling, the Windows passthrough (D52) | Unit-tested | The hand-off thread's tests (every sample through, silence for a quiet device, a panic is a failure) and a passthrough that makes up nothing. The Windows capture path is compiled, never run |
+| macOS device listeners as blocks on a serial queue, drained at teardown (D50 point 3 as amended) | Type-checked | `scripts/macos-typecheck/run.sh` |
+| Destinations and the virtual microphone in the core (D51) | Done in simulation | Loopback tests with the synthetic host: a sound on the virtual microphone and none on the speakers; moved to the speakers with its volume and mute; the virtual microphone kept open while its listen is refused, closed with the unlisten; asking for it where it is not ready fails with the reason and stores nothing. A `layout.json` without destinations loads as speakers |
+| Echo guard (D53) | Done in simulation | Unit test of the rule; loopback tests: a listen of a peer's microphone waits ("would make a loop") while that peer hears this microphone, the peer captures nothing for it, and it plays once the other listen ends; listens of each other's microphone stored before connecting are both refused; a sound and a microphone in opposite directions both play |
+| Virtual microphone on a real OS | Not started | Windows: unsupported, it needs a signed audio driver. Linux (a PipeWire source node) and macOS (a HAL plug-in) in later passes |
 | Two real machines | Not tried | Part 6 of the batched hardware session |
 
 Each test above except the console test was seen to fail with its logic
@@ -302,35 +309,49 @@ swapped (the private-daemon test). Swapping the positions of the format
 offer alone passes that test, as the monitor reads with the same offer. The
 tests added after the reviews below failed before their fixes, as listed
 there.
+The tests of D51 to D53 were seen to fail on 2026-12-20 with each new rule
+broken once: the mixer rendering for the refill's time, a new format keeping
+or merely dropping the ring, a shortfall not counted, the target without its
+second poll, the ring's reader ignoring a discard, the loop rule on any
+microphone, either side of the echo guard removed, an ended outgoing stream
+that wakes no listen, the virtual microphone closing with its last stream or
+not on unlisten, a new destination that does not restart the stream,
+`virtual-mic` accepted when not ready, `layout.json` without a default
+destination, a passthrough that makes up silence, volume steps off the grid
+and the loop state not in plain words.
 
 ### Limits and open problems (Phase 4)
 
-- Encoding: on Linux and macOS the device's callback only copies samples into
-  a ring, and a thread of `wsf` encodes them. On Windows the capture's own
-  thread, which `wsf` runs in MMCSS's "Pro Audio" task, encodes. If Part 6
-  hears glitches in what a source sends, the Windows capture gets the same
-  hand-off.
-- Playing: the mixer decodes and resamples on the output's thread, under its
-  lock: Core Audio's real-time IOProc on macOS, PipeWire's real-time thread
-  on Linux, `wsf`'s MMCSS thread on Windows. Arrivals take the same lock
-  briefly. A hand-off through a ring comes if Part 6 hears glitches.
-- Echo: two devices that each play the other's microphone echo when a
-  microphone hears its speaker, or when the default input is a loopback
-  device. Nothing prevents that loop yet; out of scope for now.
-- macOS: removing a device listener may not wait for a call of it that has
-  started, so the listener could read the stream's state after it was freed.
-  The fix, a listener block on a serial queue that is drained before the
-  state goes, needs the `block2` and `dispatch2` features of
-  `objc2-core-audio`, which are not enabled; open.
+- Latency of the ring (D52): the playback thread keeps two of the device's
+  requests and two polls, at least 20 ms: 30 ms for a device that asks 10 ms
+  at once, 53 ms for PipeWire's default quantum of 1024 frames. Volume and
+  mute apply after it. Whether 5 ms polls keep up on a loaded machine, and
+  what the gap counters say, is for Part 6.
+- A change of the output's format (rate or channels) plays as much silence
+  as the ring held, then the new format. No adapter changes format while it
+  runs today (macOS ends the stream instead), so this path ran in unit tests
+  only.
+- Windows capture: the hand-off ring holds 2.5 s, so the up to 2 s of
+  silence that a held-up capture thread makes up at once fit (a unit test;
+  half a second dropped them). A thread that encodes 2.5 s behind drops
+  chunks (logged at debug level), and the listener starts again from the
+  frames that follow.
+- Echo guard (D53): loops through three or more devices are not detected,
+  nor one through a default input that is a loopback device. Two devices
+  that ask for each other's microphone at once are both refused until one
+  listen ends.
+- Virtual microphone: none on a real OS yet. Windows needs a signed audio
+  driver; Linux and macOS come in later passes.
 - Asked by the review of the adapters, open until Part 6 or later: which
   program macOS names in its prompts when the app starts `wsf service`
   through launchd; whether an aggregate device that holds only the tap runs
   its IOProc; the units of WASAPI's device position under process loopback;
   whether PipeWire can still run a call queued on its loop while a stream is
   torn down.
-- macOS: the capture's IOProc wakes the hand-off thread with Rust's
-  `Thread::unpark`; whether that is safe on Core Audio's real-time thread is
-  unverified (Part 6 step 3 will show dropouts if not).
+- macOS: whether the HAL dispatches a listener block after
+  `AudioObjectRemovePropertyListenerBlock` has returned is not documented;
+  the teardown drains the queue after removing them, and each block holds
+  the stream's state, so a late one is harmless. Type-checked only.
 
 ## Review of the audio code (2026-12-20)
 

@@ -16,16 +16,18 @@
 use std::ffi::{CStr, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
+use block2::RcBlock;
+use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2::AllocAnyThread;
 use objc2_core_audio::{
     AudioDeviceCreateIOProcID, AudioDeviceDestroyIOProcID, AudioDeviceIOProcID, AudioDeviceStart,
     AudioDeviceStop, AudioHardwareCreateAggregateDevice, AudioHardwareCreateProcessTap,
     AudioHardwareDestroyAggregateDevice, AudioHardwareDestroyProcessTap,
-    AudioObjectAddPropertyListener, AudioObjectGetPropertyData, AudioObjectID,
-    AudioObjectPropertyAddress, AudioObjectRemovePropertyListener, CATapDescription,
+    AudioObjectAddPropertyListenerBlock, AudioObjectGetPropertyData, AudioObjectID,
+    AudioObjectPropertyAddress, AudioObjectRemovePropertyListenerBlock, CATapDescription,
     CATapMuteBehavior, kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceIsStackedKey,
     kAudioAggregateDeviceNameKey, kAudioAggregateDeviceTapAutoStartKey,
     kAudioAggregateDeviceTapListKey, kAudioAggregateDeviceUIDKey,
@@ -44,6 +46,7 @@ use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFString, CFType};
 use objc2_foundation::{NSArray, NSNumber, NSProcessInfo};
 use wsf_core::audio::{
     AudioFormat, AudioHost, AudioSource, AudioStream, CaptureFn, FailedFn, OutputFn,
+    VirtualMicrophone,
 };
 use wsf_core::{Error, Result};
 
@@ -114,6 +117,12 @@ struct Host {
 }
 
 impl AudioHost for Host {
+    fn virtual_microphone(&self) -> VirtualMicrophone {
+        VirtualMicrophone::Unsupported(
+            "not available on macOS yet: it needs an audio plug-in".into(),
+        )
+    }
+
     fn sources(&self) -> Vec<AudioSource> {
         match self.taps {
             true => vec![AudioSource::System, AudioSource::Microphone],
@@ -311,7 +320,7 @@ enum Work {
     Output(Mutex<OutputFn>),
 }
 
-/// What the IOProc and the listener work with.
+/// What the IOProc and the listeners work with.
 struct Client {
     device: AudioObjectID,
     /// Input or output.
@@ -319,12 +328,16 @@ struct Client {
     format: AudioFormat,
     work: Work,
     failure: Failure,
+    /// Set when the stream is being torn down: no failure is reported after.
+    closing: AtomicBool,
 }
 
 impl Client {
     fn fail(&self, why: &str) {
-        self.failure
-            .fail(Error::Audio(format!("Core Audio: {why}")));
+        if !self.closing.load(Ordering::SeqCst) {
+            self.failure
+                .fail(Error::Audio(format!("Core Audio: {why}")));
+        }
     }
 }
 
@@ -383,8 +396,9 @@ unsafe fn silence(list: NonNull<AudioBufferList>) {
     }
 }
 
-/// Moves one cycle's samples: no lock that another thread holds for long, and
-/// no allocation, on the HAL's real-time thread.
+/// Moves one cycle's samples on the HAL's real-time thread: a copy into the
+/// capture's ring, or from the playback thread's ring (D52), without a lock
+/// that another thread takes and without an allocation.
 unsafe extern "C-unwind" fn io_proc(
     _device: AudioObjectID,
     _now: NonNull<AudioTimeStamp>,
@@ -395,14 +409,17 @@ unsafe extern "C-unwind" fn io_proc(
     client: *mut c_void,
 ) -> OSStatus {
     // SAFETY: the HAL calls this with the client of `Running::start`, which
-    // lives until the IOProc is destroyed, and with lists that are valid
-    // during the call.
+    // `Running` keeps until the IOProc is destroyed, and with lists that are
+    // valid during the call.
     let client = unsafe { &*client.cast::<Client>() };
     let channels = usize::from(client.format.channels);
     let done = catch_unwind(AssertUnwindSafe(|| match &client.work {
         // SAFETY: as above.
         Work::Capture(delivery) => match unsafe { first(input) } {
-            Some((count, samples)) if count == channels => delivery.deliver(samples),
+            Some((count, samples)) if count == channels => {
+                // A full ring drops them; the thread makes up the silence.
+                delivery.deliver(samples);
+            }
             Some(_) => client.fail("the device's channels changed"),
             None => {}
         },
@@ -427,46 +444,44 @@ unsafe extern "C-unwind" fn io_proc(
     0
 }
 
-/// The device was lost, or its rate or format changed.
-unsafe extern "C-unwind" fn device_changed(
-    device: AudioObjectID,
-    _count: u32,
-    _addresses: NonNull<AudioObjectPropertyAddress>,
-    client: *mut c_void,
-) -> OSStatus {
-    // SAFETY: the client of `Running::start`, which lives until the listeners
-    // are removed.
-    let client = unsafe { &*client.cast::<Client>() };
+/// The device was lost, or its rate or format changed. On the queue of the
+/// stream's listeners.
+fn device_changed(client: &Client) {
     let checked = catch_unwind(AssertUnwindSafe(|| {
         let address = address(
             kAudioDevicePropertyDeviceIsAlive,
             kAudioObjectPropertyScopeGlobal,
         );
         // SAFETY: the property is a `u32`.
-        let alive: Result<u32> = unsafe { property(device, address, None) };
+        let alive: Result<u32> = unsafe { property(client.device, address, None) };
         if !matches!(alive, Ok(alive) if alive != 0) {
             client.fail("the audio device is gone");
-        } else if stream_format(device, client.scope).ok() != Some(client.format) {
+        } else if stream_format(client.device, client.scope).ok() != Some(client.format) {
             client.fail("the device's rate or format changed");
         }
     }));
     if checked.is_err() {
         client.fail("a panic while checking the device");
     }
-    0
 }
+
+/// A listener of a device's properties, as Core Audio calls it.
+type Listener = RcBlock<dyn Fn(u32, NonNull<AudioObjectPropertyAddress>)>;
 
 /// An IOProc running on a device, with listeners for its loss and its
 /// changes. All stop when this is dropped.
 struct Running {
-    client: *mut Client,
+    client: Arc<Client>,
     proc_id: AudioDeviceIOProcID,
-    /// The listeners added so far.
-    listening: usize,
+    /// Where the listeners run, one at a time.
+    queue: DispatchRetained<DispatchQueue>,
+    /// The listeners added so far, with their properties.
+    listeners: Vec<(AudioObjectPropertyAddress, Listener)>,
 }
 
-// SAFETY: the HAL's objects are used from any thread; the client is shared
-// with the HAL's threads only through `Sync` fields.
+// SAFETY: the HAL's objects and the queue are used from any thread. The
+// listener blocks hold only an `Arc` of the client, whose fields are `Sync`,
+// and are touched here only to remove them.
 unsafe impl Send for Running {}
 
 impl Running {
@@ -477,37 +492,47 @@ impl Running {
         work: Work,
         failure: Failure,
     ) -> Result<Running> {
-        let client = Box::into_raw(Box::new(Client {
+        let client = Arc::new(Client {
             device,
             scope,
             format,
             work,
             failure,
-        }));
+            closing: AtomicBool::new(false),
+        });
         let mut running = Running {
-            client,
+            client: client.clone(),
             proc_id: None,
-            listening: 0,
+            queue: DispatchQueue::new("wsf-audio-device", None),
+            listeners: Vec::new(),
         };
-        // SAFETY: the client lives until `drop`, which stops and destroys
-        // the IOProc and removes the listeners before it frees the client.
+        let data = Arc::as_ptr(&client).cast_mut().cast();
+        // SAFETY: `running` keeps the client until `drop`, which stops and
+        // destroys the IOProc first. Each listener block holds the client
+        // itself; Core Audio copies the block and keeps the queue until the
+        // block is removed, which `drop` does.
         unsafe {
             let status = AudioDeviceCreateIOProcID(
                 device,
                 Some(io_proc),
-                client.cast(),
+                data,
                 NonNull::from(&mut running.proc_id),
             );
             checked(status, "creating an IOProc")?;
             for address in watched(scope) {
-                let status = AudioObjectAddPropertyListener(
+                let watcher = client.clone();
+                let listener: Listener =
+                    RcBlock::new(move |_: u32, _: NonNull<AudioObjectPropertyAddress>| {
+                        device_changed(&watcher)
+                    });
+                let status = AudioObjectAddPropertyListenerBlock(
                     device,
                     NonNull::from(&address),
-                    Some(device_changed),
-                    client.cast(),
+                    Some(&running.queue),
+                    RcBlock::as_ptr(&listener),
                 );
                 checked(status, "listening to the device")?;
-                running.listening += 1;
+                running.listeners.push((address, listener));
             }
             checked(
                 AudioDeviceStart(device, running.proc_id),
@@ -520,26 +545,29 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
+        let device = self.client.device;
+        self.client.closing.store(true, Ordering::SeqCst);
         // SAFETY: undoes `start` in reverse. `AudioDeviceStop` waits for an
-        // IOProc that runs; then nothing uses the client any more, except a
-        // listener that the HAL already started (an open problem, see
-        // PROGRESS.md).
+        // IOProc that runs, so the IOProc's pointer to the client is unused
+        // from here on. The listeners are removed with the block and queue
+        // they were added with.
         unsafe {
-            let (device, scope) = ((*self.client).device, (*self.client).scope);
             if self.proc_id.is_some() {
                 AudioDeviceStop(device, self.proc_id);
                 AudioDeviceDestroyIOProcID(device, self.proc_id);
             }
-            for address in &watched(scope)[..self.listening] {
-                AudioObjectRemovePropertyListener(
+            for (address, listener) in &self.listeners {
+                AudioObjectRemovePropertyListenerBlock(
                     device,
                     NonNull::from(address),
-                    Some(device_changed),
-                    self.client.cast(),
+                    Some(&self.queue),
+                    RcBlock::as_ptr(listener),
                 );
             }
-            drop(Box::from_raw(self.client));
         }
+        // A listener that was dispatched before its removal runs before this
+        // returns; it holds the client, and `closing` keeps it quiet.
+        self.queue.exec_sync(|| {});
     }
 }
 

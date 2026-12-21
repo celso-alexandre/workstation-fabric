@@ -230,6 +230,9 @@ pub enum AudioReject {
     Unsupported,
     TooMany,
     Failed,
+    /// The echo guard (D53): this device plays the microphone of the peer
+    /// that asks for its microphone.
+    Loop,
 }
 
 /// Why the source ended an audio stream.
@@ -250,6 +253,7 @@ impl std::fmt::Display for AudioReject {
             AudioReject::Unsupported => "unsupported",
             AudioReject::TooMany => "too many streams",
             AudioReject::Failed => "failed",
+            AudioReject::Loop => "it would make a loop",
         })
     }
 }

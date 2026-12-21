@@ -265,8 +265,23 @@ fn a_test_tone_is_heard_between_two_nodes() {
     listener.send(&format!("mute {source_id}"));
     listener.send("audio");
     listener.expect(&format!(
-        "sound of {source_id} beta played here: running, Opus stereo 128 kbit/s, volume 100, muted"
+        "sound of {source_id} beta played on the speakers: running, Opus stereo 128 kbit/s, volume 100, muted"
     ));
+    listener.expect("speakers: open, ");
+    listener.expect("virtual microphone: ready");
+    // Another destination restarts the stream there, still muted.
+    listener.send(&format!("listen {source_id} audio virtual-mic"));
+    listener.expect(&format!(
+        "not playing the sound of {source_id} beta: moved to another destination"
+    ));
+    listener.expect(&format!(
+        "playing the sound of {source_id} beta (Opus stereo 128 kbit/s)"
+    ));
+    listener.send("audio");
+    listener.expect(&format!(
+        "sound of {source_id} beta played on the virtual microphone: running, Opus stereo 128 kbit/s, volume 100, muted"
+    ));
+    listener.expect("virtual-mic: open, ");
     source.send("audio");
     source.expect(&format!(
         "sound of this device heard by {listener_id} alpha: running"

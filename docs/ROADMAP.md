@@ -33,8 +33,11 @@ The phases below keep their content, but the work goes in this order:
    Phase 3 waits for its hardware session: the audio core, streams between
    nodes, the console and the app (D48, D49), tested in simulation, and the
    adapters that capture and play on each OS (D50), none of them run on a real
-   machine yet. Next: their hardware session (Part 6 of the batched session in
-   [PROGRESS.md](PROGRESS.md)), then a mixer page in the app.
+   machine yet. Then the Sound page, the audio threads, destinations with the
+   virtual microphone in the core, and the echo guard (D51 to D53). Next:
+   system audio and a virtual microphone on Linux, the macOS virtual
+   microphone, then their hardware session (Part 6 of the batched session in
+   [PROGRESS.md](PROGRESS.md)).
 
 This departs from the rule above that every phase lands on all three systems
 before the next: Phase 3 stays open meanwhile. See D36.
@@ -181,7 +184,11 @@ buffer, drift compensation by resampling, a mixer with volume and mute per
 sound, two permissions (`audio`, `microphone`), the console and the app's
 switches. Adapters per OS the same day (D50): WASAPI on Windows, Core Audio
 on macOS, PipeWire on Linux, where system audio is not offered yet; none has
-run on a real machine. Virtual microphones are not built (D49).
+run on a real machine. Then (D51 to D53): a Sound page in the app, mixing on
+a thread of `wsf` with the devices only copying, destinations (the speakers
+or a virtual microphone) in the core, and an echo guard between two
+microphones. No OS has a virtual microphone yet; Windows would need a signed
+audio driver.
 
 ## Phase 5: native interface
 

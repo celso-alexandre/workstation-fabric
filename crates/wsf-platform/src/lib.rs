@@ -108,9 +108,12 @@ mod displays;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 mod picture;
 
-// Keeps audio captures continuous on Linux and macOS; plain `std`, tested on
-// every OS.
-#[cfg_attr(windows, allow(dead_code))]
+// Hands audio captures off the device's thread (Windows, Linux, macOS) and
+// keeps them continuous; plain `std`, tested on every OS.
+#[cfg_attr(
+    not(any(windows, target_os = "linux", target_os = "macos")),
+    allow(dead_code)
+)]
 mod steady;
 
 // Pure helpers of the Linux adapter, compiled everywhere for the same reason.

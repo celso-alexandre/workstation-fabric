@@ -25,14 +25,16 @@ mod linux {
     use wsf_app::bridge::{Bridge, FromService, ServiceState};
     use wsf_app::model::Updates;
     use wsf_app::ui::{MainWindow, Page, Store};
+    use wsf_core::audio::{AudioSource, Destination, VirtualMicrophone};
     use wsf_core::control::{
-        DeviceInfo, DisplayInfo, EventLine, KeyMapInfo, LineKind, OwnershipInfo, PairingInfo,
-        PairingPrompt, PeerInfo, PeerScreens, Running, ServiceSettings, SessionView, Snapshot,
+        AudioInfo, AudioOutputInfo, DeviceInfo, DisplayInfo, EventLine, KeyMapInfo, LineKind,
+        OwnershipInfo, PairingInfo, PairingPrompt, PeerInfo, PeerScreens, Running, ServiceSettings,
+        SessionView, Snapshot,
     };
     use wsf_core::kvm::Side;
     use wsf_core::protocol::ScreenInfo;
     use wsf_core::video::{DisplayMode, DisplayTarget};
-    use wsf_core::{DeviceId, DiscoveredPeer, DisplayRole, PairedPeer};
+    use wsf_core::{AudioRole, DeviceId, DiscoveredPeer, DisplayRole, PairedPeer};
     use wsf_update::{Asset, Feed, Kind, Latest, Report};
 
     fn screen(x: i32) -> ScreenInfo {
@@ -47,7 +49,9 @@ mod linux {
     }
 
     /// Two paired devices (one online, controlled and shown on monitor 2,
-    /// one offline), one more on the network; with `prompt` a pairing.
+    /// one offline), one more on the network; with `prompt` a pairing. The
+    /// Mac's sound plays here, its microphone waits on the echo guard because
+    /// it hears this PC's microphone, and the virtual microphone is ready.
     fn fixture(prompt: bool) -> Snapshot {
         let this = DeviceId([1; 32]);
         let mac = DeviceId([0xaa; 32]);
@@ -58,6 +62,7 @@ mod linux {
         macbook.allow_control = true;
         macbook.allow_clipboard = true;
         macbook.allow_view = true;
+        macbook.allow_microphone = true;
         let mut workstation = PairedPeer::new(
             linux,
             "Linux workstation",
@@ -86,7 +91,7 @@ mod linux {
                 display_viewer: true,
                 clipboard: true,
                 discovery: true,
-                audio: false,
+                audio: true,
             },
             permissions: Vec::new(),
             peers: vec![
@@ -169,8 +174,52 @@ mod linux {
                 fkeys: "mac".into(),
                 presets: vec!["ctrl-is-command".into(), "mac-functions".into()],
             }],
-            audio: Vec::new(),
-            audio_capture: Vec::new(),
+            audio: vec![
+                AudioInfo {
+                    role: AudioRole::Listener,
+                    peer: mac,
+                    source: AudioSource::System,
+                    state: "running".into(),
+                    config: Some("Opus stereo 128 kbit/s".into()),
+                    volume: 70,
+                    muted: false,
+                    to: Destination::Speakers,
+                    stats: vec![AUDIO_STATS.into()],
+                },
+                AudioInfo {
+                    role: AudioRole::Listener,
+                    peer: mac,
+                    source: AudioSource::Microphone,
+                    state:
+                        "waiting (would make a loop: MacBook Pro hears this device's microphone)"
+                            .into(),
+                    config: None,
+                    volume: 100,
+                    muted: false,
+                    to: Destination::VirtualMicrophone,
+                    stats: Vec::new(),
+                },
+                AudioInfo {
+                    role: AudioRole::Source,
+                    peer: mac,
+                    source: AudioSource::Microphone,
+                    state: "running".into(),
+                    config: Some("Opus mono 64 kbit/s".into()),
+                    volume: 100,
+                    muted: false,
+                    to: Destination::Speakers,
+                    stats: vec![
+                        "sent 41210 of 41210 frames; the listener concealed 3, buffer 31.2 ms"
+                            .into(),
+                    ],
+                },
+            ],
+            audio_capture: vec![AudioSource::System, AudioSource::Microphone],
+            virtual_microphone: VirtualMicrophone::Ready,
+            audio_outputs: vec![AudioOutputInfo {
+                to: Destination::Speakers,
+                gaps: 2,
+            }],
             pairing: PairingInfo {
                 window_open: prompt,
                 window_secs_left: if prompt { 102 } else { 0 },
@@ -241,6 +290,9 @@ measured:  0.4 of 66.4 Mbit/s, loss 0.0 %, parity 5.0 %, round trip 2.7 ms
            to decoded 0.4 ms (p99 0.7), to presented 2.3 ms (p99 4.1), between frames 16.7 ms (p99 17.1)
            frames: 11387 sent, 11387 received, 11380 shown, 7 skipped, 0 dropped, 9 recovered by resend, 0 by parity
 estimated: network one way 1.4 ms (half the round trip), capture to presented 12.4 ms (measured stages plus network, not glass to glass)";
+
+    /// The counters of a sound that plays, as the console prints them.
+    const AUDIO_STATS: &str = "received 41207, concealed 3, late 0, dropped 0; buffer 29.8 ms (target 29.0 ms), correction +18 ppm";
 
     /// Event lines of every kind, a few seconds apart.
     fn lines(mac: DeviceId) -> Vec<EventLine> {
@@ -330,6 +382,17 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                     &path,
                 );
             }
+            // The whole Sound page.
+            let path = dir.join(format!("sound-full-{theme}.png"));
+            render(
+                &mut cx,
+                fixture(false),
+                Page::Sound,
+                dark,
+                Updates::default(),
+                1300.,
+                &path,
+            );
             let path = dir.join(format!("pairing-{theme}.png"));
             render(
                 &mut cx,

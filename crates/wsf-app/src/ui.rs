@@ -15,6 +15,7 @@ use gpui::{
 use gpui::{Div, Role};
 use jiff::tz::TimeZone;
 use wsf_core::DeviceId;
+use wsf_core::audio::{AudioSource, Destination};
 use wsf_core::control::{MAX_LINES, OwnershipInfo, PairingPrompt, PeerInfo, Snapshot};
 
 use wsf_update::install::{self, Done, Installed, Ready};
@@ -474,16 +475,18 @@ pub enum Page {
     Devices,
     Arrangement,
     Displays,
+    Sound,
     KeyMaps,
     Diagnostics,
     Settings,
 }
 
 impl Page {
-    pub const ALL: [Page; 6] = [
+    pub const ALL: [Page; 7] = [
         Page::Devices,
         Page::Arrangement,
         Page::Displays,
+        Page::Sound,
         Page::KeyMaps,
         Page::Diagnostics,
         Page::Settings,
@@ -494,6 +497,7 @@ impl Page {
             Page::Devices => "Devices",
             Page::Arrangement => "Arrangement",
             Page::Displays => "Displays",
+            Page::Sound => "Sound",
             Page::KeyMaps => "Key maps",
             Page::Diagnostics => "Diagnostics",
             Page::Settings => "Settings",
@@ -505,6 +509,7 @@ impl Page {
             Page::Devices => "devices",
             Page::Arrangement => "arrangement",
             Page::Displays => "displays",
+            Page::Sound => "sound",
             Page::KeyMaps => "keymaps",
             Page::Diagnostics => "diagnostics",
             Page::Settings => "settings",
@@ -633,12 +638,15 @@ impl MainWindow {
         self.page == Page::Devices && self.store.read(cx).window_secs_left().is_some()
     }
 
-    /// Asks the bridge for a snapshot every second while the Displays page
-    /// shows counters of a running display, and stops it otherwise.
+    /// Asks the bridge for a snapshot every second while the Displays or the
+    /// Sound page shows counters of a running stream, and stops it otherwise.
     fn poll_if_needed(&mut self, cx: &mut Context<Self>) {
-        let store = self.store.read(cx);
-        let wanted =
-            self.page == Page::Displays && store.live().is_some_and(model::displays_running);
+        let live = self.store.read(cx).live();
+        let wanted = match self.page {
+            Page::Displays => live.is_some_and(model::displays_running),
+            Page::Sound => live.is_some_and(model::sound_running),
+            _ => false,
+        };
         if wanted != self.polling {
             self.bridge.send(ToService::Poll(wanted));
             self.polling = wanted;
@@ -1120,6 +1128,7 @@ impl Render for MainWindow {
             Page::Devices => self.devices(&ui, cx).into_any_element(),
             Page::Arrangement => self.arrangement(&ui, window, cx),
             Page::Displays => self.displays(&ui, cx),
+            Page::Sound => self.sound(&ui, cx),
             Page::KeyMaps => self.keymaps(&ui, cx),
             Page::Diagnostics => self.diagnostics(&ui, cx),
             Page::Settings => self.settings(&ui, cx).into_any_element(),
@@ -1615,7 +1624,7 @@ impl MainWindow {
             ui.setting(i == 0, row.title.clone(), row.detail.clone(), switch)
         }));
 
-        let (playing, locked, command) = model::sound_switch(s, peer);
+        let (playing, locked, command) = model::sound_switch(s, peer, AudioSource::System);
         let title = "Play its sound here";
         let detail = match locked {
             false => format!("Whenever {} is connected and allows it", p.name),
@@ -2417,6 +2426,135 @@ impl MainWindow {
             .into_any_element()
     }
 
+    /// The Sound page: sounds of peers played here, who hears this device,
+    /// and what this device can do with sound (D51).
+    fn sound(&self, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
+        let store = self.store.read(cx);
+        let Some(s) = store.snapshot.clone() else {
+            return self.waiting(ui, Page::Sound);
+        };
+        let live = store.state == ServiceState::Connected;
+        let bridge = store.bridge.clone();
+        let os = std::env::consts::OS;
+        let kind = model::device_kind(os);
+        let t = ui.t;
+        let run = |command: Command| on_run(&bridge, command);
+
+        let played: Vec<Div> = model::sound_rows(&s)
+            .chunks(2)
+            .enumerate()
+            .map(|(n, rows)| {
+                let card = ui.card();
+                card.children(rows.iter().enumerate().map(|(i, row)| {
+                    let key = format!("sound-{n}-{i}");
+                    sound_row(ui, &key, row, i == 0, live, &run)
+                }))
+            })
+            .collect();
+
+        let heard: Vec<Div> = model::heard_rows(&s, os)
+            .into_iter()
+            .enumerate()
+            .map(|(n, row)| {
+                let id = row.peer;
+                let switches = row.permissions.iter().enumerate().map(|(i, p)| {
+                    let switch = ui
+                        .switch(
+                            eid(format!("heard-{n}-allow-{i}")),
+                            p.title.clone(),
+                            p.detail.clone(),
+                            p.on,
+                            p.locked,
+                        )
+                        .when(live && !p.locked, |d| d.on_click(run(p.toggle(id))));
+                    ui.setting(i == 0, p.title.clone(), p.detail.clone(), switch)
+                });
+                let streams =
+                    row.streams
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (what, state, stats))| {
+                            div()
+                                .px(px(16.))
+                                .py(px(11.))
+                                .border_t_1()
+                                .border_color(t.line)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            ui.text(eid(format!("heard-{n}-stream-{i}")), what)
+                                                .font_weight(FontWeight::SEMIBOLD),
+                                        )
+                                        .child(ui.chip(eid(format!("heard-{n}-state-{i}")), state)),
+                                )
+                                .children(stats.into_iter().enumerate().map(|(k, line)| {
+                                    ui.muted(eid(format!("heard-{n}-stat-{i}-{k}")), line)
+                                }))
+                        });
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        ui.text(eid(format!("heard-{n}-name")), row.name)
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(ui.card().children(switches).children(streams))
+            })
+            .collect();
+
+        let abilities = model::sound_abilities(&s, os);
+        let this = ui.card().children(abilities.into_iter().enumerate().map(
+            |(i, (title, value))| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .px(px(16.))
+                    .py(px(9.))
+                    .when(i > 0, |d| d.border_t_1().border_color(t.line))
+                    .child(
+                        div()
+                            .w(px(200.))
+                            .flex_none()
+                            .text_color(t.muted)
+                            .child(title),
+                    )
+                    .child(ui.text(eid(format!("this-{i}")), value))
+            },
+        ));
+
+        div()
+            .flex()
+            .flex_col()
+            .max_w(px(860.))
+            .child(ui.heading("page-title", "Sound", 1))
+            .child(
+                ui.muted(
+                    "sound-sub",
+                    format!("Sounds of peers played on this {kind}, and who hears this {kind}."),
+                )
+                .mt(px(2.)),
+            )
+            .child(ui.label("played-label", "Played here"))
+            .when(played.is_empty(), |d| {
+                d.child(
+                    ui.card()
+                        .p(px(16.))
+                        .child(ui.muted("played-none", "None. Nothing is paired.")),
+                )
+            })
+            .child(div().flex().flex_col().gap(px(10.)).children(played))
+            .child(ui.label("heard-label", "Heard by peers"))
+            .child(div().flex().flex_col().gap(px(12.)).children(heard))
+            .child(ui.label("this-label", format!("This {kind}")))
+            .child(this)
+            .into_any_element()
+    }
+
     fn chooser_card(
         &self,
         ui: &Ui,
@@ -3017,4 +3155,158 @@ fn in_background<T: Send + 'static>(
         }
     })
     .detach();
+}
+
+/// One sound of the Sound page: its switch and state, and while it is on its
+/// volume, mute, destination and counters.
+fn sound_row<F>(
+    ui: &Ui,
+    key: &str,
+    row: &model::SoundRow,
+    first: bool,
+    live: bool,
+    run: &impl Fn(Command) -> F,
+) -> Div
+where
+    F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+{
+    let t = ui.t;
+    let title = row.title.clone();
+    let detail = row.state.clone().unwrap_or_else(|| match row.locked {
+        true => "This device cannot play sound".into(),
+        false => "Not played here".into(),
+    });
+    let switch = ui
+        .switch(
+            eid(format!("{key}-play")),
+            format!("Play {title} here"),
+            detail.clone(),
+            row.on,
+            row.locked,
+        )
+        .when(live && !row.locked, |d| d.on_click(run(row.toggle())));
+    let top = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(16.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w(px(0.))
+                .child(
+                    ui.text(eid(format!("{key}-title")), title.clone())
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(ui.muted(eid(format!("{key}-state")), detail)),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(t.muted)
+                        .child("Play here"),
+                )
+                .child(switch),
+        );
+    let step = |louder: bool| {
+        let (label, name) = if louder {
+            ("+", "Louder")
+        } else {
+            ("−", "Quieter")
+        };
+        let command = row.volume(louder);
+        ui.button(
+            eid(format!("{key}-{}", name.to_lowercase())),
+            label,
+            Kind::Normal,
+        )
+        .aria_label(SharedString::from(format!("{name}: {title}")))
+        .when(command.is_none(), |b| b.opacity(0.55))
+        .when_some(command.filter(|_| live), |b, command| {
+            b.on_click(run(command))
+        })
+    };
+    let volume = div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(div().text_color(t.muted).child("Volume"))
+        .child(step(false))
+        .child(
+            ui.text(eid(format!("{key}-volume")), row.volume.to_string())
+                .w(px(28.))
+                .flex()
+                .justify_center(),
+        )
+        .child(step(true));
+    let mute = div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(div().text_color(t.muted).child("Mute"))
+        .child(
+            ui.switch(
+                eid(format!("{key}-mute")),
+                format!("Mute {title}"),
+                "Silent, keeping the volume",
+                row.muted,
+                false,
+            )
+            .when(live, |d| d.on_click(run(row.mute()))),
+        );
+    let play_on = row.play_on.clone().map(|locked| {
+        let choice = |to: Destination, label: &'static str| {
+            let picked = row.to == to;
+            ui.segment(eid(format!("{key}-to-{}", to.word())), label, picked)
+                .when(locked.is_some(), |d| d.opacity(0.55))
+                .when(live && locked.is_none() && !picked, |d| {
+                    d.on_click(run(row.play_on(to)))
+                })
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(div().text_color(t.muted).child("Play on"))
+            .child(
+                ui.segments(eid(format!("{key}-to")), format!("Play {title} on"))
+                    .child(choice(Destination::Speakers, "Speakers"))
+                    .child(choice(Destination::VirtualMicrophone, "Virtual microphone")),
+            )
+            .when_some(locked, |d, why| {
+                d.child(ui.muted(eid(format!("{key}-to-why")), why))
+            })
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .px(px(16.))
+        .py(px(12.))
+        .when(!first, |d| d.border_t_1().border_color(t.line))
+        .child(top)
+        .when(row.on, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(22.))
+                    .child(volume)
+                    .child(mute)
+                    .children(play_on),
+            )
+        })
+        .children(
+            row.stats
+                .iter()
+                .enumerate()
+                .map(|(i, line)| ui.muted(eid(format!("{key}-stat-{i}")), line.clone())),
+        )
 }

@@ -742,14 +742,19 @@ enum AudioReply {
 }
 struct AudioConfig { codec: AudioCodec, channels: u8, bitrate_kbps: u32, frame_ms: u8 }
 enum AudioCodec { Opus }
-enum AudioReject { NotAllowed, Unsupported, TooMany, Failed }
+enum AudioReject { NotAllowed, Unsupported, TooMany, Failed, Loop }
 enum AudioEnd { Stopped, PermissionWithdrawn, Unpaired, Shutdown, Failed }
 ```
 
 1. The source checks, in this order: it can capture that source
    (`Unsupported`); the peer has the `audio` permission for `System`, the
    `microphone` permission for `Microphone` (`NotAllowed`, see
-   [SECURITY.md](SECURITY.md)); at most 8 audio streams in total (`TooMany`).
+   [SECURITY.md](SECURITY.md)); for `Microphone`, this device has no stored
+   listen of the peer's microphone (`Loop`, the echo guard of D53: a device
+   never both plays a peer's microphone and sends its own to that peer); at
+   most 8 audio streams in total (`TooMany`). A listener does not ask for a
+   peer's microphone while it sends its own microphone to that peer; it asks
+   once that stream ends. `Loop` was appended before minor 1 was released.
    A request for a source of which this peer still has a stream replaces that
    stream: the listener may know of an end that has not reached the source.
    Then it opens the capture, which may take a while or a dialog (`Failed`).

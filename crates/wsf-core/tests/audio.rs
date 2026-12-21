@@ -15,8 +15,8 @@ use support::*;
 use tokio::sync::broadcast;
 use tokio::time::timeout;
 use wsf_core::audio::{
-    AudioConfig, AudioCounters, AudioHost, AudioSource, AudioStream, CaptureFn, FailedFn, OutputFn,
-    SyntheticAudioHost,
+    AudioConfig, AudioCounters, AudioHost, AudioSource, AudioStream, CaptureFn, Destination,
+    FailedFn, OutputFn, SyntheticAudioHost,
 };
 use wsf_core::protocol::{
     AudioEnd, AudioReject, AudioReply, AudioRequest, StreamOpen, read_frame, write_frame,
@@ -82,6 +82,7 @@ impl Unpluggable {
     fn host(&self) -> SyntheticAudioHost {
         SyntheticAudioHost {
             counters: self.counters.clone(),
+            ..SyntheticAudioHost::default()
         }
     }
 }
@@ -140,6 +141,7 @@ impl Gated {
     fn host(&self) -> SyntheticAudioHost {
         SyntheticAudioHost {
             counters: self.counters.clone(),
+            ..SyntheticAudioHost::default()
         }
     }
 }
@@ -204,8 +206,9 @@ async fn heard(counters: &AudioCounters, more: u64) {
 /// Waits until `samples` more were played, then for as many again, and
 /// returns how many of the second lot were audible.
 async fn audible_after(counters: &AudioCounters, samples: u64) -> u64 {
-    // Buffers that were filled before are counted after: two of them.
-    let goal = counters.samples() + 2 * 441;
+    // Buffers rendered before are played after: the playback thread's ring
+    // holds three (D52), and one may be counted after it was filled.
+    let goal = counters.samples() + 4 * 441;
     until(counters, "played samples", || counters.samples() >= goal).await;
     let (before, goal) = (counters.audible(), counters.samples() + samples);
     until(counters, "played samples", || counters.samples() >= goal).await;
@@ -217,8 +220,10 @@ struct Pair {
     listener: Node,
     listener_home: PathBuf,
     source: Node,
-    /// What the listener played and the source captured.
+    /// What the listener played on its speakers and its virtual microphone,
+    /// and what the source captured. The source plays on its `captured` too.
     played: Arc<AudioCounters>,
+    virtual_mic: Arc<AudioCounters>,
     captured: Arc<AudioCounters>,
 }
 
@@ -229,8 +234,10 @@ impl Pair {
         let (source_home, source_id) = new_home("source");
         let (source, captured) = start_node(source_home, "source", &[listener_id], &[]).await;
         let dial = [source.local_addr()];
+        let host = SyntheticAudioHost::default();
+        let (played, virtual_mic) = (host.counters.clone(), host.virtual_microphone.clone());
         let home = listener_home.clone();
-        let (listener, played) = start_node(home, "listener", &[source_id], &dial).await;
+        let listener = start_with(home, "listener", &[source_id], &dial, Box::new(host)).await;
         ready(&listener, source_id).await;
         for what in allow {
             source.set_allow(listener_id, *what, true).unwrap();
@@ -240,6 +247,7 @@ impl Pair {
             listener_home,
             source,
             played,
+            virtual_mic,
             captured,
         }
     }
@@ -627,6 +635,15 @@ async fn a_lost_output_is_replaced() {
     source
         .set_allow(listener_id, Capability::Audio, true)
         .unwrap();
+    // Without a virtual microphone, asking for it says why and stores
+    // nothing.
+    let vm = listener.listen_on(source_id, SYSTEM, Destination::VirtualMicrophone);
+    let why = vm.unwrap_err().to_string();
+    assert!(
+        why.ends_with("the virtual microphone: not available on this device"),
+        "{why}"
+    );
+    assert!(listener.audio().is_empty());
     let mut el = listener.subscribe();
     listener.listen(source_id, SYSTEM).unwrap();
     heard(&host.counters, TENTH).await;
@@ -653,4 +670,132 @@ async fn a_lost_output_is_replaced() {
     heard(&host.counters, TENTH).await;
     listener.shutdown().await;
     source.shutdown().await;
+}
+
+/// Waits until `node` has a listen of `source` of `peer` in `state`.
+async fn listen_state(
+    node: &Node,
+    counters: &AudioCounters,
+    (peer, source): (DeviceId, AudioSource),
+    state: impl Fn(&DisplayState) -> bool,
+) {
+    until(counters, "the state of a listen", || {
+        let statuses = node.audio();
+        let mut listens = statuses.iter().filter(|s| s.role == AudioRole::Listener);
+        listens.any(|s| (s.peer, s.source) == (peer, source) && state(&s.state))
+    })
+    .await;
+}
+
+/// The echo guard (D53). The listener (A) plays the source's (B's)
+/// microphone; then B's listen of A's microphone waits with the loop rule and
+/// asks nothing, while a sound in the other direction plays. Once A stops,
+/// B's listen plays.
+#[tokio::test]
+async fn two_microphones_never_make_a_loop() {
+    let pair = Pair::new(&[Capability::Microphone]).await;
+    let (a, b) = (pair.listener.id(), pair.source.id());
+    for what in [Capability::Microphone, Capability::Audio] {
+        pair.listener.set_allow(b, what, true).unwrap();
+    }
+    pair.listen(MICROPHONE);
+    heard(&pair.played, TENTH).await;
+
+    pair.source.listen(a, MICROPHONE).unwrap();
+    let held = |s: &DisplayState| {
+        *s == DisplayState::Waiting(
+            "would make a loop: listener hears this device's microphone".into(),
+        )
+    };
+    listen_state(&pair.source, &pair.captured, (a, MICROPHONE), held).await;
+    assert_eq!(pair.played.captures(), 0, "A captured for B");
+    // A sound and a microphone in opposite directions both play.
+    pair.source.listen(a, SYSTEM).unwrap();
+    listen_state(&pair.source, &pair.captured, (a, SYSTEM), |s| {
+        *s == DisplayState::Running
+    })
+    .await;
+    heard(&pair.captured, TENTH).await;
+    heard(&pair.played, TENTH).await;
+    assert_eq!(pair.played.captures(), 1, "A's sound only");
+
+    pair.listener.unlisten(b, MICROPHONE).unwrap();
+    listen_state(&pair.source, &pair.captured, (a, MICROPHONE), |s| {
+        *s == DisplayState::Running
+    })
+    .await;
+    assert_eq!(pair.played.captures(), 2, "A's sound and microphone");
+    pair.stop().await;
+}
+
+/// Listens of each other's microphone stored on both devices before they
+/// connect: each source refuses the other, so neither plays, and both say
+/// why.
+#[tokio::test]
+async fn stored_listens_of_each_others_microphone_are_both_refused() {
+    let (a_home, a_id) = new_home("a");
+    let (b_home, b_id) = new_home("b");
+    let (a, a_counters) = start_node(a_home, "a", &[b_id], &[]).await;
+    a.listen(b_id, MICROPHONE).unwrap();
+    a.set_allow(b_id, Capability::Microphone, true).unwrap();
+    let (b, _) = start_node(b_home.clone(), "b", &[a_id], &[]).await;
+    b.listen(a_id, MICROPHONE).unwrap();
+    b.set_allow(a_id, Capability::Microphone, true).unwrap();
+    b.shutdown().await;
+    // Already trusted, with its permission: not trusted again.
+    let (b, b_counters) = start_node(b_home, "b", &[], &[a.local_addr()]).await;
+    let refused =
+        |s: &DisplayState| *s == DisplayState::Waiting("refused: it would make a loop".into());
+    listen_state(&a, &a_counters, (b_id, MICROPHONE), refused).await;
+    listen_state(&b, &b_counters, (a_id, MICROPHONE), refused).await;
+    for counters in [&a_counters, &b_counters] {
+        assert_eq!((counters.captures(), counters.audible()), (0, 0));
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// A sound plays where the listen says. Moving it keeps its volume and mute.
+/// The virtual microphone stays open while a listen plays on it, also
+/// without a stream, so apps that picked it keep it, and closes with the
+/// listen.
+#[tokio::test]
+async fn sounds_play_on_their_destination() {
+    let pair = Pair::new(&[Capability::Audio]).await;
+    let (listener, source) = (pair.listener.id(), pair.source.id());
+    let vm = Destination::VirtualMicrophone;
+    pair.listener.listen_on(source, SYSTEM, vm).unwrap();
+    heard(&pair.virtual_mic, TENTH).await;
+    assert_eq!((pair.played.outputs(), pair.played.audible()), (0, 0));
+    pair.listener.set_volume(source, SYSTEM, 40).unwrap();
+    pair.listener.set_muted(source, SYSTEM, true).unwrap();
+
+    pair.listener
+        .listen_on(source, SYSTEM, Destination::Speakers)
+        .unwrap();
+    until(&pair.played, "the sound on the speakers", || {
+        let status = pair.listener.audio();
+        let moved = matches!(status.as_slice(), [s] if s.to == Destination::Speakers
+            && s.state == DisplayState::Running && (s.volume, s.muted) == (40, true));
+        moved && pair.virtual_mic.outputs() == 0 && pair.played.outputs() == 1
+    })
+    .await;
+    assert_eq!(audible_after(&pair.played, 2 * TENTH).await, 0, "muted");
+    pair.listener.set_muted(source, SYSTEM, false).unwrap();
+    heard(&pair.played, TENTH).await;
+
+    pair.listener.listen_on(source, SYSTEM, vm).unwrap();
+    heard(&pair.virtual_mic, TENTH).await;
+    pair.source
+        .set_allow(listener, Capability::Audio, false)
+        .unwrap();
+    let refused = |s: &DisplayState| *s == DisplayState::Waiting("refused: not allowed".into());
+    listen_state(&pair.listener, &pair.virtual_mic, (source, SYSTEM), refused).await;
+    assert_eq!(pair.virtual_mic.outputs(), 1, "kept without a stream");
+    pair.listener.unlisten(source, SYSTEM).unwrap();
+    until(&pair.virtual_mic, "the virtual microphone closed", || {
+        pair.virtual_mic.outputs() == 0
+    })
+    .await;
+    pair.stop().await;
 }

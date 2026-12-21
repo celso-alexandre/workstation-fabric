@@ -1,7 +1,7 @@
 //! Audio streaming without I/O: Opus frames and their datagrams, the jitter
-//! buffer, drift compensation, the resampler, the mixer, the adapter traits
-//! and synthetic adapters. See `docs/PROTOCOL.md` ("Audio streams") and
-//! `docs/DECISIONS.md` D48 and D49.
+//! buffer, drift compensation, the resampler, the mixer and the thread that
+//! plays it, the adapter traits and synthetic adapters. See
+//! `docs/PROTOCOL.md` ("Audio streams") and `docs/DECISIONS.md` D48 to D53.
 //!
 //! The *source* captures one of its sounds (system audio or the microphone),
 //! the *listener* plays it. Streams run at 48 kHz in 10 ms frames. Times are
@@ -14,7 +14,9 @@ mod gaps;
 mod jitter;
 mod mixer;
 mod packet;
+mod play;
 mod resample;
+mod ring;
 mod send;
 #[cfg(test)]
 mod sim;
@@ -30,7 +32,9 @@ pub use gaps::Gaps;
 pub use jitter::{JitterBuffer, JitterStats, Playout};
 pub use mixer::{Mixer, TrackStats, gain};
 pub use packet::{ArrivalLimit, AudioDatagram, AudioFeedback, FEEDBACK_INTERVAL, MAX_DATAGRAM};
+pub use play::{POLL, PlayRing, Playback, Renderer};
 pub use resample::Resampler;
+pub use ring::Ring;
 pub use send::{AudioSender, SenderStats};
 pub use synthetic::{AudioCounters, SyntheticAudioHost, TONE_AMPLITUDE};
 
@@ -83,6 +87,90 @@ impl std::fmt::Display for AudioSource {
             AudioSource::System => "sound",
             AudioSource::Microphone => "microphone",
         })
+    }
+}
+
+/// The echo guard (D53): whether playing `heard` of a peer while sending it
+/// `sent` of this device could make a loop. Only microphones hear what a
+/// device plays; system audio leaves out what `wsf` plays.
+pub fn loops(heard: AudioSource, sent: AudioSource) -> bool {
+    heard == AudioSource::Microphone && sent == AudioSource::Microphone
+}
+
+/// Where a listener plays a sound of a peer (D51).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Destination {
+    /// The default output.
+    #[default]
+    Speakers,
+    /// An input device that other apps of this device can pick.
+    VirtualMicrophone,
+}
+
+impl Destination {
+    pub const ALL: [Destination; 2] = [Destination::Speakers, Destination::VirtualMicrophone];
+
+    /// The word of the console: `speakers` or `virtual-mic`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Destination::Speakers => "speakers",
+            Destination::VirtualMicrophone => "virtual-mic",
+        }
+    }
+}
+
+impl std::str::FromStr for Destination {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Destination> {
+        match s {
+            "speakers" => Ok(Destination::Speakers),
+            "virtual-mic" => Ok(Destination::VirtualMicrophone),
+            _ => Err(Error::Config(format!(
+                "unknown destination {s:?}; use speakers or virtual-mic"
+            ))),
+        }
+    }
+}
+
+/// "the speakers" or "the virtual microphone", for sentences.
+impl std::fmt::Display for Destination {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Destination::Speakers => "the speakers",
+            Destination::VirtualMicrophone => "the virtual microphone",
+        })
+    }
+}
+
+/// Whether this device has a virtual microphone that sounds of peers can be
+/// played into (D51).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VirtualMicrophone {
+    Ready,
+    /// It can be installed (the macOS plug-in, later).
+    NotInstalled,
+    /// Not on this device, with the reason in plain words.
+    Unsupported(String),
+}
+
+impl Default for VirtualMicrophone {
+    fn default() -> VirtualMicrophone {
+        VirtualMicrophone::Unsupported("not available on this device".into())
+    }
+}
+
+impl std::fmt::Display for VirtualMicrophone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VirtualMicrophone::Ready => f.write_str("ready"),
+            VirtualMicrophone::NotInstalled => f.write_str("not installed"),
+            VirtualMicrophone::Unsupported(why) => write!(f, "unsupported ({why})"),
+        }
     }
 }
 
@@ -175,6 +263,16 @@ pub trait AudioHost: Send + Sync {
     ) -> Result<AudioStream>;
     /// Starts playing what `fill` gives, in the device's format.
     fn output(&self, fill: OutputFn, failed: FailedFn) -> Result<AudioStream>;
+    /// Whether [`AudioHost::open_virtual_microphone`] can work here.
+    fn virtual_microphone(&self) -> VirtualMicrophone {
+        VirtualMicrophone::default()
+    }
+    /// Starts the virtual microphone: an input device that other apps can
+    /// pick, which plays what `fill` gives, as an output does.
+    fn open_virtual_microphone(&self, fill: OutputFn, failed: FailedFn) -> Result<AudioStream> {
+        let _ = (fill, failed);
+        Err(Error::Unsupported("the virtual microphone".into()))
+    }
 }
 
 /// Interleaved samples from `from` channels to `to` channels: mono goes to
@@ -282,6 +380,20 @@ mod tests {
             assert!(!bad.is_valid(), "{bad:?}");
         }
         assert!("system".parse::<AudioSource>().is_err());
+    }
+
+    /// Only a microphone heard and a microphone sent make a loop.
+    #[test]
+    fn only_two_microphones_make_a_loop() {
+        use AudioSource::{Microphone, System};
+        assert!(loops(Microphone, Microphone));
+        assert!(!loops(Microphone, System));
+        assert!(!loops(System, Microphone));
+        assert!(!loops(System, System));
+        for to in Destination::ALL {
+            assert_eq!(to.word().parse::<Destination>().unwrap(), to);
+        }
+        assert!("speaker".parse::<Destination>().is_err());
     }
 
     #[test]

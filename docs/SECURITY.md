@@ -452,7 +452,7 @@ The core, the node, the console, the app and an adapter per OS exist. The
 adapters have not played or recorded a sound on a real machine: Windows is
 compiled, macOS type-checked, Linux ran against a private PipeWire daemon
 without devices. `--test-audio` makes tones and opens no device. Decisions
-D48, D49 and D50 in [DECISIONS.md](DECISIONS.md).
+D48 to D53 in [DECISIONS.md](DECISIONS.md).
 
 ### Permissions and consent
 
@@ -470,7 +470,7 @@ streams with the peer.
 
 Only the listener starts a stream, and only one it asked for plays: no peer
 can push sound onto this device's speakers. A listener decides itself what it
-plays (`listen`, or "Play its sound here" in the app) and keeps that in
+plays and where (`listen`, or the app's Sound page and tray) and keeps that in
 `layout.json`; the source decides who may hear what. A compromised listener
 can record what it was sent; nothing here prevents that.
 
@@ -479,7 +479,10 @@ can record what it was sent; nothing here prevents that.
 `wsf run` prints a line when a stream starts and ends on either device, naming
 the peer and the source (`<peer> is listening to the microphone of this
 device`, `playing the sound of <peer>`). `audio` lists what runs, with
-counters. There is no indicator outside the console and the app's lists yet.
+counters. The app's Sound page shows each sound played here with its state in
+plain words (playing, refused, held back by the echo guard), each stream a
+peer hears with its counters, and the gaps of each open destination. There is
+no indicator outside the console, the app's pages and the tray yet.
 The OS may show its own microphone indicator (the orange dot on macOS) while
 a capture adapter records; nothing here relies on it.
 
@@ -487,15 +490,22 @@ a capture adapter records; nothing here relies on it.
 
 No device opens until a stream needs it. Each stream a peer hears opens a
 capture of its own, which closes with that stream; the output opens with the
-first sound played here and closes with the last.
+first sound played here and closes with the last. Sounds played here go to a
+destination (D51): the speakers, or a virtual microphone that other apps of
+this device can pick as an input. The virtual microphone stays open while a
+listen plays on it, also between streams, so an app that picked it keeps it;
+it closes with the listen. No OS has one yet: Windows would need a signed
+audio driver, and Linux and macOS come later. A peer cannot choose the
+destination; only this device's user does, and a peer's sound on the virtual
+microphone reaches whatever app records from it, such as a call.
 
 The microphone is whatever the OS has as its default input. A default input
 that is itself a loopback (Stereo Mix on Windows, a loopback driver such as
 BlackHole on macOS, a monitor source on Linux) records what the device plays,
 `wsf`'s own sound included, and `wsf` cannot tell. A peer allowed the
 microphone then hears that too, and two devices that each play the other's
-microphone that way, or through a speaker next to the microphone, echo.
-Nothing prevents that loop yet.
+microphone that way, or through a speaker next to the microphone, would echo;
+the echo guard below prevents that between two devices.
 
 - **Windows.** System audio is process loopback of everything except the
   process tree of `wsf` (build 20348 or later; older builds offer none).
@@ -561,6 +571,17 @@ from inside `wsf` and never sent on. The adapter for system audio must leave
 out what `wsf` itself plays (process loopback excluding its own process on
 Windows, a process tap excluding it on macOS). Where it cannot, as with a
 PipeWire sink monitor on Linux today, the adapter does not offer system audio.
+
+The echo guard (D53) covers the microphone, which can hear a speaker or be a
+loopback input: a device never both plays a peer's microphone, on any
+destination, and sends its own microphone to that peer. A listen of a peer's
+microphone waits ("would make a loop") while this device sends its microphone
+to that peer, and asks again once that stream ends; a source refuses a request
+for its microphone (`AudioReject::Loop`) from a peer whose microphone it has a
+stored listen for. Whichever came first wins; two that ask at once are both
+refused. A sound and a microphone in opposite directions stay allowed. Not
+detected: loops through three or more devices, and a loop through a default
+input that is a loopback device, which records what `wsf` plays.
 
 ## Decoding video from peers (Phase 3c)
 

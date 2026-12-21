@@ -1349,7 +1349,10 @@ sound, the *listener* plays it.
    gain `(volume / 100)²`, default 100) and mute. The sum is clamped to ±1.
    Mono goes to every channel; stereo to mono is averaged. The output's
    callback pulls; the mixer sits behind one lock. The output opens with the
-   first stream and closes with the last.
+   first stream and closes with the last. Amended 2026-12-20 (D51, D52): one
+   mixer per destination, the speakers or the virtual microphone, and a
+   thread of `wsf` mixes into a ring that the output's callback only copies
+   from; the callback no longer takes the mixer's lock.
 8. **No loops:** received audio is only played, never sent on. System audio
    capture must leave out what `wsf` plays; an adapter that cannot does not
    offer system audio (Linux for now).
@@ -1368,10 +1371,13 @@ sound, the *listener* plays it.
     8 streams sent. The source checks the permission for each request and on
     every change. A `layout.json` edited by hand is bounded when it is read:
     the first listen of each peer and source, at most 16, volumes at most 100.
+    Amended 2026-12-20 (D51, D53): a listen also stores its destination, and
+    the echo guard can hold a listen back or refuse a request.
 11. **Console and app:** `listen`, `unlisten`, `volume`, `mute`, `unmute` and
     `audio`; `allow` and `deny` take `audio` and `microphone`. The app shows
     two more permission rows and tray checks, and a "Play its sound here"
-    switch per device. A mixer page is next.
+    switch per device. A mixer page is next. Amended 2026-12-20 (D51): the app
+    has a Sound page, and `listen` takes a destination.
 
 Would change: hardware tests that hear clicks, drift the corrections cannot
 follow, or a delay that Wi-Fi needs above 200 ms.
@@ -1407,6 +1413,9 @@ the synthetic host.
    while a device stalls. A device that
    later hands over what it held back adds that on top of the silence; the
    listener drops what lies more than 100 ms above its target (D49).
+   Amended 2026-12-20 (D52): the thread no longer is woken by the callback;
+   it looks every 5 ms. The Windows capture thread hands every chunk on the
+   same way, through a passthrough that adds no silence of its own.
 2. **Windows: WASAPI, shared mode, event driven.** System audio is process
    loopback (`ActivateAudioInterfaceAsync` on the process loopback device)
    of everything except the process tree of `wsf` itself, so what `wsf`
@@ -1424,7 +1433,11 @@ the synthetic host.
    retry opens the new default. A stream does not follow a change of the
    default device while its own stays, on macOS neither; on Linux the
    session manager decides. A panic on the stream's thread is caught and
-   ends the stream as a failure.
+   ends the stream as a failure. Amended 2026-12-20 (D52): the capture's
+   thread no longer encodes; it hands each chunk, its made-up silence
+   included, to a thread of `wsf` through a ring, and the output's thread
+   copies from the playback thread's ring. No virtual microphone: Windows
+   needs a signed audio driver for one (D51).
 3. **macOS: Core Audio.** System audio is a process tap (macOS 14.2): a
    private stereo tap of all processes except `wsf`'s own process object,
    unmuted, in a private aggregate device that holds only the tap, read with
@@ -1442,7 +1455,14 @@ the synthetic host.
    a ring; a thread of `wsf` encodes them (point 1). An output's IOProc fills
    the HAL's buffer directly, under the mixer's lock (a known limit, see
    PROGRESS.md). A panic in an IOProc or a listener is caught and ends the
-   stream as a failure. A denied permission gives silence, not an error: macOS has no
+   stream as a failure. Amended 2026-12-20 (D52): an output's IOProc copies
+   from the playback thread's ring and takes no lock that another thread
+   holds. The device listeners are blocks on a serial dispatch queue of the
+   stream (`block2` and `dispatch2` features of `objc2-core-audio`), each
+   holding the stream's state; teardown sets a closing flag (no failure is
+   reported after it), stops and destroys the IOProc, removes the listener
+   blocks and runs an empty synchronous block on the queue, so a listener
+   that had started has returned before the state goes. Type-checked only. A denied permission gives silence, not an error: macOS has no
    call that tells a process whether it may record system audio, and the
    microphone's status would need `objc2-av-foundation`, which is not in the
    tree. The bundle's `Info.plist` carries `NSAudioCaptureUsageDescription`
@@ -1480,3 +1500,158 @@ device as the main subdevice); a device position under process loopback in
 other units than frames, which would make the skipped frames of point 1
 wrong; users with Windows 10 or macOS before 14.2 who need system audio; a
 Linux design that keeps `wsf`'s own sound out of a monitor.
+
+## D51. Sound in the app, destinations, the virtual microphone in the core (2026-12-20)
+
+Decided without review on 2026-12-20.
+
+1. **Destinations.** A listen plays on a destination: `speakers` (the
+   default output, the default) or `virtual-mic`, an input device of this
+   device that other apps can pick, such as a call app that should hear a
+   peer's microphone. Any source may go to either. `layout.json` stores it
+   with the listen (`"to"`, missing in older files, which load as
+   speakers). `listen <id> [audio|microphone] [speakers|virtual-mic]`: the
+   same listen with another destination ends its stream and starts it
+   there, with its volume and mute; without a destination a stored listen
+   keeps its own.
+2. **One mixer, one playback thread and one device per destination.** The
+   speakers open with their first stream and close with their last, as
+   before. The virtual microphone opens with its first stream and closes
+   only once no listen plays on it any more (unlisten, or a destination
+   changed): an app that picked it keeps the device while the listen exists,
+   also while the peer is away. A failure of either ends the streams on it,
+   which retry as before.
+3. **The virtual microphone's status is the host's.** `AudioHost` gains
+   `virtual_microphone()` (`Ready`, `NotInstalled` for a plug-in the app
+   could install, or `Unsupported` with the reason in plain words) and
+   `open_virtual_microphone`, both with defaults that say unsupported.
+   Windows says unsupported: it needs a signed audio driver. Linux and macOS
+   say unsupported for now; a PipeWire source node and a HAL plug-in come in
+   later passes. The synthetic host has one that plays like its output but
+   counts on its own counters, for tests and `--test-audio`. Asking for
+   `virtual-mic` where it is not ready fails with the reason and stores
+   nothing. The service's snapshot carries the status, read from the host
+   each time, the destination of each listen and the gaps of each open
+   destination.
+4. **A Sound page in the app**, after Displays: for each paired device its
+   sound and its microphone with a "Play here" switch, the state in plain
+   words, volume as "−" and "+" in steps of 10, a mute switch, and "Play on:
+   Speakers / Virtual microphone" where this device can have a virtual
+   microphone (locked with the reason while it is not ready); who hears this
+   device, with its two permissions and the streams it hears; and what this
+   device can do with sound. Every action is one console line with full
+   device IDs (D38). The tray gets "Play its microphone here" and, for each
+   sound that plays, a submenu with "Muted" and volumes 25, 50, 75 and 100.
+   The page asks for counters every second while a stream runs, as Displays
+   does.
+
+Rejected: a destination per source rather than per listen (a peer's
+microphone to the virtual microphone and its sound to the speakers is the
+case that matters); closing the virtual microphone with its last stream
+(apps lose the device whenever the peer goes away); a virtual microphone
+built from a loopback device that the user installs (another product's
+driver, and its own loop risk).
+
+Would change: a call app that needs the virtual microphone's format fixed
+(rate or channels) rather than what the device gives; users who want more
+than one virtual microphone.
+
+## D52. Audio threads: a mixing thread and ring, hand-offs by polling (2026-12-20)
+
+Decided without review on 2026-12-20. Words as in D49.
+
+1. **Playback.** A thread of `wsf` per open destination renders: it
+   decodes, resamples and mixes with the mixer into a ring of samples, one
+   writer and one reader on atomics (`audio::Ring`, plain `std`, no
+   `unsafe`). The device's callback only copies from the ring: no lock, no
+   allocation, no wake, no call into the OS. On a shortfall it plays zeros
+   for the rest and counts a gap; the console's `audio` and the Sound page
+   show the gaps of each open destination. The callback publishes through
+   atomics the format it was called with and the size of its last request.
+   When the format changes, what the ring holds is dropped for as much
+   silence in the new format, so the mixer goes on from where it had
+   rendered to; dropping it alone made the mixer ask for frames it had
+   already played, and conceal until the jitter buffer started again
+   (300 ms of silence in a unit test).
+2. **The thread polls.** It sleeps 5 ms (`POLL`) between refills;
+   `std::thread::sleep` keeps that on Windows (high-resolution waitable
+   timers since Rust 1.75), macOS and Linux. It keeps the ring at two of the
+   device's requests plus two polls, at least 20 ms, and renders only what
+   is missing. Between two refills a poll passes, and the calls of that time
+   take a poll's samples plus one request; one request must be left for the
+   call just before the next refill; the second poll covers a thread that
+   wakes a poll late. For a device that asks 10 ms at once that is 30 ms,
+   for PipeWire's 1024 frames 53 ms. The constants are named, to tune on
+   hardware.
+3. **The mixer's clock is when the samples play.** The thread renders for
+   the time of the refill plus what the ring already holds, so the jitter
+   buffer's delay and the drift loop measure what the listener hears. In a
+   unit test in virtual time the tone starts after the jitter buffer's
+   delay as late as when the callback mixed itself, within the 5 ms between
+   a refill and the next call; rendering for the time of the refill plays it
+   20 ms later. The refill is a function of the time and the mixer, which
+   the tests drive without a thread. Volume and mute apply to what the
+   thread renders next: up to a ring later (about 30 ms).
+4. **Captures hand off by polling too.** The callbacks of Core Audio and
+   PipeWire copy into a ring without waking anyone (`Thread::unpark` on
+   Core Audio's real-time thread was unverified); the thread that encodes
+   looks every 5 ms and keeps the 20 ms quiet rule of D50 point 1. On
+   Windows the capture thread keeps its position-aware silence (quiet
+   times, silent packets, skipped frames) and hands every chunk, silence
+   included, to the same thread in a passthrough mode that makes up nothing
+   more; the encoder no longer runs on the MMCSS thread. Its ring holds
+   2.5 s, so the 2 s of silence made up at once after a stall fit; a full
+   ring drops the chunk and logs at debug level how many samples it dropped.
+
+Rejected: waking the thread from the callback (a futex or a semaphore post
+on a real-time thread, which this design avoids altogether);
+`park_timeout` (not precise on Windows); a lock-free queue crate (no new
+dependency for 80 lines of atomics); a ring sized per format (the callback
+cannot wait for a new one; a fixed 2.7 s of 48 kHz stereo holds every
+target of the formats devices give).
+
+Would change: use on real machines that hears gaps at 5 ms polls (shorter
+polls, or a wake through the OS's own audio-thread facilities); a latency
+budget that cannot spare the ring.
+
+## D53. The echo guard (2026-12-20)
+
+Decided without review on 2026-12-20.
+
+A loop needs every hop to capture what that device plays. System capture
+leaves out what `wsf` plays (process loopback on Windows, a process tap on
+macOS, not offered on Linux yet), so a hop back through system audio only
+happens through a leak elsewhere. A microphone can hear its speaker, or be
+a loopback input. So the guard is about microphones: a device never both
+plays a peer's microphone (on any destination) and sends its own
+microphone to that same peer. Whichever came first wins.
+
+- Listener side: before asking for a peer's microphone, a device that sends
+  its microphone to that peer (a stream in any state) waits with "would
+  make a loop: <peer> hears this device's microphone" and asks nothing. It
+  asks again when that stream ends.
+- Source side: a request for this device's microphone from a peer whose
+  microphone this device has a stored listen for is refused with the new
+  `AudioReject::Loop` (appended; protocol minor 1 has not been released and
+  0.1.1 speaks minor 0, so no released peer parses audio replies). Two
+  devices that ask at the same time are both refused, which is safe; the
+  user ends one listen.
+- A sound and a microphone in opposite directions, and two sounds, stay
+  allowed: the main setup, a PC that plays a Mac's sound on a headset while
+  the Mac hears the PC's microphone, keeps working.
+- The rule is one pure function (`audio::loops`), unit-tested; loopback
+  tests with two nodes cover the waiting listen, the one that plays once
+  the other side stops, two stored listens that are both refused, and a
+  sound and a microphone in opposite directions.
+
+Not detected: loops through three or more devices (A plays B's microphone,
+B plays C's, C plays A's), and a loop through a system capture that leaks
+what `wsf` plays, such as a default input that is a loopback device.
+
+Rejected: echo cancellation (a DSP dependency and per-device tuning, and it
+does not stop a loopback input); refusing any two streams in opposite
+directions (breaks the main setup); a graph of all devices' streams
+(needs a protocol to share it, for a case nobody has reported).
+
+Would change: use on real machines that hears an echo through a path the
+guard allows.

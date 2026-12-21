@@ -17,6 +17,7 @@ use std::sync::{Mutex, MutexGuard, Once};
 
 use wsf_core::audio::{
     AudioFormat, AudioHost, AudioSource, AudioStream, CaptureFn, FailedFn, OutputFn,
+    VirtualMicrophone,
 };
 use wsf_core::{Error, Result};
 
@@ -77,6 +78,10 @@ pub fn audio_host() -> Result<Box<dyn AudioHost>> {
 struct Host;
 
 impl AudioHost for Host {
+    fn virtual_microphone(&self) -> VirtualMicrophone {
+        VirtualMicrophone::Unsupported("not available on Linux yet".into())
+    }
+
     fn sources(&self) -> Vec<AudioSource> {
         vec![AudioSource::Microphone]
     }

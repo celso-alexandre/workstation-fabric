@@ -4,10 +4,10 @@
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use wsf_core::audio::AudioSource;
+use wsf_core::audio::{AudioSource, Destination, VirtualMicrophone};
 use wsf_core::control::{
-    DisplayInfo, EventLine, KeyMapInfo, LineKind, OwnershipInfo, PairingPrompt, PeerInfo,
-    ServiceSettings, Snapshot,
+    AudioInfo, DisplayInfo, EventLine, KeyMapInfo, LineKind, OwnershipInfo, PairingPrompt,
+    PeerInfo, ServiceSettings, Snapshot,
 };
 use wsf_core::keymap::{self, PRESETS};
 use wsf_core::kvm::Side;
@@ -110,6 +110,23 @@ pub enum Command {
         source: AudioSource,
         on: bool,
     },
+    /// How loud a sound of the device plays here, 0 to 100.
+    Volume {
+        peer: DeviceId,
+        source: AudioSource,
+        volume: u8,
+    },
+    Mute {
+        peer: DeviceId,
+        source: AudioSource,
+        muted: bool,
+    },
+    /// Play a sound of the device on another destination.
+    PlayOn {
+        peer: DeviceId,
+        source: AudioSource,
+        to: Destination,
+    },
     Pair(DeviceId),
     /// Open the pairing window for this many seconds.
     Accept(u64),
@@ -189,6 +206,22 @@ impl Command {
             Command::Listen { peer, source, on } => {
                 let verb = if *on { "listen" } else { "unlisten" };
                 format!("{verb} {peer} {}", source.word())
+            }
+            Command::Volume {
+                peer,
+                source,
+                volume,
+            } => format!("volume {peer} {} {volume}", source.word()),
+            Command::Mute {
+                peer,
+                source,
+                muted,
+            } => {
+                let verb = if *muted { "mute" } else { "unmute" };
+                format!("{verb} {peer} {}", source.word())
+            }
+            Command::PlayOn { peer, source, to } => {
+                format!("listen {peer} {} {}", source.word(), to.word())
             }
             Command::Pair(id) => format!("pair {id}"),
             Command::Accept(secs) => format!("accept {secs}"),
@@ -408,24 +441,239 @@ pub fn permission_rows(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Vec<Pe
     ]
 }
 
-/// Whether this device plays the sound of `peer` now or wants to.
-pub fn plays_sound(snapshot: &Snapshot, peer: &DeviceId) -> bool {
+/// The listen of `source` of `peer`: this device plays it now or wants to.
+pub fn listen_of<'a>(
+    snapshot: &'a Snapshot,
+    peer: &DeviceId,
+    source: AudioSource,
+) -> Option<&'a AudioInfo> {
     let mut listens = snapshot.audio.iter();
-    listens.any(|a| {
-        a.role == AudioRole::Listener && a.peer == *peer && a.source == AudioSource::System
-    })
+    listens.find(|a| a.role == AudioRole::Listener && a.peer == *peer && a.source == source)
 }
 
-/// The device page's "Play its sound here" switch. Locked on a device that
-/// cannot play sound.
-pub fn sound_switch(snapshot: &Snapshot, peer: &PeerInfo) -> (bool, bool, Command) {
-    let on = plays_sound(snapshot, &peer.peer.id);
+/// A "Play it here" switch of `source`. Locked on a device that cannot play
+/// sound.
+pub fn sound_switch(
+    snapshot: &Snapshot,
+    peer: &PeerInfo,
+    source: AudioSource,
+) -> (bool, bool, Command) {
+    let on = listen_of(snapshot, &peer.peer.id, source).is_some();
     let command = Command::Listen {
         peer: peer.peer.id,
-        source: AudioSource::System,
+        source,
         on: !on,
     };
     (on, !snapshot.running.audio, command)
+}
+
+/// A volume one step of 10 quieter or louder, on the steps of 10.
+pub fn volume_step(volume: u8, louder: bool) -> u8 {
+    let volume = volume.min(100);
+    match louder {
+        true => (volume / 10 * 10 + 10).min(100),
+        false => volume.div_ceil(10).saturating_sub(1) * 10,
+    }
+}
+
+/// The state of a listen in plain words, from the state the service gives.
+pub fn sound_state(state: &str) -> String {
+    match state {
+        "running" => return "Playing".into(),
+        "opening" => return "Starting".into(),
+        "ending" => return "Stopping".into(),
+        _ => {}
+    }
+    let why = state
+        .strip_prefix("waiting (")
+        .and_then(|w| w.strip_suffix(')'));
+    match why {
+        Some(why) if why.starts_with("refused: ") || why.starts_with("would make a loop") => {
+            capitalized(why)
+        }
+        Some("the peer's version cannot stream audio") => {
+            "The peer's version cannot stream audio".into()
+        }
+        Some(why) => format!("Waiting: {why}"),
+        None => capitalized(state),
+    }
+}
+
+/// A sound of a paired device on the Sound page: its sound or its
+/// microphone.
+pub struct SoundRow {
+    pub peer: DeviceId,
+    pub source: AudioSource,
+    /// "MacBook Pro's sound".
+    pub title: String,
+    pub on: bool,
+    /// This device plays no sound: the switch cannot be changed.
+    pub locked: bool,
+    /// While on, in plain words.
+    pub state: Option<String>,
+    pub volume: u8,
+    pub muted: bool,
+    pub to: Destination,
+    /// "Play on" is shown (the virtual microphone is not unsupported), with
+    /// the reason it cannot be picked when it is not ready.
+    pub play_on: Option<Option<String>>,
+    /// The counters while it plays.
+    pub stats: Vec<String>,
+}
+
+impl SoundRow {
+    pub fn toggle(&self) -> Command {
+        Command::Listen {
+            peer: self.peer,
+            source: self.source,
+            on: !self.on,
+        }
+    }
+
+    /// One step quieter or louder; `None` at the end of the scale.
+    pub fn volume(&self, louder: bool) -> Option<Command> {
+        let volume = volume_step(self.volume, louder);
+        (volume != self.volume).then_some(Command::Volume {
+            peer: self.peer,
+            source: self.source,
+            volume,
+        })
+    }
+
+    pub fn mute(&self) -> Command {
+        Command::Mute {
+            peer: self.peer,
+            source: self.source,
+            muted: !self.muted,
+        }
+    }
+
+    pub fn play_on(&self, to: Destination) -> Command {
+        Command::PlayOn {
+            peer: self.peer,
+            source: self.source,
+            to,
+        }
+    }
+}
+
+/// "Played here" of the Sound page: the sound and the microphone of each
+/// paired device, online first.
+pub fn sound_rows(snapshot: &Snapshot) -> Vec<SoundRow> {
+    let play_on = match &snapshot.virtual_microphone {
+        VirtualMicrophone::Unsupported(_) => None,
+        VirtualMicrophone::Ready => Some(None),
+        VirtualMicrophone::NotInstalled => {
+            Some(Some("The virtual microphone is not installed".into()))
+        }
+    };
+    let mut rows = Vec::new();
+    for peer in paired_in_order(snapshot) {
+        for source in [AudioSource::System, AudioSource::Microphone] {
+            let listen = listen_of(snapshot, &peer.peer.id, source);
+            let running = listen.is_some_and(|l| l.state == "running");
+            rows.push(SoundRow {
+                peer: peer.peer.id,
+                source,
+                title: format!("{}'s {source}", peer.peer.name),
+                on: listen.is_some(),
+                locked: !snapshot.running.audio,
+                state: listen.map(|l| sound_state(&l.state)),
+                volume: listen.map_or(100, |l| l.volume),
+                muted: listen.is_some_and(|l| l.muted),
+                to: listen.map_or_else(Destination::default, |l| l.to),
+                play_on: play_on.clone(),
+                stats: match listen {
+                    Some(l) if running => l.stats.clone(),
+                    _ => Vec::new(),
+                },
+            });
+        }
+    }
+    rows
+}
+
+/// A paired device on the Sound page's "Heard by peers": the permissions to
+/// hear this device and the streams it hears now.
+pub struct HeardRow {
+    pub peer: DeviceId,
+    pub name: String,
+    pub permissions: Vec<PermissionRow>,
+    /// What it hears, its state and its counters.
+    pub streams: Vec<(String, String, Vec<String>)>,
+}
+
+/// "Heard by peers" of the Sound page, online first.
+pub fn heard_rows(snapshot: &Snapshot, os: &str) -> Vec<HeardRow> {
+    let kind = device_kind(os);
+    let rows = paired_in_order(snapshot).into_iter().map(|peer| {
+        let mut permissions = permission_rows(snapshot, peer, os);
+        permissions.retain(|r| matches!(r.what, Capability::Audio | Capability::Microphone));
+        for row in &mut permissions {
+            row.title = row.title.replace("Hear this", "May hear this");
+        }
+        let heard = snapshot.audio.iter();
+        let heard = heard.filter(|a| a.role == AudioRole::Source && a.peer == peer.peer.id);
+        let streams = heard.map(|a| {
+            let what = format!("Hears this {kind}'s {}", a.source);
+            (what, capitalized(&a.state), a.stats.clone())
+        });
+        HeardRow {
+            peer: peer.peer.id,
+            name: peer.peer.name.clone(),
+            permissions,
+            streams: streams.collect(),
+        }
+    });
+    rows.collect()
+}
+
+/// "This device" of the Sound page: what it can do with sound, and the gaps
+/// of each open destination.
+pub fn sound_abilities(snapshot: &Snapshot, os: &str) -> Vec<(String, String)> {
+    let kind = device_kind(os);
+    let audio = snapshot.running.audio;
+    let offers = |source| match (audio, snapshot.audio_capture.contains(&source)) {
+        (_, true) => "Yes".to_string(),
+        (false, _) => "No: no audio here".into(),
+        (true, false) if source == AudioSource::System => {
+            format!("No: this {kind} cannot leave out what Workstation Fabric plays")
+        }
+        (true, false) => format!("No: this {kind} cannot capture its microphone"),
+    };
+    let mut rows = vec![
+        (
+            "Plays sound of peers".to_string(),
+            if audio { "Yes" } else { "No: no audio here" }.to_string(),
+        ),
+        ("Offers its sound".into(), offers(AudioSource::System)),
+        (
+            "Offers its microphone".into(),
+            offers(AudioSource::Microphone),
+        ),
+        (
+            "Virtual microphone".into(),
+            match &snapshot.virtual_microphone {
+                VirtualMicrophone::Ready => "Ready".into(),
+                VirtualMicrophone::NotInstalled => "Not installed".into(),
+                VirtualMicrophone::Unsupported(why) => format!("Not available: {why}"),
+            },
+        ),
+    ];
+    for output in &snapshot.audio_outputs {
+        let title = capitalized(&output.to.to_string().replace("the ", ""));
+        let gaps = match output.gaps {
+            1 => "1 gap".to_string(),
+            n => format!("{n} gaps"),
+        };
+        rows.push((title, format!("Open, {gaps}")));
+    }
+    rows
+}
+
+/// Whether a sound plays here or is heard, so its counters change.
+pub fn sound_running(snapshot: &Snapshot) -> bool {
+    snapshot.audio.iter().any(|a| a.state == "running")
 }
 
 /// What the tray knows about the service.
@@ -519,12 +767,20 @@ fn device_submenu(s: &Snapshot, peer: &PeerInfo, os: &str) -> MenuEntry {
         p.allow_clipboard,
         false,
     ));
-    let (playing, locked, command) = sound_switch(s, peer);
-    entries.push(MenuEntry::Check {
-        label: "Play its sound here".into(),
-        checked: playing,
-        action: (!locked).then_some(TrayAction::Run(command)),
-    });
+    for source in [AudioSource::System, AudioSource::Microphone] {
+        let (playing, locked, command) = sound_switch(s, peer, source);
+        entries.push(MenuEntry::Check {
+            label: format!("Play its {source} here"),
+            checked: playing,
+            action: (!locked).then_some(TrayAction::Run(command)),
+        });
+    }
+    for listen in [AudioSource::System, AudioSource::Microphone]
+        .into_iter()
+        .filter_map(|source| listen_of(s, &id, source))
+    {
+        entries.push(volume_submenu(listen));
+    }
     entries.push(MenuEntry::Separator);
     let kind = device_kind(os);
     entries.push(check(
@@ -559,6 +815,39 @@ fn device_submenu(s: &Snapshot, peer: &PeerInfo, os: &str) -> MenuEntry {
         !captures(AudioSource::Microphone),
     ));
     MenuEntry::Submenu { label, entries }
+}
+
+/// The tray's submenu of a sound that plays here: "Muted" and four volumes.
+fn volume_submenu(listen: &AudioInfo) -> MenuEntry {
+    let (peer, source) = (listen.peer, listen.source);
+    let mut entries = vec![MenuEntry::Check {
+        label: "Muted".into(),
+        checked: listen.muted,
+        action: run(Command::Mute {
+            peer,
+            source,
+            muted: !listen.muted,
+        }),
+    }];
+    entries.push(MenuEntry::Separator);
+    for volume in [25, 50, 75, 100] {
+        entries.push(MenuEntry::Check {
+            label: format!("Volume {volume}"),
+            checked: listen.volume == volume,
+            action: run(Command::Volume {
+                peer,
+                source,
+                volume,
+            }),
+        });
+    }
+    MenuEntry::Submenu {
+        label: match listen.muted {
+            true => format!("Its {source}: muted"),
+            false => format!("Its {source}: volume {}", listen.volume),
+        },
+        entries,
+    }
 }
 
 /// Paired devices as listed: online first, then by name.
@@ -2128,6 +2417,8 @@ mod tests {
             keymaps: Vec::new(),
             audio: Vec::new(),
             audio_capture: Vec::new(),
+            virtual_microphone: VirtualMicrophone::default(),
+            audio_outputs: Vec::new(),
             pairing: PairingInfo {
                 window_open: false,
                 window_secs_left: 0,
@@ -2166,6 +2457,7 @@ mod tests {
     }
 
     const MAC: u8 = 0xaa;
+    const LINUX: u8 = 0xbb;
 
     #[test]
     fn console_lines_carry_full_ids_and_the_right_verb() {
@@ -2206,6 +2498,30 @@ mod tests {
                 },
                 format!("unlisten {full} microphone"),
             ),
+            (
+                Command::Volume {
+                    peer: id,
+                    source: AudioSource::System,
+                    volume: 40,
+                },
+                format!("volume {full} audio 40"),
+            ),
+            (
+                Command::Mute {
+                    peer: id,
+                    source: AudioSource::Microphone,
+                    muted: false,
+                },
+                format!("unmute {full} microphone"),
+            ),
+            (
+                Command::PlayOn {
+                    peer: id,
+                    source: AudioSource::Microphone,
+                    to: Destination::VirtualMicrophone,
+                },
+                format!("listen {full} microphone virtual-mic"),
+            ),
             (Command::Pair(id), format!("pair {full}")),
             (Command::Unpair(id), format!("unpair {full}")),
             (Command::Ping(id), format!("ping {full}")),
@@ -2235,6 +2551,190 @@ mod tests {
         for (command, line) in cases {
             assert_eq!(command.line(), line);
         }
+    }
+
+    fn listener(peer: u8, source: AudioSource, state: &str) -> AudioInfo {
+        AudioInfo {
+            role: AudioRole::Listener,
+            peer: DeviceId([peer; 32]),
+            source,
+            state: state.into(),
+            config: None,
+            volume: 100,
+            muted: false,
+            to: Destination::Speakers,
+            stats: vec!["received 10".into()],
+        }
+    }
+
+    /// The Sound page: a row for the sound and the microphone of each paired
+    /// device, online first, with its state in plain words, volume steps of
+    /// 10, mute and the destination, each the console line it sends.
+    #[test]
+    fn sound_rows_show_each_listen_and_send_its_lines() {
+        let mut s = snapshot(vec![
+            peer(LINUX, "Linux workstation", false),
+            peer(MAC, "MacBook Pro", true),
+        ]);
+        s.running.audio = true;
+        let mut playing = listener(MAC, AudioSource::System, "running");
+        playing.volume = 45;
+        let looped = "waiting (would make a loop: MacBook Pro hears this device's microphone)";
+        s.audio = vec![
+            playing,
+            listener(MAC, AudioSource::Microphone, looped),
+            listener(LINUX, AudioSource::System, "waiting (not connected)"),
+        ];
+        let rows = sound_rows(&s);
+        let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "MacBook Pro's sound",
+                "MacBook Pro's microphone",
+                "Linux workstation's sound",
+                "Linux workstation's microphone"
+            ]
+        );
+        let states: Vec<Option<&str>> = rows.iter().map(|r| r.state.as_deref()).collect();
+        assert_eq!(
+            states,
+            [
+                Some("Playing"),
+                Some("Would make a loop: MacBook Pro hears this device's microphone"),
+                Some("Waiting: not connected"),
+                None
+            ]
+        );
+        // Counters only while it plays.
+        assert_eq!(rows[0].stats, ["received 10"]);
+        assert!(rows[1].stats.is_empty());
+        let full = DeviceId([MAC; 32]).to_string();
+        let sound = &rows[0];
+        let lines = [
+            (sound.toggle(), format!("unlisten {full} audio")),
+            (
+                sound.volume(false).unwrap(),
+                format!("volume {full} audio 40"),
+            ),
+            (
+                sound.volume(true).unwrap(),
+                format!("volume {full} audio 50"),
+            ),
+            (sound.mute(), format!("mute {full} audio")),
+            (
+                sound.play_on(Destination::VirtualMicrophone),
+                format!("listen {full} audio virtual-mic"),
+            ),
+            (
+                rows[3].toggle(),
+                format!("listen {} microphone", DeviceId([LINUX; 32])),
+            ),
+        ];
+        for (command, line) in lines {
+            assert_eq!(command.line(), line);
+        }
+        assert_eq!((volume_step(100, true), volume_step(0, false)), (100, 0));
+        assert_eq!((volume_step(50, false), volume_step(50, true)), (40, 60));
+        let mut loud = listener(MAC, AudioSource::System, "running");
+        loud.volume = 100;
+        s.audio = vec![loud];
+        assert!(sound_rows(&s)[0].volume(true).is_none());
+
+        // "Play on" only where a virtual microphone can exist; locked with
+        // the reason while it is not ready.
+        assert!(rows.iter().all(|r| r.play_on.is_none()));
+        s.virtual_microphone = VirtualMicrophone::NotInstalled;
+        let reason = sound_rows(&s)[0].play_on.clone();
+        assert_eq!(
+            reason,
+            Some(Some("The virtual microphone is not installed".into()))
+        );
+        s.virtual_microphone = VirtualMicrophone::Ready;
+        assert_eq!(sound_rows(&s)[0].play_on, Some(None));
+        // Without an audio host nothing can be switched.
+        s.running.audio = false;
+        assert!(sound_rows(&s).iter().all(|r| r.locked));
+    }
+
+    /// The states the node gives, in the words of the Sound page.
+    #[test]
+    fn sound_states_are_plain_words() {
+        let cases = [
+            ("running", "Playing"),
+            ("waiting (refused: not allowed)", "Refused: not allowed"),
+            (
+                "waiting (refused: it would make a loop)",
+                "Refused: it would make a loop",
+            ),
+            (
+                "waiting (the peer's version cannot stream audio)",
+                "The peer's version cannot stream audio",
+            ),
+            (
+                "waiting (no more data from the peer)",
+                "Waiting: no more data from the peer",
+            ),
+        ];
+        for (state, words) in cases {
+            assert_eq!(sound_state(state), words);
+        }
+    }
+
+    /// "Heard by peers" and "This device".
+    #[test]
+    fn the_sound_page_says_who_hears_this_device_and_what_it_can_do() {
+        let mut mac = peer(MAC, "MacBook Pro", true);
+        mac.peer.allow_audio = true;
+        let mut s = snapshot(vec![mac]);
+        s.running.audio = true;
+        s.audio_capture = vec![AudioSource::Microphone];
+        s.audio.push(AudioInfo {
+            role: AudioRole::Source,
+            ..listener(MAC, AudioSource::Microphone, "running")
+        });
+        s.audio_outputs = vec![wsf_core::control::AudioOutputInfo {
+            to: Destination::Speakers,
+            gaps: 3,
+        }];
+        let heard = heard_rows(&s, "windows");
+        let titles: Vec<(&str, bool, bool)> = heard[0]
+            .permissions
+            .iter()
+            .map(|r| (r.title.as_str(), r.on, r.locked))
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                ("May hear this PC's sound", true, true),
+                ("May hear this PC's microphone", false, false)
+            ]
+        );
+        assert_eq!(
+            heard[0].streams,
+            [(
+                "Hears this PC's microphone".to_string(),
+                "Running".to_string(),
+                vec!["received 10".to_string()]
+            )]
+        );
+        let abilities = sound_abilities(&s, "windows");
+        let value = |title: &str| {
+            let found = abilities.iter().find(|(t, _)| t == title);
+            found.map(|(_, v)| v.as_str())
+        };
+        assert_eq!(value("Plays sound of peers"), Some("Yes"));
+        assert_eq!(
+            value("Offers its sound"),
+            Some("No: this PC cannot leave out what Workstation Fabric plays")
+        );
+        assert_eq!(value("Offers its microphone"), Some("Yes"));
+        assert_eq!(
+            value("Virtual microphone"),
+            Some("Not available: not available on this device")
+        );
+        assert_eq!(value("Speakers"), Some("Open, 3 gaps"));
+        assert!(sound_running(&s));
     }
 
     #[test]
@@ -2284,6 +2784,7 @@ mod tests {
             config: None,
             volume: 100,
             muted: false,
+            to: Destination::Speakers,
             stats: Vec::new(),
         });
         let menu = tray_menu(ServiceView::Connected(&heard), "windows");
@@ -2295,10 +2796,27 @@ mod tests {
                 format!("deny {full} microphone"),
             ),
             ("Play its sound here", format!("unlisten {full} audio")),
+            (
+                "Play its microphone here",
+                format!("listen {full} microphone"),
+            ),
         ];
         for (label, line) in lines {
             assert_eq!(line_of(find(entries, label)), Some(line), "{label}");
         }
+        // A sound that plays has its volume submenu; one that does not, none.
+        let volume = submenu(entries, "Its sound: volume 100");
+        let muted = line_of(find(volume, "Muted"));
+        assert_eq!(muted, Some(format!("mute {full} audio")));
+        let half = line_of(find(volume, "Volume 50"));
+        assert_eq!(half, Some(format!("volume {full} audio 50")));
+        let full_volume = find(volume, "Volume 100");
+        assert!(matches!(
+            full_volume,
+            Some(MenuEntry::Check { checked: true, .. })
+        ));
+        let microphone = |e: &MenuEntry| matches!(e, MenuEntry::Submenu { label, .. } if label.starts_with("Its microphone"));
+        assert!(!entries.iter().any(microphone));
         let rows = permission_rows(&heard, &heard.peers[0], "windows");
         let hear = |what| rows.iter().find(|r| r.what == what).unwrap();
         assert!(!hear(Capability::Audio).on && hear(Capability::Microphone).on);
@@ -2309,11 +2827,11 @@ mod tests {
                 .line(),
             format!("deny {full} microphone")
         );
-        let (on, locked, command) = sound_switch(&heard, &heard.peers[0]);
+        let (on, locked, command) = sound_switch(&heard, &heard.peers[0], AudioSource::System);
         assert!(on && !locked);
         assert_eq!(command.line(), format!("unlisten {full} audio"));
         heard.audio.clear();
-        let (on, _, command) = sound_switch(&heard, &heard.peers[0]);
+        let (on, _, command) = sound_switch(&heard, &heard.peers[0], AudioSource::System);
         assert!(!on);
         assert_eq!(command.line(), format!("listen {full} audio"));
 

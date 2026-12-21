@@ -11,9 +11,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::{broadcast, watch};
 use wsf_core::control::{
-    AudioInfo, DeviceInfo, DisplayInfo, Event, EventLine, Handler, KeyMapInfo, LineKind, MAX_LINES,
-    OsPermission, OwnershipInfo, PairingInfo, PairingPrompt, PeerInfo, PeerScreens, Running,
-    ServiceSettings, SessionView, Snapshot,
+    AudioInfo, AudioOutputInfo, DeviceInfo, DisplayInfo, Event, EventLine, Handler, KeyMapInfo,
+    LineKind, MAX_LINES, OsPermission, OwnershipInfo, PairingInfo, PairingPrompt, PeerInfo,
+    PeerScreens, Running, ServiceSettings, SessionView, Snapshot,
 };
 use wsf_core::keymap::key_name;
 use wsf_core::kvm::Ownership;
@@ -359,10 +359,20 @@ impl Service {
                     config: a.config.map(|c| describe_audio_config(&c)),
                     volume: a.volume,
                     muted: a.muted,
+                    to: a.to,
                     stats: a.stats.map(|s| vec![s.to_string()]).unwrap_or_default(),
                 })
                 .collect(),
             audio_capture: node.audio_sources().to_vec(),
+            virtual_microphone: node.virtual_microphone(),
+            audio_outputs: node
+                .audio_outputs()
+                .into_iter()
+                .map(|o| AudioOutputInfo {
+                    to: o.to,
+                    gaps: o.gaps,
+                })
+                .collect(),
             pairing: PairingInfo {
                 window_open: secs_left.is_some(),
                 window_secs_left: secs_left.unwrap_or(0),

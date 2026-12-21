@@ -19,7 +19,7 @@ use tokio::io::{
 use tokio::sync::{Semaphore, broadcast, mpsc};
 use tracing::{debug, warn};
 
-use crate::audio::AudioSource;
+use crate::audio::{AudioSource, Destination, VirtualMicrophone};
 use crate::kvm::Side;
 use crate::protocol::ScreenInfo;
 use crate::video::{DisplayMode, DisplayTarget};
@@ -196,6 +196,12 @@ pub struct Snapshot {
     /// What this device can capture for peers.
     #[serde(default)]
     pub audio_capture: Vec<AudioSource>,
+    /// Whether sounds of peers can play on a virtual microphone here.
+    #[serde(default)]
+    pub virtual_microphone: VirtualMicrophone,
+    /// The destinations open now, with their gaps.
+    #[serde(default)]
+    pub audio_outputs: Vec<AudioOutputInfo>,
     pub pairing: PairingInfo,
     /// The last [`MAX_LINES`] event lines, oldest first.
     pub lines: Vec<EventLine>,
@@ -284,8 +290,19 @@ pub struct AudioInfo {
     /// Listener: 0 to 100.
     pub volume: u8,
     pub muted: bool,
+    /// Listener: where it plays.
+    #[serde(default)]
+    pub to: Destination,
     /// The counters as the console prints them.
     pub stats: Vec<String>,
+}
+
+/// A destination that is open now (D52).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioOutputInfo {
+    pub to: Destination,
+    /// Callbacks of its device that found less than they needed.
+    pub gaps: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

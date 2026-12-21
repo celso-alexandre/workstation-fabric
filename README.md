@@ -43,7 +43,11 @@ and plays real sound: Windows 11 (compiled) and macOS 14.2 or later
 (type-checked) send what they play without `wsf`'s own sound, and their
 microphones; Linux (run against a private PipeWire without devices) plays
 sound and sends its microphone, not what it plays. None of them has made a
-sound on a real machine yet.
+sound on a real machine yet. The app has a Sound page (what plays here, who
+hears this device, volume, mute, where it plays). A device never plays a
+peer's microphone while that peer hears its own, so two microphones cannot
+make an echo loop. Sounds can also play on a virtual microphone for other
+apps, which no OS adapter offers yet.
 
 Phase 5a (background service): `wsf service` runs the node without a console,
 and `wsf console` talks to it over a local control channel that only the same
@@ -181,7 +185,9 @@ permissions the first time it records). On the one to be heard
 `allow <id-prefix> audio` (its sound) or `microphone`;
 on the other `listen <id-prefix>` or `listen <id-prefix> microphone`, then
 `audio` for what arrives, `volume <id-prefix> 50`, `mute <id-prefix>` and
-`unlisten <id-prefix>`. Devices on 0.1.1 are never asked.
+`unlisten <id-prefix>`. `listen <id-prefix> microphone virtual-mic` plays it
+on a virtual microphone where this device has one. Devices on 0.1.1 are
+never asked.
 
 ## Documentation
 

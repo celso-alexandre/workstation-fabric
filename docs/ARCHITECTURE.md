@@ -95,13 +95,13 @@ which `block2` does not.
 | `pairing` | Commit-reveal numeric comparison (both roles), SAS derivation |
 | `discovery` | mDNS / DNS-SD advertisement and browsing |
 | `control` | The local control protocol: requests, replies, events and snapshot types (serde), newline-delimited JSON framing with a 1 MiB line cap, the per-connection server loop over any `AsyncRead + AsyncWrite` that calls a `Handler`, the client, `service.json` (`ServiceSettings`) and the Windows pipe name |
-| `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events; `node/input.rs`: control episodes; `node/display.rs`: display streams and assignments; `node/audio.rs`: audio streams, listens, the mixer's output and captures; `node/clipboard.rs`: the shared clipboard and its `Clipboard` adapter trait |
+| `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events; `node/input.rs`: control episodes; `node/display.rs`: display streams and assignments; `node/audio.rs`: audio streams, listens, destinations with their mixers and outputs, captures, the echo guard; `node/clipboard.rs`: the shared clipboard and its `Clipboard` adapter trait |
 | `platform` | `PlatformInfo` detection |
 | `keymap` | USB HID usage to Windows scan code, macOS `kVK` and Linux evdev tables, generated once from Chromium, with W3C key names; the twelve Mac functions as HID usages; `keymap/map.rs`: the key map a controller applies per peer (`KeyMap`, presets, name parsing, the per-episode `Mapping`) |
 | `kvm` | Input types, the `InputInjector` trait, the suppression lease, the capture filter run inside hooks, held-input tracking, the ownership state machine, the persisted layout |
 | `topology` | `KvmController`: edge crossing, entry mapping, pointer conversion between screens and scales, and the pointer on monitors that show a peer (`Projection`) |
 | `video` | Display streaming without I/O: `packet` (datagrams, Reed-Solomon parity), `send` and `receive` (the two state machines), `long_term` (which long-term references of an encoder the viewer has), `rate` (bitrate and parity), `playout` (presentation time), `negotiate` (codec and chroma), `pipeline` (adapter traits, `Pipeline`, `Player`), `pool` (virtual displays), `stats` (counters), `synthetic` (adapters without hardware) |
-| `audio` | Audio streaming without I/O: `codec` (Opus through `opus-pure`, the TOC check, bounded output), `packet` (datagrams), `send` (capture to frames and datagrams, the feedback rule), `jitter` (the jitter buffer, target and delay), `drift` (the PI controller), `resample` (the windowed-sinc resampler), `mixer` (tracks, volume, mute, channels), `gaps` (silence for a capture that gives nothing), the `AudioHost` adapter trait, `synthetic` (a host without devices) |
+| `audio` | Audio streaming without I/O: `codec` (Opus through `opus-pure`, the TOC check, bounded output), `packet` (datagrams), `send` (capture to frames and datagrams, the feedback rule), `jitter` (the jitter buffer, target and delay), `drift` (the PI controller), `resample` (the windowed-sinc resampler), `mixer` (tracks, volume, mute, channels), `ring` and `play` (the lock-free ring and the playback thread), `gaps` (silence for a capture that gives nothing), the `AudioHost` adapter trait, `synthetic` (a host without devices) |
 
 ## Node runtime
 
@@ -209,7 +209,8 @@ or displays. `view`, `unview` and `displays` assign what local monitors show
 and print the streams with their counters; `--test-display` replaces the
 display adapters by the synthetic ones, so that the connection between two
 machines can be tested without codecs or windows. `listen`, `unlisten`,
-`volume`, `mute`, `unmute` and `audio` do the same for sounds of peers;
+`volume`, `mute`, `unmute` and `audio` do the same for sounds of peers
+(`listen` with a destination: `speakers` or `virtual-mic`);
 `--test-audio` replaces the audio host by the synthetic one, which sends tones
 and only counts what it plays. On Wayland the injector
 starts the RemoteDesktop portal session before the node, waiting for the
@@ -637,13 +638,15 @@ encoder is `NvEncoder` where NVENC can encode the stream, else `VaEncoder`
 
 ```text
  source                                     listener
- AudioHost::capture (adapter thread)        AudioHost::output (adapter thread)
-   | chunks, device format                    ^ fill, device format
-   v                                          |
- AudioSender: remix, resample to 48 kHz,    Mixer (one lock): per track a
-   10 ms frames, Opus, datagram with          JitterBuffer, Decoder (TOC check),
-   the previous frame   --media-->            Resampler + DriftController,
-   pause without reports <-feedback--         volume, mute; sum, clamp
+ AudioHost::capture (adapter thread)        AudioHost::output or
+   | chunks, device format                    open_virtual_microphone (adapter
+   v                                          thread): copies from a Ring
+ Ring -> capture thread of wsf (polls)        ^ Playback thread (polls 5 ms)
+   v                                          | per destination: Mixer (one lock)
+ AudioSender: remix, resample to 48 kHz,      per track a JitterBuffer, Decoder
+   10 ms frames, Opus, datagram with          (TOC check), Resampler +
+   the previous frame   --media-->            DriftController, volume, mute;
+   pause without reports <-feedback--         sum, clamp
 ```
 
 - The core is in `wsf-core::audio` and takes the time as an argument, like the
@@ -657,26 +660,36 @@ encoder is `NvEncoder` where NVENC can encode the stream, else `VaEncoder`
   feeds in the reports and waits for whatever ends the stream, then drops the
   capture on the blocking pool and sends `Ended`.
 - Listener: the listen's supervisor asks for the sound, adds a track to the
-  mixer and opens the output with the first track, both on the blocking pool.
+  mixer of the listen's destination and opens that destination with the
+  first track, both on the blocking pool. Before it asks for a peer's
+  microphone it checks the echo guard (D53): while this device sends its
+  microphone to that peer it waits, and an ended outgoing stream wakes it.
   Its task puts the arrived frames into the track's jitter buffer, at most
   200 datagrams a second (`ArrivalLimit`, before the mixer's lock), and sends
-  a report every 100 ms. The output's callback, on the adapter's thread, fills
-  each buffer from the mixer: each track decodes the frames that buffer needs,
-  resamples them with the current drift correction and adds them. It asks
-  for its resampler table (`Mixer::prepare`, kept per pair of rates) before it
-  takes the mixer's lock, and a panic in a decoder costs that track one frame
-  and its decoder. The output closes, on the blocking pool, when the last
-  track is gone. A failing output ends every stream, also one that failed
+  a report every 100 ms. Each open destination has a playback thread
+  (`audio::Playback`, D52) that every 5 ms tops up a ring (`audio::Ring`) to
+  two of the device's requests and two polls, at least 20 ms: each track
+  decodes the frames needed, resamples them with the current drift
+  correction and adds them, for the time they will play (now plus what the
+  ring holds). The device's callback only copies from the ring and counts a
+  gap when it is short. The thread asks for its resampler table
+  (`Mixer::prepare`, kept per pair of rates) before it takes the mixer's
+  lock, and a panic in a decoder costs that track one frame and its decoder.
+  The speakers close, on the blocking pool, when the last track is gone; the
+  virtual microphone when no listen plays on it any more. A failing output ends every stream, also one that failed
   before its stream looked (the count of failures when it opened is kept);
   their supervisors try again.
 - Each stream gets a new track number, so that a track removed late never
   takes the next stream's.
 - `AudioStarted` and `AudioEnded` come from both ends. A capture's failure
   ends its stream with `Failed`; the listener asks again.
-- Received audio only goes to the mixer: nothing a listener plays is sent on.
+- Received audio only goes to the mixers: nothing a listener plays is sent on.
+- Source side of the echo guard: a request for the microphone from a peer
+  whose microphone this device has a stored listen for is refused (`Loop`).
 - The synthetic host makes a 440 Hz tone in stereo at 48 kHz (system audio)
   and 1 kHz in mono at 44.1 kHz (microphone), and an output at 44.1 kHz that
-  counts samples and audible samples, all paced in real time on their own
+  counts samples and audible samples, and a ready virtual microphone that
+  counts the same on its own counters, all paced in real time on their own
   threads. No device is opened.
 - Adapters (D50), from `wsf_platform::audio_host()`:
   `src/windows/audio.rs` (WASAPI: process loopback for system audio, the
@@ -688,13 +701,16 @@ encoder is `NvEncoder` where NVENC can encode the stream, else `VaEncoder`
   (PipeWire streams on a thread loop; the output's callback on PipeWire's
   real-time thread). Pure helpers sit in `src/macos_state.rs` and
   `src/spa.rs`, tested on every OS. Elsewhere `audio_host()` says
-  `Unsupported`.
+  `Unsupported`. No adapter has a virtual microphone yet (D51).
 - A capture never pauses: when its device gives nothing for longer than a
   period, it delivers silence for the time that passed (`audio::Gaps`). The
-  Windows thread does that itself when its event wait times out. On macOS and
-  Linux the device's callback only copies its samples into a lock-free ring
-  (`src/steady.rs`); a thread per capture hands them on, encoding with them,
-  or silence when 20 ms pass without any. A panic in a callback or on these
+  Windows thread does that itself when its event wait times out, and hands
+  every chunk to a thread per capture through a ring (`src/steady.rs`,
+  passthrough). On macOS and Linux the device's callback only copies its
+  samples into that ring; the thread looks every 5 ms and hands them on,
+  encoding with them, or silence when 20 ms pass without any. No callback
+  wakes a thread. macOS listens to device changes with blocks on a serial
+  dispatch queue that its teardown drains. A panic in a callback or on these
   threads is caught and fails the stream (`Failure`), as no panic may cross
   into C.
 
@@ -730,8 +746,7 @@ Later phases add, each behind its own module and permission:
 - input capture on Linux (after Phase 2c), the clipboard on Linux, images and
   files on the clipboard;
 - display: VA-API decoding for AMD and Intel GPUs on Linux;
-- audio: a mixer page in the app, system audio on Linux, virtual
-  microphones where feasible;
+- audio: system audio on Linux, virtual microphones on Linux and macOS;
 - topology: physical and virtual displays and which machine each shows;
 - contexts and automation: typed, inspectable actions with per-machine
   permissions.

@@ -2,21 +2,22 @@
 //! own (PipeWire, Core Audio), as `AudioHost::capture` demands: the device's
 //! callback only copies its samples into a ring, and a thread of `wsf` hands
 //! them on (and the encoding with them) or, while the device gives nothing,
-//! silence for the time that passed. The callback takes no lock and allocates
-//! nothing, so a real-time thread of the device never waits for the encoder.
-//! Plain `std`, so it is tested on every OS.
+//! silence for the time that passed. The callback takes no lock, allocates
+//! nothing and wakes nobody: the thread looks every [`POLL`], so a real-time
+//! thread of the device never waits for the encoder (D52). A passthrough
+//! hands on only what arrives, for a device thread that fills its own gaps
+//! (Windows). Plain `std`, so it is tested on every OS.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::{JoinHandle, Thread};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use wsf_core::audio::{AudioFormat, CaptureFn, FailedFn, Gaps};
+use wsf_core::audio::{AudioFormat, CaptureFn, FailedFn, Gaps, POLL, Ring};
 use wsf_core::{Error, Result};
 
-/// How often the thread looks without being woken, and how long the device
-/// may give nothing before silence is made up.
+/// How long the device may give nothing before silence is made up.
 const WATCH: Duration = Duration::from_millis(20);
 
 /// A stream's `failed`, called once by whichever of its threads fails first.
@@ -36,53 +37,6 @@ impl Failure {
     }
 }
 
-/// Samples from one writer to one reader, as the bits of `f32`s.
-struct Ring {
-    samples: Box<[AtomicU32]>,
-    /// Samples written and read since the start; what lies between waits.
-    written: AtomicUsize,
-    read: AtomicUsize,
-}
-
-impl Ring {
-    fn new(capacity: usize) -> Ring {
-        Ring {
-            samples: (0..capacity).map(|_| AtomicU32::new(0)).collect(),
-            written: AtomicUsize::new(0),
-            read: AtomicUsize::new(0),
-        }
-    }
-
-    /// The writer's side. Returns false, writing nothing, when there is no
-    /// room for all of `samples`.
-    fn push(&self, samples: &[f32]) -> bool {
-        let capacity = self.samples.len();
-        let written = self.written.load(Ordering::Relaxed);
-        let read = self.read.load(Ordering::Acquire);
-        if written - read + samples.len() > capacity {
-            return false;
-        }
-        for (n, sample) in samples.iter().enumerate() {
-            let slot = &self.samples[(written + n) % capacity];
-            slot.store(sample.to_bits(), Ordering::Relaxed);
-        }
-        self.written
-            .store(written + samples.len(), Ordering::Release);
-        true
-    }
-
-    /// The reader's side: everything written so far, into `out`.
-    fn pop(&self, out: &mut Vec<f32>) {
-        let capacity = self.samples.len();
-        let read = self.read.load(Ordering::Relaxed);
-        let written = self.written.load(Ordering::Acquire);
-        out.clear();
-        let slots = (read..written).map(|n| &self.samples[n % capacity]);
-        out.extend(slots.map(|s| f32::from_bits(s.load(Ordering::Relaxed))));
-        self.read.store(written, Ordering::Release);
-    }
-}
-
 struct Shared {
     ring: Ring,
     format: AudioFormat,
@@ -93,17 +47,15 @@ struct Shared {
 #[derive(Clone)]
 pub struct Delivery {
     shared: Arc<Shared>,
-    thread: Thread,
 }
 
 impl Delivery {
-    /// Whole frames from the device, in the format of [`Steady::start`]. If
-    /// the thread fell half a second behind, they are dropped.
-    pub fn deliver(&self, samples: &[f32]) {
+    /// Whole frames from the device, in the format of [`Steady::start`].
+    /// Returns false, dropping them, if they are not whole frames or the
+    /// thread fell half a second behind.
+    pub fn deliver(&self, samples: &[f32]) -> bool {
         let channels = usize::from(self.shared.format.channels);
-        if samples.len().is_multiple_of(channels) && self.shared.ring.push(samples) {
-            self.thread.unpark();
-        }
+        samples.len().is_multiple_of(channels) && self.shared.ring.push(samples)
     }
 }
 
@@ -117,14 +69,36 @@ pub struct Steady {
 impl Steady {
     /// Hands what the device delivers in `format` to `chunk`, and silence
     /// while it delivers nothing. A panic in `chunk` goes to `failure`.
+    #[cfg_attr(windows, allow(dead_code))]
     pub fn start(
+        format: AudioFormat,
+        chunk: CaptureFn,
+        failure: Failure,
+    ) -> Result<(Steady, Delivery)> {
+        Steady::spawn(format, chunk, failure, true)
+    }
+
+    /// Hands on what the device delivers and nothing else.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn passthrough(
+        format: AudioFormat,
+        chunk: CaptureFn,
+        failure: Failure,
+    ) -> Result<(Steady, Delivery)> {
+        Steady::spawn(format, chunk, failure, false)
+    }
+
+    fn spawn(
         format: AudioFormat,
         mut chunk: CaptureFn,
         failure: Failure,
+        fill: bool,
     ) -> Result<(Steady, Delivery)> {
         let channels = usize::from(format.channels);
         let shared = Arc::new(Shared {
-            ring: Ring::new(format.rate as usize / 2 * channels),
+            // Half a second; a passthrough also takes the 2 s of silence that
+            // its device thread makes up at once after a stall (`Gaps`).
+            ring: Ring::new(format.rate as usize * if fill { 1 } else { 5 } / 2 * channels),
             format,
             stop: AtomicBool::new(false),
         });
@@ -137,12 +111,12 @@ impl Steady {
                 let mut samples = Vec::new();
                 let handed = catch_unwind(AssertUnwindSafe(|| {
                     while !watched.stop.load(Ordering::SeqCst) {
-                        std::thread::park_timeout(WATCH);
+                        std::thread::sleep(POLL);
                         watched.ring.pop(&mut samples);
                         let now = start.elapsed();
                         if !samples.is_empty() {
                             gaps.packet(now, None, samples.len() / channels, false);
-                        } else {
+                        } else if fill {
                             let frames = gaps.quiet(now);
                             samples.resize(frames * channels, 0.0);
                         }
@@ -157,7 +131,6 @@ impl Steady {
             })?;
         let delivery = Delivery {
             shared: shared.clone(),
-            thread: thread.thread().clone(),
         };
         let steady = Steady {
             shared,
@@ -171,7 +144,6 @@ impl Drop for Steady {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);
         if let Some(thread) = self.thread.take() {
-            thread.thread().unpark();
             let _ = thread.join();
         }
     }
@@ -231,6 +203,31 @@ mod tests {
         drop((steady, delivery));
         while rx.try_recv().is_ok() {}
         assert!(rx.recv().is_err());
+    }
+
+    /// A passthrough hands on exactly what arrives and makes up no silence:
+    /// the Windows capture thread fills its gaps itself, and silence made up
+    /// here as well would count twice.
+    #[test]
+    fn a_passthrough_makes_up_nothing() {
+        let (tx, rx) = mpsc::channel();
+        let chunk: CaptureFn = Box::new(move |_, samples| {
+            let _ = tx.send(samples.to_vec());
+        });
+        let (_steady, delivery) = Steady::passthrough(FORMAT, chunk, failure().0).unwrap();
+        let sent: Vec<f32> = (1..=200).map(|n| n as f32).collect();
+        assert!(delivery.deliver(&sent));
+        let mut got = Vec::new();
+        while got.len() < sent.len() {
+            got.extend(rx.recv_timeout(Duration::from_secs(10)).unwrap());
+        }
+        assert_eq!(got, sent);
+        // A quiet device would get silence after 20 ms without passthrough.
+        let more = rx.recv_timeout(WATCH * 5);
+        assert!(more.is_err(), "{more:?}");
+        // The 2 s of silence that the Windows thread makes up at once after a
+        // stall fit; a ring of half a second dropped them.
+        assert!(delivery.deliver(&vec![0.0; 2 * 48_000 * 2]));
     }
 
     /// A panic in the encoder reaches the stream's `failed`, so the node ends

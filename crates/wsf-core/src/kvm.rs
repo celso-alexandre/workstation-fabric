@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::audio::AudioSource;
+use crate::audio::{AudioSource, Destination};
 use crate::keymap::{self, KeyMap};
 use crate::protocol::{Button, RejectReason, ScreenInfo};
 use crate::video::DisplayTarget;
@@ -483,6 +483,9 @@ pub struct AudioListen {
     pub volume: u8,
     #[serde(default)]
     pub muted: bool,
+    /// Where it plays. Missing from files written before destinations.
+    #[serde(default)]
+    pub to: Destination,
 }
 
 fn full_volume() -> u8 {
@@ -567,9 +570,14 @@ impl Layout {
         &self.file.listens
     }
 
-    /// Plays `source` of `peer` from now on and saves. Returns the entry,
-    /// with the volume and mute it had if it was there already.
-    pub fn listen(&mut self, peer: DeviceId, source: AudioSource) -> Result<AudioListen> {
+    /// Plays `source` of `peer` on `to` from now on and saves. Returns the
+    /// entry as it was if it was there already.
+    pub fn listen(
+        &mut self,
+        peer: DeviceId,
+        source: AudioSource,
+        to: Destination,
+    ) -> Result<AudioListen> {
         let same = |l: &&AudioListen| (l.peer, l.source) == (peer, source);
         if let Some(listen) = self.file.listens.iter().find(same) {
             return Ok(*listen);
@@ -580,6 +588,7 @@ impl Layout {
             source,
             volume: full_volume(),
             muted: false,
+            to,
         };
         file.listens.push(listen);
         self.set(file)?;
@@ -596,7 +605,7 @@ impl Layout {
         Ok(found)
     }
 
-    /// Replaces the volume and mute of a listen and saves. Returns whether
+    /// Replaces the volume, mute and destination of a listen and saves. Returns whether
     /// it is there.
     pub fn set_listen(&mut self, listen: AudioListen) -> Result<bool> {
         let mut file = self.file.clone();
@@ -1034,12 +1043,13 @@ mod tests {
         let listen = |peer: &DeviceId, source, volume| {
             format!(r#"{{"peer":"{peer}","source":"{source}","volume":{volume}}}"#)
         };
-        // A duplicate with another volume, a volume above 100, then more
-        // than the limit.
+        // A duplicate with another volume, a volume above 100 played on the
+        // virtual microphone, then more than the limit. Listens from before
+        // destinations play on the speakers.
         let mut listens = vec![
             listen(&peers[0], "system", 40),
             listen(&peers[0], "system", 90),
-            listen(&peers[0], "microphone", 250),
+            listen(&peers[0], "microphone", 250).replace('}', r#","to":"virtual_microphone"}"#),
         ];
         listens.extend(peers[1..].iter().map(|p| listen(p, "system", 100)));
         let file = format!(r#"{{"peers":[],"listens":[{}]}}"#, listens.join(","));
@@ -1054,6 +1064,10 @@ mod tests {
         assert_eq!(
             (listens[1].source, listens[1].volume),
             (AudioSource::Microphone, 100)
+        );
+        assert_eq!(
+            (listens[0].to, listens[1].to),
+            (Destination::Speakers, Destination::VirtualMicrophone)
         );
         assert_eq!(listens[2].peer, peers[1]);
     }

@@ -32,9 +32,27 @@ publish a version without a section in this file.
   microphone, but not what it plays. The macOS app explains why it asks for
   the microphone and for recording system audio. Not yet tried on a real
   machine; Linux ran against a private PipeWire without devices.
+- The app has a Sound page: for each paired device its sound and its
+  microphone with a "Play here" switch, the state in plain words, volume,
+  mute and where it plays; who hears this device; and what this device can do
+  with sound. The tray can play a device's microphone and set the volume and
+  mute of what plays.
+- Sounds can play on a virtual microphone that other apps pick as an input:
+  `listen <device> microphone virtual-mic`. No OS offers one yet (Windows
+  would need a signed audio driver); the app shows why.
+- An echo guard: a device does not play a peer's microphone while that peer
+  hears its own microphone, and refuses to send its microphone to a peer
+  whose microphone it plays. Whichever came first wins.
 
 ### Changed
 
+- Sound is mixed on a thread of `wsf` and the sound device only copies it,
+  so a slow decode can no longer hold up the device; `audio` shows the gaps
+  of each output. Captures hand their samples off without waking a thread
+  from the device's, and the Windows capture no longer encodes on its audio
+  thread. Volume and mute take up to about 30 ms longer to apply.
+- macOS: removing an audio device's listeners waits for one that already
+  started, so it can no longer read a stream that is gone.
 - The protocol's minor version is 1. Devices on 0.1.1 keep working with this
   one; they are never asked for sound, which they cannot send.
 - Showing a peer on a monitor without naming a size now asks for a virtual

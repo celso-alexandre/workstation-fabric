@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use wsf_core::audio::{AudioConfig, AudioSource};
+use wsf_core::audio::{AudioConfig, AudioSource, Destination};
 use wsf_core::control::{LineKind, PairingPrompt, ServiceSettings};
 use wsf_core::keymap::{FKeys, KeyMap, PRESETS, key_name, parse_key};
 use wsf_core::kvm::{Ownership, Side};
@@ -426,10 +426,10 @@ fn print_audio(out: &mut String, node: &Node) {
         match s.role {
             AudioRole::Listener => {
                 let muted = if s.muted { ", muted" } else { "" };
-                let volume = s.volume;
+                let (volume, to) = (s.volume, s.to);
                 say!(
                     out,
-                    "{} of {peer} played here: {state}, volume {volume}{muted}",
+                    "{} of {peer} played on {to}: {state}, volume {volume}{muted}",
                     s.source
                 );
             }
@@ -441,6 +441,14 @@ fn print_audio(out: &mut String, node: &Node) {
             say!(out, "  {stats}");
         }
     }
+    for output in node.audio_outputs() {
+        let gaps = match output.gaps {
+            1 => "1 gap".to_string(),
+            n => format!("{n} gaps"),
+        };
+        say!(out, "{}: open, {gaps}", output.to.word());
+    }
+    say!(out, "virtual microphone: {}", node.virtual_microphone());
 }
 
 fn print_peers(out: &mut String, node: &Node) {
@@ -549,14 +557,20 @@ pub const HELP: &str = "commands:
   view <id-prefix> on <n> screen <k>  show its screen k (needs `view`)
   unview <n>                show nothing on local screen n any more
   displays                  displays shown here and viewed by peers
-  listen <id-prefix> [audio|microphone]  play the device's sound (default) or
-                            microphone here whenever it is connected (needs its
-                            `audio` or `microphone` permission there)
+  listen <id-prefix> [audio|microphone] [speakers|virtual-mic]  play the
+                            device's sound (default) or microphone here whenever
+                            it is connected (needs its `audio` or `microphone`
+                            permission there), on the speakers (default) or a
+                            virtual microphone that other apps can pick; again
+                            with another destination moves it there. Not a
+                            peer's microphone while it hears this device's (a
+                            loop)
   unlisten <id-prefix> [audio|microphone]  stop playing it
   volume <id-prefix> [audio|microphone] <0-100>  how loud it plays here
   mute <id-prefix> [audio|microphone]  silence it, keeping the volume
   unmute <id-prefix> [audio|microphone]  play it again
-  audio                     sounds played here and heard by peers
+  audio                     sounds played here and heard by peers, open
+                            destinations and the virtual microphone
   screens                   local and peers' screens
   settings                  what `wsf service` starts with (service.json) and
                             what is in effect now
@@ -685,15 +699,20 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
         ("view", [prefix, "on", number, what @ ..]) => view(svc, prefix, number, what)?,
         ("unview", [number]) => node.unview(&screen_number(&node.screens().0, number)?)?,
         ("displays", []) => print_displays(&mut out, node),
-        ("listen" | "unlisten", [_, ..]) => {
+        ("listen", [_, ..]) => {
+            let (peer, source, rest) = sound(node, &args)?;
+            match rest {
+                [] => node.listen(peer, source)?,
+                [to] => node.listen_on(peer, source, to.parse::<Destination>()?)?,
+                _ => bail!("usage: listen <id-prefix> [audio|microphone] [speakers|virtual-mic]"),
+            }
+        }
+        ("unlisten", [_, ..]) => {
             let (peer, source, rest) = sound(node, &args)?;
             if !rest.is_empty() {
-                bail!("usage: {cmd} <id-prefix> [audio|microphone]");
+                bail!("usage: unlisten <id-prefix> [audio|microphone]");
             }
-            match cmd {
-                "listen" => node.listen(peer, source)?,
-                _ => node.unlisten(peer, source)?,
-            }
+            node.unlisten(peer, source)?;
         }
         ("volume", [_, ..]) => {
             let (peer, source, rest) = sound(node, &args)?;

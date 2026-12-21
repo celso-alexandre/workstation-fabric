@@ -1,9 +1,11 @@
 //! Audio streams: listens, the request stream, the media connection, the
-//! mixer and its output, captures. See PROTOCOL.md, "Audio streams".
+//! mixers and their outputs, captures. See PROTOCOL.md, "Audio streams".
 //!
 //! Safety rules: whatever ends a stream, its capture ends with it, off the
 //! async threads. Received audio is only played, never sent on. A peer is
-//! sent `StreamOpen::Audio` only when its `Hello` says it understands it.
+//! sent `StreamOpen::Audio` only when its `Hello` says it understands it. The
+//! echo guard (D53): this device never both plays a peer's microphone and
+//! sends its own microphone to that peer; whichever came first wins.
 
 use std::sync::OnceLock;
 
@@ -15,7 +17,8 @@ use super::input::send_frame;
 use super::*;
 use crate::audio::{
     ArrivalLimit, AudioConfig, AudioDatagram, AudioHost, AudioSender, AudioSource, AudioStream,
-    FEEDBACK_INTERVAL, FailedFn, MAX_DATAGRAM, Mixer, OutputFn, SenderStats, TrackStats,
+    Destination, FEEDBACK_INTERVAL, FailedFn, MAX_DATAGRAM, Mixer, Playback, SenderStats,
+    TrackStats, VirtualMicrophone, loops,
 };
 use crate::kvm::{AudioListen, MAX_LISTENS};
 use crate::protocol::{AudioEnd, AudioReject, AudioReply, AudioRequest, audio_supported};
@@ -24,6 +27,7 @@ use crate::protocol::{AudioEnd, AudioReject, AudioReply, AudioRequest, audio_sup
 const MAX_OUTGOING: usize = 8;
 /// Why a peer on 0.1.1 or older is not asked.
 pub(super) const OLD_PEER: &str = "the peer's version cannot stream audio";
+const NOT_CONNECTED: &str = "not connected";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,6 +49,8 @@ pub struct AudioStatus {
     /// Listener: 0 to 100.
     pub volume: u8,
     pub muted: bool,
+    /// Listener: where it plays.
+    pub to: Destination,
     pub stats: Option<AudioStats>,
 }
 
@@ -98,6 +104,14 @@ impl std::fmt::Display for AudioStats {
     }
 }
 
+/// A destination that is open now, and the callbacks of its device that
+/// found less than they needed since it opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AudioOutput {
+    pub to: Destination,
+    pub gaps: u64,
+}
+
 /// A listen and what its supervisor makes of it.
 pub(super) struct Incoming {
     listen: AudioListen,
@@ -105,9 +119,9 @@ pub(super) struct Incoming {
     /// Ends it for good; taken once it was told to.
     cancel: Option<oneshot::Sender<&'static str>>,
     state: DisplayState,
-    /// While a stream plays: its track in the mixer, new for every stream,
-    /// and its config.
-    playing: Option<(u64, AudioConfig)>,
+    /// While a stream plays: its track in the mixer of a destination, new
+    /// for every stream, and its config.
+    playing: Option<(u64, Destination, AudioConfig)>,
 }
 
 /// A sound of this device that a peer hears or asked for.
@@ -127,6 +141,46 @@ fn needed(source: AudioSource) -> Capability {
     }
 }
 
+/// A destination: its mixer, and while it is open the device and the thread
+/// that renders the mixer for it (D52).
+struct Sink {
+    to: Destination,
+    mixer: Arc<Mutex<Mixer>>,
+    open: Mutex<Option<Open>>,
+    /// The reason of the device's latest failure, and how many there were.
+    failed: watch::Sender<String>,
+    failures: Arc<AtomicU64>,
+}
+
+/// An open destination. The device goes first, so no callback runs once the
+/// thread goes.
+struct Open {
+    _device: AudioStream,
+    playback: Playback,
+    /// Failures of the destination before it opened.
+    failures: u64,
+}
+
+impl Sink {
+    fn new(to: Destination) -> Sink {
+        Sink {
+            to,
+            mixer: Arc::default(),
+            open: Mutex::new(None),
+            failed: watch::channel(String::new()).0,
+            failures: Arc::default(),
+        }
+    }
+
+    /// What a failure of it says.
+    fn what(&self) -> &'static str {
+        match self.to {
+            Destination::Speakers => "the audio output",
+            Destination::VirtualMicrophone => "the virtual microphone",
+        }
+    }
+}
+
 /// The audio parts of the node.
 pub(super) struct Audio {
     /// Dropped at shutdown, on a blocking thread.
@@ -134,17 +188,12 @@ pub(super) struct Audio {
     /// What the host captures.
     pub(super) sources: Vec<AudioSource>,
     pub(super) can_play: bool,
-    mixer: Arc<Mutex<Mixer>>,
-    /// Open while the mixer has a track, with the number of failures before
-    /// it opened.
-    output: Mutex<Option<(AudioStream, u64)>>,
-    /// Outputs open and close one at a time.
+    /// By [`Destination`].
+    sinks: [Sink; 2],
+    /// Destinations open and close one at a time.
     opening: Mutex<()>,
-    /// The clock of the mixer and of arrivals.
+    /// The clock of the mixers and of arrivals.
     clock: std::time::Instant,
-    /// The reason of the output's latest failure, and how many there were.
-    failed: watch::Sender<String>,
-    failures: Arc<AtomicU64>,
 }
 
 impl Audio {
@@ -154,12 +203,9 @@ impl Audio {
             sources: host.as_ref().map(|h| h.sources()).unwrap_or_default(),
             can_play: host.is_some(),
             host: Mutex::new(host),
-            mixer: Arc::default(),
-            output: Mutex::new(None),
+            sinks: Destination::ALL.map(Sink::new),
             opening: Mutex::new(()),
             clock: std::time::Instant::now(),
-            failed: watch::channel(String::new()).0,
-            failures: Arc::default(),
         }
     }
 
@@ -167,6 +213,10 @@ impl Audio {
         lock(&self.host)
             .clone()
             .ok_or_else(|| Error::Closed("node stopped".into()))
+    }
+
+    fn sink(&self, to: Destination) -> &Sink {
+        &self.sinks[to as usize]
     }
 
     fn now(&self) -> Duration {
@@ -209,6 +259,20 @@ impl State {
             incoming.wake.notify_one();
         }
     }
+
+    /// Listener side of the echo guard: why `listen` must not ask, if this
+    /// device sends the peer a sound that would close a loop with it.
+    fn would_loop(&self, listen: &AudioListen) -> Option<String> {
+        let mut sent = self.speaking.values().filter(|o| o.peer == listen.peer);
+        if !sent.any(|o| loops(listen.source, o.source)) {
+            return None;
+        }
+        let name = self.trust.get(listen.peer).map(|p| p.name.clone());
+        let name = name.unwrap_or_else(|| listen.peer.short());
+        Some(format!(
+            "would make a loop: {name} hears this device's microphone"
+        ))
+    }
 }
 
 impl Node {
@@ -222,28 +286,87 @@ impl Node {
         self.inner.audio.can_play
     }
 
-    /// Plays `source` of `peer` here whenever the peer is connected. Stored
-    /// in `layout.json`.
+    /// Whether sounds of peers can play on a virtual microphone here, asked
+    /// of the audio host each time.
+    pub fn virtual_microphone(&self) -> VirtualMicrophone {
+        match self.inner.audio.host() {
+            Ok(host) => host.virtual_microphone(),
+            Err(_) => VirtualMicrophone::Unsupported("no audio here".into()),
+        }
+    }
+
+    /// The destinations open now, with their gaps.
+    pub fn audio_outputs(&self) -> Vec<AudioOutput> {
+        let sinks = self.inner.audio.sinks.iter();
+        let open = sinks.filter_map(|sink| {
+            let gaps = lock(&sink.open).as_ref()?.playback.gaps();
+            Some(AudioOutput { to: sink.to, gaps })
+        });
+        open.collect()
+    }
+
+    /// Plays `source` of `peer` here whenever the peer is connected, on the
+    /// destination it had, or the speakers. Stored in `layout.json`.
     pub fn listen(&self, peer: DeviceId, source: AudioSource) -> Result<()> {
+        self.listen_where(peer, source, None)
+    }
+
+    /// As [`Node::listen`], on `to`. Another destination than before
+    /// restarts the stream there, with its volume and mute.
+    pub fn listen_on(&self, peer: DeviceId, source: AudioSource, to: Destination) -> Result<()> {
+        self.listen_where(peer, source, Some(to))
+    }
+
+    fn listen_where(
+        &self,
+        peer: DeviceId,
+        source: AudioSource,
+        to: Option<Destination>,
+    ) -> Result<()> {
         if !self.inner.audio.can_play {
             return Err(Error::Unsupported("playing audio of peers".into()));
+        }
+        if to == Some(Destination::VirtualMicrophone) {
+            match self.virtual_microphone() {
+                VirtualMicrophone::Ready => {}
+                VirtualMicrophone::NotInstalled => {
+                    return Err(Error::Config(
+                        "the virtual microphone is not installed".into(),
+                    ));
+                }
+                VirtualMicrophone::Unsupported(why) => {
+                    return Err(Error::Unsupported(format!("the virtual microphone: {why}")));
+                }
+            }
         }
         let mut st = self.inner.lock();
         if !st.trust.contains(peer) {
             return Err(Error::UnknownDevice(peer.to_string()));
         }
         let same = |l: &AudioListen| (l.peer, l.source) == (peer, source);
-        if st
+        let stored = st.layout.listens().iter().copied().find(|l| same(l));
+        let live = st
             .listens
             .values()
-            .any(|l| same(&l.listen) && l.cancel.is_some())
-        {
-            return Ok(());
-        }
-        if st.layout.listens().len() >= MAX_LISTENS {
-            return Err(Error::Config("too many sounds of peers".into()));
-        }
-        let listen = st.layout.listen(peer, source)?;
+            .any(|l| same(&l.listen) && l.cancel.is_some());
+        let listen = match stored {
+            Some(old) if to.is_some_and(|to| to != old.to) => {
+                let listen = AudioListen {
+                    to: to.unwrap_or(old.to),
+                    ..old
+                };
+                st.layout.set_listen(listen)?;
+                st.end_listens("moved to another destination", same);
+                self.inner.release(old.to);
+                listen
+            }
+            Some(_) if live => return Ok(()),
+            Some(old) => old,
+            None if st.layout.listens().len() >= MAX_LISTENS => {
+                return Err(Error::Config("too many sounds of peers".into()));
+            }
+            None => st.layout.listen(peer, source, to.unwrap_or_default())?,
+        };
         self.inner.start_listen(&mut st, listen);
         Ok(())
     }
@@ -251,10 +374,15 @@ impl Node {
     /// Stops playing `source` of `peer`.
     pub fn unlisten(&self, peer: DeviceId, source: AudioSource) -> Result<()> {
         let mut st = self.inner.lock();
+        let same = |l: &AudioListen| (l.peer, l.source) == (peer, source);
+        let to = st.layout.listens().iter().find(|l| same(l)).map(|l| l.to);
         if !st.layout.unlisten(peer, source)? {
             return Err(Error::Config(format!("not playing that {source}")));
         }
-        st.end_listens("stopped", |l| (l.peer, l.source) == (peer, source));
+        st.end_listens("stopped", same);
+        if let Some(to) = to {
+            self.inner.release(to);
+        }
         Ok(())
     }
 
@@ -289,12 +417,13 @@ impl Node {
                     Some(_) => l.state.clone(),
                     None => DisplayState::Ending,
                 },
-                config: l.playing.map(|p| p.1),
+                config: l.playing.map(|p| p.2),
                 volume: l.listen.volume,
                 muted: l.listen.muted,
+                to: l.listen.to,
                 stats: None,
             });
-            tracks.push(l.playing.map(|p| p.0));
+            tracks.push(l.playing.map(|p| (p.0, p.1)));
             senders.push(None);
         }
         for o in st.speaking.values() {
@@ -310,20 +439,21 @@ impl Node {
                 config: o.speaking.as_ref().map(|s| s.config),
                 volume: 100,
                 muted: false,
+                to: Destination::default(),
                 stats: None,
             });
             tracks.push(None);
             senders.push(o.speaking.clone());
         }
         drop(st);
-        // Audio threads take the mixer's and the senders' locks, so not under
+        // Audio threads take the mixers' and the senders' locks, so not under
         // the node's.
-        let mixer = lock(&self.inner.audio.mixer);
         for (status, track) in list.iter_mut().zip(&tracks) {
-            let stats = track.and_then(|id| mixer.stats(id));
-            status.stats = stats.map(AudioStats::Listener);
+            if let Some((id, to)) = track {
+                let stats = lock(&self.inner.audio.sink(*to).mixer).stats(*id);
+                status.stats = stats.map(AudioStats::Listener);
+            }
         }
-        drop(mixer);
         for (status, speaking) in list.iter_mut().zip(senders) {
             if let Some(s) = speaking {
                 status.stats = Some(AudioStats::Source(lock(&s.sender).stats()));
@@ -373,9 +503,10 @@ impl Inner {
         let live = st.listens.iter_mut();
         let live = live.filter(|(_, l)| (l.listen.peer, l.listen.source) == (peer, source));
         for (_, incoming) in live {
-            incoming.listen = listen;
-            if let Some((track, _)) = incoming.playing {
-                lock(&self.audio.mixer).set_volume(track, listen.volume, listen.muted);
+            (incoming.listen.volume, incoming.listen.muted) = (listen.volume, listen.muted);
+            if let Some((track, to, _)) = incoming.playing {
+                let mixer = &self.audio.sink(to).mixer;
+                lock(mixer).set_volume(track, listen.volume, listen.muted);
             }
         }
         Ok(())
@@ -387,77 +518,113 @@ impl Inner {
         }
     }
 
-    /// Adds `track` of the listen `entry` to the mixer, at the volume and mute
-    /// of the listen now, and opens the output for the first track. Returns
-    /// how many outputs had failed when the one it plays on opened: one more
-    /// means that output failed too, also before anyone listened for it.
-    /// Blocks: call it from a blocking thread.
-    fn play(&self, entry: u64, track: u64, config: &AudioConfig) -> Result<u64> {
+    /// Adds `track` of the listen `entry` to the mixer of its destination, at
+    /// the volume and mute of the listen now, and opens the destination if it
+    /// is closed. Returns the destination and how many of its failures there
+    /// were when the device it plays on opened: one more means that device
+    /// failed too, also before anyone listened for it. Blocks: call it from a
+    /// blocking thread.
+    fn play(&self, entry: u64, track: u64, config: &AudioConfig) -> Result<(Destination, u64)> {
         let _one = lock(&self.audio.opening);
-        {
+        let to = {
             // Under the node's lock: a change of the volume either comes first
             // and is read here, or comes after and finds the track.
             let mut st = self.lock();
             let incoming = st.listens.get_mut(&entry);
             let incoming = incoming.ok_or_else(|| Error::Closed("stopped".into()))?;
             let listen = incoming.listen;
-            lock(&self.audio.mixer).add(track, config, listen.volume, listen.muted)?;
-            incoming.playing = Some((track, *config));
-        }
-        // An output that failed since it opened is replaced.
-        let failures = self.audio.failures.load(Ordering::SeqCst);
-        let current = lock(&self.audio.output).take_if(|(_, seen)| *seen != failures);
-        drop(current);
-        if lock(&self.audio.output).is_some() {
-            return Ok(failures);
-        }
-        let mixer = self.audio.mixer.clone();
-        let clock = self.audio.clock;
-        let fill: OutputFn = Box::new(move |format, out| {
-            Mixer::prepare(format);
-            lock(&mixer).fill(clock.elapsed(), format, out);
-        });
-        let (failed, count) = (self.audio.failed.clone(), self.audio.failures.clone());
-        let failed: FailedFn = Box::new(move |e| {
-            warn!("the audio output failed: {e}");
-            count.fetch_add(1, Ordering::SeqCst);
-            failed.send_replace(e.to_string());
-        });
-        match self.audio.host().and_then(|host| host.output(fill, failed)) {
-            Ok(output) => {
-                *lock(&self.audio.output) = Some((output, failures));
-                Ok(failures)
-            }
+            let mixer = &self.audio.sink(listen.to).mixer;
+            lock(mixer).add(track, config, listen.volume, listen.muted)?;
+            incoming.playing = Some((track, listen.to, *config));
+            listen.to
+        };
+        match self.open(self.audio.sink(to)) {
+            Ok(failures) => Ok((to, failures)),
             Err(e) => {
-                lock(&self.audio.mixer).remove(track);
+                lock(&self.audio.sink(to).mixer).remove(track);
                 self.update_listen(entry, |l| l.playing = None);
                 Err(e)
             }
         }
     }
 
-    /// Removes a track from the mixer and closes the output with the last
-    /// one. Blocks: call it from a blocking thread.
-    fn stop_playing(&self, track: u64) {
+    /// Opens the device of `sink` and its playback thread, unless they are
+    /// open and have not failed since. Returns the failures before the open
+    /// device opened. Call it under `opening`.
+    fn open(&self, sink: &Sink) -> Result<u64> {
+        let failures = sink.failures.load(Ordering::SeqCst);
+        let failed = lock(&sink.open).take_if(|open| open.failures != failures);
+        drop(failed);
+        if lock(&sink.open).is_some() {
+            return Ok(failures);
+        }
+        let (what, failed, count) = (sink.what(), sink.failed.clone(), sink.failures.clone());
+        let report = Arc::new(move |e: Error| {
+            warn!("{what} failed: {e}");
+            count.fetch_add(1, Ordering::SeqCst);
+            failed.send_replace(e.to_string());
+        });
+        let failed = || -> FailedFn {
+            let report = report.clone();
+            Box::new(move |e| report(e))
+        };
+        let (playback, fill) = Playback::start(sink.mixer.clone(), self.audio.clock, failed())?;
+        let host = self.audio.host()?;
+        let device = match sink.to {
+            Destination::Speakers => host.output(fill, failed())?,
+            Destination::VirtualMicrophone => host.open_virtual_microphone(fill, failed())?,
+        };
+        *lock(&sink.open) = Some(Open {
+            _device: device,
+            playback,
+            failures,
+        });
+        Ok(failures)
+    }
+
+    /// Removes `track` from the mixer of `to` and closes the destination if
+    /// it is not needed any more: the speakers with their last track, the
+    /// virtual microphone once no listen plays on it, so that apps that
+    /// picked it keep it while the listen exists. Blocks: call it from a
+    /// blocking thread.
+    fn stop_playing(&self, to: Destination, track: Option<u64>) {
         let _one = lock(&self.audio.opening);
-        let last = {
-            let mut mixer = lock(&self.audio.mixer);
-            mixer.remove(track);
+        let sink = self.audio.sink(to);
+        let empty = {
+            let mut mixer = lock(&sink.mixer);
+            if let Some(track) = track {
+                mixer.remove(track);
+            }
             mixer.is_empty()
         };
-        if last {
-            // Not under the mixer's lock: the output's thread may wait for it.
-            let output = lock(&self.audio.output).take();
-            drop(output);
+        let kept = to == Destination::VirtualMicrophone
+            && self.lock().layout.listens().iter().any(|l| l.to == to);
+        if empty && !kept {
+            // Not under the mixer's lock: the playback thread may wait for it.
+            let open = lock(&sink.open).take();
+            drop(open);
         }
     }
 
-    /// Drops the output and the host at shutdown, once every stream is gone.
-    /// Blocks.
+    /// Closes the virtual microphone, off the caller's thread, if a listen
+    /// on it went and nothing plays on it any more.
+    fn release(self: &Arc<Self>, to: Destination) {
+        if to == Destination::VirtualMicrophone {
+            let inner = self.clone();
+            self.rt.spawn_blocking(move || inner.stop_playing(to, None));
+        }
+    }
+
+    /// Drops the destinations and the host at shutdown, once every stream is
+    /// gone. Blocks.
     pub(super) fn close_audio(&self) {
-        let output = lock(&self.audio.output).take();
+        let open = self
+            .audio
+            .sinks
+            .each_ref()
+            .map(|sink| lock(&sink.open).take());
         let host = lock(&self.audio.host).take();
-        drop((output, host));
+        drop((open, host));
     }
 }
 
@@ -483,7 +650,8 @@ struct ListenGuard {
     id: u64,
     key: (DeviceId, u32),
     track: u64,
-    playing: bool,
+    /// Set once the track is in the mixer of this destination.
+    playing: Option<Destination>,
 }
 
 impl ListenGuard {
@@ -493,11 +661,11 @@ impl ListenGuard {
             l.state = DisplayState::Ending;
             l.playing = None;
         });
-        if std::mem::take(&mut self.playing) {
+        if let Some(to) = self.playing.take() {
             let (inner, track) = (self.inner.clone(), self.track);
             self.inner
                 .rt
-                .spawn_blocking(move || inner.stop_playing(track));
+                .spawn_blocking(move || inner.stop_playing(to, Some(track)));
         }
     }
 }
@@ -556,19 +724,20 @@ async fn supervise_listen(
         let ready = {
             let st = inner.lock();
             match st.sessions.get(&listen.peer) {
-                None => Err("not connected"),
-                Some(s) if !audio_supported(s.hello.protocol_minor) => Err(OLD_PEER),
-                Some(s) => Ok(s.conn.clone()),
+                None => Err(NOT_CONNECTED.to_string()),
+                Some(s) if !audio_supported(s.hello.protocol_minor) => Err(OLD_PEER.into()),
+                Some(s) => st.would_loop(&listen).map_or(Ok(s.conn.clone()), Err),
             }
         };
         let session = match ready {
             Ok(session) => session,
             Err(why) => {
-                if why == OLD_PEER && reported != why {
-                    report(0, why.into());
-                    reported = why.into();
+                // Said once: a peer too old to ask, or the echo guard.
+                if why != NOT_CONNECTED && reported != why {
+                    report(0, why.clone());
+                    reported.clone_from(&why);
                 }
-                inner.update_listen(id, |l| l.state = DisplayState::Waiting(why.into()));
+                inner.update_listen(id, |l| l.state = DisplayState::Waiting(why));
                 select! {
                     () = wake.notified() => continue,
                     _ = &mut cancelled => return,
@@ -653,7 +822,7 @@ async fn play_once(
         id,
         key: (peer, stream),
         track,
-        playing: false,
+        playing: None,
     };
     let request = request(inner, listen.source, stream, session, media);
     let granted = select! {
@@ -675,15 +844,16 @@ async fn play_once(
     let opened = inner
         .rt
         .spawn_blocking(move || adapter.play(id, track, &config));
-    let failures = match opened.await {
-        Ok(Ok(failures)) => failures,
+    let (to, failures) = match opened.await {
+        Ok(Ok(opened)) => opened,
         Ok(Err(e)) => return failed(format!("cannot play: {e}")),
         Err(e) => return failed(format!("cannot play: {e}")),
     };
-    guard.playing = true;
-    let mut output_failed = inner.audio.failed.subscribe();
+    guard.playing = Some(to);
+    let sink = inner.audio.sink(to);
+    let mut output_failed = sink.failed.subscribe();
     // A failure before this subscription counts too.
-    if inner.audio.failures.load(Ordering::SeqCst) != failures {
+    if sink.failures.load(Ordering::SeqCst) != failures {
         output_failed.mark_changed();
     }
     inner.update_listen(id, |l| l.state = DisplayState::Running);
@@ -714,7 +884,7 @@ async fn play_once(
             },
             _ = output_failed.changed() => {
                 let why = output_failed.borrow().clone();
-                break PlayEnd::Other(format!("the audio output failed: {why}"));
+                break PlayEnd::Other(format!("{} failed: {why}", sink.what()));
             }
             datagram = media.read_datagram() => match datagram {
                 Ok(datagram) => {
@@ -723,7 +893,7 @@ async fn play_once(
                         Ok(AudioDatagram::Frames { seq, current, previous }) => {
                             let now = inner.audio.now();
                             if limit.allow(now) {
-                                let mut mixer = lock(&inner.audio.mixer);
+                                let mut mixer = lock(&sink.mixer);
                                 mixer.arrive(track, now, seq, current, previous);
                             }
                         }
@@ -734,7 +904,7 @@ async fn play_once(
                 Err(e) => break PlayEnd::MediaLost(e.into()),
             },
             _ = feedback.tick() => {
-                let report = lock(&inner.audio.mixer).feedback(track);
+                let report = lock(&sink.mixer).feedback(track);
                 if let Some(report) = report {
                     let datagram = AudioDatagram::Feedback(report).encode();
                     let _ = media.send_datagram(datagram.into());
@@ -872,7 +1042,12 @@ impl OutgoingEntry {
 
 impl Drop for OutgoingEntry {
     fn drop(&mut self) {
-        self.inner.lock().speaking.remove(&self.id);
+        let mut st = self.inner.lock();
+        // A listen that the echo guard held back may ask now.
+        if let Some(outgoing) = st.speaking.remove(&self.id) {
+            st.wake_listens(outgoing.peer);
+        }
+        drop(st);
         self.inner.display_ended.notify_waiters();
     }
 }
@@ -907,6 +1082,12 @@ impl Inner {
         }
         if !st.trust.get(peer).is_some_and(|p| p.allows(needed(source))) {
             return Err(AudioReject::NotAllowed);
+        }
+        // Source side of the echo guard: this device plays a sound of the
+        // peer that would close a loop with this one.
+        let mut heard = st.layout.listens().iter().filter(|l| l.peer == peer);
+        if heard.any(|l| loops(l.source, source)) {
+            return Err(AudioReject::Loop);
         }
         if st.speaking.len() >= MAX_OUTGOING {
             return Err(AudioReject::TooMany);

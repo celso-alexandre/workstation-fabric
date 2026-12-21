@@ -43,8 +43,11 @@ use windows::Win32::System::Variant::VT_BLOB;
 use windows::core::{HRESULT, IUnknown, Interface, Ref, implement, w};
 use wsf_core::audio::{
     AudioFormat, AudioHost, AudioSource, AudioStream, CaptureFn, FailedFn, Gaps, OutputFn,
+    VirtualMicrophone,
 };
 use wsf_core::{Error, Result};
+
+use crate::steady::{Delivery, Failure, Steady};
 
 /// The first Windows build with process loopback: Windows Server 2022, and
 /// every Windows 11. No desktop release of Windows 10 has it.
@@ -144,6 +147,12 @@ struct Host {
 }
 
 impl AudioHost for Host {
+    fn virtual_microphone(&self) -> VirtualMicrophone {
+        VirtualMicrophone::Unsupported(
+            "Windows needs a signed audio driver for it, which wsf does not have".into(),
+        )
+    }
+
     fn sources(&self) -> Vec<AudioSource> {
         match self.loopback {
             true => vec![AudioSource::System, AudioSource::Microphone],
@@ -166,14 +175,21 @@ impl AudioHost for Host {
             AudioSource::System => 2,
             AudioSource::Microphone => 1,
         };
+        // The MMCSS thread only hands on; a thread of `wsf` encodes (D52).
+        let format = AudioFormat {
+            rate: RATE,
+            channels,
+        };
+        let failure = Failure::new(failed);
+        let (steady, delivery) = Steady::passthrough(format, chunk, failure.clone())?;
         let open = move || open_capture(source, channels);
-        let run = move |capture: Capture, stop: &AtomicBool| capture.run(chunk, stop);
-        Ok(Box::new(Worker::start(
-            "wsf-audio-capture",
-            open,
-            run,
-            failed,
-        )?))
+        let run = move |capture: Capture, stop: &AtomicBool| capture.run(&delivery, stop);
+        let failed: FailedFn = Box::new(move |e| failure.fail(e));
+        let worker = Worker::start("wsf-audio-capture", open, run, failed)?;
+        Ok(Box::new(Captured {
+            _worker: worker,
+            _steady: steady,
+        }))
     }
 
     fn output(&self, fill: OutputFn, failed: FailedFn) -> Result<AudioStream> {
@@ -185,6 +201,12 @@ impl AudioHost for Host {
             failed,
         )?))
     }
+}
+
+/// A capture: the device's thread stops before the one that hands on.
+struct Captured {
+    _worker: Worker,
+    _steady: Steady,
 }
 
 /// A stream on a thread of its own. Dropping it stops the thread and waits
@@ -457,18 +479,23 @@ fn open_capture(source: AudioSource, channels: u16) -> Result<Capture> {
 }
 
 impl Capture {
-    /// Hands every packet to `chunk` until stopped, and silence for the time
-    /// the device gives nothing, for a skipped part and for silent packets.
-    fn run(self, mut chunk: CaptureFn, stop: &AtomicBool) -> Result<()> {
+    /// Hands every packet on until stopped, and silence for the time the
+    /// device gives nothing, for a skipped part and for silent packets.
+    fn run(self, delivery: &Delivery, stop: &AtomicBool) -> Result<()> {
         let error = audio_error("capturing");
-        let block = usize::from(self.format.channels) * 4;
+        let channels = usize::from(self.format.channels);
+        let block = channels * 4;
         let start = Instant::now();
         let mut gaps = Gaps::new(RATE, WAIT);
-        let mut buffer = Vec::new();
-        let silence = |frames: usize, chunk: &mut CaptureFn| {
-            if frames > 0 {
-                let zeros = vec![0.0; frames * usize::from(self.format.channels)];
-                chunk(self.format, &zeros);
+        let (mut buffer, mut zeros) = (Vec::new(), Vec::new());
+        let mut dropped = 0u64;
+        let mut hand = |samples: &[f32]| {
+            if !samples.is_empty() && !delivery.deliver(samples) {
+                dropped += samples.len() as u64;
+                tracing::debug!(
+                    "audio capture: a full ring dropped {} samples, {dropped} so far",
+                    samples.len()
+                );
             }
         };
         while !stop.load(Ordering::SeqCst) {
@@ -510,12 +537,14 @@ impl Capture {
                 if skipped {
                     tracing::debug!("audio capture: a discontinuity, {before} frames filled");
                 }
-                silence(before, &mut chunk);
-                chunk(self.format, &buffer);
+                zeros.resize(before * channels, 0.0);
+                hand(&zeros);
+                hand(&buffer);
                 delivered = true;
             }
             if !delivered {
-                silence(gaps.quiet(start.elapsed()), &mut chunk);
+                zeros.resize(gaps.quiet(start.elapsed()) * channels, 0.0);
+                hand(&zeros);
             }
         }
         // SAFETY: the client of this thread, stopped once.

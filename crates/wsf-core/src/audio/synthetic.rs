@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
 
-use super::{AudioFormat, AudioHost, AudioSource, AudioStream, CaptureFn, FailedFn, OutputFn};
+use super::{
+    AudioFormat, AudioHost, AudioSource, AudioStream, CaptureFn, FailedFn, OutputFn,
+    VirtualMicrophone,
+};
 use crate::Result;
 
 /// Amplitude of the tones.
@@ -53,10 +56,13 @@ impl AudioCounters {
 
 /// System audio is a 440 Hz tone in stereo at 48 kHz, the microphone 1 kHz in
 /// mono at 44.1 kHz; the output pulls stereo at 44.1 kHz. So both sides
-/// resample.
+/// resample. The virtual microphone is ready and pulls as the output does,
+/// but counts into its own counters, so tests can tell where sound went.
 #[derive(Debug, Default)]
 pub struct SyntheticAudioHost {
     pub counters: Arc<AudioCounters>,
+    /// What the virtual microphone played; its `outputs` count it open.
+    pub virtual_microphone: Arc<AudioCounters>,
 }
 
 /// Runs `tick` every 10 ms on its own thread until dropped. After a pause it
@@ -148,29 +154,42 @@ impl AudioHost for SyntheticAudioHost {
         Ok(Box::new(paced))
     }
 
-    fn output(&self, mut fill: OutputFn, _failed: FailedFn) -> Result<AudioStream> {
-        let format = AudioFormat {
-            rate: 44_100,
-            channels: 2,
-        };
-        let counters = self.counters.clone();
-        let mut buffer = vec![0.0; 441 * 2];
-        let paced = Paced::start(
-            "wsf-test-output",
-            &self.counters,
-            |c| &c.outputs,
-            move || {
-                fill(format, &mut buffer);
-                let (frames, _) = buffer.as_chunks::<2>();
-                let audible = frames
-                    .iter()
-                    .filter(|f| f.iter().any(|s| s.abs() > AUDIBLE));
-                let audible = audible.count() as u64;
-                counters.audible.fetch_add(audible, Ordering::SeqCst);
-                counters.samples.fetch_add(441, Ordering::SeqCst);
-                counters.changed.notify_waiters();
-            },
-        )?;
-        Ok(Box::new(paced))
+    fn output(&self, fill: OutputFn, _failed: FailedFn) -> Result<AudioStream> {
+        play(&self.counters, fill)
     }
+
+    fn virtual_microphone(&self) -> VirtualMicrophone {
+        VirtualMicrophone::Ready
+    }
+
+    fn open_virtual_microphone(&self, fill: OutputFn, _failed: FailedFn) -> Result<AudioStream> {
+        play(&self.virtual_microphone, fill)
+    }
+}
+
+/// An output at 44.1 kHz stereo that counts into `counters`.
+fn play(counters: &Arc<AudioCounters>, mut fill: OutputFn) -> Result<AudioStream> {
+    let format = AudioFormat {
+        rate: 44_100,
+        channels: 2,
+    };
+    let counted = counters.clone();
+    let mut buffer = vec![0.0; 441 * 2];
+    let paced = Paced::start(
+        "wsf-test-output",
+        counters,
+        |c| &c.outputs,
+        move || {
+            fill(format, &mut buffer);
+            let (frames, _) = buffer.as_chunks::<2>();
+            let audible = frames
+                .iter()
+                .filter(|f| f.iter().any(|s| s.abs() > AUDIBLE));
+            let audible = audible.count() as u64;
+            counted.audible.fetch_add(audible, Ordering::SeqCst);
+            counted.samples.fetch_add(441, Ordering::SeqCst);
+            counted.changed.notify_waiters();
+        },
+    )?;
+    Ok(Box::new(paced))
 }

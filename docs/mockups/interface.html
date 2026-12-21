@@ -256,6 +256,7 @@ section.screen + section.screen { margin-top: 56px; }
     <symbol id="i-devices" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="14" height="10" rx="1.5"/><path d="M6 18h6M9 14v4"/><rect x="17" y="8" width="5" height="11" rx="1"/></symbol>
     <symbol id="i-layout" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="9" height="7" rx="1"/><rect x="13" y="6" width="9" height="7" rx="1"/><path d="M5 17h3M16 17h3"/></symbol>
     <symbol id="i-display" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/><path d="M10 8.5l4 1.5-4 1.5z" fill="currentColor"/></symbol>
+    <symbol id="i-sound" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></symbol>
     <symbol id="i-keyboard" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol>
     <symbol id="i-clip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4V3h6v1M9 10h6M9 14h4"/></symbol>
     <symbol id="i-pulse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
@@ -286,11 +287,12 @@ section.screen + section.screen { margin-top: 56px; }
     <a href="#devices"><b>2. Devices</b><small>Paired, online, permissions</small></a>
     <a href="#arrange"><b>3. Arrangement</b><small>Where each machine sits</small></a>
     <a href="#displays"><b>4. Displays</b><small>Show a Mac on a monitor</small></a>
-    <a href="#keys"><b>5. Key maps</b><small>Ctrl as Command, F keys</small></a>
-    <a href="#pair"><b>6. Pairing</b><small>Compare six digits</small></a>
-    <a href="#control"><b>7. While in control</b><small>Indicator and safe exits</small></a>
-    <a href="#diag"><b>8. Diagnostics</b><small>Checks, events, export</small></a>
-    <a href="#settings"><b>9. Settings</b><small>Start, hotkey, network</small></a>
+    <a href="#sound"><b>5. Sound</b><small>Hear a peer, volume, echo guard</small></a>
+    <a href="#keys"><b>6. Key maps</b><small>Ctrl as Command, F keys</small></a>
+    <a href="#pair"><b>7. Pairing</b><small>Compare six digits</small></a>
+    <a href="#control"><b>8. While in control</b><small>Indicator and safe exits</small></a>
+    <a href="#diag"><b>9. Diagnostics</b><small>Checks, events, export</small></a>
+    <a href="#settings"><b>10. Settings</b><small>Start, hotkey, network</small></a>
     <p class="legend"><span class="tagnew">new</span> marks a part that the program cannot do yet, even from the console.</p>
   </nav>
 
@@ -377,6 +379,7 @@ section.screen + section.screen { margin-top: 56px; }
               <div class="item on"><svg><use href="#i-devices"/></svg>Devices</div>
               <div class="item"><svg><use href="#i-layout"/></svg>Arrangement</div>
               <div class="item"><svg><use href="#i-display"/></svg>Displays</div>
+              <div class="item"><svg><use href="#i-sound"/></svg>Sound</div>
               <div class="item"><svg><use href="#i-keyboard"/></svg>Key maps</div>
               <div class="item"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
               <div class="spacer"></div>
@@ -452,6 +455,7 @@ section.screen + section.screen { margin-top: 56px; }
               <div class="item"><svg><use href="#i-devices"/></svg>Devices</div>
               <div class="item on"><svg><use href="#i-layout"/></svg>Arrangement</div>
               <div class="item"><svg><use href="#i-display"/></svg>Displays</div>
+              <div class="item"><svg><use href="#i-sound"/></svg>Sound</div>
               <div class="item"><svg><use href="#i-keyboard"/></svg>Key maps</div>
               <div class="item"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
               <div class="spacer"></div>
@@ -504,6 +508,7 @@ section.screen + section.screen { margin-top: 56px; }
               <div class="item"><svg><use href="#i-devices"/></svg>Devices</div>
               <div class="item"><svg><use href="#i-layout"/></svg>Arrangement</div>
               <div class="item on"><svg><use href="#i-display"/></svg>Displays</div>
+              <div class="item"><svg><use href="#i-sound"/></svg>Sound</div>
               <div class="item"><svg><use href="#i-keyboard"/></svg>Key maps</div>
               <div class="item"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
               <div class="spacer"></div>
@@ -560,9 +565,84 @@ section.screen + section.screen { margin-top: 56px; }
       </ul></div>
     </section>
 
-    <!-- 5. Key maps -->
+    <!-- 5. Sound -->
+    <section class="screen" id="sound">
+      <h2>5. Sound</h2>
+      <p class="lead">Sounds of paired machines played on this PC, and who hears this PC. Each switch is one <code>listen</code> or <code>unlisten</code>; volume, mute and where it plays are kept with the listen. The counters are the ones <code>audio</code> prints.</p>
+      <div class="backing">Backed today by <code>listen &lt;peer&gt; [audio|microphone] [speakers|virtual-mic]</code> <code>unlisten</code> <code>volume</code> <code>mute</code> <code>unmute</code> <code>allow … audio|microphone</code> <code>audio</code></div>
+      <div class="stage">
+        <div class="win">
+          <div class="titlebar"><div class="t"><svg class="ico" style="width:16px;height:16px;color:var(--w-accent)"><use href="#i-fabric"/></svg>Workstation Fabric</div><div class="caps"><span>─</span><span>▢</span><span>✕</span></div></div>
+          <div class="app">
+            <div class="rail">
+              <div class="item"><svg><use href="#i-devices"/></svg>Devices</div>
+              <div class="item"><svg><use href="#i-layout"/></svg>Arrangement</div>
+              <div class="item"><svg><use href="#i-display"/></svg>Displays</div>
+              <div class="item on"><svg><use href="#i-sound"/></svg>Sound</div>
+              <div class="item"><svg><use href="#i-keyboard"/></svg>Key maps</div>
+              <div class="item"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
+              <div class="spacer"></div>
+              <div class="item"><svg><use href="#i-gear"/></svg>Settings</div>
+              <div class="me"><b>Desktop PC</b>Windows 11 · uf266u…</div>
+            </div>
+            <div class="content">
+              <h3>Sound</h3>
+              <p class="sub">Sounds of peers played on this PC, and who hears this PC.</p>
+              <div class="label">Played here</div>
+              <div class="card">
+                <div class="setting" style="display:block">
+                  <div class="row between"><div class="k"><b>MacBook Pro's sound</b><span>Playing</span></div><div class="row small muted">Play here <span class="toggle on"></span></div></div>
+                  <div class="row" style="gap:22px;margin-top:8px;flex-wrap:wrap">
+                    <div class="row"><span class="muted">Volume</span><span class="btn" aria-label="Quieter">−</span><b style="width:28px;text-align:center">70</b><span class="btn" aria-label="Louder">+</span></div>
+                    <div class="row"><span class="muted">Mute</span><span class="toggle"></span></div>
+                    <div class="row"><span class="muted">Play on</span><span class="seg"><span class="on">Speakers</span><span>Virtual microphone</span></span></div>
+                  </div>
+                  <div class="small muted" style="margin-top:6px">received 41207, concealed 3, late 0, dropped 0; buffer 29.8 ms (target 29.0 ms), correction +18 ppm</div>
+                </div>
+                <div class="setting" style="display:block">
+                  <div class="row between"><div class="k"><b>MacBook Pro's microphone</b><span>Would make a loop: MacBook Pro hears this device's microphone</span></div><div class="row small muted">Play here <span class="toggle on"></span></div></div>
+                  <div class="row" style="gap:22px;margin-top:8px;flex-wrap:wrap">
+                    <div class="row"><span class="muted">Volume</span><span class="btn" aria-label="Quieter">−</span><b style="width:28px;text-align:center">100</b><span class="btn" aria-label="Louder" style="opacity:.55">+</span></div>
+                    <div class="row"><span class="muted">Mute</span><span class="toggle"></span></div>
+                    <div class="row"><span class="muted">Play on</span><span class="seg"><span>Speakers</span><span class="on">Virtual microphone</span></span></div>
+                  </div>
+                </div>
+              </div>
+              <div class="card" style="margin-top:10px">
+                <div class="setting"><div class="k"><b>Linux workstation's sound</b><span>Not played here</span></div><div class="row small muted">Play here <span class="toggle"></span></div></div>
+                <div class="setting"><div class="k"><b>Linux workstation's microphone</b><span>Not played here</span></div><div class="row small muted">Play here <span class="toggle"></span></div></div>
+              </div>
+              <div class="label">Heard by peers</div>
+              <div style="font-weight:600;margin-bottom:6px">MacBook Pro</div>
+              <div class="card">
+                <div class="setting"><div class="k"><b>May hear this PC's sound</b><span>What this PC plays, played on MacBook Pro when it asks</span></div><span class="toggle"></span></div>
+                <div class="setting"><div class="k"><b>May hear this PC's microphone</b><span>Played on MacBook Pro when it asks</span></div><span class="toggle on"></span></div>
+                <div class="setting" style="display:block"><div class="row between"><b>Hears this PC's microphone</b><span class="chip acc">Running</span></div><div class="small muted">sent 41210 of 41210 frames; the listener concealed 3, buffer 31.2 ms</div></div>
+              </div>
+              <div class="label">This PC</div>
+              <div class="card">
+                <div class="setting" style="justify-content:flex-start"><span class="muted" style="width:200px">Plays sound of peers</span><span>Yes</span></div>
+                <div class="setting" style="justify-content:flex-start"><span class="muted" style="width:200px">Offers its sound</span><span>Yes</span></div>
+                <div class="setting" style="justify-content:flex-start"><span class="muted" style="width:200px">Offers its microphone</span><span>Yes</span></div>
+                <div class="setting" style="justify-content:flex-start"><span class="muted" style="width:200px">Virtual microphone</span><span>Ready</span></div>
+                <div class="setting" style="justify-content:flex-start"><span class="muted" style="width:200px">Speakers</span><span>Open, 2 gaps</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="notes"><h3>Notes</h3><ul>
+        <li>A row per sound and microphone of each paired device, online first, as on the other pages. The state is in plain words: playing, waiting: not connected, refused: not allowed, would make a loop, the peer's version cannot stream audio.</li>
+        <li>Volume goes in steps of 10 with "−" (Quieter) and "+" (Louder); mute keeps the volume. Both apply after what the playback thread has already mixed, about 30 ms.</li>
+        <li>"Play on" appears only where this device can have a virtual microphone, locked with the reason while it is not ready. Windows has none: it needs a signed audio driver.</li>
+        <li>The echo guard (D53): this PC does not play a peer's microphone while that peer hears this PC's microphone; whichever came first wins.</li>
+        <li>Gaps count the times the output found too little mixed sound, per open destination.</li>
+      </ul></div>
+    </section>
+
+    <!-- 6. Key maps -->
     <section class="screen" id="keys">
-      <h2>5. Key maps</h2>
+      <h2>6. Key maps</h2>
       <p class="lead">For every device this PC controls: which key arrives as which. The presets come first because most people want one of them; single keys can still be changed below.</p>
       <div class="backing">Backed today by <code>keymap &lt;peer&gt; use &lt;presets&gt;</code> <code>keymap … set</code> <code>keymap … unset</code> <code>keymap … fkeys plain|mac</code></div>
       <div class="stage">
@@ -573,6 +653,7 @@ section.screen + section.screen { margin-top: 56px; }
               <div class="item"><svg><use href="#i-devices"/></svg>Devices</div>
               <div class="item"><svg><use href="#i-layout"/></svg>Arrangement</div>
               <div class="item"><svg><use href="#i-display"/></svg>Displays</div>
+              <div class="item"><svg><use href="#i-sound"/></svg>Sound</div>
               <div class="item on"><svg><use href="#i-keyboard"/></svg>Key maps</div>
               <div class="item"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
               <div class="spacer"></div>
@@ -634,7 +715,7 @@ section.screen + section.screen { margin-top: 56px; }
 
     <!-- 6. Pairing -->
     <section class="screen" id="pair">
-      <h2>6. Pairing</h2>
+      <h2>7. Pairing</h2>
       <p class="lead">Two machines trust each other only after a person sees the same six digits on both screens. One click to start on each side; nothing is typed.</p>
       <div class="backing">Backed today by <code>discovered</code> <code>pair &lt;id|host:port&gt;</code> <code>accept [secs]</code></div>
       <div class="stage">
@@ -666,7 +747,7 @@ section.screen + section.screen { margin-top: 56px; }
 
     <!-- 7. Control -->
     <section class="screen" id="control">
-      <h2>7. While in control</h2>
+      <h2>8. While in control</h2>
       <p class="lead">Taking over someone's keyboard and mouse must always be visible and always reversible. A small pill names who is in control and how to stop; every forced end says why.</p>
       <div class="backing">Backed today by <code>control</code> <code>stop</code> <code>release</code> <code>Ctrl+Alt+Shift+F12</code> and the end reasons <code>returned</code> <code>secure screen</code> <code>emergency hotkey</code></div>
       <div class="stage">
@@ -693,7 +774,7 @@ section.screen + section.screen { margin-top: 56px; }
 
     <!-- 8. Diagnostics -->
     <section class="screen" id="diag">
-      <h2>8. Diagnostics</h2>
+      <h2>9. Diagnostics</h2>
       <p class="lead">What this machine can and cannot do, and what just happened, in words. Made so that a bug report is one button.</p>
       <div class="backing">Backed today by the permission report of <code>wsf run</code> and the node events, plus <code>status</code> <code>displays</code></div>
       <div class="stage">
@@ -704,6 +785,7 @@ section.screen + section.screen { margin-top: 56px; }
               <div class="item"><svg><use href="#i-devices"/></svg>Devices</div>
               <div class="item"><svg><use href="#i-layout"/></svg>Arrangement</div>
               <div class="item"><svg><use href="#i-display"/></svg>Displays</div>
+              <div class="item"><svg><use href="#i-sound"/></svg>Sound</div>
               <div class="item"><svg><use href="#i-keyboard"/></svg>Key maps</div>
               <div class="item on"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
               <div class="spacer"></div>
@@ -750,7 +832,7 @@ section.screen + section.screen { margin-top: 56px; }
 
     <!-- 9. Settings -->
     <section class="screen" id="settings">
-      <h2>9. Settings</h2>
+      <h2>10. Settings</h2>
       <p class="lead">Few settings, each with its consequence written under it. Safety settings that must not be turned off are shown, but locked.</p>
       <div class="backing">Backed today by <code>wsf run --name --port --no-discovery --kvm --no-inject</code></div>
       <div class="stage">
@@ -761,6 +843,7 @@ section.screen + section.screen { margin-top: 56px; }
               <div class="item"><svg><use href="#i-devices"/></svg>Devices</div>
               <div class="item"><svg><use href="#i-layout"/></svg>Arrangement</div>
               <div class="item"><svg><use href="#i-display"/></svg>Displays</div>
+              <div class="item"><svg><use href="#i-sound"/></svg>Sound</div>
               <div class="item"><svg><use href="#i-keyboard"/></svg>Key maps</div>
               <div class="item"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
               <div class="spacer"></div>
