@@ -800,7 +800,9 @@ characters, at most 32 arguments, a valid screen, an input from 1 to 255).
   with a second, short call. It reports how many windows it placed to
   `wsf`'s own bus name, and only an answer from KWin's own connection
   counts. Replies are read with a 5 s timeout and at most 16 MiB. GNOME has no interface
-  and stays without placement.
+  and stays without placement. Plasma 6 is recognised by
+  `KDE_SESSION_VERSION`: a service started outside the session's
+  environment (without that variable) reports placement as unavailable.
 
 ### Monitor inputs (DDC/CI)
 
@@ -1439,7 +1441,10 @@ certificate whose hash is the device ID, stays a file in the node home.
   creates a collection, since that asks for a new keyring password. A
   default alias that names gnome-keyring's `session` collection, which lives
   in memory until logout, counts as unavailable ("the default keyring is not
-  saved to disk").
+  saved to disk"). Development builds from before that rule could move a key
+  there: such a home now stops with "cannot read the identity key"; reset
+  it, or move the item into a saved keyring by hand (development installs
+  only, no release did this).
 - Elsewhere, and where the store is unavailable (a headless Linux machine, no
   provider, no default collection): `identity.key`, a file in the node home,
   as before. On macOS and Linux it has mode 0600; on Windows it inherits the
@@ -1465,10 +1470,13 @@ device ID, so every pairing stays:
    changed, since a provider that never restarted may hold the key in
    memory only (until then the snapshot says the move finishes after a
    restart of the computer, and the file stays). A marker without a boot ID
-   (written before it existed) is read back at the next start. The same key: the marker loses
-   `pending` and `identity.key` is deleted. Missing or different (a provider
-   that accepts an item without keeping it): the key is given again, the
-   marker stays pending, a warning is logged, the file stays.
+   (written before it existed) is read back at the next start. Where the
+   boot ID cannot be read, no move starts on Linux (the snapshot says why),
+   and a move pending since a boot ID stays pending while it cannot be read.
+   The same key: the marker loses `pending` and `identity.key` is deleted.
+   Missing or different (a provider that accepts an item without keeping
+   it): the key is given again, the marker stays pending, a warning is
+   logged, the file stays.
 3. A crash between the marker and the deletion leaves both; the next start
    deletes the file once the store's key equals it. A leftover file that does
    not parse or does not belong to `identity.crt` is ignored with a warning:

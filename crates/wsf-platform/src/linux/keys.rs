@@ -97,6 +97,10 @@ impl KeyStore for SecretService {
         let id = id.trim();
         (!id.is_empty() && !id.contains(char::is_whitespace)).then(|| id.to_string())
     }
+
+    fn needs_epoch(&self) -> bool {
+        true
+    }
 }
 
 impl SecretService {
@@ -188,6 +192,7 @@ mod tests {
         let boot = std::fs::read_to_string(BOOT_ID).unwrap();
         let store = SecretService { limit: LIMIT };
         assert_eq!(store.epoch().as_deref(), Some(boot.trim()));
+        assert!(store.needs_epoch());
     }
 
     /// A prompt nobody answers: the call gives up at the limit. Runs inside

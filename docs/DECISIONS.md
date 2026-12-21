@@ -2395,6 +2395,10 @@ that is the in-memory `session` collection counts as unavailable. When the
 marker says the move is done, a damaged leftover `identity.key` gives way to
 the store's key. The app shows the key card also when a store waits on a
 prompt, and waits up to 180 s while the service it started still runs.
+A store that needs an epoch (the Secret Service) starts no move while it
+cannot read one, and a move pending since an epoch stays pending while the
+current one cannot be read; Quit and an update end that wait at once and
+stop the service the app was starting.
 
 Would change: a Developer ID (D70), which would allow the data protection
 keychain; a need to move an identity between computers.

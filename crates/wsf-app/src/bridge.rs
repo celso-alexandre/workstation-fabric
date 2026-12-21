@@ -103,9 +103,11 @@ impl Bridge {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
+        // Weak: the bridge ends when GPUI drops its sender.
+        let again = tx.downgrade();
         std::thread::Builder::new()
             .name("wsf-bridge".into())
-            .spawn(move || runtime.block_on(run(home, commands, events)))?;
+            .spawn(move || runtime.block_on(run(home, commands, again, events)))?;
         Ok((Bridge { tx }, rx))
     }
 
@@ -130,6 +132,8 @@ enum ConnectError {
     Other(String),
     /// The last line of service.log of a service that exited with code 3.
     KeyProblem(String),
+    /// A command that ends the wait: Quit or StopForUpdate.
+    Interrupted(ToService),
 }
 
 /// How a connection ended.
@@ -146,6 +150,7 @@ enum Ended {
 async fn run(
     home: PathBuf,
     commands: async_channel::Receiver<ToService>,
+    again: async_channel::WeakSender<ToService>,
     events: async_channel::Sender<FromService>,
 ) {
     let send = |msg| {
@@ -155,10 +160,21 @@ async fn run(
     let mut mismatch: Option<String> = None;
     let mut connect = true;
     let mut poll = false;
+    // A command that ended a wait for the service, handled below.
+    let mut next: Option<ToService> = None;
     loop {
         if connect {
             send(FromService::State(ServiceState::Connecting));
-            match connect_or_start(&home, &mut child).await {
+            let mut deferred = Vec::new();
+            let result = connect_or_start(&home, &mut child, &commands, &mut deferred).await;
+            // Commands that came during the wait, in their order, for
+            // whatever serves them now.
+            if let Some(tx) = again.upgrade() {
+                for command in deferred {
+                    let _ = tx.try_send(command);
+                }
+            }
+            match result {
                 Ok(client) => {
                     mismatch = None;
                     match serve(client, &home, &commands, &events, &mut poll).await {
@@ -189,11 +205,26 @@ async fn run(
                 Err(ConnectError::Other(reason)) => {
                     send(FromService::State(ServiceState::Stopped(reason)));
                 }
+                Err(ConnectError::Interrupted(command)) => {
+                    // The service this app was starting stops with it.
+                    if let Some(mut starting) = child.take() {
+                        let _ = starting.kill();
+                        let _ = starting.wait();
+                    }
+                    send(FromService::State(ServiceState::Stopped(
+                        "the background service did not start".into(),
+                    )));
+                    next = Some(command);
+                }
             }
         }
         connect = false;
-        let Ok(command) = commands.recv().await else {
-            return;
+        let command = match next.take() {
+            Some(command) => command,
+            None => match commands.recv().await {
+                Ok(command) => command,
+                Err(_) => return,
+            },
         };
         match command {
             ToService::Quit => {
@@ -324,13 +355,18 @@ async fn serve(
     }
 }
 
-/// Connects to the service of `home`, starting it if none listens.
+/// Connects to the service of `home`, starting it if none listens. While it
+/// waits, Quit and StopForUpdate end the wait; other commands go to
+/// `deferred`, in order.
 async fn connect_or_start(
     home: &Path,
     child: &mut Option<Child>,
+    commands: &async_channel::Receiver<ToService>,
+    deferred: &mut Vec<ToService>,
 ) -> Result<Client<ClientStream>, ConnectError> {
     let begun = Instant::now();
     let log = home.join("service.log");
+    // A service started by this call, not by an earlier one.
     let mut started = false;
     loop {
         match ipc::connect(home).await {
@@ -352,25 +388,22 @@ async fn connect_or_start(
                 // Wayland that waits for the portal's permission dialog.
                 // A service this app started that stopped, in this call or
                 // after an earlier one gave up on it: exit code 3 says why,
-                // read before a new start truncates its log. An earlier one
-                // that stopped otherwise (asked to, say) is just replaced.
+                // read before a new start truncates its log.
                 let exited = child.as_mut().and_then(|c| c.try_wait().ok().flatten());
                 if let Some(status) = exited {
                     *child = None;
-                    if status.code() == Some(EXIT_KEY) || started {
-                        return Err(exit_error(status, &log));
+                    if let Some(error) = stopped_service(status, started, &log) {
+                        return Err(error);
                     }
                 }
-                let running = child.is_some();
-                if !started && !running && !home_locked(home) {
+                if child.is_none() && !started && !home_locked(home) {
                     *child = Some(start_service(home).map_err(|e| {
                         ConnectError::Other(format!("cannot start the background service: {e}"))
                     })?);
                     started = true;
                 }
-                // Also one an earlier call started and still waits for.
-                started |= running;
-                let limit = wait_limit(started && child.is_some());
+                // Ours, or one an earlier call started and still waits for.
+                let limit = wait_limit(child.is_some());
                 if begun.elapsed() >= limit {
                     return Err(ConnectError::Other(format!(
                         "the background service did not answer within {} s; it may be waiting \
@@ -379,7 +412,17 @@ async fn connect_or_start(
                         log.display()
                     )));
                 }
-                sleep(RETRY).await;
+                tokio::select! {
+                    () = sleep(RETRY) => {}
+                    command = commands.recv() => match command {
+                        Ok(command @ (ToService::Quit | ToService::StopForUpdate)) => {
+                            return Err(ConnectError::Interrupted(command));
+                        }
+                        Ok(command) => deferred.push(command),
+                        // GPUI is gone: quitting is all that is left.
+                        Err(_) => return Err(ConnectError::Interrupted(ToService::Quit)),
+                    },
+                }
             }
             Err(e) => return Err(ConnectError::Other(e.to_string())),
         }
@@ -398,6 +441,14 @@ fn exit_error(status: ExitStatus, log: &Path) -> ConnectError {
         "the background service stopped at its start ({status}); see {}",
         log.display()
     ))
+}
+
+/// What a service this app started tells by stopping before it answered:
+/// exit code 3 is the key card whoever started it; any other exit is an
+/// error only for one this call started. An earlier one (a Restart's old
+/// service still shutting down, say) is just replaced.
+fn stopped_service(status: ExitStatus, ours: bool, log: &Path) -> Option<ConnectError> {
+    (status.code() == Some(EXIT_KEY) || ours).then(|| exit_error(status, log))
 }
 
 /// How long to wait for the service to answer: longer while one this app
@@ -564,5 +615,45 @@ mod tests {
         // Three key store calls of 60 s each.
         assert_eq!(wait_limit(true), Duration::from_secs(180));
         assert_eq!(wait_limit(false), Duration::from_secs(10));
+    }
+
+    #[test]
+    fn an_earlier_service_that_stopped_cleanly_is_replaced() {
+        let log = Path::new("no-such-folder").join("service.log");
+        // A Restart's old service, still shutting down when the wait began.
+        assert!(stopped_service(exited_with(0), false, &log).is_none());
+        assert!(matches!(
+            stopped_service(exited_with(0), true, &log),
+            Some(ConnectError::Other(_))
+        ));
+        assert!(matches!(
+            stopped_service(exited_with(3), false, &log),
+            Some(ConnectError::KeyProblem(_))
+        ));
+    }
+
+    /// A node holds the home and no service answers: the wait would last
+    /// 10 s. Quit and StopForUpdate end it at once; other commands wait.
+    #[tokio::test]
+    async fn quit_and_stop_for_update_end_the_wait_for_the_service() {
+        let home = std::env::temp_dir().join(format!("wsf-bridge-wait-{}", std::process::id()));
+        let lock = wsf_core::lock_home(&home).unwrap();
+        for last in [ToService::Quit, ToService::StopForUpdate] {
+            let (tx, commands) = async_channel::unbounded();
+            tx.try_send(ToService::Run("status".into())).unwrap();
+            tx.try_send(ToService::Restart).unwrap();
+            tx.try_send(last.clone()).unwrap();
+            let (mut child, mut deferred) = (None, Vec::new());
+            let begun = Instant::now();
+            let result = connect_or_start(&home, &mut child, &commands, &mut deferred).await;
+            assert!(matches!(result, Err(ConnectError::Interrupted(ref c)) if *c == last));
+            assert_eq!(
+                deferred,
+                [ToService::Run("status".into()), ToService::Restart]
+            );
+            assert!(begun.elapsed() < START_TIMEOUT);
+        }
+        drop(lock);
+        fs::remove_dir_all(home).unwrap();
     }
 }

@@ -161,9 +161,15 @@ pub trait KeyStore: Send + Sync {
     /// What changes when the store's provider has certainly restarted (the
     /// Linux boot ID), one word. A move pending since the same epoch stays
     /// pending: reading the key back from a provider that never restarted
-    /// does not show that it keeps the key on disk. `None`: no such wait.
+    /// does not show that it keeps the key on disk. `None`: no such wait, or
+    /// it cannot be read now.
     fn epoch(&self) -> Option<String> {
         None
+    }
+    /// The store confirms a move only by its epoch: without one now, no move
+    /// starts or completes, and the key stays in its file.
+    fn needs_epoch(&self) -> bool {
+        false
     }
 }
 
@@ -412,8 +418,18 @@ fn move_key(
         });
     }
     let epoch = store.epoch();
+    if epoch.is_none() && store.needs_epoch() {
+        let reason = "the boot ID cannot be read, so the move cannot be confirmed";
+        debug!("the identity key stays in its file: {reason}");
+        return Ok(if marked.is_some() {
+            format!("{} ({reason})", moving(kind))
+        } else {
+            format!("{IN_FILE} ({reason})")
+        });
+    }
     if let Some(marker) = marked {
-        if marker.pending && epoch.is_some() && marker.epoch == epoch {
+        // Pending since this epoch, or since one that cannot be compared now.
+        if marker.pending && marker.epoch.is_some() && (epoch.is_none() || marker.epoch == epoch) {
             debug!(
                 "the move into {} finishes after a restart of the computer",
                 kind.name()
@@ -636,6 +652,7 @@ mod tests {
         down: Option<String>,
         puts: usize,
         epoch: Option<String>,
+        needs_epoch: bool,
     }
 
     impl Fake {
@@ -669,6 +686,50 @@ mod tests {
         fn epoch(&self) -> Option<String> {
             self.state().epoch.clone()
         }
+        fn needs_epoch(&self) -> bool {
+            self.state().needs_epoch
+        }
+    }
+
+    const STAYS: &str = "a file in the home, moving to Secret Service, which finishes after a restart of the computer";
+
+    #[test]
+    fn a_pending_epoch_that_cannot_be_compared_keeps_the_move_pending() {
+        let home = crate::temp_dir("store-epoch-gone");
+        let store = Fake::default();
+        store.state().epoch = Some("boot-1".into());
+        let (id, _) = start(&home, &store).unwrap();
+        store.state().epoch = None;
+        assert_eq!(start(&home, &store).unwrap(), (id, STAYS.into()));
+        assert!(home.join("identity.key").exists());
+        assert_eq!(
+            marker(&home).as_deref(),
+            Some("secret-service pending boot-1\n")
+        );
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_store_that_needs_an_epoch_moves_nothing_without_one() {
+        let home = crate::temp_dir("store-no-epoch");
+        let store = Fake::default();
+        store.state().needs_epoch = true;
+        let (id, at) = start(&home, &store).unwrap();
+        assert_eq!(
+            at,
+            "a file in the home (the boot ID cannot be read, so the move cannot be confirmed)"
+        );
+        assert_eq!((store.state().puts, marker(&home)), (0, None));
+        // Once it can be read the move starts, and waits for the next boot.
+        store.state().epoch = Some("boot-1".into());
+        start(&home, &store).unwrap();
+        store.state().epoch = None;
+        let (again, _) = start(&home, &store).unwrap();
+        assert_eq!(again, id);
+        assert!(home.join("identity.key").exists());
+        store.state().epoch = Some("boot-2".into());
+        assert_eq!(start(&home, &store).unwrap(), (id, "Secret Service".into()));
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

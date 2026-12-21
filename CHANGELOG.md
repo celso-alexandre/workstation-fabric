@@ -159,9 +159,10 @@ publish a version without a section in this file.
   that home, and nothing exports the key back to a file: going back needs
   `wsf identity reset --yes` first and pairing every device again.
 - The app waits up to 180 s for a background service it started while that
-  service still runs, since a keychain or keyring prompt can hold its start,
-  and shows the identity key card also when the service stopped after an
-  earlier attempt gave up waiting.
+  service still runs, since a keychain or keyring prompt can hold its start
+  (quitting or an update ends that wait at once), and shows the identity
+  key card also when the service stopped after an earlier attempt gave up
+  waiting.
 
 - The Windows display driver and a Windows virtual microphone are out of
   scope for now: both need Microsoft's driver signing, and the app works
