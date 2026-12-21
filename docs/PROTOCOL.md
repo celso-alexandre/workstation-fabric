@@ -879,8 +879,10 @@ The receiver:
 2. Takes its context lock: one request or local operation on its parts at a
    time. Once it has it, it checks the permission and the pairing again, and
    answers `NotAllowed` if either went while the request waited; it answers
-   `Failed`, applying nothing, if the request waited 20 s
-   (`Timeouts::context_reply`) or more, since its requester has given up.
+   `Failed`, applying nothing, if the request could no longer finish before
+   its requester gives up: its wait for the lock, plus for a switch the 10 s
+   it may still wait for windows (`Timeouts::window_wait`), reaches 20 s
+   (`Timeouts::context_reply`).
 3. By operation:
    - `Switch`: if a context with that ID is here and names the requester, it
      makes this device's setup that part's setup (see "Switching"), runs the

@@ -799,7 +799,10 @@ encoder is `NvEncoder` where NVENC can encode the stream, else `VaEncoder`
   `contexts`, applies the setup, then runs the actions in order, each an
   item of the report. Every adapter call runs on tokio's blocking pool with
   the adapter behind a mutex, within `Timeouts::desktop_call` (15 s, twice
-  that for the monitors). A peer's reply carries per action only its number,
+  that for the monitors). Until a call that timed out returns, new calls fail
+  at once and calls already waiting give up without calling the adapter
+  (`desktop_stuck`); `shutdown` waits for the notification policy at most
+  `desktop_call`. A peer's reply carries per action only its number,
   kind and whether it failed; the full items go to this device's
   `ContextApplied` event. A placement of a program that the same switch
   started tries every `Timeouts::window_retry` (250 ms) while the adapter

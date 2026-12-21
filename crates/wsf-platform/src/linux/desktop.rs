@@ -158,14 +158,10 @@ impl Desktop for LinuxDesktop {
                 Ok(())
             }
             Notifications::Kde => match self.inhibit.take() {
-                // Plasma lifts the hold when the connection closes, which
-                // dropping it does, so a failed `UnInhibit` still ends it.
-                Some((bus, cookie)) => {
-                    if let Err(e) = kde_uninhibit(bus, cookie) {
-                        warn!("UnInhibit failed, the connection is closed instead: {e}");
-                    }
-                    Ok(())
-                }
+                // The connection is dropped either way; whether that ends a
+                // hold that `UnInhibit` could not is not known, so a failure is
+                // reported (the node counts notifications as shown anyway).
+                Some((bus, cookie)) => kde_uninhibit(bus, cookie),
                 None => Ok(()),
             },
             Notifications::Gnome => gnome_quiet(&self.restore, on),
@@ -176,11 +172,15 @@ impl Desktop for LinuxDesktop {
 
 /// What `/proc/<pid>/exe` shows for a process of `program`: the program's
 /// path resolved. `None` when it resolves to a file of another name, such as
-/// a snap's link to `/usr/bin/snap`: its processes run another image, so
-/// whether it runs cannot be told.
+/// a snap's link to `/usr/bin/snap`, or a script (`#!`), which runs as its
+/// interpreter: their processes run another image, so whether it runs
+/// cannot be told.
 pub(crate) fn expected_exe(program: &Path) -> Option<PathBuf> {
     let resolved = std::fs::canonicalize(program).ok()?;
-    (resolved.file_name() == program.file_name()).then_some(resolved)
+    let mut start = [0u8; 2];
+    let read = File::open(&resolved).and_then(|mut f| f.read_exact(&mut start));
+    let script = read.is_ok() && start == *b"#!";
+    (resolved.file_name() == program.file_name() && !script).then_some(resolved)
 }
 
 /// Whether a process runs `program`, by the targets of `<proc>/<pid>/exe`;
@@ -544,10 +544,12 @@ mod tests {
         std::fs::write(real.join("snap"), b"").unwrap();
         symlink(real.join("app"), bin.join("app")).unwrap();
         symlink(real.join("snap"), bin.join("firefox")).unwrap();
+        std::fs::write(real.join("wrapper"), b"#!/bin/sh\nexec /opt/app/app\n").unwrap();
         let resolved = std::fs::canonicalize(real.join("app")).unwrap();
         assert_eq!(expected_exe(&real.join("app")), Some(resolved.clone()));
         assert_eq!(expected_exe(&bin.join("app")), Some(resolved));
         assert_eq!(expected_exe(&bin.join("firefox")), None);
+        assert_eq!(expected_exe(&real.join("wrapper")), None, "a script");
         assert_eq!(expected_exe(&bin.join("missing")), None);
         let _ = std::fs::remove_dir_all(dir);
     }

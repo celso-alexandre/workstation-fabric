@@ -31,10 +31,29 @@ impl Local {
     }
 }
 
+fn stuck() -> Error {
+    Error::Desktop("an earlier call to the system has not returned yet".into())
+}
+
 impl Node {
     /// What this device can do for contexts' actions and policies.
     pub fn desktop(&self) -> DesktopAbilities {
         self.inner.desktop_abilities.clone()
+    }
+
+    /// Returns once no call to the desktop adapter that timed out is still
+    /// running.
+    pub async fn desktop_settled(&self) {
+        let inner = &self.inner;
+        loop {
+            let settled = inner.desktop_settled.notified();
+            tokio::pin!(settled);
+            settled.as_mut().enable();
+            if inner.desktop_stuck.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            settled.await;
+        }
     }
 
     /// The monitors from the last [`find_monitors`](Node::find_monitors), and
@@ -111,22 +130,45 @@ impl Node {
 }
 
 impl Inner {
-    /// Runs `call` with the adapter on a blocking thread, within `limit`. A
-    /// call that does not return in time keeps its thread and the adapter,
-    /// but the node goes on.
+    /// Runs `call` with the adapter on a blocking thread, within `limit`.
+    /// A call that does not return in time keeps its thread and the adapter
+    /// until it does; meanwhile every new call fails at once, and a call that
+    /// was already waiting gets the adapter only after its own deadline and
+    /// then gives up without calling it, so nothing runs late.
     async fn desktop_call<T: Send + 'static>(
         self: &Arc<Self>,
         limit: Duration,
         call: impl FnOnce(&mut dyn Desktop) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        if self.desktop_stuck.load(Ordering::SeqCst) > 0 {
+            return Err(stuck());
+        }
+        let deadline = std::time::Instant::now() + limit;
         let inner = self.clone();
-        let run = move || match lock(&inner.desktop).adapter.as_deref_mut() {
-            Some(adapter) => call(adapter),
-            None => Err(Error::Desktop("this device has no desktop adapter".into())),
+        let run = move || {
+            let mut local = lock(&inner.desktop);
+            if std::time::Instant::now() >= deadline {
+                return Err(stuck());
+            }
+            match local.adapter.as_deref_mut() {
+                Some(adapter) => call(adapter),
+                None => Err(Error::Desktop("this device has no desktop adapter".into())),
+            }
         };
-        match timeout(limit, self.rt.spawn_blocking(run)).await {
-            Err(_) => Err(Error::Desktop("the system did not answer in time".into())),
+        let mut task = self.rt.spawn_blocking(run);
+        match timeout(limit, &mut task).await {
             Ok(joined) => joined.map_err(|e| Error::Desktop(format!("the call stopped: {e}")))?,
+            Err(_) => {
+                self.desktop_stuck.fetch_add(1, Ordering::SeqCst);
+                let inner = self.clone();
+                self.rt.spawn(async move {
+                    let _ = task.await;
+                    if inner.desktop_stuck.fetch_sub(1, Ordering::SeqCst) == 1 {
+                        inner.desktop_settled.notify_waiters();
+                    }
+                });
+                Err(Error::Desktop("the system did not answer in time".into()))
+            }
         }
     }
 
@@ -312,6 +354,12 @@ impl Inner {
                     on = want,
                     "cannot change whether notifications show: {reason}"
                 );
+                if !want {
+                    // Counted as shown, so the next episode holds them again
+                    // rather than trusting a hold that may have ended.
+                    info!("notifications counted as shown after a failed release");
+                    local.quiet_on = false;
+                }
                 self.emit(NodeEvent::QuietFailed { on: want, reason });
             }
         }

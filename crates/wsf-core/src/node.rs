@@ -22,7 +22,7 @@ use std::future::Future;
 use std::net::{Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
@@ -469,6 +469,11 @@ struct Inner {
     /// Locked only on blocking threads: the adapter calls into the OS.
     desktop: Mutex<desktop::Local>,
     desktop_abilities: DesktopAbilities,
+    /// Calls to the desktop adapter that timed out and have not returned;
+    /// while there are any, new calls fail at once.
+    desktop_stuck: AtomicUsize,
+    /// Notified when the last of them returns.
+    desktop_settled: Notify,
 }
 
 /// A running node. Call [`shutdown`](Node::shutdown) to stop it gracefully;
@@ -578,6 +583,8 @@ impl Node {
             clipboard: Mutex::new(cfg.clipboard.map(clipboard::Local::new)),
             audio: audio::Audio::new(cfg.audio_host),
             context_lock: tokio::sync::Mutex::new(()),
+            desktop_stuck: AtomicUsize::new(0),
+            desktop_settled: Notify::new(),
             desktop_abilities: cfg
                 .desktop
                 .as_ref()
@@ -846,13 +853,16 @@ impl Node {
         if let Some(done) = episode_done {
             let _ = timeout(self.inner.timeouts.handshake, done).await;
         }
-        // Notifications show again before the node is gone.
+        // Notifications show again before the node is gone, unless an earlier
+        // call to the system holds the adapter: stopping must not wait for it.
         let inner = self.inner.clone();
-        let _ = self
-            .inner
-            .rt
-            .spawn_blocking(move || inner.sync_quiet())
-            .await;
+        let sync = self.inner.rt.spawn_blocking(move || inner.sync_quiet());
+        if timeout(self.inner.timeouts.desktop_call, sync)
+            .await
+            .is_err()
+        {
+            warn!("stopping without letting notifications show again: the system did not answer");
+        }
         let _ = timeout(self.inner.timeouts.handshake, self.inner.close_displays()).await;
         let sessions: Vec<Session> = {
             let mut st = self.inner.lock();

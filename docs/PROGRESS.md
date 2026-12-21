@@ -15,8 +15,11 @@ status below); nothing of it has met a second machine. Releases 0.1.0 and 0.1.1
 followed; since 2026-12-20 the work is Phase 3 again ([ROADMAP.md](ROADMAP.md),
 D36), and Phase 4 (audio) started the same day: its core tested in
 simulation, an adapter per OS that no real machine has run (Phase 4 status
-below). Phase 6 (workstation contexts) started on 2026-12-21 in the core,
-the protocol and the console (Phase 6 status below). Criteria are
+below). Phase 6 (workstation contexts) was built on 2026-12-21 as far as it
+goes without hardware: the core, the protocol, the console, the app's
+Contexts page and the local actions with an adapter per OS, none of which
+has run against a real program, window, monitor or notification service
+(Phase 6 status below). Criteria are
 from [ROADMAP.md](ROADMAP.md); levels from
 [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md). Where a status table further down
 says "simulation" or "type-checked", a hardware session may have gone further.
@@ -112,7 +115,7 @@ setting changed.
 | Running them in a switch | Done in simulation | `tests/contexts.rs` with a fake desktop adapter: after the setup, in order, each an item; a placement after a launch tries again until the fake gives a window, and reports an error after the short wait when it never does; one try without a launch |
 | From a peer | Done in simulation | `tests/contexts.rs`: a peer not allowed `contexts` runs nothing; allowed, each device runs only its own actions; a peer's save keeps them and `quiet`, its delete keeps the part |
 | Notifications held while controlled (the node's policy) | Done in simulation | `tests/contexts.rs` with a recording injector: no call while not controlled, held when control starts, shown again when it ends and when the policy is turned off during control; only changes call the adapter |
-| DDC/CI and EDID parsing | Unit-tested | The specification's checksum vectors byte for byte, requests, replies, capability fragments, capabilities strings with real quirks, input names, the EDID and the key, 5000 random and every truncated input |
+| DDC/CI and EDID parsing | Unit-tested | The specification's checksum vectors as ddcutil quotes them, byte for byte, requests, replies, capability fragments, capabilities strings with real quirks, input names, the EDID and the key, 5000 random and every truncated input |
 | Running-process check | Tested on the OS (read only) | Windows and WSL: the test's own executable counts as running, a missing path does not |
 | Linux sysfs discovery | Unit-tested | A folder tree in WSL: a connected connector's `ddc` and AUX buses and an NVIDIA bus found; a disconnected connector's bus, another bus of the GPU and an SMBus skipped; a connected connector's EDID read |
 | GNOME restore rule | Unit-tested | Turned off only when shown, left alone when already off, turned on only with the restore file |
@@ -133,8 +136,11 @@ Limits of pass 3:
   mode).
 - The running check cannot see every program: a Linux link to a file of
   another name (snaps) and a Windows path that cannot be resolved (app
-  execution aliases) are started each time, with a note; a wrapper script
-  runs as its interpreter, so it is started again too.
+  execution aliases) are started each time, with a note, and so is a Linux
+  script (`#!`), which runs as its interpreter.
+- On KDE Plasma a release of the notification hold that fails may leave
+  Plasma's hold in place until `wsf` exits; `wsf` reports it and counts
+  notifications as shown, so the next control episode holds them again.
 - Identical monitors without a serial number share a key; an action switches
   the first one found.
 - A call to the system that does not answer in time is given up by the node,
@@ -234,6 +240,44 @@ type-checked (macOS):
   lock for good. Every call is bounded (`Timeouts::desktop_call`, 15 s, twice
   that for the monitors), and inside the Linux adapter `gsettings` and the
   D-Bus calls get 5 s. Test: `a_hung_adapter_call_is_given_up`.
+
+A third review with fresh eyes (C) of cdb80bd and 86762b3 found seven more,
+fixed the same way:
+
+- C1. `Node::shutdown` waited without a bound for the notification policy,
+  whose call needs the adapter that a hung call still holds: the service
+  could not stop. The wait is bounded by `Timeouts::desktop_call` and logged
+  when it gives up. Test: `a_hung_adapter_call_is_given_up` (its last part).
+- C2. After a call timed out, later calls each waited for the adapter and
+  then ran late, after their reports said they failed. While a call that
+  timed out has not returned, a new call now fails at once ("an earlier call
+  to the system has not returned yet"), and a call already waiting gives up
+  without calling the adapter once its own deadline has passed. Test:
+  `a_hung_adapter_call_is_given_up`.
+- C3. The age check covered only the wait for the lock, not the switch's own
+  time. A switch is refused when its wait plus `window_wait` reaches
+  `context_reply`. Test: `a_request_its_requester_gave_up_on_is_not_applied`,
+  with times where the wait alone is below `context_reply`.
+- C4. A trailing dot or space got a `.bat` or `.cmd` program past the
+  refusal; Windows ignores them. They are trimmed before the comparison.
+  Test: `actions_are_checked_and_read_from_later_versions`.
+- C5. The note for dropped items counted as a change, and failures among the
+  dropped items vanished from the counts. The note now says how many of them
+  failed, and `counts` takes its numbers instead of the note itself. Test:
+  `a_peers_reply_is_trimmed`.
+- C6. A Linux script (`#!`) was started again on every switch without the
+  note. It gets no running check and the note. Test:
+  `links_to_a_file_of_another_name_cannot_be_checked`.
+- C7. The bounds of a file edited by hand were not kept when set: a 17th
+  paused peer and a 65th key map are now refused. Tests:
+  `the_clipboard_pause_keeps_its_bound_when_set`, `layout_keeps_key_maps_by_name`.
+- B6, again. Dropping the D-Bus connection may not end Plasma's hold, so the
+  KDE adapter reports a failed `UnInhibit` again, and the node counts
+  notifications as shown after any failed release, so the next episode holds
+  them again (limits above). Test:
+  `a_failed_release_does_not_keep_the_next_episode_from_holding`.
+- Docs: the DDC/CI test vectors are the specification's as ddcutil quotes
+  them; the specification itself was not read.
 
 ## Phase 4 status (2026-12-20)
 

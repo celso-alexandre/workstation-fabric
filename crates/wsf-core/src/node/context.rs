@@ -290,17 +290,20 @@ impl Node {
         }
         let found = st.contexts.edit(|list, _| {
             let Some(context) = list.iter_mut().find(|c| c.id == id) else {
-                return false;
+                return Err(unknown(id));
             };
             context.clipboard_off.retain(|d| *d != peer);
             if !share {
+                if context.clipboard_off.len() >= MAX_CONTEXT_DEVICES {
+                    return Err(Error::Config(format!(
+                        "a context pauses the clipboard with at most {MAX_CONTEXT_DEVICES} devices"
+                    )));
+                }
                 context.clipboard_off.push(peer);
             }
-            true
+            Ok(())
         })?;
-        if !found {
-            return Err(unknown(id));
-        }
+        found?;
         self.inner.refresh_policies(&mut st);
         Ok(())
     }
@@ -502,9 +505,9 @@ impl Inner {
 
     /// A peer's request: what this device did with its own part. The
     /// permission is checked again once the context lock is taken, as it may
-    /// have been withdrawn while the request waited; a request that waited
-    /// as long as a requester waits for its reply is refused, since nobody
-    /// waits for its result any more.
+    /// have been withdrawn while the request waited; a request that could no
+    /// longer finish before its requester stops waiting (for a switch, its
+    /// wait plus `window_wait`) is refused, applying nothing.
     async fn answer(self: &Arc<Self>, peer: DeviceId, request: ContextRequest) -> ContextReply {
         let refused = |reason| {
             info!(peer = %peer.short(), ?reason, "context request refused");
@@ -519,7 +522,14 @@ impl Inner {
         if !self.allows_contexts(peer) {
             return refused(ContextReject::NotAllowed);
         }
-        if asked.elapsed() >= self.timeouts.context_reply {
+        // A switch may still wait `window_wait` for windows: it must be able
+        // to finish before its requester gives up.
+        let t = &self.timeouts;
+        let left = match request.op {
+            ContextOp::Switch => t.window_wait,
+            _ => Duration::ZERO,
+        };
+        if asked.elapsed() + left >= t.context_reply {
             return refused(ContextReject::Failed);
         }
         let done = match request.op {

@@ -727,9 +727,13 @@ more there were). A device sanitizes its own reply the same way before it
 sends it. The console lists at most 5 failed items per device, and an event
 line is cut at 2 KiB. A device keeps at most 32 contexts. A file edited by hand
 is bounded the same way when it loads, with the clipboard pause, placements,
-views and key maps bounded too. Each request to a peer is bounded by 20 s, and
-a request that waited that long for the receiver's context lock is refused
-there without being applied: its requester has given up.
+views and key maps bounded too, and so are the clipboard pause and key maps
+when they are set. Each request to a peer is bounded by 20 s, and a request
+that could no longer finish within that (its wait for the receiver's context
+lock, plus 10 s for windows for a switch) is refused there without being
+applied. A call to the system that does not return in time is given up;
+until it returns, later calls fail at once rather than run late, and
+stopping `wsf` does not wait for it.
 
 ### Visible on both ends
 

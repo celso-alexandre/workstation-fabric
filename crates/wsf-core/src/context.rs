@@ -210,9 +210,12 @@ impl Action {
     }
 }
 
-/// Windows runs `.bat` and `.cmd` files through `cmd.exe` even without a shell.
+/// Windows runs `.bat` and `.cmd` files through `cmd.exe` even without a shell,
+/// and ignores dots and spaces at the end of a file name.
 fn is_batch(program: &str) -> bool {
-    let extension = Path::new(program).extension().and_then(|e| e.to_str());
+    let name = Path::new(program).file_name().and_then(|n| n.to_str());
+    let name = name.unwrap_or_default().trim_end_matches(['.', ' ']);
+    let extension = name.rsplit_once('.').map(|(_, e)| e);
     extension.is_some_and(|e| e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd"))
 }
 
@@ -303,34 +306,44 @@ pub struct ItemReport {
 /// A peer's items made safe to show: at most [`MAX_REPORT_ITEMS`], control
 /// characters removed, each text capped by characters and by bytes, and at
 /// most [`MAX_REPLY_BYTES`] of text in all. Items past that are dropped and
-/// one last item says how many.
+/// one last item says how many, and how many of them failed, so that
+/// [`counts`] stays exact.
 pub fn sanitize_items(items: Vec<ItemReport>) -> Vec<ItemReport> {
-    let total = items.len();
-    let (mut kept, mut bytes) = (Vec::new(), 0);
-    for i in items.into_iter().take(MAX_REPORT_ITEMS) {
+    let (mut kept, mut dropped, mut bytes) = (Vec::new(), Vec::new(), 0);
+    for i in items {
         let i = ItemReport {
             item: capped(&i.item, MAX_ITEM_CHARS, MAX_ITEM_BYTES),
-            error: i
-                .error
-                .map(|e| capped(&e, MAX_ERROR_CHARS, MAX_ERROR_BYTES)),
+            error: (i.error).map(|e| capped(&e, MAX_ERROR_CHARS, MAX_ERROR_BYTES)),
         };
         let size = i.item.len() + i.error.as_ref().map_or(0, String::len);
-        if bytes + size > MAX_REPLY_BYTES {
-            break;
+        if dropped.is_empty() && kept.len() < MAX_REPORT_ITEMS && bytes + size <= MAX_REPLY_BYTES {
+            bytes += size;
+            kept.push(i);
+        } else {
+            dropped.push(i);
         }
-        bytes += size;
-        kept.push(i);
     }
-    if kept.len() < total {
+    if !dropped.is_empty() {
         if kept.len() == MAX_REPORT_ITEMS {
-            kept.pop();
+            dropped.extend(kept.pop());
         }
+        let (changed, failed) = counts(&dropped);
         kept.push(ItemReport {
-            item: format!("{} more items not shown", total - kept.len()),
-            error: None,
+            item: format!("{} more items not shown", changed + failed),
+            error: (failed > 0).then(|| format!("{failed} of them failed")),
         });
     }
     kept
+}
+
+/// The counts a note of [`sanitize_items`] stands for: all, and failed.
+fn note_counts(i: &ItemReport) -> Option<(usize, usize)> {
+    let all: usize = i.item.strip_suffix(" more items not shown")?.parse().ok()?;
+    let failed = match &i.error {
+        None => 0,
+        Some(e) => e.strip_suffix(" of them failed")?.parse().ok()?,
+    };
+    (failed <= all).then_some((all, failed))
 }
 
 /// [`clean`], then cut to at most `bytes` at a character boundary.
@@ -783,10 +796,16 @@ pub fn changes(current: &Setup, target: &Setup) -> Vec<Change> {
     out
 }
 
-/// "Done" counts of a part: items that applied and items that failed.
+/// "Done" counts of a part: items that applied and items that failed, with
+/// those that a note of [`sanitize_items`] stands for.
 pub fn counts(items: &[ItemReport]) -> (usize, usize) {
-    let failed = items.iter().filter(|i| i.error.is_some()).count();
-    (items.len() - failed, failed)
+    let (mut changed, mut failed) = (0usize, 0usize);
+    for i in items {
+        let (all, f) = note_counts(i).unwrap_or((1, usize::from(i.error.is_some())));
+        changed = changed.saturating_add(all - f);
+        failed = failed.saturating_add(f);
+    }
+    (changed, failed)
 }
 
 #[cfg(test)]
@@ -1164,6 +1183,14 @@ mod tests {
                 args: vec![],
             },
             Action::Launch {
+                program: format!("{}.bat.", program()),
+                args: vec![],
+            },
+            Action::Launch {
+                program: format!("{}.Cmd . .", program()),
+                args: vec![],
+            },
+            Action::Launch {
                 program: program(),
                 args: vec!["a".into(); MAX_ARGS + 1],
             },
@@ -1252,6 +1279,23 @@ mod tests {
         let last = items.last().unwrap();
         assert_eq!(items.len(), 23);
         assert_eq!(last.item, "78 more items not shown");
+        assert_eq!(last.error.as_deref(), Some("78 of them failed"));
+        assert_eq!(counts(&items), (0, 100), "dropped failures still count");
+
+        // Half failed, 70 in all: the counts stay exact, and the note is not a
+        // change of its own.
+        let mixed: Vec<ItemReport> = (0..70)
+            .map(|n| ItemReport {
+                item: format!("item {n}"),
+                error: (n % 2 == 1).then(|| "no".to_string()),
+            })
+            .collect();
+        let mixed = sanitize_items(mixed);
+        assert_eq!(mixed.len(), MAX_REPORT_ITEMS);
+        assert_eq!(mixed.last().unwrap().item, "7 more items not shown");
+        assert_eq!(counts(&mixed), (35, 35));
+        // Sanitized again, as the requester does with a receiver's reply.
+        assert_eq!(counts(&sanitize_items(mixed)), (35, 35));
 
         // 4-byte characters: capped by bytes as well, the reply in all too.
         let wide = "\u{1F600}".repeat(MAX_ERROR_CHARS);

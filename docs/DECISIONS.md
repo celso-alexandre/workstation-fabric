@@ -2073,11 +2073,12 @@ Decided without review on 2026-12-21.
    a lock, releases the lock, then asks the devices of the context in parallel,
    each within 20 s. A device applies only its own part and forwards nothing
    (no chains, D15). The receiver checks the permission again once it
-   has its context lock, and refuses a request that waited 20 s or more for
-   it, applying nothing, as its requester has given up (amended on 2026-12-21
-   after a review). Because no lock is held while waiting, two devices that
-   switch at once cannot wait on each other; their setups may end up crossed,
-   a known limit.
+   has its context lock, and refuses, applying nothing, a request that could
+   no longer finish before its requester gives up: one that waited 20 s for
+   the lock, or a switch that waited 10 s, since it may still wait 10 s for
+   windows (amended on 2026-12-21 after two reviews). Because no lock is held
+   while waiting, two devices that switch at once cannot wait on each other;
+   their setups may end up crossed, a known limit.
 5. **Partial failure.** Every item that can be applied is applied, nothing is
    rolled back, and the report lists per device (done, not allowed, unknown
    context, not connected, older version, timed out, failed) and per item what
@@ -2225,9 +2226,9 @@ Windows; the text below says what was built.
    `/usr/bin/open -a`. A path whose processes run another image cannot be
    checked and is started each time, with a note that whether it ran could
    not be told: on Linux a link to a file of another name (snaps), on Windows
-   a path that cannot be resolved (app execution aliases). A wrapper script
-   runs as its interpreter, so it is started again too (amended on
-   2026-12-21 after a review).
+   a path that cannot be resolved (app execution aliases); on Linux also a
+   script (`#!`), which runs as its interpreter (amended on 2026-12-21 after
+   two reviews).
 4. **Place.** After a launch of the same program in the same switch it waits
    for a window until 10 s after the first program the switch started
    (PowerToys Workspaces waits as long; one deadline for all, so a switch
@@ -2253,8 +2254,11 @@ Windows; the text below says what was built.
    stand-in. The one exception is GNOME's restore file of D60 point 2.
    Every call to the adapter is bounded (15 s, 30 s for the monitors), and
    so are `gsettings` and the D-Bus calls inside it (5 s), so a system that
-   does not answer cannot hold a switch (amended on 2026-12-21 after a
-   review).
+   does not answer cannot hold a switch. Until a call that timed out
+   returns, every new call fails at once, and one that was already waiting
+   gives up without calling the adapter, so nothing runs late; stopping
+   `wsf` waits for it at most 15 s (amended on 2026-12-21 after two
+   reviews).
 
 Rejected: commands with a shell (arbitrary command lines); actions sent by a
 peer (SECURITY.md: no arbitrary remote command execution); finding windows
@@ -2273,7 +2277,8 @@ Decided without review on 2026-12-21. Research in
 1. **Own code instead of the `ddc` crates** that
    [FEASIBILITY.md](FEASIBILITY.md) named. The packets are a few dozen lines,
    tested as pure functions in `wsf-core` (`ddc`) on every OS: requests,
-   replies with their checksum (the specification's test vectors), capability
+   replies with their checksum (the specification's test vectors as ddcutil
+   quotes them; the specification itself was not read), capability
    fragments and the capabilities string with the quirks real monitors show,
    input names, and the EDID. The crates would bring older bindings beside the
    ones in the tree (`ddc-winapi` 0.2.2 on `winapi` 0.3, `ddc-i2c` on

@@ -585,6 +585,18 @@ struct Fake {
     calls: Vec<String>,
     no_window: usize,
     held: bool,
+    /// `set_quiet(false)` fails.
+    fail_release: bool,
+}
+
+/// Releases a held fake when dropped, so a failing test does not leave a
+/// blocking thread waiting for good (the runtime waits for it at the end).
+struct ReleaseOnDrop(FakeDesktop);
+
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+        self.0.release();
+    }
 }
 
 impl FakeDesktop {
@@ -696,7 +708,10 @@ impl Desktop for FakeDesktop {
 
     fn set_quiet(&mut self, on: bool) -> wsf_core::Result<()> {
         self.call(format!("quiet {on}"));
-        Ok(())
+        match !on && self.0.0.lock().unwrap().fail_release {
+            true => Err(wsf_core::Error::Desktop("the hold stays".into())),
+            false => Ok(()),
+        }
     }
 }
 
@@ -1011,6 +1026,7 @@ async fn hold_lock(
 #[tokio::test]
 async fn a_permission_withdrawn_while_a_request_waits_is_honoured() {
     let (a, b, fake, slow, desk) = slow_pair("ctx-recheck", |_| {}, |_| {}).await;
+    let _release = ReleaseOnDrop(fake.clone());
     let (a, b) = (Arc::new(a), Arc::new(b));
     let (a_id, b_id) = (a.id(), b.id());
     let held = hold_lock(&b, &fake, slow).await;
@@ -1036,11 +1052,17 @@ async fn a_permission_withdrawn_while_a_request_waits_is_honoured() {
 
 #[tokio::test]
 async fn a_request_its_requester_gave_up_on_is_not_applied() {
-    // b gives up sooner than a, so a request that a timed out has waited
-    // longer than b's bound by the time it gets the lock.
-    let reply =
-        |ms| move |cfg: &mut NodeConfig| cfg.timeouts.context_reply = Duration::from_millis(ms);
-    let (a, b, fake, slow, desk) = slow_pair("ctx-late", reply(500), reply(200)).await;
+    // a gives up after 700 ms. b refuses a switch that waited so long that,
+    // with its 500 ms for windows, it would end after its own 1 s: here
+    // about 700 ms. The wait alone is below 1 s, so only the time the switch
+    // may still take refuses it.
+    let a_setup = |cfg: &mut NodeConfig| cfg.timeouts.context_reply = Duration::from_millis(700);
+    let b_setup = |cfg: &mut NodeConfig| {
+        cfg.timeouts.context_reply = Duration::from_secs(1);
+        cfg.timeouts.window_wait = Duration::from_millis(500);
+    };
+    let (a, b, fake, slow, desk) = slow_pair("ctx-late", a_setup, b_setup).await;
+    let _release = ReleaseOnDrop(fake.clone());
     let b = Arc::new(b);
     let (a_id, b_id) = (a.id(), b.id());
     let held = hold_lock(&b, &fake, slow).await;
@@ -1074,25 +1096,121 @@ async fn a_hung_adapter_call_is_given_up() {
         None,
     );
     let fake = FakeDesktop::default();
+    let _release = ReleaseOnDrop(fake.clone());
     fake.hold();
+    let limit = Duration::from_millis(500);
     let a_setup = {
         let fake = fake.clone();
         move |cfg: &mut NodeConfig| {
             cfg.desktop = Some(Box::new(fake));
-            cfg.timeouts.desktop_call = Duration::from_millis(200);
+            cfg.timeouts.desktop_call = limit;
         }
     };
     let (a, b) = connect(&a_home, &b_home, a_setup, |_| {}).await;
-    let report = tokio::time::timeout(WAIT, a.switch_context(id)).await;
+    let a = Arc::new(a);
+    let node = a.clone();
+    let switch = tokio::spawn(async move { node.switch_context(id).await.unwrap() });
+    fake.wait_for(&["launch slow --new"]).await;
+    // Made while the launch hangs, before it times out: it waits for the
+    // adapter.
+    let node = a.clone();
+    let queued = tokio::spawn(async move { node.find_monitors().await });
+    let report = tokio::time::timeout(WAIT, switch).await;
     let report = report.expect("the switch ended").unwrap();
     let on_a = items(outcome(&report, a.id()));
     assert_eq!(
         on_a[0].error.as_deref(),
         Some("the system did not answer in time")
     );
+    // While it hangs, a new call fails at once instead of waiting.
+    let started = Instant::now();
+    let error = a.find_monitors().await.unwrap_err().to_string();
+    assert_eq!(error, "an earlier call to the system has not returned yet");
+    assert!(started.elapsed() < limit, "{:?}", started.elapsed());
+    let error = queued.await.unwrap().unwrap_err().to_string();
+    assert_eq!(error, "the system did not answer in time");
+
+    // The hung call returns: the queued call, past its deadline, never
+    // reaches the adapter, and calls work again.
     fake.release();
+    tokio::time::timeout(WAIT, a.desktop_settled())
+        .await
+        .expect("settled");
+    assert_eq!(fake.calls(), ["launch slow --new"]);
+    a.find_monitors().await.unwrap();
+    assert_eq!(fake.calls(), ["launch slow --new", "monitors"]);
+
+    // A call that hangs does not keep the node from stopping.
+    fake.hold();
+    let report = a.switch_context(id).await.unwrap();
+    assert!(items(outcome(&report, a.id()))[0].error.is_some());
+    tokio::time::timeout(WAIT, a.shutdown())
+        .await
+        .expect("the node stopped");
+    fake.release();
+    b.shutdown().await;
+}
+
+/// A release that fails leaves notifications counted as shown: the next
+/// episode holds them again.
+#[tokio::test]
+async fn a_failed_release_does_not_keep_the_next_episode_from_holding() {
+    let ((a_home, a_id), (b_home, b_id)) = homes("ctx-quiet-fail");
+    let id = ContextId([16; 16]);
+    let focus = context(id, "Focus", &[a_id], Setup::default());
+    write_contexts(&b_home, &[with_actions(focus, vec![], true)], Some(id));
+    let fake = FakeDesktop::default();
+    fake.0.0.lock().unwrap().fail_release = true;
+    let recorder = Arc::new(Recorder::default());
+    let b_setup = |cfg: &mut NodeConfig| {
+        cfg.injector = Some(Box::new(RecordingInjector(recorder)));
+        cfg.desktop = Some(Box::new(fake.clone()));
+    };
+    let (a, b) = connect(&a_home, &b_home, |_| {}, b_setup).await;
+    b.set_allow(a_id, Capability::Control, true).unwrap();
+    let mut ea = a.subscribe();
+    b.set_local_screens(vec![screen()]);
+    until(&mut ea, "b's screens on a", || {
+        let peers = a.screens().1;
+        peers.iter().any(|(p, s)| *p == b_id && !s.is_empty())
+    })
+    .await;
+    let mut eb = b.subscribe();
+    a.control(b_id).unwrap();
+    fake.wait_for(&["quiet true"]).await;
+    a.stop_control().unwrap();
+    wait_for(&mut eb, "the failed release", |e| {
+        matches!(e, NodeEvent::QuietFailed { on: false, .. })
+    })
+    .await;
+    a.control(b_id).unwrap();
+    fake.wait_for(&["quiet true", "quiet false", "quiet true"])
+        .await;
+    a.stop_control().unwrap();
     a.shutdown().await;
     b.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_clipboard_pause_keeps_its_bound_when_set() {
+    let (home, _) = new_home("ctx-pause-bound");
+    let peers: Vec<DeviceId> = (1..=17).map(|n| DeviceId([n; 32])).collect();
+    for peer in &peers {
+        trust(&home, *peer);
+    }
+    let id = ContextId([17; 16]);
+    write_contexts(&home, &[context(id, "Quiet", &[], Setup::default())], None);
+    let a = start_at(home, localhost(), "ctx-a").await;
+    for peer in &peers[..16] {
+        a.set_context_clipboard(id, *peer, false).unwrap();
+    }
+    let error = a.set_context_clipboard(id, peers[16], false).unwrap_err();
+    assert!(error.to_string().contains("at most 16"), "{error}");
+    // One already paused may be set again; after one resumes, there is room.
+    a.set_context_clipboard(id, peers[0], false).unwrap();
+    a.set_context_clipboard(id, peers[0], true).unwrap();
+    a.set_context_clipboard(id, peers[16], false).unwrap();
+    a.shutdown().await;
 }
 
 #[tokio::test]

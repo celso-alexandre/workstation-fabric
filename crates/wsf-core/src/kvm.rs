@@ -585,6 +585,11 @@ impl Layout {
         let mut file = self.file.clone();
         file.keys.retain(|k| k.peer != id);
         if let Some(map) = map.filter(|m| !m.is_empty()) {
+            if file.keys.len() >= MAX_KEYMAPS {
+                return Err(crate::Error::Config(format!(
+                    "at most {MAX_KEYMAPS} devices can have a key map"
+                )));
+            }
             file.keys.push(PeerKeys { peer: id, map });
         }
         self.set(file)
@@ -1133,6 +1138,17 @@ mod tests {
         );
         layout.forget(a).unwrap();
         assert_eq!(Layout::load(&home).unwrap().keymap(a), None);
+        // The bound of a file edited by hand holds when maps are set too.
+        for n in 0..MAX_KEYMAPS as u8 {
+            let map = Some(ctrl_is_command.clone());
+            layout
+                .set_keymap(DeviceId([100u8.wrapping_add(n); 32]), map)
+                .unwrap();
+        }
+        assert!(layout.set_keymap(a, Some(ctrl_is_command.clone())).is_err());
+        // Replacing a map that exists is no new one.
+        let first = DeviceId([100; 32]);
+        layout.set_keymap(first, Some(ctrl_is_command)).unwrap();
         std::fs::remove_dir_all(home).unwrap();
     }
 

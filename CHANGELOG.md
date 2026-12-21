@@ -156,6 +156,14 @@ publish a version without a section in this file.
   minor version 2, so development builds that only had audio are reported as
   older instead of dropping the connection. Linux asks only the buses of
   connected monitors over DDC/CI.
+- Contexts, after a third review: a call to the system that hangs no longer
+  keeps `wsf` from stopping, and later actions fail at once instead of
+  running late once it returns; a switch from a peer is refused when it could
+  no longer finish in time; `.bat.` and `.cmd ` tricks are refused too; the
+  counts of a long report stay exact; Linux scripts get no running check;
+  the clipboard pause and key maps keep their limits when set; a failed
+  release of the notification hold on KDE is reported, and the next control
+  holds them again.
 
 ## [0.1.1] - 2026-12-19
 
