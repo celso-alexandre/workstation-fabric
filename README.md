@@ -61,9 +61,10 @@ Compiled for Windows and Linux and type-checked for macOS; the first part ran
 once on the Windows PC against services on 127.0.0.1.
 
 Phase 6 (workstation contexts) has started: a named setup across devices,
-saved and switched from the console. Each device keeps and applies only its
-own part (placements, key maps, displays shown, sounds played) and decides
-with its own permission. Tested between nodes on one Windows PC only.
+saved and switched from the console or the app's Contexts page and tray. Each
+device keeps and applies only its own part (placements, key maps, displays
+shown, sounds played) and decides with its own permission. Tested between
+nodes on one Windows PC only; the app's page was never clicked.
 
 ## Install
 
@@ -202,7 +203,9 @@ every connected device saves its own setup under the same context. Later
 `context switch Work` puts each device back into its part, and `contexts`,
 `context show Work`, `context update Work`, `context rename Work Office` and
 `context delete Work` do the rest. `context Work clipboard <id-prefix> off`
-pauses the clipboard with that device while the context is active.
+pauses the clipboard with that device while the context is active. The app's
+Contexts page and the tray's Contexts menu do the same, and the Devices page
+has the "May switch contexts here" switch.
 
 ## Documentation
 

@@ -200,7 +200,18 @@ fn service_event(
 fn tray_action(store: &Entity<Store>, action: TrayAction, cx: &mut App) {
     match action {
         TrayAction::Open => open_main_window(store, cx),
-        TrayAction::Run(command) => store.read(cx).bridge.run(&command),
+        TrayAction::Run(command) => store.update(cx, |s, cx| {
+            s.run(&command);
+            cx.notify();
+        }),
+        // The window takes the request when it opens, or at once if it is open.
+        TrayAction::SaveContext => {
+            store.update(cx, |s, cx| {
+                s.save_context = true;
+                cx.notify();
+            });
+            open_main_window(store, cx);
+        }
         // Stopping midway could leave a half-replaced copy.
         TrayAction::Quit if store.read(cx).updates.installing => {
             store.update(cx, |s, cx| {

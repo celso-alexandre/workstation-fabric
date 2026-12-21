@@ -5,9 +5,12 @@
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use wsf_core::audio::{AudioSource, Destination, VirtualMicrophone};
+use wsf_core::context::{
+    self, ContextAction, ContextItem, ContextReport, DeviceOutcome, ItemReport, MAX_CONTEXT_NAME,
+};
 use wsf_core::control::{
-    AudioInfo, DisplayInfo, EventLine, KeyMapInfo, LineKind, OwnershipInfo, PairingPrompt,
-    PeerInfo, ServiceSettings, Snapshot,
+    AudioInfo, ContextInfo, DisplayInfo, EventLine, KeyMapInfo, LineKind, OwnershipInfo,
+    PairingPrompt, PeerInfo, ServiceSettings, Snapshot,
 };
 use wsf_core::keymap::{self, PRESETS};
 use wsf_core::kvm::Side;
@@ -138,6 +141,28 @@ pub enum Command {
         what: Setting,
         on: bool,
     },
+    /// Save this setup as a new context with this name.
+    ContextSave(String),
+    /// Contexts are named by their full ID, 32 hex digits.
+    ContextUpdate(String),
+    ContextSwitch(String),
+    ContextRename {
+        id: String,
+        name: String,
+    },
+    ContextDelete(String),
+    /// Share the clipboard with `peer` while the context is active, as the
+    /// permission allows, or pause it.
+    ContextClipboard {
+        id: String,
+        peer: DeviceId,
+        share: bool,
+    },
+    /// Remove `peer` from the devices the context names here.
+    ContextForget {
+        id: String,
+        peer: DeviceId,
+    },
 }
 
 /// A switch of `service.json`.
@@ -238,6 +263,16 @@ impl Command {
                 };
                 format!("settings {what} {}", if *on { "on" } else { "off" })
             }
+            Command::ContextSave(name) => format!("context save {name}"),
+            Command::ContextUpdate(id) => format!("context update {id}"),
+            Command::ContextSwitch(id) => format!("context switch {id}"),
+            Command::ContextRename { id, name } => format!("context rename {id} {name}"),
+            Command::ContextDelete(id) => format!("context delete {id}"),
+            Command::ContextClipboard { id, peer, share } => {
+                let on = if *share { "on" } else { "off" };
+                format!("context {id} clipboard {peer} {on}")
+            }
+            Command::ContextForget { id, peer } => format!("context {id} forget {peer}"),
         }
     }
 }
@@ -247,6 +282,8 @@ impl Command {
 pub enum TrayAction {
     Run(Command),
     Open,
+    /// Open the window on the Contexts page with the name field open.
+    SaveContext,
     Quit,
 }
 
@@ -441,6 +478,17 @@ pub fn permission_rows(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Vec<Pe
             on: p.allow_microphone,
             locked: !captures(AudioSource::Microphone),
         },
+        PermissionRow {
+            what: Capability::Contexts,
+            title: "May switch contexts here".into(),
+            detail: format!(
+                "Saves, switches, renames and deletes this {kind}'s part of contexts that name {}, \
+                 and runs the actions this {kind} saved in them",
+                p.name
+            ),
+            on: p.allow_contexts,
+            locked: false,
+        },
     ]
 }
 
@@ -481,8 +529,13 @@ pub fn volume_step(volume: u8, louder: bool) -> u8 {
 
 /// The state of a listen in plain words, from the state the service gives.
 pub fn sound_state(state: &str) -> String {
+    stream_state(state, "Playing")
+}
+
+/// A stream's state in plain words; `running` names the running state.
+fn stream_state(state: &str, running: &str) -> String {
     match state {
-        "running" => return "Playing".into(),
+        "running" => return running.into(),
         "opening" => return "Starting".into(),
         "ending" => return "Stopping".into(),
         _ => {}
@@ -759,6 +812,315 @@ pub fn sound_running(snapshot: &Snapshot) -> bool {
     snapshot.audio.iter().any(|a| a.state == "running")
 }
 
+/// This device's contexts as listed: the active one first, then by name.
+pub fn contexts_in_order(snapshot: &Snapshot) -> Vec<&ContextInfo> {
+    let mut contexts: Vec<&ContextInfo> = snapshot.contexts.iter().collect();
+    contexts.sort_by_key(|c| (!c.active, c.name.to_lowercase(), c.id.clone()));
+    contexts
+}
+
+/// One item of a context on the Contexts page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemRow {
+    pub text: String,
+    /// The live state of a display or sound of the active context.
+    pub state: Option<String>,
+    /// It shows or plays now.
+    pub running: bool,
+}
+
+/// A clipboard switch of the active context: shared as the permission
+/// allows, or paused while the context is active.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipboardRow {
+    pub title: String,
+    pub detail: String,
+    pub on: bool,
+    /// The clipboard permission is off: nothing to pause.
+    pub locked: bool,
+    pub command: Command,
+}
+
+/// A device the context names: its name, whether it is connected, and the
+/// line that removes it from the context here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextDevice {
+    pub name: String,
+    pub connected: bool,
+    pub forget: Command,
+}
+
+/// A context on the Contexts page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextCard {
+    /// 32 hex digits, as the console takes it.
+    pub id: String,
+    pub name: String,
+    pub active: bool,
+    /// "Active", or "Active, changed since" when this device's setup no
+    /// longer matches it.
+    pub state: Option<&'static str>,
+    pub devices: Vec<ContextDevice>,
+    /// What switching to it sets on this device.
+    pub items: Vec<ItemRow>,
+    /// A switch per paired device.
+    pub clipboard: Vec<ClipboardRow>,
+}
+
+impl ContextCard {
+    pub fn switch(&self) -> Command {
+        Command::ContextSwitch(self.id.clone())
+    }
+
+    pub fn update(&self) -> Command {
+        Command::ContextUpdate(self.id.clone())
+    }
+
+    pub fn delete(&self) -> Command {
+        Command::ContextDelete(self.id.clone())
+    }
+}
+
+/// The contexts of the Contexts page, the active one first.
+pub fn context_cards(snapshot: &Snapshot, os: &str) -> Vec<ContextCard> {
+    let kind = device_kind(os);
+    let cards = contexts_in_order(snapshot).into_iter().map(|c| {
+        let id = c.id.clone();
+        let devices = c.devices.iter().map(|d| ContextDevice {
+            name: peer_name(snapshot, d),
+            connected: (snapshot.peers.iter()).any(|p| p.peer.id == *d && p.session.is_some()),
+            forget: Command::ContextForget {
+                id: id.clone(),
+                peer: *d,
+            },
+        });
+        let clipboard = paired_in_order(snapshot).into_iter().map(|p| {
+            let (peer, allowed) = (p.peer.id, p.peer.allow_clipboard);
+            let shared = !c.clipboard_off.contains(&peer);
+            ClipboardRow {
+                title: format!("Share with {}", p.peer.name),
+                detail: match (allowed, shared) {
+                    (false, _) => format!("Not allowed on this {kind}"),
+                    (true, true) => "Shared as the permission allows".into(),
+                    (true, false) => format!("Paused while {} is active", c.name),
+                },
+                on: allowed && shared,
+                locked: !allowed,
+                command: Command::ContextClipboard {
+                    id: id.clone(),
+                    peer,
+                    share: !shared,
+                },
+            }
+        });
+        ContextCard {
+            id: id.clone(),
+            name: c.name.clone(),
+            active: c.active,
+            state: match (c.active, c.matches) {
+                (false, _) => None,
+                (true, true) => Some("Active"),
+                (true, false) => Some("Active, changed since"),
+            },
+            devices: devices.collect(),
+            items: c.items.iter().map(item_row).collect(),
+            clipboard: clipboard.collect(),
+        }
+    });
+    cards.collect()
+}
+
+fn item_row(item: &ContextItem) -> ItemRow {
+    // A sound reads "MacBook Pro's sound plays on the speakers" (wsf-core's
+    // `describe_listen`); every other item with a state is a display.
+    let sound = item.text.contains(" plays on ");
+    let running = if sound { "Playing" } else { "Showing" };
+    ItemRow {
+        text: capitalized(&item.text),
+        state: item.state.as_deref().map(|s| stream_state(s, running)),
+        running: item.state.as_deref() == Some("running"),
+    }
+}
+
+/// What the name field of the Contexts page names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameFor {
+    /// A new context: "Save current setup…".
+    Save,
+    /// The context with this ID.
+    Rename(String),
+}
+
+/// The line that saves or renames with the typed name, or why the name is
+/// refused. Spaces collapse as the console splits words; a double quote is
+/// refused because the console may group quoted words later.
+pub fn name_command(name_for: &NameFor, text: &str) -> Result<Command, &'static str> {
+    let name = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        return Err("Type a name.");
+    }
+    if name.contains('"') {
+        return Err("A name cannot contain a double quote.");
+    }
+    if name.chars().count() > MAX_CONTEXT_NAME {
+        return Err("A name has at most 40 characters.");
+    }
+    Ok(match name_for {
+        NameFor::Save => Command::ContextSave(name),
+        NameFor::Rename(id) => Command::ContextRename {
+            id: id.clone(),
+            name,
+        },
+    })
+}
+
+/// What the Contexts page says while `command`, sent from the app, waits for
+/// devices; `None` for a line that does not ask devices.
+pub fn context_busy_label(command: &Command, snapshot: &Snapshot) -> Option<String> {
+    let name = |id: &String| {
+        let found = snapshot.contexts.iter().find(|c| c.id == *id);
+        found.map_or_else(|| "a context".to_string(), |c| c.name.clone())
+    };
+    Some(match command {
+        Command::ContextSave(new) => format!("Saving {new}…"),
+        Command::ContextUpdate(id) => format!("Saving {} again…", name(id)),
+        Command::ContextSwitch(id) => format!("Switching to {}…", name(id)),
+        Command::ContextRename { id, name: new } => format!("Renaming {} to {new}…", name(id)),
+        Command::ContextDelete(id) => format!("Deleting {}…", name(id)),
+        _ => return None,
+    })
+}
+
+/// The app's last context operation: what to say while it waits, and the
+/// report there was when it was sent.
+pub type ContextSent = (String, Option<ContextReport>);
+
+/// What the Contexts page says while an operation waits for devices: the
+/// label of the one the app sent, until its report arrives, else a general
+/// line (the console or a peer started it).
+pub fn context_busy(snapshot: &Snapshot, sent: Option<&ContextSent>) -> Option<String> {
+    if !snapshot.context_busy {
+        return None;
+    }
+    Some(match sent {
+        Some((label, before)) if *before == snapshot.context_report => label.clone(),
+        _ => "Waiting for devices…".into(),
+    })
+}
+
+/// One device of the last context operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportRow {
+    /// "This PC", or the device's name.
+    pub who: String,
+    pub summary: String,
+    /// The summary is not what was asked: refused, offline, failed.
+    pub warn: bool,
+    /// Each item that failed, with its error.
+    pub failures: Vec<String>,
+}
+
+/// The last context operation started on this device: a title ("Last
+/// switch: Work") and a row per device, this device first.
+pub fn context_report(snapshot: &Snapshot, os: &str) -> Option<(String, Vec<ReportRow>)> {
+    let report = snapshot.context_report.as_ref()?;
+    let title = format!("Last {}: {}", report.op, report.name);
+    let rows = report.devices.iter().enumerate().map(|(i, d)| {
+        let who = match i {
+            0 => format!("This {}", device_kind(os)),
+            _ => d.name.clone(),
+        };
+        let mut failures = Vec::new();
+        let (summary, warn) = match &d.outcome {
+            DeviceOutcome::Done { items } => {
+                let failed = items.iter().filter(|i| i.error.is_some());
+                failures = failed
+                    .map(|i| format!("{}: {}", i.item, i.error.as_deref().unwrap_or_default()))
+                    .collect();
+                (done_summary(report.op, items), false)
+            }
+            other => (refusal(other, &d.name, &snapshot.device.name), true),
+        };
+        ReportRow {
+            who,
+            summary,
+            warn,
+            failures,
+        }
+    });
+    Some((title, rows.collect()))
+}
+
+/// A switch counts its changes; other operations say what they did.
+fn done_summary(op: ContextAction, items: &[ItemReport]) -> String {
+    let (changed, failed) = context::counts(items);
+    if op == ContextAction::Switch {
+        if changed + failed == 0 {
+            return "nothing to change".into();
+        }
+        let changes = match changed {
+            1 => "1 change".to_string(),
+            n => format!("{n} changes"),
+        };
+        return match failed {
+            0 => changes,
+            n => format!("{changes}, {n} failed"),
+        };
+    }
+    let done: Vec<&str> = (items.iter())
+        .filter(|i| i.error.is_none())
+        .map(|i| i.item.as_str())
+        .collect();
+    match (done.is_empty(), failed) {
+        (false, _) => done.join("; "),
+        (true, 0) => "done".into(),
+        (true, _) => "not done".into(),
+    }
+}
+
+/// Why a device did not do its part. `me` is this device's name.
+fn refusal(outcome: &DeviceOutcome, name: &str, me: &str) -> String {
+    match outcome {
+        DeviceOutcome::NotAllowed => {
+            format!("not allowed: on {name}, allow {me} to switch contexts")
+        }
+        DeviceOutcome::Unknown => "does not have this context".into(),
+        DeviceOutcome::TooMany => "has too many contexts".into(),
+        DeviceOutcome::NotConnected => "not connected".into(),
+        DeviceOutcome::OlderVersion => "its version does not know contexts".into(),
+        DeviceOutcome::TimedOut => "no answer in time".into(),
+        DeviceOutcome::Failed(e) => format!("failed: {e}"),
+        DeviceOutcome::Done { .. } => "done".into(),
+    }
+}
+
+/// The tray's Contexts submenu: a check per context, the active one ticked,
+/// that switches to it, then "Save current setup…".
+fn contexts_submenu(s: &Snapshot) -> MenuEntry {
+    let mut entries: Vec<MenuEntry> = contexts_in_order(s)
+        .into_iter()
+        .map(|c| MenuEntry::Check {
+            label: c.name.clone(),
+            checked: c.active,
+            action: (!s.context_busy)
+                .then(|| TrayAction::Run(Command::ContextSwitch(c.id.clone()))),
+        })
+        .collect();
+    if entries.is_empty() {
+        entries.push(item("No contexts yet", None));
+    }
+    entries.push(MenuEntry::Separator);
+    entries.push(item(SAVE_CONTEXT, Some(TrayAction::SaveContext)));
+    MenuEntry::Submenu {
+        label: "Contexts".into(),
+        entries,
+    }
+}
+
+/// The button of the Contexts page and the tray's item that open the name
+/// field.
+pub const SAVE_CONTEXT: &str = "Save current setup…";
+
 /// What the tray knows about the service.
 #[derive(Debug, Clone, Copy)]
 pub enum ServiceView<'a> {
@@ -797,6 +1159,8 @@ pub fn tray_menu(service: ServiceView<'_>, os: &str) -> Vec<MenuEntry> {
     for peer in peers {
         entries.push(device_submenu(s, peer, os));
     }
+    entries.push(MenuEntry::Separator);
+    entries.push(contexts_submenu(s));
     entries.push(MenuEntry::Separator);
     if let OwnershipInfo::ControlledBy { peer } = s.ownership {
         let name = peer_name(s, &peer);
@@ -2634,10 +2998,368 @@ mod tests {
                 },
                 format!("unplace {full}"),
             ),
+            (
+                Command::Allow {
+                    peer: id,
+                    what: Capability::Contexts,
+                    on: false,
+                },
+                format!("deny {full} contexts"),
+            ),
+            (
+                Command::ContextSave("Work".into()),
+                "context save Work".into(),
+            ),
+            (
+                Command::ContextUpdate(CTX.into()),
+                format!("context update {CTX}"),
+            ),
+            (
+                Command::ContextSwitch(CTX.into()),
+                format!("context switch {CTX}"),
+            ),
+            (
+                Command::ContextRename {
+                    id: CTX.into(),
+                    name: "Late calls".into(),
+                },
+                format!("context rename {CTX} Late calls"),
+            ),
+            (
+                Command::ContextDelete(CTX.into()),
+                format!("context delete {CTX}"),
+            ),
+            (
+                Command::ContextClipboard {
+                    id: CTX.into(),
+                    peer: id,
+                    share: false,
+                },
+                format!("context {CTX} clipboard {full} off"),
+            ),
+            (
+                Command::ContextForget {
+                    id: CTX.into(),
+                    peer: id,
+                },
+                format!("context {CTX} forget {full}"),
+            ),
         ];
         for (command, line) in cases {
             assert_eq!(command.line(), line);
         }
+    }
+
+    const CTX: &str = "0123456789abcdef0123456789abcdef";
+    const CTX2: &str = "fedcba9876543210fedcba9876543210";
+
+    fn context(id: &str, name: &str, devices: &[u8]) -> ContextInfo {
+        ContextInfo {
+            id: id.into(),
+            name: name.into(),
+            devices: devices.iter().map(|b| DeviceId([*b; 32])).collect(),
+            active: false,
+            matches: false,
+            items: Vec::new(),
+            clipboard_off: Vec::new(),
+            saved_at: 0,
+        }
+    }
+
+    /// Two contexts: "Work" active and changed since, with a placement, a
+    /// view the Mac refuses, its sound playing and a view of the offline
+    /// Linux box; "Gaming" names only the Mac.
+    fn with_contexts() -> Snapshot {
+        let mut mac = peer(MAC, "MacBook Pro", true);
+        mac.peer.allow_clipboard = true;
+        let mut s = snapshot(vec![mac, peer(LINUX, "Linux workstation", false)]);
+        let item = |text: &str, state: Option<&str>| ContextItem {
+            text: text.into(),
+            state: state.map(String::from),
+        };
+        let mut work = context(CTX, "Work", &[MAC, LINUX]);
+        (work.active, work.matches) = (true, false);
+        work.clipboard_off = vec![DeviceId([MAC; 32])];
+        work.items = vec![
+            item("MacBook Pro placed on the left", None),
+            item(
+                "screen 2560x1440 at 2560,0 shows a new 2560x1440 display of MacBook Pro",
+                Some("waiting (refused: not allowed)"),
+            ),
+            item("MacBook Pro's sound plays on the speakers", Some("running")),
+            item(
+                "screen 2560x1440 at 0,0 shows screen 2560x1440 at 0,0 of Linux workstation",
+                Some("waiting (not connected)"),
+            ),
+        ];
+        s.contexts = vec![context(CTX2, "Gaming", &[MAC]), work];
+        s
+    }
+
+    /// The Contexts page: the active context first with its state, its
+    /// devices connected or offline, each item with the live state of its
+    /// stream, a clipboard switch per paired device that the permission can
+    /// lock, and the lines behind them.
+    #[test]
+    fn context_cards_put_the_active_first_with_live_states_and_clipboard() {
+        let s = with_contexts();
+        let cards = context_cards(&s, "windows");
+        let names: Vec<&str> = cards.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Work", "Gaming"]);
+        let work = &cards[0];
+        assert_eq!(work.state, Some("Active, changed since"));
+        assert_eq!(cards[1].state, None);
+        let devices: Vec<(&str, bool)> = (work.devices.iter())
+            .map(|d| (d.name.as_str(), d.connected))
+            .collect();
+        assert_eq!(
+            devices,
+            [("MacBook Pro", true), ("Linux workstation", false)]
+        );
+        let linux = DeviceId([LINUX; 32]);
+        assert_eq!(
+            work.devices[1].forget.line(),
+            format!("context {CTX} forget {linux}")
+        );
+        let states: Vec<(Option<&str>, bool)> = (work.items.iter())
+            .map(|i| (i.state.as_deref(), i.running))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                (None, false),
+                (Some("Refused: not allowed"), false),
+                (Some("Playing"), true),
+                (Some("Waiting: not connected"), false),
+            ]
+        );
+        assert_eq!(work.items[0].text, "MacBook Pro placed on the left");
+        assert!(work.items[1].text.starts_with("Screen 2560x1440"));
+        assert_eq!(work.switch().line(), format!("context switch {CTX}"));
+
+        // Paused for the Mac, which the permission allows: turning it on
+        // resumes. The Linux box may not share: locked, whatever the pause.
+        let mac = DeviceId([MAC; 32]);
+        let clip = &work.clipboard;
+        assert_eq!(clip[0].title, "Share with MacBook Pro");
+        assert!(!clip[0].on && !clip[0].locked);
+        assert_eq!(clip[0].detail, "Paused while Work is active");
+        assert_eq!(
+            clip[0].command.line(),
+            format!("context {CTX} clipboard {mac} on")
+        );
+        assert!(!clip[1].on && clip[1].locked);
+        assert_eq!(clip[1].detail, "Not allowed on this PC");
+
+        // A sound that plays shows as playing, a display as showing.
+        let mut showing = s.clone();
+        showing.contexts[1].items[1].state = Some("running".into());
+        let row = &context_cards(&showing, "windows")[0].items[1];
+        assert_eq!((row.state.as_deref(), row.running), (Some("Showing"), true));
+
+        // The permission row of the Devices page.
+        let rows = permission_rows(&s, &s.peers[0], "windows");
+        let contexts = rows
+            .iter()
+            .find(|r| r.what == Capability::Contexts)
+            .unwrap();
+        assert_eq!(contexts.title, "May switch contexts here");
+        assert_eq!(
+            contexts.detail,
+            "Saves, switches, renames and deletes this PC's part of contexts that name \
+             MacBook Pro, and runs the actions this PC saved in them"
+        );
+        assert_eq!(contexts.toggle(mac).line(), format!("allow {mac} contexts"));
+    }
+
+    /// The last operation: a row per device, this one first, with what
+    /// failed in it and how to allow a device that refused.
+    #[test]
+    fn the_context_report_says_per_device_what_changed_failed_or_was_refused() {
+        use wsf_core::context::{ContextId, DeviceReport};
+        let mut s = with_contexts();
+        assert_eq!(context_report(&s, "windows"), None);
+        let done = |item: &str, error: Option<&str>| ItemReport {
+            item: item.into(),
+            error: error.map(String::from),
+        };
+        let device = |byte: u8, name: &str, outcome| DeviceReport {
+            device: DeviceId([byte; 32]),
+            name: name.into(),
+            outcome,
+        };
+        let mut report = ContextReport {
+            id: ContextId([0x01; 16]),
+            name: "Work".into(),
+            op: ContextAction::Switch,
+            devices: vec![
+                device(
+                    1,
+                    "Desktop PC",
+                    DeviceOutcome::Done {
+                        items: vec![done("a", None), done("b", None), done("c", None)],
+                    },
+                ),
+                device(
+                    MAC,
+                    "MacBook Pro",
+                    DeviceOutcome::Done {
+                        items: vec![
+                            done("a", None),
+                            done("b", None),
+                            done(
+                                "its sound plays on the speakers",
+                                Some("not paired with this device"),
+                            ),
+                        ],
+                    },
+                ),
+                device(LINUX, "Linux workstation", DeviceOutcome::NotAllowed),
+            ],
+        };
+        s.context_report = Some(report.clone());
+        let (title, rows) = context_report(&s, "windows").unwrap();
+        assert_eq!(title, "Last switch: Work");
+        let lines: Vec<String> = (rows.iter())
+            .map(|r| format!("{}: {}", r.who, r.summary))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "This PC: 3 changes",
+                "MacBook Pro: 2 changes, 1 failed",
+                "Linux workstation: not allowed: on Linux workstation, allow Desktop PC to switch contexts",
+            ]
+        );
+        assert_eq!(
+            rows[1].failures,
+            ["its sound plays on the speakers: not paired with this device"]
+        );
+        assert!(!rows[1].warn && rows[2].warn);
+
+        // A delete that a device keeps says so as a failure.
+        report.op = ContextAction::Delete;
+        report.devices.truncate(2);
+        report.devices[0].outcome = DeviceOutcome::Done {
+            items: vec![done("deleted", None)],
+        };
+        report.devices[1].outcome = DeviceOutcome::Done {
+            items: vec![done(
+                "kept on this device",
+                Some("it holds this device's own settings; delete it there"),
+            )],
+        };
+        s.context_report = Some(report);
+        let (title, rows) = context_report(&s, "macos").unwrap();
+        assert_eq!(title, "Last delete: Work");
+        assert_eq!(
+            (rows[0].who.as_str(), rows[0].summary.as_str()),
+            ("This Mac", "deleted")
+        );
+        assert_eq!(rows[1].summary, "not done");
+        assert_eq!(rows[1].failures.len(), 1);
+    }
+
+    /// While an operation waits for devices the page names the one the app
+    /// sent until its report arrives; one started elsewhere gets a general
+    /// line.
+    #[test]
+    fn the_busy_line_names_the_operation_the_app_sent() {
+        let mut s = with_contexts();
+        let switch = Command::ContextSwitch(CTX2.into());
+        let label = context_busy_label(&switch, &s).unwrap();
+        assert_eq!(label, "Switching to Gaming…");
+        let sent = (label, s.context_report.clone());
+        assert_eq!(context_busy(&s, Some(&sent)), None);
+        s.context_busy = true;
+        assert_eq!(
+            context_busy(&s, Some(&sent)).as_deref(),
+            Some("Switching to Gaming…")
+        );
+        assert_eq!(
+            context_busy(&s, None).as_deref(),
+            Some("Waiting for devices…")
+        );
+        // Its report arrived: a later operation is someone else's.
+        s.context_report = Some(ContextReport {
+            id: wsf_core::context::ContextId([2; 16]),
+            name: "Gaming".into(),
+            op: ContextAction::Switch,
+            devices: Vec::new(),
+        });
+        assert_eq!(
+            context_busy(&s, Some(&sent)).as_deref(),
+            Some("Waiting for devices…")
+        );
+        let rename = Command::ContextRename {
+            id: CTX.into(),
+            name: "Office".into(),
+        };
+        assert_eq!(
+            context_busy_label(&rename, &s).as_deref(),
+            Some("Renaming Work to Office…")
+        );
+        assert_eq!(context_busy_label(&Command::Stop, &s), None);
+    }
+
+    /// Typed names become one console line, or are refused with a reason.
+    #[test]
+    fn typed_names_collapse_spaces_and_refuse_quotes_and_empty_names() {
+        assert_eq!(
+            name_command(&NameFor::Save, "  Late   calls ").map(|c| c.line()),
+            Ok("context save Late calls".into())
+        );
+        assert_eq!(
+            name_command(&NameFor::Rename(CTX.into()), "Office").map(|c| c.line()),
+            Ok(format!("context rename {CTX} Office"))
+        );
+        assert_eq!(name_command(&NameFor::Save, "   "), Err("Type a name."));
+        assert_eq!(
+            name_command(&NameFor::Save, "My \"work\""),
+            Err("A name cannot contain a double quote.")
+        );
+        assert!(name_command(&NameFor::Save, &"x".repeat(41)).is_err());
+        assert!(name_command(&NameFor::Save, &"é".repeat(40)).is_ok());
+    }
+
+    /// The tray's Contexts submenu: a check per context, the active one
+    /// ticked, that switches to it; then the save item. Nothing switches
+    /// while an operation waits.
+    #[test]
+    fn the_tray_switches_contexts_and_opens_the_save_field() {
+        let mut s = with_contexts();
+        let menu = tray_menu(ServiceView::Connected(&s), "windows");
+        let entries = submenu(&menu, "Contexts");
+        assert_eq!(
+            entries[0],
+            MenuEntry::Check {
+                label: "Work".into(),
+                checked: true,
+                action: run(Command::ContextSwitch(CTX.into())),
+            }
+        );
+        assert_eq!(
+            line_of(find(entries, "Gaming")),
+            Some(format!("context switch {CTX2}"))
+        );
+        assert_eq!(
+            entries.last(),
+            Some(&MenuEntry::Item {
+                label: SAVE_CONTEXT.into(),
+                action: Some(TrayAction::SaveContext),
+            })
+        );
+        s.context_busy = true;
+        let menu = tray_menu(ServiceView::Connected(&s), "windows");
+        assert!(matches!(
+            find(submenu(&menu, "Contexts"), "Gaming"),
+            Some(MenuEntry::Check { action: None, .. })
+        ));
+        s.contexts.clear();
+        let menu = tray_menu(ServiceView::Connected(&s), "windows");
+        let entries = submenu(&menu, "Contexts");
+        assert_eq!(entries[0], item("No contexts yet", None));
+        assert!(find(entries, SAVE_CONTEXT).is_some());
     }
 
     fn listener(peer: u8, source: AudioSource, state: &str) -> AudioInfo {

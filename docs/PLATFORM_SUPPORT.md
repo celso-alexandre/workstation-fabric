@@ -147,13 +147,14 @@ application's stream through PipeWire (D54).
 
 ## Phase 6: workstation contexts
 
-D58 to D60. Pass 1: the core, the protocol and the console; the app shows
-nothing of it yet. The code is the same on every OS.
+D58 to D61. Pass 1: the core, the protocol and the console. Pass 2: the
+app's Contexts page and tray menu. The code is the same on every OS.
 
 | Capability | Windows | macOS | Linux | Evidence and notes |
 |---|---|---|---|---|
 | Contexts: save, switch, rename and delete across devices, the `contexts` permission, unpairing | 5 | 3 | 5 | Unit tests of the file, its bounds, the difference between setups and a peer's reply made safe; loopback integration tests between two nodes on 127.0.0.1 with placements, key maps and synthetic displays (`tests/contexts.rs`), a raw peer the context does not name, crossed switches; a console test with two `wsf run` processes. Run on Windows and in WSL (Ubuntu 26.04) on 2026-12-21. macOS: type-checked only. Never between two machines |
 | Clipboard pause per context (D60) | 5 | 3 | 5 | Loopback test with fake clipboards: sharing stops on both nodes while the context is active and resumes with another, `peers.json` unchanged, the pause held after a restart. Run on Windows and in WSL (Ubuntu 26.04) on 2026-12-21. macOS: type-checked only. No real clipboard |
+| App: the Contexts page with its name field, the contexts permission switch and the tray's Contexts submenu (D61) | 5 | 3 | 4 | Model unit tests on Windows of the cards, the items' live states, the clipboard switches, the report rows, the waiting line, the name checks, the tray entries and the console lines they send; text field tests of input methods' UTF-16 offsets and the 40-character cut. Rendered offscreen in WSL (lavapipe, no window) light and dark on 2026-12-21; the window was not opened and nothing was typed |
 
 ## Later phases
 

@@ -259,6 +259,7 @@ section.screen + section.screen { margin-top: 56px; }
     <symbol id="i-sound" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></symbol>
     <symbol id="i-keyboard" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol>
     <symbol id="i-clip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4V3h6v1M9 10h6M9 14h4"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 12.5l9 5 9-5M3 16.5l9 5 9-5"/></symbol>
     <symbol id="i-pulse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
     <symbol id="i-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
     <symbol id="i-laptop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></symbol>
@@ -289,10 +290,11 @@ section.screen + section.screen { margin-top: 56px; }
     <a href="#displays"><b>4. Displays</b><small>Show a Mac on a monitor</small></a>
     <a href="#sound"><b>5. Sound</b><small>Hear a peer, volume, echo guard</small></a>
     <a href="#keys"><b>6. Key maps</b><small>Ctrl as Command, F keys</small></a>
-    <a href="#pair"><b>7. Pairing</b><small>Compare six digits</small></a>
-    <a href="#control"><b>8. While in control</b><small>Indicator and safe exits</small></a>
-    <a href="#diag"><b>9. Diagnostics</b><small>Checks, events, export</small></a>
-    <a href="#settings"><b>10. Settings</b><small>Start, hotkey, network</small></a>
+    <a href="#contexts"><b>7. Contexts</b><small>Saved setups across devices</small></a>
+    <a href="#pair"><b>8. Pairing</b><small>Compare six digits</small></a>
+    <a href="#control"><b>9. While in control</b><small>Indicator and safe exits</small></a>
+    <a href="#diag"><b>10. Diagnostics</b><small>Checks, events, export</small></a>
+    <a href="#settings"><b>11. Settings</b><small>Start, hotkey, network</small></a>
     <p class="legend"><span class="tagnew">new</span> marks a part that the program cannot do yet, even from the console.</p>
   </nav>
 
@@ -345,7 +347,7 @@ section.screen + section.screen { margin-top: 56px; }
             <div class="m"><span><span class="dot off" style="margin-right:7px"></span>Linux workstation</span><span class="s">offline</span></div>
             <div class="sep"></div>
             <div class="hdr">DESKTOP PC MAY</div>
-            <div class="m hl"><span><span class="tick">✓</span>Control this Mac</span><span class="s"></span></div>
+            <div class="m"><span><span class="tick">✓</span>Control this Mac</span><span class="s"></span></div>
             <div class="m"><span><span class="tick">✓</span>Add virtual displays</span></div>
             <div class="m"><span><span class="tick"></span>View this Mac's screens</span></div>
             <div class="m"><span><span class="tick"></span>Share the clipboard</span></div>
@@ -353,13 +355,23 @@ section.screen + section.screen { margin-top: 56px; }
             <div class="m"><span>Shown on Desktop PC: 2560×1440 at 60 Hz</span></div>
             <div class="m"><span>Stop all streams</span></div>
             <div class="sep"></div>
+            <div class="m hl"><span>Contexts</span><span class="s">›</span></div>
+            <div class="sep"></div>
             <div class="m"><span>Open Workstation Fabric…</span><span class="s">⌘,</span></div>
             <div class="m"><span>Quit</span><span class="s">⌘Q</span></div>
+          </div>
+          <div class="macmenu" style="top:300px;right:484px;width:230px">
+            <div class="m"><span><span class="tick">✓</span>Work</span></div>
+            <div class="m"><span><span class="tick"></span>Gaming</span></div>
+            <div class="m"><span><span class="tick"></span>Calls</span></div>
+            <div class="sep"></div>
+            <div class="m"><span>Save current setup…</span></div>
           </div>
         </div>
       </div>
       <div class="notes"><h3>Notes</h3><ul>
         <li>The flyout lists paired devices only. Pairing a new one opens the main window.</li>
+        <li>The Contexts submenu, in the Windows tray menu too, ticks the active context; choosing one switches to it as Switch on the Contexts page does (<code>context switch</code>). "Save current setup…" opens the window on the Contexts page with the name field open. Without contexts it reads "No contexts yet".</li>
         <li>The emergency hotkey is printed in the footer, so it is never more than a glance away.</li>
         <li>On the Mac the permissions are what this Mac grants, the same as <code>allow</code> and <code>deny</code> there. A tick changes it at once, like <code>deny</code> does today.</li>
         <li>D11: GPUI has no tray API. The tray uses <code>tray-icon</code> on Windows and macOS and <code>ksni</code> on Linux, beside GPUI.</li>
@@ -381,6 +393,7 @@ section.screen + section.screen { margin-top: 56px; }
               <div class="item"><svg><use href="#i-display"/></svg>Displays</div>
               <div class="item"><svg><use href="#i-sound"/></svg>Sound</div>
               <div class="item"><svg><use href="#i-keyboard"/></svg>Key maps</div>
+              <div class="item"><svg><use href="#i-layers"/></svg>Contexts</div>
               <div class="item"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
               <div class="spacer"></div>
               <div class="item"><svg><use href="#i-gear"/></svg>Settings</div>
@@ -414,6 +427,7 @@ section.screen + section.screen { margin-top: 56px; }
                     <div class="setting"><div class="k"><b>View this PC's screens</b><span>Show a monitor of this PC on one of its own</span></div><span class="toggle"></span></div>
                     <div class="setting"><div class="k"><b>Add virtual displays</b><span>Needs the display driver, which is not installed here</span></div><span class="toggle locked"></span></div>
                     <div class="setting"><div class="k"><b>Share the clipboard</b><span>Plain text, only while MacBook Pro allows it too. Copied passwords never leave.</span></div><span class="toggle"></span></div>
+                    <div class="setting"><div class="k"><b>May switch contexts here</b><span>Saves, switches, renames and deletes this PC's part of contexts that name MacBook Pro, and runs the actions this PC saved in them</span></div><span class="toggle on"></span></div>
                   </div>
                   <div class="label">Connection</div>
                   <div class="card pad">
@@ -436,7 +450,8 @@ section.screen + section.screen { margin-top: 56px; }
         </div>
       </div>
       <div class="notes"><h3>Notes</h3><ul>
-        <li>The four switches are exactly the four permissions of <code>allow</code>, off by default, kept in <code>peers.json</code>.</li>
+        <li>Each switch is one permission of <code>allow</code>, off by default, kept in <code>peers.json</code>. The app also lists the two sound permissions (Sound).</li>
+        <li>"May switch contexts here" is <code>allow … contexts</code>: without it this PC refuses every context request from the device, and the device's report says how to allow it.</li>
         <li>"Add virtual displays" is greyed out on a PC without the display driver, with the reason written under it.</li>
         <li>What the Mac allows this PC is not known here until a request is made. <span class="tagnew">new</span> A short announcement in the protocol would let this window show it too.</li>
       </ul></div>
@@ -457,6 +472,7 @@ section.screen + section.screen { margin-top: 56px; }
               <div class="item"><svg><use href="#i-display"/></svg>Displays</div>
               <div class="item"><svg><use href="#i-sound"/></svg>Sound</div>
               <div class="item"><svg><use href="#i-keyboard"/></svg>Key maps</div>
+              <div class="item"><svg><use href="#i-layers"/></svg>Contexts</div>
               <div class="item"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
               <div class="spacer"></div>
               <div class="item"><svg><use href="#i-gear"/></svg>Settings</div>
@@ -510,6 +526,7 @@ section.screen + section.screen { margin-top: 56px; }
               <div class="item on"><svg><use href="#i-display"/></svg>Displays</div>
               <div class="item"><svg><use href="#i-sound"/></svg>Sound</div>
               <div class="item"><svg><use href="#i-keyboard"/></svg>Key maps</div>
+              <div class="item"><svg><use href="#i-layers"/></svg>Contexts</div>
               <div class="item"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
               <div class="spacer"></div>
               <div class="item"><svg><use href="#i-gear"/></svg>Settings</div>
@@ -580,6 +597,7 @@ section.screen + section.screen { margin-top: 56px; }
               <div class="item"><svg><use href="#i-display"/></svg>Displays</div>
               <div class="item on"><svg><use href="#i-sound"/></svg>Sound</div>
               <div class="item"><svg><use href="#i-keyboard"/></svg>Key maps</div>
+              <div class="item"><svg><use href="#i-layers"/></svg>Contexts</div>
               <div class="item"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
               <div class="spacer"></div>
               <div class="item"><svg><use href="#i-gear"/></svg>Settings</div>
@@ -655,6 +673,7 @@ section.screen + section.screen { margin-top: 56px; }
               <div class="item"><svg><use href="#i-display"/></svg>Displays</div>
               <div class="item"><svg><use href="#i-sound"/></svg>Sound</div>
               <div class="item on"><svg><use href="#i-keyboard"/></svg>Key maps</div>
+              <div class="item"><svg><use href="#i-layers"/></svg>Contexts</div>
               <div class="item"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
               <div class="spacer"></div>
               <div class="item"><svg><use href="#i-gear"/></svg>Settings</div>
@@ -713,9 +732,88 @@ section.screen + section.screen { margin-top: 56px; }
       </ul></div>
     </section>
 
+    <!-- 7. Contexts -->
+    <section class="screen" id="contexts">
+      <h2>7. Contexts</h2>
+      <p class="lead">A context is a saved setup of this PC and the devices it names: where devices sit, their key maps, the displays shown here and the sounds played here. Each device keeps and applies only its own part, so switching asks every device of the context to apply its own. A context combines what the pages before it set, so it comes after them in the rail.</p>
+      <div class="backing">Backed today by <code>contexts</code> <code>context save &lt;name&gt;</code> <code>context update|switch|delete &lt;ctx&gt;</code> <code>context rename &lt;ctx&gt; &lt;name&gt;</code> <code>context &lt;ctx&gt; clipboard &lt;peer&gt; on|off</code> <code>context &lt;ctx&gt; forget &lt;peer&gt;</code> <code>allow … contexts</code></div>
+      <div class="stage">
+        <div class="win">
+          <div class="titlebar"><div class="t"><svg class="ico" style="width:16px;height:16px;color:var(--w-accent)"><use href="#i-fabric"/></svg>Workstation Fabric</div><div class="caps"><span>─</span><span>▢</span><span>✕</span></div></div>
+          <div class="app">
+            <div class="rail">
+              <div class="item"><svg><use href="#i-devices"/></svg>Devices</div>
+              <div class="item"><svg><use href="#i-layout"/></svg>Arrangement</div>
+              <div class="item"><svg><use href="#i-display"/></svg>Displays</div>
+              <div class="item"><svg><use href="#i-sound"/></svg>Sound</div>
+              <div class="item"><svg><use href="#i-keyboard"/></svg>Key maps</div>
+              <div class="item on"><svg><use href="#i-layers"/></svg>Contexts</div>
+              <div class="item"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
+              <div class="spacer"></div>
+              <div class="item"><svg><use href="#i-gear"/></svg>Settings</div>
+              <div class="me"><b>Desktop PC</b>Windows 11 · uf266u…</div>
+            </div>
+            <div class="content">
+              <div class="row between"><div><h3>Contexts</h3><p class="sub">Saved setups of this PC and the devices they name. Switching applies each device's own part.</p></div><span class="btn primary">Save current setup…</span></div>
+              <div class="card pad">
+                <div class="row"><span class="muted">Name</span><span class="select" style="min-width:280px;border-color:var(--w-accent)"><span class="muted">Work, Gaming, Calls…</span></span><span class="btn primary">Save</span><span class="btn">Cancel</span></div>
+                <div class="small muted" style="margin-top:8px">Saves this PC's setup and asks every connected device to save its own.</div>
+              </div>
+              <div class="card pad" style="margin-top:14px;background:var(--w-accent-soft);border-color:transparent;color:var(--w-accent);font-weight:600">Switching to Work…</div>
+              <div class="label">Saved here</div>
+              <div class="card pad" style="border-color:var(--w-accent)">
+                <div class="row between">
+                  <div class="row"><b style="font-size:15px">Work</b><span class="chip" style="background:var(--w-side);color:var(--w-muted);border-color:transparent">Active, changed since</span></div>
+                  <div class="row" style="gap:8px;opacity:.55"><span class="btn">Switch</span><span class="btn">Update from current setup</span><span class="btn">Rename</span><span class="btn danger">Delete</span></div>
+                </div>
+                <div class="row" style="gap:6px;margin-top:8px"><span class="chip"><span class="dot ok"></span>MacBook Pro · connected</span><span class="chip"><span class="dot off"></span>Linux workstation · offline</span></div>
+                <div class="label">On this PC</div>
+                <div class="row between small" style="padding:5px 0"><span>MacBook Pro placed on the left</span></div>
+                <div class="row between small" style="padding:5px 0;border-top:1px solid var(--w-line)"><span>Screen 1920x1080 at 5120,0 shows screen 1512x982 at 0,0 of MacBook Pro</span><span style="color:var(--ok)">Showing</span></div>
+                <div class="row between small" style="padding:5px 0;border-top:1px solid var(--w-line)"><span>Screen 2560x1440 at 2560,0 shows a new 2560x1440 display of MacBook Pro</span><span style="color:var(--warn)">Refused: not allowed</span></div>
+                <div class="row between small" style="padding:5px 0;border-top:1px solid var(--w-line)"><span>Screen 2560x1440 at 0,0 shows screen 1 of Linux workstation</span><span style="color:var(--warn)">Waiting: not connected</span></div>
+                <div class="row between small" style="padding:5px 0;border-top:1px solid var(--w-line)"><span>MacBook Pro's sound plays on the speakers, volume 70</span><span style="color:var(--ok)">Playing</span></div>
+                <div class="label">Clipboard while active</div>
+                <div class="row between" style="padding:5px 0"><div><div>Share with MacBook Pro</div><div class="small muted">Paused while Work is active</div></div><span class="toggle"></span></div>
+                <div class="row between" style="padding:5px 0;border-top:1px solid var(--w-line)"><div><div>Share with Linux workstation</div><div class="small muted">Not allowed on this PC</div></div><span class="toggle locked"></span></div>
+                <div class="label">Devices</div>
+                <div class="row between" style="padding:5px 0"><span>MacBook Pro</span><span class="btn">Remove from this context</span></div>
+                <div class="row between" style="padding:5px 0;border-top:1px solid var(--w-line)"><span>Linux workstation</span><span class="btn">Remove from this context</span></div>
+              </div>
+              <div class="card pad" style="margin-top:10px">
+                <div class="row between">
+                  <b style="font-size:15px">Gaming</b>
+                  <div class="row" style="gap:8px;opacity:.55"><span class="btn primary">Switch</span><span class="btn">Update from current setup</span><span class="btn">Rename</span><span class="btn danger">Delete</span></div>
+                </div>
+                <div class="row" style="gap:6px;margin-top:8px"><span class="chip"><span class="dot ok"></span>MacBook Pro · connected</span></div>
+                <div class="row" style="margin-top:12px"><span>Delete Gaming on every device?</span><span class="btn danger">Delete</span><span class="btn">Cancel</span></div>
+              </div>
+              <div class="label">Last switch: Work</div>
+              <div class="card">
+                <div class="setting" style="display:block"><b>This PC:</b> 3 changes</div>
+                <div class="setting" style="display:block"><b>MacBook Pro:</b> 2 changes, 1 failed<div class="small" style="color:var(--warn);margin-top:3px">Desktop PC's microphone plays on the virtual microphone: the virtual microphone is not installed</div></div>
+                <div class="setting" style="display:block"><b>Linux workstation:</b> <span style="color:var(--warn)">not allowed: on Linux workstation, allow Desktop PC to switch contexts</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="notes"><h3>Notes</h3><ul>
+        <li>Save stores this PC's setup under a new context that names every device connected now, and asks each to save its own setup under the same ID. Update from current setup saves the setups again. Rename and Delete change the context on every device it names; Delete asks in place first.</li>
+        <li>Switch makes this PC's setup the context's part: what the part lacks is removed, what is the same is left alone, so a stream both keep does not restart. Each device does the same with its own part. A display or a sound is a request its source may refuse, so the active context lists each with the live state of its stream.</li>
+        <li>A device applies a request from this PC only while it allows this PC to switch contexts there ("May switch contexts here" on its Devices page, <code>allow … contexts</code>). The report says so per device, with the way to allow it.</li>
+        <li>Partial failure: every item that can be applied is applied and nothing is undone. The report lists each device, and each item that failed with its error. A device that was offline is not caught up later.</li>
+        <li>A context never grants a permission. "Clipboard while active" only pauses sharing with a device while the context is active; it cannot share with a device the clipboard permission does not allow, so that switch is locked.</li>
+        <li>"Active, changed since": the setup was changed by hand after the switch; the context stays active, and Switch applies it again.</li>
+        <li>While an operation waits for devices (at most 20 s each) the page says what it waits for and the operation buttons are off.</li>
+        <li>Switching from the tray's Contexts submenu works the same as Switch here.</li>
+        <li>Names are typed in a one-line field: at most 40 characters, Enter saves, Escape cancels. A name with a double quote is refused.</li>
+      </ul></div>
+    </section>
+
     <!-- 6. Pairing -->
     <section class="screen" id="pair">
-      <h2>7. Pairing</h2>
+      <h2>8. Pairing</h2>
       <p class="lead">Two machines trust each other only after a person sees the same six digits on both screens. One click to start on each side; nothing is typed.</p>
       <div class="backing">Backed today by <code>discovered</code> <code>pair &lt;id|host:port&gt;</code> <code>accept [secs]</code></div>
       <div class="stage">
@@ -747,7 +845,7 @@ section.screen + section.screen { margin-top: 56px; }
 
     <!-- 7. Control -->
     <section class="screen" id="control">
-      <h2>8. While in control</h2>
+      <h2>9. While in control</h2>
       <p class="lead">Taking over someone's keyboard and mouse must always be visible and always reversible. A small pill names who is in control and how to stop; every forced end says why.</p>
       <div class="backing">Backed today by <code>control</code> <code>stop</code> <code>release</code> <code>Ctrl+Alt+Shift+F12</code> and the end reasons <code>returned</code> <code>secure screen</code> <code>emergency hotkey</code></div>
       <div class="stage">
@@ -774,7 +872,7 @@ section.screen + section.screen { margin-top: 56px; }
 
     <!-- 8. Diagnostics -->
     <section class="screen" id="diag">
-      <h2>9. Diagnostics</h2>
+      <h2>10. Diagnostics</h2>
       <p class="lead">What this machine can and cannot do, and what just happened, in words. Made so that a bug report is one button.</p>
       <div class="backing">Backed today by the permission report of <code>wsf run</code> and the node events, plus <code>status</code> <code>displays</code></div>
       <div class="stage">
@@ -787,6 +885,7 @@ section.screen + section.screen { margin-top: 56px; }
               <div class="item"><svg><use href="#i-display"/></svg>Displays</div>
               <div class="item"><svg><use href="#i-sound"/></svg>Sound</div>
               <div class="item"><svg><use href="#i-keyboard"/></svg>Key maps</div>
+              <div class="item"><svg><use href="#i-layers"/></svg>Contexts</div>
               <div class="item on"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
               <div class="spacer"></div>
               <div class="item"><svg><use href="#i-gear"/></svg>Settings</div>
@@ -832,7 +931,7 @@ section.screen + section.screen { margin-top: 56px; }
 
     <!-- 9. Settings -->
     <section class="screen" id="settings">
-      <h2>10. Settings</h2>
+      <h2>11. Settings</h2>
       <p class="lead">Few settings, each with its consequence written under it. Safety settings that must not be turned off are shown, but locked.</p>
       <div class="backing">Backed today by <code>wsf run --name --port --no-discovery --kvm --no-inject</code></div>
       <div class="stage">
@@ -845,6 +944,7 @@ section.screen + section.screen { margin-top: 56px; }
               <div class="item"><svg><use href="#i-display"/></svg>Displays</div>
               <div class="item"><svg><use href="#i-sound"/></svg>Sound</div>
               <div class="item"><svg><use href="#i-keyboard"/></svg>Key maps</div>
+              <div class="item"><svg><use href="#i-layers"/></svg>Contexts</div>
               <div class="item"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
               <div class="spacer"></div>
               <div class="item on"><svg><use href="#i-gear"/></svg>Settings</div>

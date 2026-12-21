@@ -26,10 +26,14 @@ mod linux {
     use wsf_app::model::Updates;
     use wsf_app::ui::{MainWindow, Page, Store};
     use wsf_core::audio::{AudioSource, Destination, VirtualMicrophone};
+    use wsf_core::context::{
+        ContextAction, ContextId, ContextItem, ContextReport, DeviceOutcome, DeviceReport,
+        ItemReport,
+    };
     use wsf_core::control::{
-        AudioInfo, AudioOutputInfo, DeviceInfo, DisplayInfo, EventLine, KeyMapInfo, LineKind,
-        OwnershipInfo, PairingInfo, PairingPrompt, PeerInfo, PeerScreens, Running, ServiceSettings,
-        SessionView, Snapshot,
+        AudioInfo, AudioOutputInfo, ContextInfo, DeviceInfo, DisplayInfo, EventLine, KeyMapInfo,
+        LineKind, OwnershipInfo, PairingInfo, PairingPrompt, PeerInfo, PeerScreens, Running,
+        ServiceSettings, SessionView, Snapshot,
     };
     use wsf_core::kvm::Side;
     use wsf_core::protocol::ScreenInfo;
@@ -63,6 +67,7 @@ mod linux {
         macbook.allow_clipboard = true;
         macbook.allow_view = true;
         macbook.allow_microphone = true;
+        macbook.allow_contexts = true;
         let mut workstation = PairedPeer::new(
             linux,
             "Linux workstation",
@@ -233,9 +238,96 @@ mod linux {
                 }),
             },
             lines: lines(mac),
-            contexts: Vec::new(),
-            context_report: None,
+            contexts: contexts(mac, linux),
+            context_report: Some(context_report(this, mac, linux)),
             context_busy: false,
+        }
+    }
+
+    /// "Work", active and changed since: a view the Mac refuses and the
+    /// Mac's sound playing. "Gaming" names only the Mac.
+    fn contexts(mac: DeviceId, linux: DeviceId) -> Vec<ContextInfo> {
+        let item = |text: &str, state: Option<&str>| ContextItem {
+            text: text.into(),
+            state: state.map(String::from),
+        };
+        vec![
+            ContextInfo {
+                id: "3f9a0c27d1e84b6a9c5d2e1f0a7b8c6d".into(),
+                name: "Work".into(),
+                devices: vec![mac, linux],
+                active: true,
+                matches: false,
+                items: vec![
+                    item("MacBook Pro placed on the left", None),
+                    item("key map for MacBook Pro", None),
+                    item(
+                        "screen 2560x1440 at 2560,0 shows a new 2560x1440 display of MacBook Pro",
+                        Some("waiting (refused: not allowed)"),
+                    ),
+                    item(
+                        "MacBook Pro's sound plays on the speakers, volume 70",
+                        Some("running"),
+                    ),
+                ],
+                clipboard_off: vec![linux],
+                saved_at: 1_797_400_000,
+            },
+            ContextInfo {
+                id: "a41c6e0b93f25d7880e1c4b2f6d93a05".into(),
+                name: "Gaming".into(),
+                devices: vec![mac],
+                active: false,
+                matches: false,
+                items: vec![item(
+                    "screen 2560x1440 at 0,0 shows screen 1512x982 at 0,0 of MacBook Pro",
+                    None,
+                )],
+                clipboard_off: Vec::new(),
+                saved_at: 1_797_300_000,
+            },
+        ]
+    }
+
+    /// The last switch to "Work": the Mac failed one item, the Linux
+    /// workstation was offline.
+    fn context_report(this: DeviceId, mac: DeviceId, linux: DeviceId) -> ContextReport {
+        let done = |item: &str, error: Option<&str>| ItemReport {
+            item: item.into(),
+            error: error.map(String::from),
+        };
+        ContextReport {
+            id: ContextId([0x3f; 16]),
+            name: "Work".into(),
+            op: ContextAction::Switch,
+            devices: vec![
+                DeviceReport {
+                    device: this,
+                    name: "Desktop PC".into(),
+                    outcome: DeviceOutcome::Done {
+                        items: vec![done("a", None), done("b", None), done("c", None)],
+                    },
+                },
+                DeviceReport {
+                    device: mac,
+                    name: "MacBook Pro".into(),
+                    outcome: DeviceOutcome::Done {
+                        items: vec![
+                            done("a", None),
+                            done("b", None),
+                            done(
+                                "Desktop PC's microphone plays on the virtual microphone",
+                                Some("the virtual microphone is not installed"),
+                            ),
+                        ],
+                    },
+                },
+                DeviceReport {
+                    device: linux,
+                    name: "Linux workstation".into(),
+                    outcome: DeviceOutcome::NotConnected,
+                },
+            ],
         }
     }
 
@@ -329,7 +421,7 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
         snapshot: Snapshot,
         page: Page,
         dark: bool,
-        updates: Updates,
+        edit: impl FnOnce(&mut Store),
         height: f32,
         path: &Path,
     ) {
@@ -338,7 +430,7 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 let mut store = Store::new(Bridge::detached(), None, false);
                 store.apply(FromService::Snapshot(Box::new(snapshot)));
                 store.apply(FromService::State(ServiceState::Connected));
-                store.updates = updates;
+                edit(&mut store);
                 store
             })
         });
@@ -375,15 +467,7 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
             let theme = if dark { "dark" } else { "light" };
             for page in Page::ALL {
                 let path = dir.join(format!("{}-{theme}.png", page.slug()));
-                render(
-                    &mut cx,
-                    fixture(false),
-                    page,
-                    dark,
-                    Updates::default(),
-                    720.,
-                    &path,
-                );
+                render(&mut cx, fixture(false), page, dark, |_| {}, 720., &path);
             }
             // The whole Sound page.
             let path = dir.join(format!("sound-full-{theme}.png"));
@@ -392,8 +476,41 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 fixture(false),
                 Page::Sound,
                 dark,
-                Updates::default(),
+                |_| {},
                 1300.,
+                &path,
+            );
+            // The whole Contexts page, and with the save field open as the
+            // tray's "Save current setup…" opens it.
+            let path = dir.join(format!("contexts-full-{theme}.png"));
+            render(
+                &mut cx,
+                fixture(false),
+                Page::Contexts,
+                dark,
+                |_| {},
+                1100.,
+                &path,
+            );
+            let path = dir.join(format!("contexts-save-{theme}.png"));
+            render(
+                &mut cx,
+                fixture(false),
+                Page::Contexts,
+                dark,
+                |s| s.save_context = true,
+                720.,
+                &path,
+            );
+            // The Devices page down to the contexts permission.
+            let path = dir.join(format!("devices-full-{theme}.png"));
+            render(
+                &mut cx,
+                fixture(false),
+                Page::Devices,
+                dark,
+                |_| {},
+                1000.,
                 &path,
             );
             let path = dir.join(format!("pairing-{theme}.png"));
@@ -402,7 +519,7 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 fixture(true),
                 Page::Devices,
                 dark,
-                Updates::default(),
+                |_| {},
                 720.,
                 &path,
             );
@@ -413,7 +530,7 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                     fixture(false),
                     Page::Settings,
                     dark,
-                    updates,
+                    move |s| s.updates = updates,
                     // Tall enough to show the Updates card at the end of the page.
                     1500.,
                     &path,

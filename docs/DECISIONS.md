@@ -2094,3 +2094,53 @@ Decided without review on 2026-12-21.
    `clipboard` permission (D35): this device announces that it does not share,
    stops sending and stops writing, and `peers.json` is unchanged. A context
    cannot turn sharing on for a peer that the permission does not allow.
+
+## D61. Contexts in the app: a page, a typed name, a tray submenu (2026-12-21)
+
+Decided without review on 2026-12-21.
+
+1. **A Contexts page between Key maps and Diagnostics.** A context combines
+   what the pages before it set (placements, key maps, displays, sounds), so
+   it follows them in the rail. One card per context, the active one first and
+   expanded: its items with the live state of each display and sound
+   ("Showing", "Playing", "Refused: not allowed", "Waiting: not connected"),
+   a clipboard switch per paired device, and the devices it names with
+   "Remove from this context". Other cards show the name, the devices and the
+   buttons Switch, Update from current setup, Rename and Delete. Delete asks
+   in place. Below the cards, the last operation's report, a row per device
+   with what failed and, for a device that refused, how to allow it there.
+2. **Every action is one console line with full IDs** (D37, D38): `context
+   save|update|switch|rename|delete`, `context <id> clipboard <device>
+   on|off`, `context <id> forget <device>` and `allow|deny <device>
+   contexts`. The page's texts and lines come from pure functions in
+   `model.rs`. The clipboard switch is locked, with "Not allowed on this PC",
+   while the clipboard permission is off: a context only pauses.
+3. **While an operation waits for devices** the operation buttons are off and
+   the page names the operation the app or its tray sent ("Switching to
+   Work…"), kept in the store with the report there was when it was sent,
+   until the report changes; one started elsewhere reads "Waiting for
+   devices…". The service's snapshot says only that one waits.
+4. **A typed name in a one-line field** of GPUI's own input handler, so
+   typing, dead keys and input methods work: at most 40 characters, the caret
+   at the end, no selection or mouse positioning, Backspace, Enter sends,
+   Escape cancels, focused when it opens. Spaces collapse as the console
+   splits words; a name with a double quote is refused, so that the console
+   grammar can group quoted words later. The UTF-16 handling is adapted from
+   GPUI's `examples/input.rs` (Apache-2.0, THIRD_PARTY_NOTICES.md).
+5. **The tray** has a Contexts submenu: a check per context, the active one
+   ticked, that switches to it (off while an operation waits), then "Save
+   current setup…", which opens the window on the Contexts page with the name
+   field open. Without contexts it reads "No contexts yet". The menu is
+   rebuilt only when its entries change.
+
+Rejected: a fixed list of names to choose from (a context is named by its
+user; the input handler was a small part of the work); a full text editor
+with selection and mouse positioning (a name is short); a separate entity
+for the field (the window already owns the focus and the page's state); the
+busy text from the event lines (they arrive only when an operation ends);
+clipboard switches on every card (they act only while their context is
+active, so the active card shows them; the console sets the others).
+
+Would change: names that need editing in the middle; a snapshot that says
+which operation waits; users who set clipboard pauses of inactive contexts
+from the app.

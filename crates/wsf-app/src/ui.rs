@@ -6,11 +6,14 @@ use std::fs::File;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use std::ops::Range;
+
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, ElementId, Entity, FocusHandle,
-    FontWeight, KeyBinding, Rgba, SharedString, Stateful, Subscription, Task, TitlebarOptions,
-    Toggled, Window, WindowAppearance, WindowBounds, WindowHandle, WindowOptions, actions, div,
-    prelude::*, px, rgb, rgba, size,
+    AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, FontWeight, KeyBinding,
+    KeyDownEvent, Pixels, Point, Rgba, SharedString, Stateful, Subscription, Task, TitlebarOptions,
+    Toggled, UTF16Selection, Window, WindowAppearance, WindowBounds, WindowHandle, WindowOptions,
+    actions, canvas, div, prelude::*, px, rgb, rgba, size,
 };
 use gpui::{Div, Role};
 use jiff::tz::TimeZone;
@@ -22,7 +25,10 @@ use wsf_update::install::{self, Done, Installed, Ready};
 use wsf_update::{Https, Report};
 
 use crate::bridge::{Bridge, FromService, ServiceState, ToService};
-use crate::model::{self, Command, DisplayRow, LineFilter, ShowWhat, StartAtSignIn, Status};
+use crate::field::NameText;
+use crate::model::{
+    self, Command, DisplayRow, LineFilter, NameFor, ShowWhat, StartAtSignIn, Status,
+};
 
 actions!(wsf_app, [FocusNext, FocusPrev]);
 
@@ -146,6 +152,10 @@ pub struct Store {
     app_args: Vec<std::ffi::OsString>,
     /// A verified release waiting for the service to stop.
     ready: Option<Ready>,
+    /// The last context operation sent from the app or the tray.
+    pub context_sent: Option<model::ContextSent>,
+    /// The tray asked for the name field of the Contexts page.
+    pub save_context: bool,
 }
 
 impl Store {
@@ -168,7 +178,20 @@ impl Store {
             app_lock: None,
             app_args: Vec::new(),
             ready: None,
+            context_sent: None,
+            save_context: false,
         }
+    }
+
+    /// Runs a console line. For a context operation, keeps what the Contexts
+    /// page says while it waits for devices.
+    pub fn run(&mut self, command: &Command) {
+        if let Some(s) = &self.snapshot
+            && let Some(label) = model::context_busy_label(command, s)
+        {
+            self.context_sent = Some((label, s.context_report.clone()));
+        }
+        self.bridge.run(command);
     }
 
     /// Finds the app's sign-in entry in the OS and reads it (at start).
@@ -520,17 +543,19 @@ pub enum Page {
     Displays,
     Sound,
     KeyMaps,
+    Contexts,
     Diagnostics,
     Settings,
 }
 
 impl Page {
-    pub const ALL: [Page; 7] = [
+    pub const ALL: [Page; 8] = [
         Page::Devices,
         Page::Arrangement,
         Page::Displays,
         Page::Sound,
         Page::KeyMaps,
+        Page::Contexts,
         Page::Diagnostics,
         Page::Settings,
     ];
@@ -542,6 +567,7 @@ impl Page {
             Page::Displays => "Displays",
             Page::Sound => "Sound",
             Page::KeyMaps => "Key maps",
+            Page::Contexts => "Contexts",
             Page::Diagnostics => "Diagnostics",
             Page::Settings => "Settings",
         }
@@ -554,6 +580,7 @@ impl Page {
             Page::Displays => "displays",
             Page::Sound => "sound",
             Page::KeyMaps => "keymaps",
+            Page::Contexts => "contexts",
             Page::Diagnostics => "diagnostics",
             Page::Settings => "settings",
         }
@@ -585,8 +612,24 @@ pub struct MainWindow {
     theme_override: Option<bool>,
     shown_prompt: Option<u64>,
     tick: Option<Task<()>>,
+    /// The open name field of the Contexts page.
+    name: Option<NameEdit>,
+    name_focus: FocusHandle,
+    /// The context whose Delete asks for confirmation, by ID.
+    confirm_delete: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// The name field of the Contexts page while it is open.
+struct NameEdit {
+    name_for: NameFor,
+    text: NameText,
+    /// Why the typed name was refused.
+    error: Option<&'static str>,
+}
+
+/// What the empty name field shows.
+const NAME_PLACEHOLDER: &str = "Work, Gaming, Calls…";
 
 impl Drop for MainWindow {
     /// A closed window stops the polling it asked for.
@@ -624,6 +667,9 @@ impl MainWindow {
             theme_override: None,
             shown_prompt: None,
             tick: None,
+            name: None,
+            name_focus: cx.focus_handle().tab_stop(true),
+            confirm_delete: None,
             _subscriptions: subscriptions,
         };
         view.store_changed(window, cx);
@@ -646,12 +692,86 @@ impl MainWindow {
             }
             self.shown_prompt = prompt;
         }
+        // The tray's "Save current setup…".
+        if self.store.read(cx).save_context {
+            self.store.update(cx, |s, _| s.save_context = false);
+            self.go(Page::Contexts, cx);
+            self.open_name(NameFor::Save, "", window, cx);
+        }
     }
 
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
         self.confirm_unpair = false;
+        self.confirm_delete = None;
+        self.name = None;
         cx.notify();
+    }
+
+    /// Opens the name field, focused, with `text` in it.
+    fn open_name(
+        &mut self,
+        name_for: NameFor,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.name = Some(NameEdit {
+            name_for,
+            text: NameText::new(text),
+            error: None,
+        });
+        self.confirm_delete = None;
+        window.focus(&self.name_focus, cx);
+        cx.notify();
+    }
+
+    fn close_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.name = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Sends the save or rename, or says why the name is refused.
+    fn submit_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let can_send = self.store.read(cx).live().is_some_and(|s| !s.context_busy);
+        let Some(edit) = self.name.as_mut().filter(|_| can_send) else {
+            return;
+        };
+        match model::name_command(&edit.name_for, &edit.text.text) {
+            Ok(command) => {
+                self.send(command, cx);
+                self.close_name(window, cx);
+            }
+            Err(why) => {
+                edit.error = Some(why);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Changes the name field's text; the platform's input methods learn of it.
+    fn edit_name(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut NameText),
+    ) {
+        if let Some(name) = self.name.as_mut() {
+            edit(&mut name.text);
+            name.error = None;
+            window.notify_text_input_changed(&self.name_focus);
+            cx.notify();
+        }
+    }
+
+    /// Runs a console line through the store, which keeps what a context
+    /// operation says while it waits.
+    fn send(&mut self, command: Command, cx: &mut Context<Self>) {
+        self.store.update(cx, |s, cx| {
+            s.run(&command);
+            cx.notify();
+        });
     }
 
     /// Keeps one 1 s timer while the Devices page shows a pairing countdown.
@@ -1176,6 +1296,7 @@ impl Render for MainWindow {
             Page::Displays => self.displays(&ui, cx),
             Page::Sound => self.sound(&ui, cx),
             Page::KeyMaps => self.keymaps(&ui, cx),
+            Page::Contexts => self.contexts(&ui, window, cx),
             Page::Diagnostics => self.diagnostics(&ui, cx),
             Page::Settings => self.settings(&ui, cx).into_any_element(),
         };
@@ -2643,6 +2764,539 @@ impl MainWindow {
             .into_any_element()
     }
 
+    /// The Contexts page: saved setups of this device and the devices they
+    /// name, the active one expanded, and the last operation's report (D61).
+    fn contexts(&mut self, ui: &Ui, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let store = self.store.read(cx);
+        let Some(s) = store.snapshot.clone() else {
+            return self.waiting(ui, Page::Contexts);
+        };
+        let live = store.state == ServiceState::Connected;
+        let busy = model::context_busy(&s, store.context_sent.as_ref());
+        let can_send = live && !s.context_busy;
+        let os = std::env::consts::OS;
+        let kind = model::device_kind(os);
+        let t = ui.t;
+
+        let header = div()
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(ui.heading("page-title", "Contexts", 1))
+                    .child(
+                        ui.muted(
+                            "contexts-sub",
+                            format!(
+                                "Saved setups of this {kind} and the devices they name. \
+                                 Switching applies each device's own part."
+                            ),
+                        )
+                        .mt(px(2.)),
+                    ),
+            )
+            .child(
+                ui.button("context-save-open", model::SAVE_CONTEXT, Kind::Primary)
+                    .when(!can_send, |b| b.opacity(0.55))
+                    .when(can_send, |b| {
+                        b.on_click(cx.listener(|this, _, window, cx| {
+                            this.open_name(NameFor::Save, "", window, cx)
+                        }))
+                    }),
+            );
+        let saving = matches!(self.name.as_ref(), Some(n) if n.name_for == NameFor::Save);
+        let save_row = saving.then(|| {
+            ui.card()
+                .p(px(16.))
+                .mt(px(14.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(self.name_row(ui, "context-save", "Save", can_send, window, cx))
+                .child(ui.muted(
+                    "context-save-note",
+                    format!(
+                        "Saves this {kind}'s setup and asks every connected device to save its own."
+                    ),
+                ))
+        });
+        let busy = busy.map(|text| ui.banner("context-busy", text, None, false).mt(px(14.)));
+
+        let mut cards = Vec::new();
+        for (n, card) in model::context_cards(&s, os).into_iter().enumerate() {
+            cards.push(self.context_card(ui, n, card, can_send, live, window, cx));
+        }
+
+        let report = model::context_report(&s, os).map(|(title, rows)| {
+            let rows = rows.into_iter().enumerate().map(|(i, row)| {
+                div()
+                    .px(px(16.))
+                    .py(px(10.))
+                    .when(i > 0, |d| d.border_t_1().border_color(t.line))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(6.))
+                            .child(
+                                ui.text(eid(format!("report-{i}-who")), format!("{}:", row.who))
+                                    .flex_none()
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(
+                                ui.text(eid(format!("report-{i}-summary")), row.summary)
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .when(row.warn, |d| d.text_color(t.warn)),
+                            ),
+                    )
+                    .children(row.failures.into_iter().enumerate().map(|(k, failure)| {
+                        ui.text(eid(format!("report-{i}-failed-{k}")), failure)
+                            .mt(px(3.))
+                            .text_size(px(12.))
+                            .text_color(t.warn)
+                    }))
+            });
+            div()
+                .flex()
+                .flex_col()
+                .child(ui.label("report-label", title))
+                .child(ui.card().children(rows))
+        });
+
+        div()
+            .flex()
+            .flex_col()
+            .max_w(px(860.))
+            .child(header)
+            .children(save_row)
+            .children(busy)
+            .child(ui.label("contexts-label", "Saved here"))
+            .when(cards.is_empty(), |d| {
+                d.child(ui.card().p(px(16.)).child(ui.muted(
+                    "contexts-none",
+                    format!(
+                        "No contexts yet. {} saves what this {kind} shows and plays and where its devices sit.",
+                        model::SAVE_CONTEXT
+                    ),
+                )))
+            })
+            .child(div().flex().flex_col().gap(px(10.)).children(cards))
+            .children(report)
+            .into_any_element()
+    }
+
+    /// One context: its name and state, the devices it names and its
+    /// buttons; the active one also with its items, clipboard switches and
+    /// devices.
+    #[allow(clippy::too_many_arguments)]
+    fn context_card(
+        &self,
+        ui: &Ui,
+        n: usize,
+        c: model::ContextCard,
+        can_send: bool,
+        live: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let t = ui.t;
+        let kind = model::device_kind(std::env::consts::OS);
+        let key = format!("context-{n}");
+        let name = c.name.clone();
+        let button = |what: &str, label: &str, kind: Kind, enabled: bool| {
+            ui.button(eid(format!("{key}-{what}")), label.to_string(), kind)
+                .aria_label(SharedString::from(format!("{label}: {name}")))
+                .when(!enabled, |b| b.opacity(0.55))
+        };
+        let switch_kind = if c.active {
+            Kind::Normal
+        } else {
+            Kind::Primary
+        };
+        let (switch, update) = (c.switch(), c.update());
+        let id = c.id.clone();
+        let buttons = div()
+            .flex()
+            .flex_none()
+            .gap(px(8.))
+            .child(
+                button("switch", "Switch", switch_kind, can_send).when(can_send, |b| {
+                    b.on_click(cx.listener(move |this, _, _, cx| this.send(switch.clone(), cx)))
+                }),
+            )
+            .child(
+                button(
+                    "update",
+                    "Update from current setup",
+                    Kind::Normal,
+                    can_send,
+                )
+                .when(can_send, |b| {
+                    b.on_click(cx.listener(move |this, _, _, cx| this.send(update.clone(), cx)))
+                }),
+            )
+            .child(
+                button("rename", "Rename", Kind::Normal, can_send).when(can_send, |b| {
+                    let (id, name) = (id.clone(), name.clone());
+                    b.on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_name(NameFor::Rename(id.clone()), &name, window, cx)
+                    }))
+                }),
+            )
+            .child(
+                button("delete", "Delete", Kind::Danger, can_send).when(can_send, |b| {
+                    let id = id.clone();
+                    b.on_click(cx.listener(move |this, _, _, cx| {
+                        this.confirm_delete = Some(id.clone());
+                        this.name = None;
+                        cx.notify();
+                    }))
+                }),
+            );
+        let state = c.state.map(|state| {
+            let chip = ui.chip(eid(format!("{key}-state")), state);
+            match state {
+                "Active" => chip,
+                _ => chip.bg(t.side).text_color(t.muted),
+            }
+        });
+        let top = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .min_w(px(0.))
+                    .child(ui.heading(eid(format!("{key}-name")), c.name.clone(), 3))
+                    .children(state),
+            )
+            .child(buttons);
+        let chips = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.))
+            .mt(px(8.))
+            .children(c.devices.iter().enumerate().map(|(i, d)| {
+                let status = if d.connected { "connected" } else { "offline" };
+                let text = SharedString::from(format!("{} · {status}", d.name));
+                div()
+                    .id(eid(format!("{key}-device-{i}")))
+                    .role(Role::Label)
+                    .aria_label(text.clone())
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(9.))
+                    .py(px(2.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(t.line)
+                    .text_size(px(12.))
+                    .child(ui.dot(d.connected))
+                    .child(text)
+            }))
+            .when(c.devices.is_empty(), |d| {
+                d.child(ui.muted(eid(format!("{key}-alone")), "No other devices"))
+            });
+        let renaming = matches!(
+            self.name.as_ref(),
+            Some(NameEdit { name_for: NameFor::Rename(r), .. }) if *r == c.id
+        );
+        let rename = renaming.then(|| {
+            self.name_row(
+                ui,
+                &format!("{key}-rename-field"),
+                "Rename",
+                can_send,
+                window,
+                cx,
+            )
+            .mt(px(12.))
+        });
+        let confirm = (self.confirm_delete.as_ref() == Some(&c.id)).then(|| {
+            let delete = c.delete();
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .mt(px(12.))
+                .child(ui.text(
+                    eid(format!("{key}-delete-question")),
+                    format!("Delete {} on every device?", c.name),
+                ))
+                .child(
+                    ui.button(eid(format!("{key}-delete-confirm")), "Delete", Kind::Danger)
+                        .when(!can_send, |b| b.opacity(0.55))
+                        .when(can_send, |b| {
+                            b.on_click(cx.listener(move |this, _, _, cx| {
+                                this.confirm_delete = None;
+                                this.send(delete.clone(), cx);
+                            }))
+                        }),
+                )
+                .child(
+                    ui.button(eid(format!("{key}-delete-cancel")), "Cancel", Kind::Normal)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirm_delete = None;
+                            cx.notify();
+                        })),
+                )
+        });
+
+        let mut card = ui
+            .card()
+            .p(px(16.))
+            .flex()
+            .flex_col()
+            .when(c.active, |d| d.border_color(t.accent))
+            .child(top)
+            .child(chips)
+            .children(rename)
+            .children(confirm);
+        if !c.active {
+            return card;
+        }
+
+        let row = |i: usize| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .py(px(6.))
+                .when(i > 0, |d| d.border_t_1().border_color(t.line))
+        };
+        let items = div()
+            .children(c.items.iter().enumerate().map(|(i, item)| {
+                row(i)
+                    .child(
+                        ui.text(eid(format!("{key}-item-{i}")), item.text.clone())
+                            .flex_1()
+                            .min_w(px(0.)),
+                    )
+                    .when_some(item.state.clone(), |d, state| {
+                        d.child(
+                            ui.text(eid(format!("{key}-item-{i}-state")), state)
+                                .flex_none()
+                                .text_size(px(12.))
+                                .text_color(if item.running { t.ok } else { t.warn }),
+                        )
+                    })
+            }))
+            .when(c.items.is_empty(), |d| {
+                d.child(ui.muted(
+                    eid(format!("{key}-no-items")),
+                    "Nothing: switching to it removes everything set here.",
+                ))
+            });
+        let clipboard = div().children(c.clipboard.iter().enumerate().map(|(i, r)| {
+            let switch = ui
+                .switch(
+                    eid(format!("{key}-clipboard-{i}")),
+                    r.title.clone(),
+                    r.detail.clone(),
+                    r.on,
+                    r.locked,
+                )
+                .when(live && !r.locked, |d| {
+                    let command = r.command.clone();
+                    d.on_click(cx.listener(move |this, _, _, cx| this.send(command.clone(), cx)))
+                });
+            row(i)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w(px(0.))
+                        .child(r.title.clone())
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(t.muted)
+                                .child(r.detail.clone()),
+                        ),
+                )
+                .child(switch)
+        }));
+        let devices = div()
+            .children(c.devices.iter().enumerate().map(|(i, d)| {
+                let forget = d.forget.clone();
+                row(i)
+                    .child(ui.text(eid(format!("{key}-member-{i}")), d.name.clone()))
+                    .child(
+                        ui.button(
+                            eid(format!("{key}-forget-{i}")),
+                            "Remove from this context",
+                            Kind::Normal,
+                        )
+                        .aria_label(SharedString::from(format!(
+                            "Remove {} from {}",
+                            d.name, c.name
+                        )))
+                        .when(live, |b| {
+                            b.on_click(
+                                cx.listener(move |this, _, _, cx| this.send(forget.clone(), cx)),
+                            )
+                        }),
+                    )
+            }))
+            .when(c.devices.is_empty(), |d| {
+                d.child(ui.muted(eid(format!("{key}-no-members")), "No other devices."))
+            });
+        card = card
+            .child(ui.label(eid(format!("{key}-items-label")), format!("On this {kind}")))
+            .child(items)
+            .child(ui.label(
+                eid(format!("{key}-clipboard-label")),
+                "Clipboard while active",
+            ))
+            .child(clipboard)
+            .child(ui.label(eid(format!("{key}-devices-label")), "Devices"))
+            .child(devices);
+        card
+    }
+
+    /// The name field with its Name label, the button that sends it, Cancel,
+    /// and why the last name was refused.
+    fn name_row(
+        &self,
+        ui: &Ui,
+        key: &str,
+        submit: &str,
+        can_send: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let Some(edit) = self.name.as_ref() else {
+            return div();
+        };
+        let t = ui.t;
+        let field = self.name_field(ui, key, edit, window, cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(div().text_color(t.muted).child("Name"))
+                    .child(field)
+                    .child(
+                        ui.button(
+                            eid(format!("{key}-submit")),
+                            submit.to_string(),
+                            Kind::Primary,
+                        )
+                        .when(!can_send, |b| b.opacity(0.55))
+                        .when(can_send, |b| {
+                            b.on_click(
+                                cx.listener(|this, _, window, cx| this.submit_name(window, cx)),
+                            )
+                        }),
+                    )
+                    .child(
+                        ui.button(eid(format!("{key}-cancel")), "Cancel", Kind::Normal)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.close_name(window, cx)),
+                            ),
+                    ),
+            )
+            .when_some(edit.error, |d, error| {
+                d.child(
+                    ui.text(eid(format!("{key}-error")), error)
+                        .text_size(px(12.))
+                        .text_color(t.bad),
+                )
+            })
+    }
+
+    /// The one-line text field: typed through GPUI's input handler (so input
+    /// methods and dead keys work), Backspace, Enter sends, Escape cancels;
+    /// the caret stays at the end. Registering the input handler from a
+    /// canvas's paint follows GPUI's `examples/input.rs` (see `field.rs`).
+    fn name_field(
+        &self,
+        ui: &Ui,
+        key: &str,
+        edit: &NameEdit,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let t = ui.t;
+        let focused = self.name_focus.is_focused(window);
+        let text = edit.text.text.clone();
+        let marked = edit.text.marked.clone().unwrap_or(text.len()..text.len());
+        let composing = text[marked.clone()].to_string();
+        let (before, after) = (
+            text[..marked.start].to_string(),
+            text[marked.end..].to_string(),
+        );
+        let entity = cx.entity();
+        let focus = self.name_focus.clone();
+        let input = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        div()
+            .id(eid(key.to_string()))
+            .role(Role::TextInput)
+            .aria_label("Name")
+            .aria_value(text.clone())
+            .aria_placeholder(NAME_PLACEHOLDER)
+            .track_focus(&self.name_focus)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .overflow_hidden()
+            .w(px(280.))
+            .h(px(30.))
+            .px(px(9.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(if focused { t.accent } else { t.line })
+            .bg(t.card)
+            .cursor(CursorStyle::IBeam)
+            .whitespace_nowrap()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "enter" => this.submit_name(window, cx),
+                    "escape" => this.close_name(window, cx),
+                    "backspace" => this.edit_name(window, cx, NameText::backspace),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .child(before)
+            .when(!composing.is_empty(), |d| {
+                d.child(div().underline().child(composing))
+            })
+            .child(after)
+            .when(focused, |d| {
+                d.child(div().flex_none().w(px(1.5)).h(px(16.)).bg(t.fg))
+            })
+            .when(text.is_empty(), |d| {
+                d.child(div().text_color(t.muted).child(NAME_PLACEHOLDER))
+            })
+            .child(input)
+    }
+
     fn chooser_card(
         &self,
         ui: &Ui,
@@ -3221,6 +3875,86 @@ fn display_card(ui: &Ui, key: &str, row: DisplayRow, bridge: &Bridge, live: bool
             ui.muted(eid(format!("{key}-stat-{i}")), line.trim().to_string())
                 .when(indent, |d| d.pl(px(72.)))
         }))
+}
+
+/// The platform's text input (typing, input methods, dead keys) reaches the
+/// name field of the Contexts page through this, while it has the focus.
+impl EntityInputHandler for MainWindow {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let (text, actual) = self.name.as_ref()?.text.text_for(range);
+        *adjusted = Some(actual);
+        Some(text)
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        // The caret is always at the end.
+        let end = self.name.as_ref()?.text.len_utf16();
+        Some(UTF16Selection {
+            range: end..end,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.name.as_ref()?.text.marked_utf16()
+    }
+
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_name(window, cx, |text| text.marked = None);
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_name(window, cx, |t| t.replace(range, text, false));
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_name(window, cx, |t| t.replace(range, text, true));
+    }
+
+    /// The whole field: input methods place their window beside it.
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(bounds)
+    }
+
+    /// No positioning with the mouse.
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
 }
 
 /// Runs `work` on a thread of its own, never on GPUI's, then `then` with its result on the

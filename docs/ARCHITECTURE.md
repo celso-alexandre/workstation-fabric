@@ -307,13 +307,29 @@ Inside the crate:
   edge of the monitors' bounding box) and the pointer sentences, the display
   rows and the chooser's `view` lines, the preset and key rows of a key map,
   the abilities, the event filter and the text of "Copy a report" (local
-  times through `jiff`), and `Command`, the console line behind every action
-  (full device IDs). The unit tests are here.
+  times through `jiff`), the Contexts page (context cards with their items'
+  live states, clipboard switches and devices, the report rows, the line
+  shown while an operation waits for devices, the typed name's checks), and
+  `Command`, the console line behind every action (full device IDs and
+  context IDs). The unit tests are here.
+- `field`: the text of the Contexts page's name field without GPUI types:
+  at most 40 characters, the caret at the end, the UTF-16 offsets and the
+  marked (composing) range that input methods use, adapted from GPUI's
+  `examples/input.rs`.
 - `ui`: the `Store` entity (the last snapshot, the connection state, the
   bridge, the open window, at most 200 event lines), and the `MainWindow`
   view: the left rail, the banners, the pages (Devices, Arrangement,
-  Displays, Key maps, Diagnostics, Settings) and the pairing dialog as a modal
-  layer. Choices are segmented controls exposed as radio groups, presets as
+  Displays, Sound, Key maps, Contexts, Diagnostics, Settings) and the pairing
+  dialog as a modal layer. The Contexts page's name field (save and rename)
+  is a focusable element whose canvas registers `MainWindow` as GPUI's input
+  handler during paint, so typing, dead keys and input methods arrive through
+  the platform's text input; a key-down handler takes Backspace, Enter (send)
+  and Escape (cancel). The store keeps the label of the last context
+  operation the window or the tray sent, with the report there was then; the
+  page shows it while the snapshot says an operation waits and the report has
+  not changed, else a general line, and the operation buttons are off. The
+  tray's "Save current setup…" sets a flag in the store that the window takes
+  when it opens or is already open. Choices are segmented controls exposed as radio groups, presets as
   check boxes. The Arrangement canvas is drawn, not dragged: placement is
   chosen per device with Left, Right, Above, Below or Nowhere. In the
   Displays chooser a size is the size the display looks like: "Sharp text
@@ -329,7 +345,9 @@ Inside the crate:
 - `tray` (binary only): the native menu built from the model. Windows and
   macOS: `tray-icon` with `muda` menus, created on GPUI's main thread after
   start; the menu is replaced only when its entries change, so a menu the
-  user has open stays. Menu events reach GPUI through a channel, mapped by
+  user has open stays. A Contexts submenu has a check per context (the
+  active one ticked, each sends `context switch <id>`, off while an operation
+  waits) and "Save current setup…". Menu events reach GPUI through a channel, mapped by
   item id to the menu shown when it was built. A left click on the Windows
   icon opens the window. The icon is drawn in code;
   on macOS it is a template image. Linux: a `ksni` tray with the same menu,
@@ -341,7 +359,8 @@ Inside the crate:
   tray.
 
 `examples/render_pages.rs` (feature `render`, Linux) draws every page, light
-and dark, and the pairing dialog from a fixture snapshot into PNG files with
+and dark, the Contexts page with its name field open, and the pairing dialog
+from a fixture snapshot into PNG files with
 GPUI's headless renderer, for review without a window or a screen.
 
 ## Software KVM (Phase 2a)

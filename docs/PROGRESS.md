@@ -56,6 +56,8 @@ Windows PC, key maps, locking, pairing and reconnection.
 - The Sound page and the tray's sound entries: never clicked.
 - Contexts between two machines (D58 to D60): save, switch, rename and
   delete across devices, the clipboard pause.
+- The app's Contexts page and the tray's Contexts menu (D61) on any OS,
+  including typing a name with dead keys or an input method.
 
 ## Phase 6 status (2026-12-21)
 
@@ -65,9 +67,12 @@ two setups, switching through the per-item functions with a report per
 device and per item, `StreamOpen::Context` with save, switch, rename and
 delete, the `contexts` permission, the clipboard pause, the removal of an
 unpaired device from every context, the console commands and the snapshot.
-The app shows nothing of it yet (pass 2); actions come in pass 3. The tests
-below ran on Windows and in WSL (Ubuntu 26.04) on 2026-12-21, between nodes on
-127.0.0.1.
+Pass 2 (D61) builds the app's side: the Contexts page with its name field,
+the "May switch contexts here" switch on the Devices page and the tray's
+Contexts submenu, each action one console line with full IDs. Actions come in
+pass 3. The tests below ran on Windows and in WSL (Ubuntu 26.04) on
+2026-12-21, between nodes on 127.0.0.1; the app's rows were unit-tested on
+Windows and rendered offscreen in WSL, and nothing of them was clicked.
 
 | Item | Status | Evidence |
 |---|---|---|
@@ -80,8 +85,14 @@ below ran on Windows and in WSL (Ubuntu 26.04) on 2026-12-21, between nodes on
 | Crossed switches | Done in simulation | `tests/contexts.rs`: two nodes switch to different contexts at once and both finish well within the 5 s test timeout |
 | Unpairing | Done in simulation | `tests/contexts.rs`: the device leaves the contexts and every item about it, on both nodes |
 | Console (`contexts`, `context save`, `show`) | Done in simulation | The console test with two `wsf run` processes saves a context with a device that does not allow it and shows it before and after unpairing |
+| App: Contexts page, its name field, the contexts permission switch, the tray's Contexts submenu (D61) | Unit-tested | Model tests on Windows: the active context first, "Active, changed since", devices connected or offline, each item's live state in words, clipboard switches locked without the permission, the report rows per device with failed items and how to allow a device, the line while an operation waits, the typed name's checks, the tray's checks and its save item, and the console line of each. Text field tests: UTF-16 offsets past characters outside the basic plane, composing and committing, the 40-character cut, control characters dropped. Rendered offscreen in WSL (lavapipe, no window) light and dark, with the name field open. Never clicked; typing with an input method never tried |
 
-### Limits (Phase 6, pass 1)
+### Limits (Phase 6, passes 1 and 2)
+
+- The Contexts page names the operation that waits for devices only when the
+  app or its tray sent it; one started from the console reads "Waiting for
+  devices…". Clipboard switches and devices are shown for the active context
+  only; the console sets them for the others.
 
 - Two devices that switch at the same moment may end up crossed: each applies
   the request that reached it last. Neither waits for the other.

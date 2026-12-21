@@ -117,6 +117,15 @@ OTHER DEALINGS IN THE SOFTWARE.
 NVIDIA's driver libraries (`libcuda.so.1`, `libnvidia-encode.so.1`) are not
 included. They are opened at run time where the driver installed them.
 
+## GPUI text input example
+
+`crates/wsf-app/src/field.rs` and the name field in `crates/wsf-app/src/ui.rs`
+adapt the UTF-16 offset conversions, the text replacing and the registering of
+the input handler from `examples/input.rs` of the `gpui` crate, version 0.3.0
+(<https://github.com/zed-industries/gpui>), Copyright 2022 - 2025 Zed
+Industries, Inc., under the Apache License 2.0, whose text is in
+[LICENSE-APACHE](LICENSE-APACHE).
+
 ## Rust crates under other licenses
 
 `cargo deny` checks the license of every Rust crate against

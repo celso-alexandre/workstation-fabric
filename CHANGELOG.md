@@ -71,8 +71,15 @@ publish a version without a section in this file.
   only ever applies its own part. The report lists per device and per item
   what changed and what failed; nothing is undone. A context can pause the
   clipboard with a device while it is active, without changing the
-  permission. Tested between two devices on one PC only; the app shows
-  contexts in a later step.
+  permission. Tested between two devices on one PC only.
+- The app has a Contexts page: save the current setup under a name, and per
+  context switch, update from the current setup, rename and delete (asked in
+  place). The active context shows each item with the live state of its
+  display or sound, a clipboard switch per device and the devices it names;
+  the last operation's report lists each device and what failed. The Devices
+  page has the "May switch contexts here" switch, and the tray a Contexts
+  submenu that switches and opens the name field. Never clicked: unit tests
+  and offscreen renders only.
 
 ### Changed
 
