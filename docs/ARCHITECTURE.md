@@ -97,7 +97,8 @@ which `block2` does not.
 | `pairing` | Commit-reveal numeric comparison (both roles), SAS derivation |
 | `discovery` | mDNS / DNS-SD advertisement and browsing |
 | `control` | The local control protocol: requests, replies, events and snapshot types (serde), newline-delimited JSON framing with a 1 MiB line cap, the per-connection server loop over any `AsyncRead + AsyncWrite` that calls a `Handler`, the client, `service.json` (`ServiceSettings`) and the Windows pipe name |
-| `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events; `node/input.rs`: control episodes; `node/display.rs`: display streams and assignments; `node/audio.rs`: audio streams, listens, destinations with their mixers and outputs, captures, the echo guard; `node/clipboard.rs`: the shared clipboard and its `Clipboard` adapter trait |
+| `context` | Workstation contexts without network I/O: `ContextId`, this device's parts in `contexts.json` (`ContextStore`, with the bounds of a file edited by hand and name lookup), `changes` (the steps from one setup to another), the reports and the plain-word descriptions of their items |
+| `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events; `node/input.rs`: control episodes; `node/display.rs`: display streams and assignments; `node/audio.rs`: audio streams, listens, destinations with their mixers and outputs, captures, the echo guard; `node/clipboard.rs`: the shared clipboard and its `Clipboard` adapter trait; `node/context.rs`: workstation contexts, applying this device's part through the per-item functions, the requests to the devices of a context and the handler of a peer's request |
 | `platform` | `PlatformInfo` detection |
 | `keymap` | USB HID usage to Windows scan code, macOS `kVK` and Linux evdev tables, generated once from Chromium, with W3C key names; the twelve Mac functions as HID usages; `keymap/map.rs`: the key map a controller applies per peer (`KeyMap`, presets, name parsing, the per-episode `Mapping`) |
 | `kvm` | Input types, the `InputInjector` trait, the suppression lease, the capture filter run inside hooks, held-input tracking, the ownership state machine, the persisted layout |
@@ -165,8 +166,9 @@ data directory (`%LOCALAPPDATA%\workstation-fabric`,
 | `identity.key` | Ed25519 private key, PKCS#8 DER. Mode 0600 on Unix |
 | `identity.crt` | Self-signed certificate, DER |
 | `node.json` | Device name (`wsf run --name` changes it) |
-| `peers.json` | Paired peers: id, name, paired time, last addresses, the permissions to control, view, extend, share the clipboard, hear the sound and hear the microphone |
+| `peers.json` | Paired peers: id, name, paired time, last addresses, the permissions to control, view, extend, share the clipboard, hear the sound and hear the microphone, and save, switch, rename and delete this device's parts of contexts (`allow_contexts`) |
 | `layout.json` | Where peers sit relative to this device (left, right, above, below), and what local monitors show: slot, peer, monitor, and a virtual display mode or a screen of the peer; the key map for keys sent to each peer, by key name (`keys`); the sounds of peers played here, with volume and mute (`listens`) |
+| `contexts.json` | This device's parts of workstation contexts: per context its ID (32 hex digits), name, the other devices it names, the setup switching sets (what `layout.json` holds), the peers the clipboard is paused with while it is active (`clipboard_off`) and when it was saved; and the active context (`active`). Never another device's part |
 | `wsf.lock` | Exclusive lock held by the running node (`std::fs::File::try_lock`) |
 | `service.json` | What `wsf service` starts with: `kvm`, `inject`, `discovery` (`settings` changes it). Missing: `kvm` off, the others on. `wsf run` ignores it |
 | `control.sock` | macOS and Linux only: the local control socket of the running node, mode 0600, removed when it stops and replaced when a node starts. On Windows the channel is a named pipe instead (see [SECURITY.md](SECURITY.md#local-control-channel)) |
@@ -185,10 +187,10 @@ service in the foreground plus a console on standard input, which calls the
 command dispatcher directly and prints event lines and pairing prompts as
 they come. Both serve the local control channel, so `wsf console` works with
 either. One process per home owns the node: the home lock decides, and every
-state change (pair, accept, unpair, permissions, placement, key maps) happens
-inside it, so a single writer owns the trust store. `id`, `discover`, `peers`
-and `unpair` stay offline commands; `wsf unpair` takes the same lock and
-refuses while a node runs, pointing to `wsf console unpair <id>`.
+state change (pair, accept, unpair, permissions, placement, key maps,
+contexts) happens inside it, so a single writer owns the trust store. `id`,
+`discover`, `peers` and `unpair` stay offline commands; `wsf unpair` takes the
+same lock and refuses while a node runs, pointing to `wsf console unpair <id>`.
 
 `wsf console` connects to the service of its home. With words it runs one
 command line and prints the reply, exiting with 1 on an error; without, it is
@@ -214,7 +216,13 @@ machines can be tested without codecs or windows. `listen`, `unlisten`,
 `volume`, `mute`, `unmute` and `audio` do the same for sounds of peers
 (`listen` with a destination: `speakers` or `virtual-mic`);
 `--test-audio` replaces the audio host by the synthetic one, which sends tones
-and only counts what it plays. On Wayland the injector
+and only counts what it plays. `contexts` lists the workstation contexts and
+`context save|update|switch|rename|delete|show` works on one, named by ID, ID
+prefix or name; `context <ctx> clipboard <id> on|off` and `context <ctx>
+forget <id>` change this device's part only. Save, update, switch, rename and
+delete return at once and run on a task of their own: this device's part
+first, then every device of the context in parallel; the report arrives as
+`contexts` event lines, one per device. On Wayland the injector
 starts the RemoteDesktop portal session before the node, waiting for the
 permission dialog, because the screens come from that session.
 
@@ -236,8 +244,8 @@ install was refused or failed, not when there is nothing to install.
 Inside the process (`crates/wsf-cli`):
 
 - `commands`: the console grammar, one line in and the text it prints out.
-  Results that arrive later (pairing, unpairing, ping) are published as event
-  lines instead of printed.
+  Results that arrive later (pairing, unpairing, ping, contexts) are published
+  as event lines instead of printed.
 - `service`: the `Service` that both `run` and `service` build around the
   node. It turns node events into event lines (and `Changed`), keeps the last
   200 lines, holds the one pending pairing prompt with its id, builds
@@ -724,7 +732,8 @@ encoder is `NvEncoder` where NVENC can encode the stream, else `VaEncoder`
   from the async threads.
 - Per peer the node keeps the peer's latest announcement. A peer counts as
   shared while it announced `share: true`, the session is up, this device
-  allows it and has an adapter. Peers that stop qualifying are dropped at once
+  allows it and has an adapter, and the active workstation context does not
+  pause it (`clipboard_off`, D60). Peers that stop qualifying are dropped at once
   and reported; new ones are handed to the watcher.
 - The watcher is a `std` thread that runs only while at least one peer is
   shared. It reads the change counter, reports the new peers after that read
@@ -733,7 +742,7 @@ encoder is `NvEncoder` where NVENC can encode the stream, else `VaEncoder`
   and pushed to every shared peer on a new stream. A watcher that is no longer
   the current one stops at its next tick and reports nothing.
 - Text received goes through the receiver's checks (size, UTF-8, its own
-  permission at that moment) and is written on the blocking pool.
+  permission and pause at that moment) and is written on the blocking pool.
 - Adapters: `wsf-platform/src/windows/clipboard.rs` (a thread with a
   message-only window does every open, read and write; the sequence number
   is read directly), `src/macos/clipboard.rs` (the general pasteboard, an

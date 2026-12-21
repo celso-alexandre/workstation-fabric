@@ -8,7 +8,7 @@ changes: there are no deployed peers to stay compatible with. Phase 2a added
 `Control::Screens`, the input stream and pointer datagrams, Phase 3b display
 requests and media connections, without bumping the minor version. From the
 first release on, the minor version rules below apply: minor version 1 added
-audio streams.
+audio streams and workstation contexts.
 
 ## Transport
 
@@ -132,6 +132,7 @@ enum StreamOpen {
     Display(DisplayRequest),       // see "Display streams"
     Clipboard,                     // see "Clipboard"
     Audio(AudioRequest),           // minor 1, see "Audio streams"
+    Context(ContextRequest),       // minor 1, see "Contexts"
 }
 ```
 
@@ -145,10 +146,11 @@ in minor version N is sent only when the effective minor version is at least
 N. Variants are only ever appended, never reordered or removed within a major
 version. Receiving an unknown variant is a `PROTOCOL_ERROR`.
 
-The minor version is 1. Minor version 1 added `StreamOpen::Audio`; a node
-opens such a stream only on a session whose peer announced at least 1 in its
-`Hello`, and otherwise reports that the peer's version cannot stream audio.
-A 0.1.1 build (minor 0) would close the whole session on it.
+The minor version is 1. Minor version 1 added `StreamOpen::Audio` and
+`StreamOpen::Context`; a node opens such a stream only on a session whose peer
+announced at least 1 in its `Hello`, and otherwise reports that the peer's
+version cannot stream audio or does not know contexts. A 0.1.1 build (minor 0)
+would close the whole session on either.
 
 The variants added while the minor version was 0 were not gated: nothing was
 released then. `Control::Clipboard` is the exception that matters between
@@ -666,7 +668,8 @@ Plain text goes between two paired devices while both allow each other the
 shares its clipboard with the receiver now. A node sends `share: true` when its
 user allows the peer, and at the start of every later session while the
 permission holds. It sends `share: false` when the user withdraws the
-permission. It never sends either to a peer whose permission its user never
+permission, and when the active workstation context pauses the clipboard with
+the peer (`share` is the permission and not the pause, see "Contexts"). It never sends either to a peer whose permission its user never
 granted, because a build without the variant closes the session (see "Minor
 versions"). A node without a clipboard adapter sends nothing. After quick
 changes the last message sent matches the permission at that moment.
@@ -675,9 +678,10 @@ The receiver keeps the peer's latest announcement for the session. It forgets
 it when the session ends or another session to that peer takes over; the peer
 announces again on the new one.
 
-The clipboard is shared with a peer while four things hold: the session is up,
-the local permission allows the peer, the peer's latest announcement is
-`share: true`, and this device has a clipboard adapter.
+The clipboard is shared with a peer while five things hold: the session is up,
+the local permission allows the peer, the active workstation context does not
+pause it, the peer's latest announcement is `share: true`, and this device has
+a clipboard adapter.
 
 ### Text stream
 
@@ -687,8 +691,8 @@ and finishes its side. There is no length prefix: the text ends with the
 stream. At most 1 MiB (`MAX_CLIPBOARD`, 1 048 576 bytes) is sent or accepted.
 
 The receiver reads to the end within 5 s. It drops text over 1 MiB, text that
-is not valid UTF-8, and text from a peer that it does not allow at the moment
-of writing; none of these closes the connection. Then it writes the text to the
+is not valid UTF-8, and text from a peer that it does not allow, or that the
+active context pauses, at the moment of writing; none of these closes the connection. Then it writes the text to the
 local clipboard. It finishes its own side of the stream once the text was
 handled, written or dropped, and sends nothing on it. The sender does not wait
 for that.
@@ -825,6 +829,117 @@ struct AudioFeedback {
   most faster or slower so that the delay stays at its target (D49), scaled by
   its volume and mute, and added to the output, which is clamped to ±1.
 
+## Contexts
+
+A workstation context is a named setup across devices. Each device keeps
+only its own part in `contexts.json`, under a context ID that all devices of
+the context share: 16 random bytes made by the device that saved it first. A
+peer never sends a part: a request carries an ID, a name and an operation, and
+the receiver saves, applies, renames or deletes its own part. Added in minor
+version 1. Implemented in `wsf-core` (`context.rs`, `node/context.rs`).
+Decisions D58 to D60 in [DECISIONS.md](DECISIONS.md).
+
+### Context request
+
+The requester opens a bidirectional stream on the session connection, only to
+a peer whose `Hello` says minor version 1 or later (see "Minor versions"),
+writes one frame and finishes its side. The receiver answers with one frame
+and finishes its side.
+
+```rust
+struct ContextRequest {
+    id: ContextId,          // 16 bytes, as 32 lowercase hex digits
+    name: String,
+    op: ContextOp,
+}
+enum ContextOp {
+    Save { devices: Vec<DeviceId> },   // every device of the context,
+                                       // the requester included
+    Switch,
+    Rename,
+    Delete,
+}
+
+// Receiver to requester, one frame.
+enum ContextReply {
+    Done { items: Vec<ItemReport> },
+    Rejected { reason: ContextReject },
+}
+struct ItemReport { item: String, error: Option<String> }
+enum ContextReject { NotAllowed, Unknown, TooMany, Failed }
+```
+
+The receiver:
+
+1. Answers `NotAllowed` if the requester lacks the `contexts` permission
+   (see [SECURITY.md](SECURITY.md)).
+2. Takes its context lock: one request or local operation on its parts at a
+   time.
+3. By operation:
+   - `Switch`: if a context with that ID is here and names the requester, it
+     makes this device's setup that part's setup (see "Switching"), makes the
+     context active and answers `Done` with one item per change. Otherwise
+     `Unknown`, also when the ID is here but does not name the requester.
+   - `Save`: a context with that ID that does not name the requester:
+     `NotAllowed`. One that does: its setup becomes this device's current
+     setup, its name the request's, its devices the request's list without
+     this device. None: a new one with this device's current setup, or
+     `TooMany` when there are 32. A save never creates, changes or removes
+     this device's own settings (the clipboard pause). `Done` with one item:
+     what the part holds now.
+   - `Rename`: if it is here and names the requester, the name changes and
+     the answer is `Done` without items. Otherwise `Unknown`.
+   - `Delete`: if it is here and names the requester, it is deleted; if it was
+     active, no context is. A part that holds this device's own settings stays
+     instead, without the requester among its devices, and the answer is
+     `Done` with the item `kept on this device` and the error `it holds this
+     device's own settings; delete it there`. Otherwise `Unknown`.
+   - `Failed` when `contexts.json` cannot be saved.
+4. Reports what it did as an event: the service prints, for example,
+   `MacBook switched this device to context Work: 3 changes, 1 failed`.
+   Refusals are logged.
+
+Everything in a request and a reply is untrusted, on both ends. A name is
+sanitized ("Untrusted strings"), capped at 40 characters and `Unnamed` when
+empty. `devices` loses repeats, gets the requester if it lacks it, and is
+capped at 16. Of a reply at most 64 items are kept, each item capped at 160
+characters and each error at 200 after sanitizing. The frame cap (64 KiB)
+bounds the rest.
+
+### Switching
+
+A part is a whole setup: switching makes this device's layout equal to it.
+What the part lacks is removed, and what is the same stays untouched, so a
+stream both keep does not restart. The changes go through the functions of
+the console commands, with their checks, in this order: placements, key
+maps, displays shown on local monitors, sounds played, then volumes and
+mutes; within each kind removals come first. Displays compare by peer,
+monitor position and size, and target, not by slot; sounds by peer and
+source, and another destination moves a sound. A display on a monitor that is
+not connected now is still set and waits for it. An item for a device that is
+no longer paired fails with `not paired with this device`. Every change that
+fails is reported with its error and nothing is undone. The context becomes
+active also when items failed; changing the setup by hand later keeps it
+active.
+
+A display or a sound is a request that its source accepts or refuses later
+with its own permissions, so its item says what was set ("shows", "plays on"),
+not that it plays. The snapshot shows each display and sound of the active
+context with the live state of its stream.
+
+### Order and timeouts
+
+The requester does its own part first under its context lock, releases the
+lock, then asks every device of the context in parallel. Each exchange, from
+opening the stream to reading the reply, is bounded by 20 s
+(`Timeouts::context_reply`). A device that is not connected, whose minor
+version is 0, that does not answer in time, or whose stream or frame fails is
+reported as such and is not caught up later. A receiver forwards nothing.
+
+No lock is held while waiting for a peer, so two devices that switch at the
+same moment never wait on each other. Their setups may end up crossed: each
+device applies the request that reached it last. This is a known limit.
+
 ## Pairing (`wsf-pair/1`)
 
 Pairing is a numeric comparison with a commit-reveal step, bound to the TLS
@@ -937,7 +1052,7 @@ Service to client:
 |---|---|
 | `hello {version}` | Must come first; anything before it gets an `err`. A different version gets an `err` naming both versions, and the service closes the connection. The version is 1 |
 | `snapshot` | The whole state, below |
-| `run {line}` | One console command line, the same grammar as the console (`help` lists it). `ok` carries the text the console prints, `err` the error. Results that come later (pairing, unpairing, ping) arrive as `line` events |
+| `run {line}` | One console command line, the same grammar as the console (`help` lists it). `ok` carries the text the console prints, `err` the error. Results that come later (pairing, unpairing, ping, contexts) arrive as `line` events |
 | `pair_answer {prompt, accept}` | Answers the pending pairing prompt with that id. Any other id gets an `err` and changes nothing |
 | `subscribe` | Events follow on this connection, possibly before the reply. A client that falls behind gets `changed` in place of what it missed |
 | `raise` | Sent to every subscriber as the `raise` event, so a second app can bring up the window of the first |
@@ -945,7 +1060,7 @@ Service to client:
 
 Events: `changed` (state changed: fetch a snapshot), `line {time_ms, kind,
 text}` with `kind` one of `network`, `pairing`, `control`, `displays`,
-`clipboard`, `audio`, `other` (the lines the console prints), `pairing {prompt}` (a
+`clipboard`, `audio`, `contexts`, `other` (the lines the console prints), `pairing {prompt}` (a
 prompt appeared, or `null`: it is gone) and `raise`. At most one prompt is
 pending; a newer one rejects the older, and each gets a new id. A prompt
 nobody answers within 120 s is rejected and removed (`pairing {prompt: null}`,
@@ -967,19 +1082,29 @@ configuration text, the counters as text lines), `local_screens`,
 the map fully contains), `audio` (role, peer, source, state text,
 configuration text, volume, muted, the counters as text lines),
 `audio_capture` (the sources this device captures for peers), `pairing`
-(window open, seconds left, the prompt) and
-`lines` (the last 200 event lines). Fields are only added within a version.
+(window open, seconds left, the prompt),
+`lines` (the last 200 event lines), `contexts` (this device's parts: ID, name,
+the other devices, `active`, `matches` (the setup is what switching sets),
+`items` (text, and for the active context the live state of each display and
+sound), `clipboard_off`, `saved_at`), `context_report` (the last operation
+started here that ended: per device what it did) and `context_busy` (an
+operation started here waits for devices). Fields are only added within a
+version.
 
 ## Untrusted strings
 
 Device names and platform strings received from the network (mDNS TXT,
-`PairHello`, `PairCommit`, `Hello`) are sanitized where they enter the node:
+`PairHello`, `PairCommit`, `Hello`), context names and the items of a context
+reply are sanitized where they enter the node:
 control characters (which neutralizes ANSI escapes, `
 ` and `
 `) and bidi
 controls (U+200E, U+200F, U+061C, U+202A to U+202E, U+2066 to U+2069) are
 removed, the result is trimmed and capped at 64 characters, and an empty
 result becomes `unnamed`.
+Context names are capped at 40 characters instead and become `Unnamed` when
+empty; the items of a context reply at 160 characters and their errors at 200
+(see "Contexts").
 
 ## Close codes
 

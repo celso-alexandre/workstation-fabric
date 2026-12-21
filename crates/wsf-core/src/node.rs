@@ -7,10 +7,11 @@
 //!
 //! Control episodes (input stream, pointer datagrams) live in `input`,
 //! display streams in `display`, audio streams in `audio`, the shared clipboard
-//! in `clipboard`.
+//! in `clipboard`, workstation contexts in `context`.
 
 mod audio;
 mod clipboard;
+mod context;
 mod display;
 mod input;
 
@@ -32,6 +33,7 @@ use tokio::time::{Instant, sleep, timeout};
 use tracing::{debug, info, warn};
 
 use crate::audio::{AudioConfig, AudioHost, AudioSource};
+use crate::context::{ContextAction, ContextId, ContextReport, ContextStore};
 use crate::discovery::{self, DiscoveredPeer, Discovery};
 use crate::kvm::{InputInjector, Layout, Lease, Ownership, Side};
 use crate::pairing::{self, Exchange, Local, PendingPairing, format_code};
@@ -50,6 +52,7 @@ use crate::{
 };
 pub use audio::{AudioRole, AudioStats, AudioStatus};
 pub use clipboard::Clipboard;
+pub use context::{ContextStatus, ContextsStatus};
 pub use display::{DisplayRole, DisplayState, DisplayStats, DisplayStatus};
 
 /// Default UDP port.
@@ -96,6 +99,9 @@ pub struct Timeouts {
     /// How often the local clipboard's change counter is read while the
     /// clipboard is shared.
     pub clipboard_poll: Duration,
+    /// Bounds a request to a peer about a workstation context, from opening
+    /// the stream to its reply.
+    pub context_reply: Duration,
 }
 
 impl Default for Timeouts {
@@ -115,6 +121,7 @@ impl Default for Timeouts {
             display_silence: Duration::from_secs(3),
             display_retry: Duration::from_secs(1),
             clipboard_poll: Duration::from_millis(250),
+            context_reply: Duration::from_secs(20),
         }
     }
 }
@@ -246,6 +253,21 @@ pub enum NodeEvent {
         stream: u32,
         reason: String,
     },
+    /// An operation on a context started on this device ended, with what
+    /// each device did.
+    ContextDone {
+        report: ContextReport,
+    },
+    /// A peer saved, switched, renamed or deleted this device's part of a
+    /// context. `changed` and `failed` count its items.
+    ContextApplied {
+        by: DeviceId,
+        id: ContextId,
+        name: String,
+        op: ContextAction,
+        changed: usize,
+        failed: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,6 +363,12 @@ struct State {
     /// and stream.
     pending_media: HashMap<(DeviceId, u32), oneshot::Sender<quinn::Connection>>,
     clipboard: clipboard::Sharing,
+    /// This device's parts of workstation contexts.
+    contexts: ContextStore,
+    /// The report of the last operation started here that ended.
+    context_report: Option<ContextReport>,
+    /// Operations started here that wait for peers.
+    context_busy: usize,
 }
 
 impl State {
@@ -397,6 +425,9 @@ struct Inner {
     clipboard: Mutex<Option<clipboard::Local>>,
     has_clipboard: bool,
     audio: audio::Audio,
+    /// Taken while this device saves or applies its own part of a context;
+    /// never while waiting for a peer.
+    context_lock: tokio::sync::Mutex<()>,
 }
 
 /// A running node. Call [`shutdown`](Node::shutdown) to stop it gracefully;
@@ -416,6 +447,12 @@ impl Node {
         let name = device_name(&cfg.home, cfg.device_name.as_deref())?;
         let trust = TrustStore::load(&cfg.home)?;
         let layout = Layout::load(&cfg.home)?;
+        let contexts = ContextStore::load(&cfg.home, identity.id())?;
+        // The active context's clipboard pause holds from the start.
+        let mut clipboard = clipboard::Sharing::default();
+        clipboard.paused = contexts.active().map_or_else(Default::default, |c| {
+            c.clipboard_off.iter().copied().collect()
+        });
         let mut kvm = KvmController::default();
         kvm.set_layout(layout.placements());
         let socket = bind_socket(cfg.bind)?;
@@ -474,7 +511,10 @@ impl Node {
                 listens: BTreeMap::new(),
                 speaking: BTreeMap::new(),
                 pending_media: HashMap::new(),
-                clipboard: clipboard::Sharing::default(),
+                clipboard,
+                contexts,
+                context_report: None,
+                context_busy: 0,
             }),
             unauthenticated: Arc::new(Semaphore::new(MAX_UNAUTHENTICATED)),
             next_id: AtomicU64::new(1),
@@ -494,6 +534,7 @@ impl Node {
             has_clipboard: cfg.clipboard.is_some(),
             clipboard: Mutex::new(cfg.clipboard.map(clipboard::Local::new)),
             audio: audio::Audio::new(cfg.audio_host),
+            context_lock: tokio::sync::Mutex::new(()),
         });
         info!(id = %inner.identity.id(), name = %inner.name, %local_addr, "node started");
         {
@@ -1541,6 +1582,9 @@ async fn serve_streams(inner: Arc<Inner>, peer: DeviceId, conn: quinn::Connectio
                 }
                 Ok(Ok(StreamOpen::Audio(request))) => {
                     audio::serve(inner, peer, request, conn, (send, recv)).await;
+                }
+                Ok(Ok(StreamOpen::Context(request))) => {
+                    context::serve(inner, peer, request, send).await;
                 }
                 Ok(Err(Error::Protocol(e))) => {
                     warn!(peer = %peer.short(), "invalid first frame of a stream: {e}");

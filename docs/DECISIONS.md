@@ -1985,3 +1985,112 @@ that invites loops).
 
 Would change: a signing route the project can use, or a setup that needs a
 call on Windows with the microphone of another device.
+
+## D58. Workstation contexts: each device keeps its own part (2026-12-21)
+
+Decided without review on 2026-12-21. Research in
+[research/contexts.md](research/contexts.md).
+
+1. **A context is a named setup across devices, stored in parts.** Each
+   device keeps only its own part in `contexts.json`, under a context ID that
+   all devices of the context share: 16 random bytes, made by the device that
+   saved it first. A part holds what `layout.json` holds (placements, displays
+   shown on local monitors, key maps, sounds played with volume, mute and
+   destination), the devices the context names, and this device's own
+   policies (D60). Permissions are not part of a context.
+2. **A peer never sends a part.** Saving, switching, renaming and deleting
+   cross the network as an ID, a name and an operation; each device saves or
+   applies only its own setup. So a device's setup is only ever written from
+   its own state or its own user, and what `wsf` parses from a peer for this
+   feature is an ID, a name, a list of device IDs and a report.
+3. **A context is a whole setup, not a patch.** Switching makes the layout
+   equal to the part: what the part lacks is removed. Unchanged items are left
+   alone, so a stream that both setups keep does not restart. Each change goes
+   through the same function as the console command for it, with its checks
+   (a paired device, a ready virtual microphone, releasing a destination), and
+   reports its own error.
+4. **What switching reports.** For each item that changed: what was set, or
+   why it failed. A display or a sound is a request that its source accepts or
+   refuses afterwards with its own permissions, so the report says what was
+   set ("shows", "plays on"), and the Contexts page shows each item of the
+   active context next to the live state of its stream.
+5. **The active context is stored**, so its policies hold after a restart.
+   Changing the setup by hand keeps it active; the snapshot says whether the
+   setup still matches the part.
+6. **Limits.** 32 contexts per device, 16 devices per context, names of 1 to
+   40 characters, unique on a device when saved or renamed there. Unpairing a
+   device removes it from every context, as it is removed from `layout.json`.
+
+Prior art ([research/contexts.md](research/contexts.md)): PowerToys
+Workspaces, autorandr, kanshi and DisplayFusion each keep the setup of one
+machine; none coordinates several. PowerToys Workspaces reports each app and
+undoes nothing; Home Assistant's scenes skip what does not exist and leave the
+rest applied; kanshi applies a profile whole or forgets it. Contexts follow
+the first two.
+
+Rejected: one device storing every device's part and sending each its part on
+a switch (a peer could then write any setup onto another device, and every
+part would be parsed from the network); a part as a patch of the items it names
+(switching would depend on what was set before); permissions in a context (a
+switch would grant rights).
+
+Would change: users who want to edit another device's part from one place;
+a need to catch up a device that was offline during a switch.
+
+## D59. Switching across devices: one stream per request, a new permission (2026-12-21)
+
+Decided without review on 2026-12-21.
+
+1. **`StreamOpen::Context`**, appended in protocol minor 1, which no release
+   speaks (0.1.0 and 0.1.1 speak minor 0, as `main` does): a request (ID, name,
+   operation) and one reply. Operations: save (with the devices of the
+   context), switch, rename, delete. Sent only to a peer whose `Hello` says at
+   least minor 1; an older peer is reported as such.
+2. **A new permission, `contexts`**, per peer and off by default, as every
+   capability (SECURITY.md, "Rules for later phases"): the peer may save,
+   switch, rename and delete this device's parts of contexts that name it, and,
+   from Phase 6's actions on, a switch from it runs the actions this device
+   saved in that context. A request for a context that does not name the
+   requester is answered as if the context did not exist.
+3. **What a peer may touch.** A peer's save replaces only the setup of this
+   device's part, never its policies or actions; those are set only on the
+   device itself. A peer's delete removes a part that holds no policy or action
+   of this device; one that holds some stays, without the requester in its
+   devices, and the report says so.
+4. **Order.** The device that saves or switches does its own part first under
+   a lock, releases the lock, then asks the devices of the context in parallel,
+   each within 20 s. A device applies only its own part and forwards nothing
+   (no chains, D15). Because no lock is held while waiting, two devices that
+   switch at once cannot wait on each other; their setups may end up crossed,
+   a known limit.
+5. **Partial failure.** Every item that can be applied is applied, nothing is
+   rolled back, and the report lists per device (done, not allowed, unknown
+   context, not connected, older version, timed out, failed) and per item what
+   failed. A device that was not connected is not caught up later. Both ends
+   print an event line: the device that switches, and each device switched by
+   a peer. The report and every string in it are untrusted: sanitized and
+   capped (64 items, 160 and 200 characters).
+6. **Who is asked.** A new context names every device connected when it is
+   saved (at most 15, so 16 with the device that saves), also one that
+   refused, so that an update after the permission is granted fills its part.
+   Update, switch, rename and delete go to the devices the context names.
+
+Rejected: messages on the control stream (a request needs a reply with a
+timeout, which a stream of its own gives, as for display and audio requests);
+the control permission as the gate (letting a peer drive the keyboard and
+letting it rearrange this device's displays and sound are different trust);
+undoing a switch when an item fails (a half-applied setup is easier to finish
+by hand than a silent rollback, and the request asked for no rollback).
+
+Would change: a third party that switches contexts (for example automation
+from outside the devices), or reports that crossed switches happen in use.
+
+## D60. Clipboard and notification policies per context (2026-12-21)
+
+Decided without review on 2026-12-21.
+
+1. **Clipboard: a pause, never a grant.** A context names peers the clipboard
+   is not shared with while it is active. The pause sits on top of the
+   `clipboard` permission (D35): this device announces that it does not share,
+   stops sending and stops writing, and `peers.json` is unchanged. A context
+   cannot turn sharing on for a peer that the permission does not allow.

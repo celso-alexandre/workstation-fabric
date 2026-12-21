@@ -37,7 +37,10 @@ feature is reachable from the app.
    sound per application, and virtual microphones on Linux (a PipeWire
    source) and macOS (a plug-in the app installs). Nothing of it has played
    a sound on a real machine yet.
-5. **Then Phases 6 and 7** in order.
+5. **Then Phases 6 and 7** in order. Phase 6 started on 2026-12-21 (D58 to
+   D60): contexts in the core, the protocol and the console, each device
+   keeping and applying only its own part, behind a new `contexts`
+   permission; tested on one PC. The app's pages and the actions come next.
 
 This departs from the rule above that every phase lands on all three systems
 before the next: Phase 3 stays open meanwhile. See D36.
@@ -224,6 +227,11 @@ never run is listed in [PROGRESS.md](PROGRESS.md).
 - Saved configurations with display, input and audio routing, application
   launch, window placement, monitor switching over DDC/CI, notification and
   clipboard policies, partial-failure handling.
+- Started on 2026-12-21 (D58 to D60): a context is saved and switched across
+  devices, each keeping only its own part (placements, key maps, displays
+  shown, sounds played) with a clipboard pause per context; a switch applies
+  what it can and reports the rest. Applications, windows, DDC/CI,
+  notifications and the app's pages come later.
 
 ## Phase 7: production readiness
 

@@ -150,14 +150,7 @@ impl Node {
 
     /// Places a paired peer next to this device, or removes it with `None`.
     pub fn place(&self, id: DeviceId, side: Option<Side>) -> Result<()> {
-        let mut st = self.inner.lock();
-        if side.is_some() && !st.trust.contains(id) {
-            return Err(Error::UnknownDevice(id.to_string()));
-        }
-        st.layout.place(id, side)?;
-        let placements = st.layout.placements().to_vec();
-        st.kvm.set_layout(&placements);
-        Ok(())
+        self.inner.place(id, side)
     }
 
     /// The key map for keys this device sends to `id`, if it has one.
@@ -169,11 +162,7 @@ impl Node {
     /// with `None` or a map that changes nothing. Applies from the next
     /// control episode.
     pub fn set_keymap(&self, id: DeviceId, map: Option<KeyMap>) -> Result<()> {
-        let mut st = self.inner.lock();
-        if !st.trust.contains(id) {
-            return Err(Error::UnknownDevice(id.to_string()));
-        }
-        st.layout.set_keymap(id, map)
+        self.inner.set_keymap(id, map)
     }
 
     /// Starts controlling `id` at the centre of its primary screen.
@@ -224,6 +213,27 @@ fn kvm_error(e: StartError) -> Error {
 }
 
 impl Inner {
+    /// See [`Node::place`].
+    pub(super) fn place(&self, id: DeviceId, side: Option<Side>) -> Result<()> {
+        let mut st = self.lock();
+        if side.is_some() && !st.trust.contains(id) {
+            return Err(Error::UnknownDevice(id.to_string()));
+        }
+        st.layout.place(id, side)?;
+        let placements = st.layout.placements().to_vec();
+        st.kvm.set_layout(&placements);
+        Ok(())
+    }
+
+    /// See [`Node::set_keymap`].
+    pub(super) fn set_keymap(&self, id: DeviceId, map: Option<KeyMap>) -> Result<()> {
+        let mut st = self.lock();
+        if !st.trust.contains(id) {
+            return Err(Error::UnknownDevice(id.to_string()));
+        }
+        st.layout.set_keymap(id, map)
+    }
+
     /// Asks the current episode (with `peer`, or any) to end. A controller
     /// also restores local input right here.
     pub(super) fn end_episode(
@@ -250,7 +260,8 @@ impl Inner {
     }
 
     /// A peer was unpaired: end its episode, display and audio streams, drop
-    /// its placement, assignments, listens and screens.
+    /// its placement, assignments, listens and screens, and its entries and
+    /// items in every context.
     pub(super) fn forget_peer(self: &Arc<Self>, st: &mut State, peer: DeviceId) {
         self.end_episode(st, Some(peer), "unpaired", RevokeReason::Unpaired);
         st.end_displays(Some(peer), "unpaired", DisplayEnd::Unpaired);
@@ -263,6 +274,10 @@ impl Inner {
         if let Err(e) = st.layout.forget(peer) {
             warn!("cannot save layout.json: {e}");
         }
+        if let Err(e) = st.contexts.forget(peer) {
+            warn!("cannot save contexts.json: {e}");
+        }
+        st.clipboard.forget_pause(peer);
         // A virtual microphone kept for its listens closes once none is left.
         for to in destinations {
             self.release(to);

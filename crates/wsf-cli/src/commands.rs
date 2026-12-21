@@ -3,11 +3,13 @@
 
 use std::env;
 use std::fmt::Write;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use wsf_core::audio::{AudioConfig, AudioSource, Destination};
+use wsf_core::context::{ContextAction, ContextId, ContextReport, DeviceOutcome, counts};
 use wsf_core::control::{LineKind, PairingPrompt, ServiceSettings};
 use wsf_core::keymap::{FKeys, KeyMap, PRESETS, key_name, parse_key};
 use wsf_core::kvm::{Ownership, Side};
@@ -78,13 +80,14 @@ fn describe_ownership(node: &Node) -> String {
 fn describe_permissions(peer: &PairedPeer) -> String {
     let word = |allowed| if allowed { "allowed" } else { "denied" };
     format!(
-        "control {} view {} extend {} clipboard {} audio {} microphone {}",
+        "control {} view {} extend {} clipboard {} audio {} microphone {} contexts {}",
         word(peer.allow_control),
         word(peer.allow_view),
         word(peer.allow_extend),
         word(peer.allow_clipboard),
         word(peer.allow_audio),
-        word(peer.allow_microphone)
+        word(peer.allow_microphone),
+        word(peer.allow_contexts)
     )
 }
 
@@ -252,7 +255,266 @@ pub fn describe_event(node: &Node, event: &NodeEvent) -> (LineKind, String) {
             };
             (Audio, text)
         }
+        // One line per device.
+        NodeEvent::ContextDone { report } => (Contexts, describe_report(report).join("\n")),
+        NodeEvent::ContextApplied {
+            by,
+            name,
+            op,
+            changed,
+            failed,
+            ..
+        } => {
+            let peer = peer_name(node, *by);
+            let text = match op {
+                ContextAction::Switch => format!(
+                    "{peer} switched this device to context {name}: {}",
+                    describe_counts(*changed, *failed)
+                ),
+                ContextAction::Save | ContextAction::Update => {
+                    format!("{peer} saved this device's setup in context {name}")
+                }
+                ContextAction::Rename => format!("{peer} renamed a context to {name}"),
+                ContextAction::Delete if *failed > 0 => format!(
+                    "{peer} deleted context {name}; it stays on this device: it holds this device's own settings"
+                ),
+                ContextAction::Delete => format!("{peer} deleted context {name}"),
+            };
+            (Contexts, text)
+        }
     }
+}
+
+/// A paired device's name, else its short ID.
+fn peer_name(node: &Node, id: DeviceId) -> String {
+    let peer = node.peers().into_iter().find(|p| p.peer.id == id);
+    peer.map_or_else(|| id.short(), |p| p.peer.name)
+}
+
+/// `3 changes` or `3 changes, 1 failed`.
+fn describe_counts(changed: usize, failed: usize) -> String {
+    let changes = match changed {
+        1 => "1 change".to_string(),
+        n => format!("{n} changes"),
+    };
+    match failed {
+        0 => changes,
+        n => format!("{changes}, {n} failed"),
+    }
+}
+
+/// The lines of a report, one per device, this device first.
+pub fn describe_report(report: &ContextReport) -> Vec<String> {
+    let line = |(i, d): (usize, &wsf_core::context::DeviceReport)| {
+        let who = if i == 0 { "this device" } else { &d.name };
+        let what = describe_outcome(report.op, &d.outcome);
+        format!("context {}: {who}: {what}", report.name)
+    };
+    report.devices.iter().enumerate().map(line).collect()
+}
+
+fn describe_outcome(op: ContextAction, outcome: &DeviceOutcome) -> String {
+    let item = |i: &wsf_core::context::ItemReport| match &i.error {
+        Some(e) => format!("{}: {e}", i.item),
+        None => i.item.clone(),
+    };
+    match outcome {
+        DeviceOutcome::Done { items } if op == ContextAction::Switch => {
+            let (changed, failed) = counts(items);
+            if changed + failed == 0 {
+                return "nothing to change".into();
+            }
+            let failures: Vec<String> = (items.iter())
+                .filter(|i| i.error.is_some())
+                .map(item)
+                .collect();
+            match failures.is_empty() {
+                true => describe_counts(changed, failed),
+                false => format!(
+                    "{}: {}",
+                    describe_counts(changed, failed),
+                    failures.join("; ")
+                ),
+            }
+        }
+        DeviceOutcome::Done { items } if items.is_empty() => "done".into(),
+        DeviceOutcome::Done { items } => items.iter().map(item).collect::<Vec<_>>().join("; "),
+        DeviceOutcome::NotAllowed => {
+            "not allowed; allow this device to switch contexts there".into()
+        }
+        DeviceOutcome::Unknown => "does not have this context".into(),
+        DeviceOutcome::TooMany => "has too many contexts".into(),
+        DeviceOutcome::NotConnected => "not connected".into(),
+        DeviceOutcome::OlderVersion => "its version does not know contexts".into(),
+        DeviceOutcome::TimedOut => "no answer in time".into(),
+        DeviceOutcome::Failed(e) => format!("failed: {e}"),
+    }
+}
+
+fn print_contexts(out: &mut String, node: &Node) {
+    let status = node.contexts();
+    if status.contexts.is_empty() {
+        say!(
+            out,
+            "no contexts; `context save <name>` saves this setup as one"
+        );
+    }
+    for c in &status.contexts {
+        let state = match (c.active, c.matches) {
+            (true, true) => " active",
+            (true, false) => " active, changed since",
+            _ => "",
+        };
+        let devices: Vec<String> = (c.context.devices.iter())
+            .map(|d| describe_peer(node, *d))
+            .collect();
+        let devices = match devices.is_empty() {
+            true => "no other devices".to_string(),
+            false => format!("with {}", devices.join(", ")),
+        };
+        let (id, name) = (c.context.id.short(), &c.context.name);
+        say!(out, "{id} {name}{state} {devices}");
+    }
+    if status.busy {
+        say!(out, "an operation waits for devices");
+    }
+}
+
+fn print_context(out: &mut String, node: &Node, id: ContextId) {
+    let status = node.contexts();
+    let Some(c) = status.contexts.into_iter().find(|c| c.context.id == id) else {
+        return;
+    };
+    say!(out, "context {}, ID {}", c.context.name, c.context.id);
+    say!(
+        out,
+        "{}",
+        match (c.active, c.matches) {
+            (true, true) => "active, the setup is still the same",
+            (true, false) => "active, the setup changed since",
+            (false, true) => "not active, the setup is the same",
+            (false, false) => "not active",
+        }
+    );
+    let devices: Vec<String> = (c.context.devices.iter())
+        .map(|d| describe_peer(node, *d))
+        .collect();
+    match devices.is_empty() {
+        true => say!(out, "devices: none besides this one"),
+        false => say!(out, "devices: {}", devices.join(", ")),
+    }
+    if c.items.is_empty() {
+        say!(out, "switching to it removes everything set here");
+    } else {
+        say!(out, "switching to it sets here:");
+    }
+    for item in &c.items {
+        match &item.state {
+            Some(state) => say!(out, "  {} ({state})", item.text),
+            None => say!(out, "  {}", item.text),
+        }
+    }
+    let paused: Vec<String> = (c.context.clipboard_off.iter())
+        .map(|d| describe_peer(node, *d))
+        .collect();
+    match paused.is_empty() {
+        true => say!(out, "clipboard: as the permissions allow"),
+        false => say!(
+            out,
+            "clipboard: not shared with {} while active",
+            paused.join(", ")
+        ),
+    }
+}
+
+/// Runs an operation on a context on a task of its own. Its report arrives
+/// as event lines; an error that stops it before any device is asked, as one.
+fn spawn_context<F, Fut>(svc: &Service, op: F)
+where
+    F: FnOnce(Service) -> Fut + Send + 'static,
+    Fut: Future<Output = wsf_core::Result<ContextReport>> + Send,
+{
+    let svc = svc.clone();
+    tokio::spawn(async move {
+        if let Err(e) = op(svc.clone()).await {
+            svc.line(LineKind::Contexts, format!("context: {e}"));
+        }
+    });
+}
+
+fn context_name(node: &Node, id: ContextId) -> String {
+    let status = node.contexts();
+    let found = status.contexts.into_iter().find(|c| c.context.id == id);
+    found.map_or_else(|| id.short(), |c| c.context.name)
+}
+
+const CONTEXT_USAGE: &str = "usage: context save <name> | update <ctx> | switch <ctx> | rename <ctx> <name> | delete <ctx> | show <ctx> | <ctx> clipboard <id-prefix> on|off | <ctx> forget <id-prefix>";
+
+/// `context ...`
+fn context(out: &mut String, svc: &Service, args: &[&str]) -> Result<()> {
+    let node = &svc.node;
+    let resolve = |words: &[&str]| node.resolve_context(&words.join(" "));
+    match args {
+        ["save", name @ ..] if !name.is_empty() => {
+            let name = name.join(" ");
+            say!(out, "saving context {name}");
+            spawn_context(
+                svc,
+                move |svc| async move { svc.node.save_context(&name).await },
+            );
+        }
+        ["update", ctx @ ..] if !ctx.is_empty() => {
+            let id = resolve(ctx)?;
+            say!(out, "saving context {} again", context_name(node, id));
+            spawn_context(
+                svc,
+                move |svc| async move { svc.node.update_context(id).await },
+            );
+        }
+        ["switch", ctx @ ..] if !ctx.is_empty() => {
+            let id = resolve(ctx)?;
+            say!(out, "switching to context {}", context_name(node, id));
+            spawn_context(
+                svc,
+                move |svc| async move { svc.node.switch_context(id).await },
+            );
+        }
+        ["rename", ctx, name @ ..] if !name.is_empty() => {
+            let id = resolve(&[ctx])?;
+            let name = name.join(" ");
+            say!(out, "renaming context {} to {name}", context_name(node, id));
+            spawn_context(svc, move |svc| async move {
+                svc.node.rename_context(id, &name).await
+            });
+        }
+        ["delete", ctx @ ..] if !ctx.is_empty() => {
+            let id = resolve(ctx)?;
+            say!(out, "deleting context {}", context_name(node, id));
+            spawn_context(
+                svc,
+                move |svc| async move { svc.node.delete_context(id).await },
+            );
+        }
+        ["show", ctx @ ..] if !ctx.is_empty() => print_context(out, node, resolve(ctx)?),
+        [ctx @ .., "clipboard", prefix, on @ ("on" | "off")] if !ctx.is_empty() => {
+            let (id, peer) = (resolve(ctx)?, node.resolve(prefix)?);
+            node.set_context_clipboard(id, peer, *on == "on")?;
+            let (name, peer) = (context_name(node, id), describe_peer(node, peer));
+            match *on {
+                "on" => say!(
+                    out,
+                    "context {name} shares the clipboard with {peer} as allowed"
+                ),
+                _ => say!(out, "context {name} pauses the clipboard with {peer}"),
+            }
+        }
+        [ctx @ .., "forget", prefix] if !ctx.is_empty() => {
+            let (id, peer) = (resolve(ctx)?, node.resolve(prefix)?);
+            node.forget_context_device(id, peer)?;
+        }
+        _ => bail!(CONTEXT_USAGE),
+    }
+    Ok(())
 }
 
 /// `WxH`, then optionally `@Hz`, then optionally `x2` for a HiDPI display.
@@ -526,14 +788,17 @@ pub const HELP: &str = "commands:
   accept [secs]             open the pairing window (default 120 s)
   unpair <id-prefix>        remove a paired device
   ping <id-prefix> [count]  measure round-trip time
-  allow <id-prefix> [control|view|extend|clipboard|audio|microphone]  let the
-                            device control this keyboard and mouse (default),
-                            view the screens, add virtual displays and view
-                            those, share the clipboard (plain text, both ways,
-                            only while the device allows this one too), hear
-                            this device's sound or its microphone
-  deny <id-prefix> [control|view|extend|clipboard|audio|microphone]  withdraw
-                            that (takes effect at once)
+  allow <id-prefix> [control|view|extend|clipboard|audio|microphone|contexts]
+                            let the device control this keyboard and mouse
+                            (default), view the screens, add virtual displays
+                            and view those, share the clipboard (plain text,
+                            both ways, only while the device allows this one
+                            too), hear this device's sound or its microphone,
+                            or save, switch, rename and delete this device's
+                            parts of contexts that name it (and run the
+                            actions this device saved in them)
+  deny <id-prefix> [control|view|extend|clipboard|audio|microphone|contexts]
+                            withdraw that (takes effect at once)
   place <id-prefix> left|right|above|below  where the device sits
   unplace <id-prefix>       remove the placement
   keymap                    devices with a key map for the keys sent to them
@@ -572,6 +837,23 @@ pub const HELP: &str = "commands:
   audio                     sounds played here and heard by peers, open
                             destinations and the virtual microphone
   screens                   local and peers' screens
+  contexts                  saved setups across devices: each device keeps its
+                            own part. <ctx> below: an ID, an ID prefix (4
+                            digits or more) or a name
+  context save <name>       save this device's setup as a new context with
+                            every connected device; each saves its own (needs
+                            `contexts` there)
+  context update <ctx>      save this device's setup into it again, and ask
+                            its devices to save theirs
+  context switch <ctx>      make this device's setup the context's, then ask
+                            its devices to switch too
+  context rename <ctx> <name>  rename it here and on its devices
+  context delete <ctx>      delete it here and on its devices
+  context show <ctx>        what switching to it sets here
+  context <ctx> clipboard <id-prefix> on|off  off: do not share the clipboard
+                            with the device while the context is active (the
+                            permission stays)
+  context <ctx> forget <id-prefix>  stop asking that device about the context
   settings                  what `wsf service` starts with (service.json) and
                             what is in effect now
   settings kvm|inject|discovery on|off  change service.json; applies at the
@@ -739,6 +1021,8 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
             }
         }
         ("settings", args) => settings(&mut out, svc, args)?,
+        ("contexts", []) => print_contexts(&mut out, node),
+        ("context", args) => context(&mut out, svc, args)?,
         _ => bail!("unknown command or arguments; type `help`"),
     }
     Ok(out)

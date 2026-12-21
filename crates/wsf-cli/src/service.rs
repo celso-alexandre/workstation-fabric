@@ -11,9 +11,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::{broadcast, watch};
 use wsf_core::control::{
-    AudioInfo, AudioOutputInfo, DeviceInfo, DisplayInfo, Event, EventLine, Handler, KeyMapInfo,
-    LineKind, MAX_LINES, OsPermission, OwnershipInfo, PairingInfo, PairingPrompt, PeerInfo,
-    PeerScreens, Running, ServiceSettings, SessionView, Snapshot,
+    AudioInfo, AudioOutputInfo, ContextInfo, DeviceInfo, DisplayInfo, Event, EventLine, Handler,
+    KeyMapInfo, LineKind, MAX_LINES, OsPermission, OwnershipInfo, PairingInfo, PairingPrompt,
+    PeerInfo, PeerScreens, Running, ServiceSettings, SessionView, Snapshot,
 };
 use wsf_core::keymap::key_name;
 use wsf_core::kvm::Ownership;
@@ -242,7 +242,9 @@ impl Service {
                     open.then(|| Instant::now() + Duration::from_secs(st.window_secs));
             }
             let (kind, text) = describe_event(&self.node, &event);
-            self.line(kind, text);
+            for text in text.lines() {
+                self.line(kind, text.to_string());
+            }
             self.changed();
         }
     }
@@ -277,6 +279,7 @@ impl Service {
                 })
             })
             .collect();
+        let contexts = node.contexts();
         let st = self.state();
         let native_modes = (local_screens.iter())
             .map(|screen| native_mode(&st.native_modes, screen))
@@ -379,6 +382,20 @@ impl Service {
                 prompt: st.prompt.as_ref().map(|(prompt, _)| prompt.clone()),
             },
             lines: st.lines.iter().cloned().collect(),
+            contexts: (contexts.contexts.into_iter())
+                .map(|c| ContextInfo {
+                    id: c.context.id.to_string(),
+                    name: c.context.name,
+                    devices: c.context.devices,
+                    active: c.active,
+                    matches: c.matches,
+                    items: c.items,
+                    clipboard_off: c.context.clipboard_off,
+                    saved_at: c.context.saved_at,
+                })
+                .collect(),
+            context_report: contexts.report,
+            context_busy: contexts.busy,
         }
     }
 }

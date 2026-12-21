@@ -61,6 +61,18 @@ publish a version without a section in this file.
   capture stops with an explanation when the default microphone is that
   virtual microphone. Both ran only against a private PipeWire without
   devices.
+- Workstation contexts in the console: `context save <name>` saves this
+  device's setup (placements, key maps, displays shown, sounds played) as a
+  named context with every connected device, and each device saves its own
+  part. `context switch` puts every device back into its part, removing what
+  the part lacks and leaving the rest running; `context update`, `rename`,
+  `delete` and `show` and `contexts` do the rest. Each device decides with a
+  new permission, `allow <device> contexts`, off by default, and a device
+  only ever applies its own part. The report lists per device and per item
+  what changed and what failed; nothing is undone. A context can pause the
+  clipboard with a device while it is active, without changing the
+  permission. Tested between two devices on one PC only; the app shows
+  contexts in a later step.
 
 ### Changed
 

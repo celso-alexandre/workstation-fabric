@@ -156,6 +156,7 @@ fn capability_word(what: Capability) -> &'static str {
         Capability::Clipboard => "clipboard",
         Capability::Audio => "audio",
         Capability::Microphone => "microphone",
+        Capability::Contexts => "contexts",
     }
 }
 
@@ -2151,6 +2152,7 @@ fn kind_word(kind: LineKind) -> &'static str {
         LineKind::Clipboard => "clipboard",
         LineKind::Other => "other",
         LineKind::Audio => "audio",
+        LineKind::Contexts => "contexts",
     }
 }
 
@@ -2507,6 +2509,9 @@ mod tests {
                 prompt: None,
             },
             lines: Vec::new(),
+            contexts: Vec::new(),
+            context_report: None,
+            context_busy: false,
         }
     }
 

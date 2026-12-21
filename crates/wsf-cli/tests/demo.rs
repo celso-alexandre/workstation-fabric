@@ -398,6 +398,15 @@ fn two_nodes_pair_ping_restart_unpair() {
     a.send("keymap");
     a.expect(&format!("{b_short} beta 3 keys changed, fkeys plain"));
 
+    // A context with a device that does not allow contexts.
+    a.send("context save Desk setup");
+    a.expect("context Desk setup: this device: saved this device's setup: 1 key map");
+    a.expect("context Desk setup: beta: not allowed;");
+    a.send("context show desk setup");
+    a.expect("context Desk setup, ID ");
+    a.expect(&format!("devices: {b_short} beta"));
+    a.expect("  key map for beta");
+
     a.send(&format!("unpair {b_short}"));
     a.expect(&format!("unpaired {b_short}"));
     a.expect(&format!("disconnected {b_short}"));
@@ -405,6 +414,9 @@ fn two_nodes_pair_ping_restart_unpair() {
     b.expect(&format!("disconnected {a_short}"));
     a.send("peers");
     a.expect("no paired devices");
+    a.send("context show Desk setup");
+    a.expect("devices: none besides this one");
+    a.expect("switching to it removes everything set here");
 
     a.quit();
     b.quit();

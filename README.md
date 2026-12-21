@@ -60,6 +60,11 @@ viewed by peers, key maps, diagnostics and settings, a client of the service.
 Compiled for Windows and Linux and type-checked for macOS; the first part ran
 once on the Windows PC against services on 127.0.0.1.
 
+Phase 6 (workstation contexts) has started: a named setup across devices,
+saved and switched from the console. Each device keeps and applies only its
+own part (placements, key maps, displays shown, sounds played) and decides
+with its own permission. Tested between nodes on one Windows PC only.
+
 ## Install
 
 Version 0.1.1 (2026-12-20) is on the
@@ -190,6 +195,14 @@ on the other `listen <id-prefix>` or `listen <id-prefix> microphone`, then
 `unlisten <id-prefix>`. `listen <id-prefix> microphone virtual-mic` plays it
 on a virtual microphone where this device has one (on a Mac, install it
 first from the app's Sound page). Devices on 0.1.1 are never asked.
+
+Contexts: on each device that should follow, `allow <id-prefix> contexts` for
+the device that switches. On that one, set things up and `context save Work`;
+every connected device saves its own setup under the same context. Later
+`context switch Work` puts each device back into its part, and `contexts`,
+`context show Work`, `context update Work`, `context rename Work Office` and
+`context delete Work` do the rest. `context Work clipboard <id-prefix> off`
+pauses the clipboard with that device while the context is active.
 
 ## Documentation
 

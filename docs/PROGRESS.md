@@ -15,7 +15,8 @@ status below); nothing of it has met a second machine. Releases 0.1.0 and 0.1.1
 followed; since 2026-12-20 the work is Phase 3 again ([ROADMAP.md](ROADMAP.md),
 D36), and Phase 4 (audio) started the same day: its core tested in
 simulation, an adapter per OS that no real machine has run (Phase 4 status
-below). Criteria are
+below). Phase 6 (workstation contexts) started on 2026-12-21 in the core,
+the protocol and the console (Phase 6 status below). Criteria are
 from [ROADMAP.md](ROADMAP.md); levels from
 [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md). Where a status table further down
 says "simulation" or "type-checked", a hardware session may have gone further.
@@ -53,6 +54,42 @@ Windows PC, key maps, locking, pairing and reconnection.
   the project's own signature, its administrator prompt and its device in a
   meeting app.
 - The Sound page and the tray's sound entries: never clicked.
+- Contexts between two machines (D58 to D60): save, switch, rename and
+  delete across devices, the clipboard pause.
+
+## Phase 6 status (2026-12-21)
+
+D58 to D60. Pass 1 builds workstation contexts in the core, the protocol and
+the console: `contexts.json` with this device's parts, the difference between
+two setups, switching through the per-item functions with a report per
+device and per item, `StreamOpen::Context` with save, switch, rename and
+delete, the `contexts` permission, the clipboard pause, the removal of an
+unpaired device from every context, the console commands and the snapshot.
+The app shows nothing of it yet (pass 2); actions come in pass 3. The tests
+below ran on Windows and in WSL (Ubuntu 26.04) on 2026-12-21, between nodes on
+127.0.0.1.
+
+| Item | Status | Evidence |
+|---|---|---|
+| Context ID, `contexts.json` and its bounds, lookup by ID, prefix or name | Unit-tested | Unit tests: the hex form, a file edited by hand (repeated IDs, control characters in names, more than 32 contexts and 16 devices, an active context that is gone), ambiguous names and prefixes |
+| The difference between two setups | Unit-tested | Unit tests: none for equal setups whose slots differ, removals before additions, sounds by device and source with volume and mute, the item texts |
+| A peer's reply made safe | Unit-tested | Unit test: 100 items with escape sequences and bidi controls kept as 64, capped at 160 and 200 characters |
+| Save, switch, rename and delete across two nodes | Done in simulation | `tests/contexts.rs`: both nodes keep the same ID and name with their own setups, both go back on a switch, the other node reports its event; a node that does not allow `contexts` is left alone; a failing item is reported and the rest stays applied, permissions unchanged; a view the source refuses shows as refused in the context; rename and delete reach the other node, which keeps a part with its own clipboard pause |
+| Requests from a device the context does not name | Done in simulation | `tests/contexts.rs`: a third device allowed `contexts` gets `Unknown` for switch, rename and delete and `NotAllowed` for a save, and the context stays as it was |
+| Clipboard pause | Done in simulation | `tests/contexts.rs` with fake clipboards: sharing stops on both nodes when the context is switched to and resumes with another, `peers.json` unchanged on both; after a restart the active context and its pause hold |
+| Crossed switches | Done in simulation | `tests/contexts.rs`: two nodes switch to different contexts at once and both finish well within the 5 s test timeout |
+| Unpairing | Done in simulation | `tests/contexts.rs`: the device leaves the contexts and every item about it, on both nodes |
+| Console (`contexts`, `context save`, `show`) | Done in simulation | The console test with two `wsf run` processes saves a context with a device that does not allow it and shows it before and after unpairing |
+
+### Limits (Phase 6, pass 1)
+
+- Two devices that switch at the same moment may end up crossed: each applies
+  the request that reached it last. Neither waits for the other.
+- A display or a sound in a part is a request: the report says what was set,
+  not whether its source accepted. The snapshot shows the live state of each
+  in the active context.
+- A device that was not connected during an operation is reported as such and
+  is not caught up later.
 
 ## Phase 4 status (2026-12-20)
 

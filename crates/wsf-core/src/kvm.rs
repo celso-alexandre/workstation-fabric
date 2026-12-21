@@ -495,23 +495,53 @@ fn full_volume() -> u8 {
 /// Sounds of peers this device plays, in total. One per peer and source.
 pub const MAX_LISTENS: usize = 16;
 
-#[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
-struct LayoutFile {
-    peers: Vec<Placement>,
+/// What `layout.json` holds, and what a workstation context keeps as this
+/// device's part of a setup.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Setup {
+    pub peers: Vec<Placement>,
     #[serde(default)]
-    views: Vec<ViewAssignment>,
+    pub views: Vec<ViewAssignment>,
     #[serde(default)]
-    keys: Vec<PeerKeys>,
+    pub keys: Vec<PeerKeys>,
     #[serde(default)]
-    listens: Vec<AudioListen>,
+    pub listens: Vec<AudioListen>,
+}
+
+impl Setup {
+    /// Bounds a setup from a file that may have been edited by hand: no
+    /// empty key maps, one listen per peer and source (the first), at most
+    /// [`MAX_LISTENS`], volumes up to 100.
+    pub fn normalize(&mut self) {
+        // Left empty by names that were skipped.
+        self.keys.retain(|k| !k.map.is_empty());
+        let mut seen = Vec::new();
+        self.listens.retain(|l| {
+            let new = !seen.contains(&(l.peer, l.source));
+            seen.push((l.peer, l.source));
+            new
+        });
+        self.listens.truncate(MAX_LISTENS);
+        for listen in &mut self.listens {
+            listen.volume = listen.volume.min(100);
+        }
+    }
+
+    /// Removes everything about a peer.
+    pub fn forget(&mut self, id: DeviceId) {
+        self.peers.retain(|p| p.id != id);
+        self.views.retain(|v| v.peer != id);
+        self.keys.retain(|k| k.peer != id);
+        self.listens.retain(|l| l.peer != id);
+    }
 }
 
 /// The key map for keys sent to `peer`.
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-struct PeerKeys {
-    peer: DeviceId,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PeerKeys {
+    pub peer: DeviceId,
     #[serde(flatten)]
-    map: KeyMap,
+    pub map: KeyMap,
 }
 
 /// Where peers sit relative to this device (at most one per side), which
@@ -519,28 +549,20 @@ struct PeerKeys {
 /// and the sounds of theirs that it plays, persisted as `layout.json`.
 pub struct Layout {
     path: PathBuf,
-    file: LayoutFile,
+    file: Setup,
 }
 
 impl Layout {
     pub fn load(home: &Path) -> Result<Layout> {
         let path = home.join("layout.json");
-        let mut file: LayoutFile = read_json(&path)?.unwrap_or_default();
-        // Left empty by names that were skipped.
-        file.keys.retain(|k| !k.map.is_empty());
-        // A file edited by hand: one listen per peer and source, the first,
-        // at most the limit, volumes up to 100.
-        let mut seen = Vec::new();
-        file.listens.retain(|l| {
-            let new = !seen.contains(&(l.peer, l.source));
-            seen.push((l.peer, l.source));
-            new
-        });
-        file.listens.truncate(MAX_LISTENS);
-        for listen in &mut file.listens {
-            listen.volume = listen.volume.min(100);
-        }
+        let mut file: Setup = read_json(&path)?.unwrap_or_default();
+        file.normalize();
         Ok(Layout { path, file })
+    }
+
+    /// Everything `layout.json` holds.
+    pub fn setup(&self) -> &Setup {
+        &self.file
     }
 
     pub fn keymap(&self, id: DeviceId) -> Option<&KeyMap> {
@@ -624,7 +646,7 @@ impl Layout {
     }
 
     /// Saves and takes over `file` if it differs.
-    fn set(&mut self, file: LayoutFile) -> Result<()> {
+    fn set(&mut self, file: Setup) -> Result<()> {
         if self.file != file {
             write_json(&self.path, &file)?;
             self.file = file;
@@ -685,10 +707,7 @@ impl Layout {
     /// Removes everything about a peer and saves.
     pub fn forget(&mut self, id: DeviceId) -> Result<()> {
         let mut file = self.file.clone();
-        file.peers.retain(|p| p.id != id);
-        file.views.retain(|v| v.peer != id);
-        file.keys.retain(|k| k.peer != id);
-        file.listens.retain(|l| l.peer != id);
+        file.forget(id);
         self.set(file)
     }
 }

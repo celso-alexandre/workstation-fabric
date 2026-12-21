@@ -20,6 +20,7 @@ use tokio::sync::{Semaphore, broadcast, mpsc};
 use tracing::{debug, warn};
 
 use crate::audio::{AudioSource, Destination, VirtualMicrophone};
+use crate::context::{ContextItem, ContextReport};
 use crate::kvm::Side;
 use crate::protocol::ScreenInfo;
 use crate::video::{DisplayMode, DisplayTarget};
@@ -117,6 +118,7 @@ pub enum LineKind {
     Clipboard,
     Other,
     Audio,
+    Contexts,
 }
 
 /// A pairing waiting for the user's answer. Each prompt gets a new id.
@@ -205,6 +207,35 @@ pub struct Snapshot {
     pub pairing: PairingInfo,
     /// The last [`MAX_LINES`] event lines, oldest first.
     pub lines: Vec<EventLine>,
+    /// This device's parts of workstation contexts.
+    #[serde(default)]
+    pub contexts: Vec<ContextInfo>,
+    /// The last context operation started here that ended.
+    #[serde(default)]
+    pub context_report: Option<ContextReport>,
+    /// A context operation started here waits for peers.
+    #[serde(default)]
+    pub context_busy: bool,
+}
+
+/// This device's part of a workstation context.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextInfo {
+    /// 32 hex digits.
+    pub id: String,
+    pub name: String,
+    /// The other devices of the context.
+    pub devices: Vec<DeviceId>,
+    pub active: bool,
+    /// This device's setup is what switching to it sets.
+    pub matches: bool,
+    /// What switching to it sets here; for the active context with the live
+    /// state of its displays and sounds.
+    pub items: Vec<ContextItem>,
+    /// Peers the clipboard is not shared with while it is active.
+    pub clipboard_off: Vec<DeviceId>,
+    /// Seconds since the Unix epoch.
+    pub saved_at: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

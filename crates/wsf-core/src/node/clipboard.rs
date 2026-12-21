@@ -2,7 +2,8 @@
 //! watches the local clipboard. See PROTOCOL.md, "Clipboard".
 //!
 //! Rules: the local clipboard is touched only while a connected peer shares
-//! it both ways, or to write text from a peer this device allows. Clipboard
+//! it both ways, or to write text from a peer this device allows and the
+//! active workstation context does not pause. Clipboard
 //! text never reaches a log, an error or a `Debug` output; logs carry byte
 //! counts at most. Text written here from a peer is never sent on, neither
 //! back nor to another peer.
@@ -56,6 +57,9 @@ pub(super) struct Sharing {
     /// event goes to them.
     joining: BTreeSet<DeviceId>,
     watching: Option<Watching>,
+    /// Peers the active workstation context pauses sharing with. A pause on
+    /// top of the permission, never a grant.
+    pub(super) paused: BTreeSet<DeviceId>,
 }
 
 /// The thread that watches the local clipboard. It runs while its token is
@@ -68,6 +72,11 @@ struct Watching {
 impl Sharing {
     pub(super) fn is_shared(&self, peer: DeviceId) -> bool {
         self.shared.contains(&peer)
+    }
+
+    /// An unpaired peer leaves the pause with its permission.
+    pub(super) fn forget_pause(&mut self, peer: DeviceId) {
+        self.paused.remove(&peer);
     }
 
     pub(super) fn stop_watching(&mut self) {
@@ -83,12 +92,18 @@ impl Sharing {
     }
 }
 
-/// Both allow each other, the session is up and this device has an adapter.
+/// Both allow each other, the session is up, this device has an adapter and
+/// the active context does not pause it.
 fn eligible(inner: &Inner, st: &State, peer: DeviceId) -> bool {
     inner.has_clipboard
         && st.clipboard.offers.contains(&peer)
         && st.sessions.contains_key(&peer)
-        && st.trust.get(peer).is_some_and(|p| p.allow_clipboard)
+        && allowed(st, peer)
+}
+
+/// The permission allows `peer` and the active context does not pause it.
+fn allowed(st: &State, peer: DeviceId) -> bool {
+    st.trust.get(peer).is_some_and(|p| p.allow_clipboard) && !st.clipboard.paused.contains(&peer)
 }
 
 impl Node {
@@ -115,6 +130,27 @@ impl Inner {
             let inner = self.clone();
             self.rt
                 .spawn(async move { announce(&inner, &session, peer).await });
+        }
+        self.update_clipboard(st);
+    }
+
+    /// Replaces the peers the active context pauses sharing with. Each
+    /// allowed peer whose pause changed is told whether this device shares
+    /// now. The permissions do not change.
+    pub(super) fn set_clipboard_pause(
+        self: &Arc<Self>,
+        st: &mut State,
+        paused: BTreeSet<DeviceId>,
+    ) {
+        let old = std::mem::replace(&mut st.clipboard.paused, paused);
+        let changed: Vec<DeviceId> = old
+            .symmetric_difference(&st.clipboard.paused)
+            .copied()
+            .collect();
+        for peer in changed {
+            if st.trust.get(peer).is_some_and(|p| p.allow_clipboard) {
+                self.clipboard_allowed(st, peer, true);
+            }
         }
         self.update_clipboard(st);
     }
@@ -268,13 +304,8 @@ impl Inner {
     /// Writes text from `peer` to the local clipboard if this device allows
     /// `peer` at this moment. Runs on a blocking thread.
     fn write_copy(&self, peer: DeviceId, text: &str) {
-        if !self
-            .lock()
-            .trust
-            .get(peer)
-            .is_some_and(|p| p.allow_clipboard)
-        {
-            debug!(peer = %peer.short(), "dropping clipboard text: not allowed");
+        if !allowed(&self.lock(), peer) {
+            debug!(peer = %peer.short(), "dropping clipboard text: not allowed or paused");
             return;
         }
         let mut local = lock(&self.clipboard);
@@ -291,16 +322,11 @@ impl Inner {
 }
 
 /// Tells the peer whether this device shares its clipboard, as the
-/// permission stands when the message goes out. So after quick changes the
-/// last message sent is the current state.
+/// permission and the pause stand when the message goes out. So after quick
+/// changes the last message sent is the current state.
 pub(super) async fn announce(inner: &Inner, session: &Session, peer: DeviceId) {
     let mut send = session.send.lock().await;
-    let share = inner.has_clipboard
-        && inner
-            .lock()
-            .trust
-            .get(peer)
-            .is_some_and(|p| p.allow_clipboard);
+    let share = inner.has_clipboard && allowed(&inner.lock(), peer);
     if let Err(e) = write_frame(&mut send, &Control::Clipboard { share }).await {
         debug!(peer = %peer.short(), "cannot announce the clipboard: {e}");
     }

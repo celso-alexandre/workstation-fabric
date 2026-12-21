@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::audio::{AudioConfig, AudioSource};
+use crate::context::{ContextId, ItemReport};
 use crate::platform::PlatformInfo;
 use crate::video::{CodecCaps, DisplayTarget, SourceStats, StreamConfig};
-use crate::{Error, Result};
+use crate::{DeviceId, Error, Result};
 
 pub const ALPN_SESSION: &[u8] = b"wsf/1";
 pub const ALPN_PAIR: &[u8] = b"wsf-pair/1";
@@ -14,6 +15,8 @@ pub const ALPN_MEDIA: &[u8] = b"wsf-media/1";
 pub const PROTOCOL_MINOR: u16 = 1;
 /// The minor version that added audio streams (`StreamOpen::Audio`).
 pub const AUDIO_MINOR: u16 = 1;
+/// The minor version that added workstation contexts (`StreamOpen::Context`).
+pub const CONTEXT_MINOR: u16 = 1;
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Largest accepted frame payload.
@@ -188,6 +191,9 @@ pub enum StreamOpen {
     /// Minor version 1: sent only to a peer for which [`audio_supported`]
     /// holds.
     Audio(AudioRequest),
+    /// Minor version 1: sent only to a peer for which [`contexts_supported`]
+    /// holds.
+    Context(ContextRequest),
 }
 
 /// Whether a peer that announced `peer_minor` in its `Hello` understands
@@ -195,6 +201,54 @@ pub enum StreamOpen {
 /// does not know.
 pub fn audio_supported(peer_minor: u16) -> bool {
     peer_minor.min(PROTOCOL_MINOR) >= AUDIO_MINOR
+}
+
+/// Whether a peer that announced `peer_minor` in its `Hello` understands
+/// `StreamOpen::Context`.
+pub fn contexts_supported(peer_minor: u16) -> bool {
+    peer_minor.min(PROTOCOL_MINOR) >= CONTEXT_MINOR
+}
+
+/// Requester to receiver; the receiver answers with one [`ContextReply`].
+/// Never carries a setup: each device saves and applies only its own part.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextRequest {
+    pub id: ContextId,
+    pub name: String,
+    pub op: ContextOp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContextOp {
+    /// Save the receiver's current setup as its part. `devices`: every
+    /// device of the context, the requester included.
+    Save {
+        devices: Vec<DeviceId>,
+    },
+    Switch,
+    Rename,
+    Delete,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContextReply {
+    /// What the receiver did, one entry per item.
+    Done {
+        items: Vec<ItemReport>,
+    },
+    Rejected {
+        reason: ContextReject,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContextReject {
+    /// The requester lacks the `contexts` permission.
+    NotAllowed,
+    /// No such context here, or it does not name the requester.
+    Unknown,
+    TooMany,
+    Failed,
 }
 
 /// Listener to source. The listener ends the stream by finishing or
@@ -554,20 +608,25 @@ fn read_error(e: std::io::Error) -> Error {
 /// controls, trims, caps at [`MAX_NAME_CHARS`] characters. Empty becomes
 /// `unnamed`.
 pub fn sanitize(name: &str) -> String {
-    let cleaned: String = name
+    let capped = clean(name, MAX_NAME_CHARS);
+    if capped.is_empty() {
+        "unnamed".to_string()
+    } else {
+        capped
+    }
+}
+
+/// [`sanitize`] with a cap of `max` characters, and empty stays empty.
+pub fn clean(text: &str, max: usize) -> String {
+    let cleaned: String = text
         .chars()
         .filter(|&c| {
             !c.is_control()
                 && !matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
         })
         .collect();
-    let capped: String = cleaned.trim().chars().take(MAX_NAME_CHARS).collect();
-    let capped = capped.trim_end();
-    if capped.is_empty() {
-        "unnamed".to_string()
-    } else {
-        capped.to_string()
-    }
+    let capped: String = cleaned.trim().chars().take(max).collect();
+    capped.trim_end().to_string()
 }
 
 #[cfg(test)]
@@ -777,6 +836,22 @@ mod tests {
                 .unwrap(),
             audio
         );
+        // Contexts came after audio.
+        let context = StreamOpen::Context(ContextRequest {
+            id: ContextId([7; 16]),
+            name: "Work".into(),
+            op: ContextOp::Save {
+                devices: vec![DeviceId([1; 32])],
+            },
+        });
+        let bytes = encode_frame(&context).unwrap();
+        assert_eq!(bytes[4], 4);
+        assert_eq!(
+            read_frame::<StreamOpen, _>(&mut bytes.as_slice())
+                .await
+                .unwrap(),
+            context
+        );
         // No other input frame passes for a stream's first one.
         for frame in [
             InputFrame::Key {
@@ -840,6 +915,8 @@ mod tests {
         assert!(!audio_supported(0));
         assert!(audio_supported(1));
         assert!(audio_supported(7));
+        assert!(!contexts_supported(0));
+        assert!(contexts_supported(1));
     }
 
     #[test]

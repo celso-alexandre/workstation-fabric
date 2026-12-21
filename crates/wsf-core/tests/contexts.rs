@@ -1,0 +1,556 @@
+//! Loopback integration tests for workstation contexts: saving, switching,
+//! renaming and deleting across two nodes, partial failures, requests from a
+//! device the context does not name, the clipboard pause and unpairing. Only
+//! placements, key maps, synthetic displays and fake clipboards are used;
+//! everything binds 127.0.0.1.
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
+
+use support::*;
+use wsf_core::context::{
+    Context, ContextAction, ContextId, ContextReport, ContextStore, DeviceOutcome, ItemReport,
+};
+use wsf_core::keymap::KeyMap;
+use wsf_core::kvm::{Placement, Setup, Side, ViewAssignment};
+use wsf_core::protocol::{
+    ContextOp, ContextReject, ContextReply, ContextRequest, StreamOpen, read_frame, write_frame,
+};
+use wsf_core::video::{DisplayTarget, SyntheticHost, SyntheticViewer};
+use wsf_core::{Capability, Clipboard, DeviceId, Identity, Node, NodeConfig, NodeEvent};
+
+/// A clipboard that holds nothing and counts how often it is read.
+#[derive(Clone, Default)]
+struct Quiet(Arc<AtomicUsize>);
+
+impl Clipboard for Quiet {
+    fn changes(&mut self) -> u64 {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        0
+    }
+
+    fn read(&mut self) -> wsf_core::Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn write(&mut self, _: &str) -> wsf_core::Result<()> {
+        Ok(())
+    }
+}
+
+/// Two homes that trust each other.
+fn homes(tag: &str) -> ((PathBuf, DeviceId), (PathBuf, DeviceId)) {
+    let (a_home, a_id) = new_home(&format!("{tag}-a"));
+    let (b_home, b_id) = new_home(&format!("{tag}-b"));
+    trust(&a_home, b_id);
+    trust(&b_home, a_id);
+    ((a_home, a_id), (b_home, b_id))
+}
+
+/// Starts `b`, then `a` dialing it, each after `a_setup` and `b_setup`
+/// changed its config, and waits until both have the session.
+async fn connect(
+    a_home: &Path,
+    b_home: &Path,
+    a_setup: impl FnOnce(&mut NodeConfig),
+    b_setup: impl FnOnce(&mut NodeConfig),
+) -> (Node, Node) {
+    let mut b_cfg = config(b_home.to_path_buf(), localhost(), "ctx-b");
+    b_setup(&mut b_cfg);
+    let b = Node::start(b_cfg).await.unwrap();
+    let a = start_dialing(a_home, &b, a_setup).await;
+    ready(&b, a.id()).await;
+    (a, b)
+}
+
+/// Starts the node `ctx-a` in `home`, dialing `b`, and waits for its session.
+async fn start_dialing(home: &Path, b: &Node, setup: impl FnOnce(&mut NodeConfig)) -> Node {
+    let mut cfg = config(home.to_path_buf(), localhost(), "ctx-a");
+    cfg.manual_addrs = vec![b.local_addr()];
+    setup(&mut cfg);
+    let a = Node::start(cfg).await.unwrap();
+    ready(&a, b.id()).await;
+    a
+}
+
+async fn pair(tag: &str) -> (Node, Node) {
+    let ((a_home, _), (b_home, _)) = homes(tag);
+    connect(&a_home, &b_home, |_| {}, |_| {}).await
+}
+
+fn allow_contexts(node: &Node, peer: DeviceId) {
+    node.set_allow(peer, Capability::Contexts, true).unwrap();
+}
+
+fn placement(node: &Node, peer: DeviceId) -> Option<Side> {
+    let status = node.peers().into_iter().find(|p| p.peer.id == peer);
+    status.and_then(|p| p.placement)
+}
+
+fn preset() -> KeyMap {
+    KeyMap::presets(&["ctrl-is-command"]).unwrap()
+}
+
+/// This device's part of `id`, as the node holds it.
+fn part(node: &Node, id: ContextId) -> Option<Context> {
+    let status = node.contexts().contexts.into_iter();
+    status.map(|c| c.context).find(|c| c.id == id)
+}
+
+/// The outcome of `device` in a report.
+fn outcome(report: &ContextReport, device: DeviceId) -> &DeviceOutcome {
+    let found = report.devices.iter().find(|d| d.device == device);
+    &found.expect("the device is in the report").outcome
+}
+
+fn items(outcome: &DeviceOutcome) -> &[ItemReport] {
+    match outcome {
+        DeviceOutcome::Done { items } => items,
+        other => panic!("not done: {other:?}"),
+    }
+}
+
+fn texts(outcome: &DeviceOutcome) -> Vec<String> {
+    items(outcome).iter().map(|i| i.item.clone()).collect()
+}
+
+fn no_errors(outcome: &DeviceOutcome) {
+    let failed: Vec<_> = items(outcome)
+        .iter()
+        .filter(|i| i.error.is_some())
+        .collect();
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+fn peers_file(home: &Path) -> Vec<u8> {
+    std::fs::read(home.join("peers.json")).unwrap()
+}
+
+/// Writes `contexts.json` in a home before its node starts.
+fn write_contexts(home: &Path, contexts: &[Context], active: Option<ContextId>) {
+    let file = serde_json::json!({ "contexts": contexts, "active": active });
+    std::fs::write(home.join("contexts.json"), file.to_string()).unwrap();
+}
+
+fn context(id: ContextId, name: &str, devices: &[DeviceId], setup: Setup) -> Context {
+    Context {
+        id,
+        name: name.into(),
+        devices: devices.to_vec(),
+        setup,
+        clipboard_off: Vec::new(),
+        saved_at: 1,
+    }
+}
+
+fn placed(id: DeviceId, side: Side) -> Setup {
+    Setup {
+        peers: vec![Placement { id, side }],
+        ..Setup::default()
+    }
+}
+
+#[tokio::test]
+async fn a_saved_context_switches_both_devices_back() {
+    let (a, b) = pair("ctx-save").await;
+    allow_contexts(&b, a.id());
+    a.place(b.id(), Some(Side::Left)).unwrap();
+    a.set_keymap(b.id(), Some(preset())).unwrap();
+    b.place(a.id(), Some(Side::Right)).unwrap();
+
+    let report = a.save_context("Work").await.unwrap();
+    assert_eq!(report.op, ContextAction::Save);
+    assert_eq!(report.devices[0].device, a.id(), "this device comes first");
+    no_errors(outcome(&report, b.id()));
+    let id = report.id;
+    let (on_a, on_b) = (part(&a, id).unwrap(), part(&b, id).unwrap());
+    assert_eq!((on_a.name.as_str(), on_b.name.as_str()), ("Work", "Work"));
+    assert_eq!((on_a.devices, on_b.devices), (vec![b.id()], vec![a.id()]));
+    // Each part is that device's own setup.
+    assert_eq!(on_a.setup.peers, placed(b.id(), Side::Left).peers);
+    assert_eq!(on_b.setup, placed(a.id(), Side::Right));
+
+    // Changed by hand on both, then switched back from `a`.
+    a.place(b.id(), Some(Side::Above)).unwrap();
+    a.set_keymap(b.id(), None).unwrap();
+    b.place(a.id(), None).unwrap();
+    assert!(!a.contexts().contexts[0].matches);
+    let mut eb = b.subscribe();
+    let report = a.switch_context(id).await.unwrap();
+    assert_eq!(placement(&a, b.id()), Some(Side::Left));
+    assert_eq!(a.keymap(b.id()), Some(preset()));
+    assert_eq!(placement(&b, a.id()), Some(Side::Right));
+    let (on_a, on_b) = (outcome(&report, a.id()), outcome(&report, b.id()));
+    no_errors(on_a);
+    no_errors(on_b);
+    let b_name = b.name();
+    assert_eq!(
+        texts(on_a),
+        [
+            format!("{b_name} placed on the left"),
+            format!("key map for {b_name}")
+        ]
+    );
+    assert_eq!(texts(on_b), [format!("{} placed on the right", a.name())]);
+    let a_id = a.id();
+    wait_for(&mut eb, "b's event", |e| {
+        *e == NodeEvent::ContextApplied {
+            by: a_id,
+            id,
+            name: "Work".into(),
+            op: ContextAction::Switch,
+            changed: 1,
+            failed: 0,
+        }
+    })
+    .await;
+    let status = a.contexts();
+    assert!(status.contexts[0].active && status.contexts[0].matches);
+    assert_eq!(status.report, Some(report));
+    assert!(!status.busy);
+    // A save under a name that exists is refused.
+    assert!(a.save_context("work").await.is_err());
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_device_that_does_not_allow_contexts_is_left_alone() {
+    let (a, b) = pair("ctx-denied").await;
+    a.place(b.id(), Some(Side::Left)).unwrap();
+    let report = a.save_context("Work").await.unwrap();
+    assert_eq!(outcome(&report, b.id()), &DeviceOutcome::NotAllowed);
+    assert!(b.contexts().contexts.is_empty());
+
+    a.place(b.id(), None).unwrap();
+    b.place(a.id(), Some(Side::Right)).unwrap();
+    let report = a.switch_context(report.id).await.unwrap();
+    assert_eq!(outcome(&report, b.id()), &DeviceOutcome::NotAllowed);
+    assert_eq!(
+        placement(&a, b.id()),
+        Some(Side::Left),
+        "a's own part applied"
+    );
+    assert_eq!(placement(&b, a.id()), Some(Side::Right), "b unchanged");
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failing_item_is_reported_and_the_rest_stays_applied() {
+    let ((a_home, a_id), (b_home, b_id)) = homes("ctx-partial");
+    let id = ContextId([3; 16]);
+    // `a` has no display viewer: its view fails at once.
+    let view = ViewAssignment {
+        slot: 0,
+        peer: b_id,
+        monitor: screen(),
+        target: DisplayTarget::Screen(screen()),
+    };
+    let a_part = Setup {
+        views: vec![view],
+        keys: vec![wsf_core::kvm::PeerKeys {
+            peer: b_id,
+            map: preset(),
+        }],
+        ..placed(b_id, Side::Left)
+    };
+    write_contexts(&a_home, &[context(id, "Desk", &[b_id], a_part)], None);
+    let b_part = placed(a_id, Side::Below);
+    write_contexts(&b_home, &[context(id, "Desk", &[a_id], b_part)], None);
+    let (a, b) = connect(&a_home, &b_home, |_| {}, |_| {}).await;
+    allow_contexts(&b, a_id);
+    let (a_peers, b_peers) = (peers_file(&a_home), peers_file(&b_home));
+
+    let report = a.switch_context(id).await.unwrap();
+    let on_a = items(outcome(&report, a_id));
+    assert_eq!(on_a.len(), 3, "{on_a:?}");
+    let failed: Vec<_> = on_a.iter().filter(|i| i.error.is_some()).collect();
+    let [failed] = failed[..] else {
+        panic!("{on_a:?}")
+    };
+    assert!(failed.item.contains("shows screen 1920x1080"), "{failed:?}");
+    let error = failed.error.as_deref().unwrap();
+    assert!(error.contains("showing displays of peers"), "{error}");
+    // Nothing is rolled back.
+    assert_eq!(placement(&a, b_id), Some(Side::Left));
+    assert_eq!(a.keymap(b_id), Some(preset()));
+    no_errors(outcome(&report, b_id));
+    assert_eq!(placement(&b, a_id), Some(Side::Below));
+    let status = a.contexts();
+    assert!(status.contexts[0].active, "active also when an item failed");
+    assert!(!status.contexts[0].matches);
+    assert_eq!(peers_file(&a_home), a_peers, "no permission changed on a");
+    assert_eq!(peers_file(&b_home), b_peers, "no permission changed on b");
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_view_the_source_refuses_shows_as_refused_in_the_context() {
+    let ((a_home, a_id), (b_home, b_id)) = homes("ctx-refused");
+    let id = ContextId([4; 16]);
+    let view = ViewAssignment {
+        slot: 0,
+        peer: b_id,
+        monitor: screen(),
+        target: DisplayTarget::Screen(screen()),
+    };
+    let a_part = Setup {
+        views: vec![view],
+        ..placed(b_id, Side::Right)
+    };
+    write_contexts(&a_home, &[context(id, "Watch", &[], a_part)], None);
+    let viewer =
+        |cfg: &mut NodeConfig| cfg.display_viewer = Some(Box::new(SyntheticViewer::default()));
+    let host = |cfg: &mut NodeConfig| cfg.display_host = Some(Box::new(SyntheticHost::default()));
+    let (a, b) = connect(&a_home, &b_home, viewer, host).await;
+    a.set_local_screens(vec![screen()]);
+    b.set_local_screens(vec![screen()]);
+    let (a_peers, b_peers) = (peers_file(&a_home), peers_file(&b_home));
+
+    let mut ea = a.subscribe();
+    let report = a.switch_context(id).await.unwrap();
+    let on_a = outcome(&report, a_id);
+    no_errors(on_a);
+    assert_eq!(texts(on_a).len(), 2, "the view is set: it is a request");
+    assert_eq!(placement(&a, b_id), Some(Side::Right));
+    // The source refuses: the context's item shows it.
+    let refused =
+        |state: &Option<String>| state.as_deref().is_some_and(|s| s.contains("not allowed"));
+    until(&mut ea, "the refusal in the context", || {
+        let status = a.contexts();
+        status.contexts[0].items.iter().any(|i| refused(&i.state))
+    })
+    .await;
+    let display = a.displays().into_iter().find(|d| d.peer == b_id).unwrap();
+    assert!(
+        display.state.to_string().contains("not allowed"),
+        "{}",
+        display.state
+    );
+    let items = a.contexts().contexts.remove(0).items;
+    assert_eq!(items[0].state, None, "a placement has no live state");
+    assert_eq!(peers_file(&a_home), a_peers);
+    assert_eq!(peers_file(&b_home), b_peers);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// Sends one request as the raw peer and reads the reply.
+async fn raw_request(conn: &quinn::Connection, request: ContextRequest) -> ContextReply {
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    write_frame(&mut send, &StreamOpen::Context(request))
+        .await
+        .unwrap();
+    send.finish().unwrap();
+    read_frame(&mut recv).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_device_the_context_does_not_name_cannot_touch_it() {
+    let c = Identity::generate().unwrap();
+    let (b_home, _) = new_home("ctx-foreign-b");
+    let a_id = Identity::generate().unwrap().id();
+    trust(&b_home, a_id);
+    trust(&b_home, c.id());
+    let id = ContextId([5; 16]);
+    let work = context(id, "Work", &[a_id], placed(a_id, Side::Left));
+    write_contexts(&b_home, std::slice::from_ref(&work), Some(id));
+    let b = start_at(b_home.clone(), localhost(), "ctx-b").await;
+    allow_contexts(&b, c.id());
+    let endpoint = raw_endpoint();
+    let (conn, _send, _recv, _) = raw_session_minor(&endpoint, &c, b.local_addr(), 1)
+        .await
+        .unwrap();
+    let unknown = ContextReply::Rejected {
+        reason: ContextReject::Unknown,
+    };
+    for op in [ContextOp::Switch, ContextOp::Rename, ContextOp::Delete] {
+        let request = ContextRequest {
+            id,
+            name: "Taken".into(),
+            op,
+        };
+        assert_eq!(raw_request(&conn, request).await, unknown);
+    }
+    // Nor may it save over it.
+    let save = ContextRequest {
+        id,
+        name: "Taken".into(),
+        op: ContextOp::Save {
+            devices: vec![c.id(), b.id()],
+        },
+    };
+    let not_allowed = ContextReply::Rejected {
+        reason: ContextReject::NotAllowed,
+    };
+    assert_eq!(raw_request(&conn, save).await, not_allowed);
+    assert_eq!(part(&b, id).unwrap(), work);
+    let stored = ContextStore::load(&b_home, b.id()).unwrap();
+    assert_eq!(stored.list(), [work]);
+    conn.close(0u32.into(), b"");
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn rename_and_delete_reach_the_other_device() {
+    let (a, b) = pair("ctx-rename").await;
+    allow_contexts(&b, a.id());
+    let work = a.save_context("Work").await.unwrap().id;
+    let report = a.rename_context(work, "Office").await.unwrap();
+    assert_eq!(
+        outcome(&report, b.id()),
+        &DeviceOutcome::Done { items: vec![] }
+    );
+    assert_eq!(part(&b, work).unwrap().name, "Office");
+    assert_eq!(a.resolve_context("office").unwrap(), work);
+
+    // b keeps a part that holds its own clipboard pause.
+    b.set_context_clipboard(work, a.id(), false).unwrap();
+    let report = a.delete_context(work).await.unwrap();
+    assert!(part(&a, work).is_none());
+    let kept = items(outcome(&report, b.id()));
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].item, "kept on this device");
+    assert!(
+        kept[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("delete it there")
+    );
+    let on_b = part(&b, work).unwrap();
+    assert!(on_b.devices.is_empty(), "without a in its devices");
+    assert_eq!(on_b.clipboard_off, [a.id()]);
+
+    // One without such settings goes.
+    let home = a.save_context("Home").await.unwrap().id;
+    assert!(part(&b, home).is_some());
+    let report = a.delete_context(home).await.unwrap();
+    no_errors(outcome(&report, b.id()));
+    assert!(part(&b, home).is_none());
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+fn shared(node: &Node) -> bool {
+    node.peers()[0].clipboard_shared
+}
+
+async fn wait_shared(node: &Node, peer: DeviceId, shared: bool) {
+    let mut events = node.subscribe();
+    let what = format!("clipboard shared {shared}");
+    until(&mut events, &what, || {
+        node.peers()
+            .iter()
+            .any(|p| p.peer.id == peer && p.clipboard_shared == shared)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_context_pauses_the_clipboard_without_changing_the_permission() {
+    let ((a_home, a_id), (b_home, b_id)) = homes("ctx-clip");
+    let clipboard = |cfg: &mut NodeConfig| cfg.clipboard = Some(Box::new(Quiet::default()));
+    let (a, b) = connect(&a_home, &b_home, clipboard, clipboard).await;
+    a.set_allow(b_id, Capability::Clipboard, true).unwrap();
+    b.set_allow(a_id, Capability::Clipboard, true).unwrap();
+    wait_shared(&a, b_id, true).await;
+    wait_shared(&b, a_id, true).await;
+    let quiet = a.save_context("Quiet").await.unwrap().id;
+    let open = a.save_context("Open").await.unwrap().id;
+    a.set_context_clipboard(quiet, b_id, false).unwrap();
+    assert!(shared(&a), "not active yet");
+    let (a_peers, b_peers) = (peers_file(&a_home), peers_file(&b_home));
+
+    a.switch_context(quiet).await.unwrap();
+    wait_shared(&a, b_id, false).await;
+    wait_shared(&b, a_id, false).await;
+    a.switch_context(open).await.unwrap();
+    wait_shared(&a, b_id, true).await;
+    wait_shared(&b, a_id, true).await;
+    a.switch_context(quiet).await.unwrap();
+    wait_shared(&b, a_id, false).await;
+    assert_eq!(peers_file(&a_home), a_peers, "a's permissions unchanged");
+    assert_eq!(peers_file(&b_home), b_peers, "b's permissions unchanged");
+
+    // After a restart the active context and its pause hold.
+    a.shutdown().await;
+    let reads = Quiet::default();
+    let adapter = reads.clone();
+    let a = start_dialing(&a_home, &b, |cfg| cfg.clipboard = Some(Box::new(adapter))).await;
+    ready(&b, a_id).await;
+    a.ping(b_id, 2).await.unwrap();
+    b.ping(a_id, 2).await.unwrap();
+    let status = a.contexts();
+    let active: Vec<_> = status.contexts.iter().filter(|c| c.active).collect();
+    assert_eq!(active[0].context.id, quiet);
+    assert!(!shared(&a) && !shared(&b));
+    assert_eq!(
+        reads.0.load(Ordering::SeqCst),
+        0,
+        "a never watched its clipboard"
+    );
+    a.switch_context(open).await.unwrap();
+    wait_shared(&a, b_id, true).await;
+    wait_shared(&b, a_id, true).await;
+    assert!(a.peers()[0].peer.allow_clipboard);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn crossed_switches_do_not_wait_on_each_other() {
+    let (a, b) = pair("ctx-crossed").await;
+    allow_contexts(&a, b.id());
+    allow_contexts(&b, a.id());
+    a.place(b.id(), Some(Side::Left)).unwrap();
+    let one = a.save_context("One").await.unwrap().id;
+    let two = b.save_context("Two").await.unwrap().id;
+    let started = Instant::now();
+    let (on_a, on_b) = tokio::join!(a.switch_context(one), b.switch_context(two));
+    let (on_a, on_b) = (on_a.unwrap(), on_b.unwrap());
+    assert!(started.elapsed() < timeouts().context_reply);
+    // Each was asked by the other and answered.
+    no_errors(outcome(&on_a, b.id()));
+    no_errors(outcome(&on_b, a.id()));
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn unpairing_removes_the_device_from_every_context() {
+    let ((a_home, _), (b_home, _)) = homes("ctx-unpair");
+    let (a, b) = connect(&a_home, &b_home, |_| {}, |_| {}).await;
+    allow_contexts(&b, a.id());
+    a.place(b.id(), Some(Side::Left)).unwrap();
+    a.set_keymap(b.id(), Some(preset())).unwrap();
+    let work = a.save_context("Work").await.unwrap().id;
+    b.set_context_clipboard(work, a.id(), false).unwrap();
+    assert_eq!(part(&a, work).unwrap().setup.keys.len(), 1);
+
+    let mut eb = b.subscribe();
+    a.unpair(b.id()).await.unwrap();
+    let on_a = part(&a, work).unwrap();
+    assert!(on_a.devices.is_empty());
+    assert_eq!(on_a.setup, Setup::default(), "nothing about b is left");
+    let stored = ContextStore::load(&a_home, a.id()).unwrap();
+    assert_eq!(stored.list(), [on_a]);
+    // b was unpaired by its peer: the same there.
+    let a_id = a.id();
+    wait_for(
+        &mut eb,
+        "unpaired on b",
+        |e| matches!(e, NodeEvent::Unpaired { id, by_peer: true } if *id == a_id),
+    )
+    .await;
+    let on_b = part(&b, work).unwrap();
+    assert!(on_b.devices.is_empty() && on_b.clipboard_off.is_empty());
+    a.shutdown().await;
+    b.shutdown().await;
+}

@@ -185,20 +185,7 @@ impl Node {
     /// Shows `target` of `peer` on the local screen `monitor`, instead of what
     /// it shows now, whenever both are there. Stored in `layout.json`.
     pub fn view(&self, peer: DeviceId, monitor: ScreenInfo, target: DisplayTarget) -> Result<()> {
-        if !self.inner.can_view {
-            return Err(Error::Unsupported("showing displays of peers".into()));
-        }
-        if matches!(target, DisplayTarget::Virtual(mode) if !mode.is_valid()) {
-            return Err(Error::Config("display mode out of range".into()));
-        }
-        let mut st = self.inner.lock();
-        if !st.trust.contains(peer) {
-            return Err(Error::UnknownDevice(peer.to_string()));
-        }
-        let view = st.layout.view(peer, monitor, target)?;
-        st.end_views("replaced", |v| v.monitor.same_place(&monitor));
-        self.inner.start_view(&mut st, view);
-        Ok(())
+        self.inner.view(peer, monitor, target)
     }
 
     /// The virtual display that the local screen `monitor` shows one to one.
@@ -213,12 +200,7 @@ impl Node {
 
     /// Stops showing a peer on the local screen `monitor`.
     pub fn unview(&self, monitor: &ScreenInfo) -> Result<()> {
-        let mut st = self.inner.lock();
-        if !st.layout.unview(monitor)? {
-            return Err(Error::Config("no display is shown on that screen".into()));
-        }
-        st.end_views("stopped", |v| v.monitor.same_place(monitor));
-        Ok(())
+        self.inner.unview(monitor)
     }
 
     /// Displays of peers shown here, then displays of this device shown by
@@ -275,6 +257,39 @@ impl Node {
 }
 
 impl Inner {
+    /// See [`Node::view`].
+    pub(super) fn view(
+        self: &Arc<Self>,
+        peer: DeviceId,
+        monitor: ScreenInfo,
+        target: DisplayTarget,
+    ) -> Result<()> {
+        if !self.can_view {
+            return Err(Error::Unsupported("showing displays of peers".into()));
+        }
+        if matches!(target, DisplayTarget::Virtual(mode) if !mode.is_valid()) {
+            return Err(Error::Config("display mode out of range".into()));
+        }
+        let mut st = self.lock();
+        if !st.trust.contains(peer) {
+            return Err(Error::UnknownDevice(peer.to_string()));
+        }
+        let view = st.layout.view(peer, monitor, target)?;
+        st.end_views("replaced", |v| v.monitor.same_place(&monitor));
+        self.start_view(&mut st, view);
+        Ok(())
+    }
+
+    /// See [`Node::unview`].
+    pub(super) fn unview(&self, monitor: &ScreenInfo) -> Result<()> {
+        let mut st = self.lock();
+        if !st.layout.unview(monitor)? {
+            return Err(Error::Config("no display is shown on that screen".into()));
+        }
+        st.end_views("stopped", |v| v.monitor.same_place(monitor));
+        Ok(())
+    }
+
     /// Starts the supervisor of an assignment. One for a device that is not
     /// paired any more stays unused.
     pub(super) fn start_view(self: &Arc<Self>, st: &mut State, assignment: ViewAssignment) {

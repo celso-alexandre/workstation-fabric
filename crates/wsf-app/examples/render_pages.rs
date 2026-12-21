@@ -233,6 +233,9 @@ mod linux {
                 }),
             },
             lines: lines(mac),
+            contexts: Vec::new(),
+            context_report: None,
+            context_busy: false,
         }
     }
 

@@ -313,10 +313,7 @@ impl Node {
     /// Whether sounds of peers can play on a virtual microphone here, asked
     /// of the audio host each time.
     pub fn virtual_microphone(&self) -> VirtualMicrophone {
-        match self.inner.audio.host() {
-            Ok(host) => host.virtual_microphone(),
-            Err(_) => VirtualMicrophone::Unsupported("no audio here".into()),
-        }
+        self.inner.virtual_microphone()
     }
 
     /// The destinations open now, with their gaps.
@@ -332,97 +329,29 @@ impl Node {
     /// Plays `source` of `peer` here whenever the peer is connected, on the
     /// destination it had, or the speakers. Stored in `layout.json`.
     pub fn listen(&self, peer: DeviceId, source: AudioSource) -> Result<()> {
-        self.listen_where(peer, source, None)
+        self.inner.listen_where(peer, source, None)
     }
 
     /// As [`Node::listen`], on `to`. Another destination than before
     /// restarts the stream there, with its volume and mute.
     pub fn listen_on(&self, peer: DeviceId, source: AudioSource, to: Destination) -> Result<()> {
-        self.listen_where(peer, source, Some(to))
-    }
-
-    fn listen_where(
-        &self,
-        peer: DeviceId,
-        source: AudioSource,
-        to: Option<Destination>,
-    ) -> Result<()> {
-        if !self.inner.audio.can_play {
-            return Err(Error::Unsupported("playing audio of peers".into()));
-        }
-        if to == Some(Destination::VirtualMicrophone) {
-            match self.virtual_microphone() {
-                VirtualMicrophone::Ready => {}
-                VirtualMicrophone::NotInstalled => {
-                    return Err(Error::Config(
-                        "the virtual microphone is not installed".into(),
-                    ));
-                }
-                VirtualMicrophone::Unsupported(why) => {
-                    return Err(Error::Unsupported(format!("the virtual microphone: {why}")));
-                }
-            }
-        }
-        let mut st = self.inner.lock();
-        if !st.trust.contains(peer) {
-            return Err(Error::UnknownDevice(peer.to_string()));
-        }
-        let same = |l: &AudioListen| (l.peer, l.source) == (peer, source);
-        let stored = st.layout.listens().iter().copied().find(|l| same(l));
-        let live = st
-            .listens
-            .values()
-            .any(|l| same(&l.listen) && l.cancel.is_some());
-        let listen = match stored {
-            Some(old) if to.is_some_and(|to| to != old.to) => {
-                let listen = AudioListen {
-                    to: to.unwrap_or(old.to),
-                    ..old
-                };
-                st.layout.set_listen(listen)?;
-                st.end_listens("moved to another destination", same);
-                self.inner.release(old.to);
-                listen
-            }
-            Some(_) if live => return Ok(()),
-            Some(old) => old,
-            None if st.layout.listens().len() >= MAX_LISTENS => {
-                return Err(Error::Config("too many sounds of peers".into()));
-            }
-            None => st.layout.listen(peer, source, to.unwrap_or_default())?,
-        };
-        self.inner.start_listen(&mut st, listen);
-        Ok(())
+        self.inner.listen_where(peer, source, Some(to))
     }
 
     /// Stops playing `source` of `peer`.
     pub fn unlisten(&self, peer: DeviceId, source: AudioSource) -> Result<()> {
-        let mut st = self.inner.lock();
-        let same = |l: &AudioListen| (l.peer, l.source) == (peer, source);
-        let to = st.layout.listens().iter().find(|l| same(l)).map(|l| l.to);
-        if !st.layout.unlisten(peer, source)? {
-            return Err(Error::Config(format!("not playing that {source}")));
-        }
-        st.end_listens("stopped", same);
-        if let Some(to) = to {
-            self.inner.release(to);
-        }
-        Ok(())
+        self.inner.unlisten(peer, source)
     }
 
     /// Sets the volume (0 to 100) of `source` of `peer`, stored with the
     /// listen.
     pub fn set_volume(&self, peer: DeviceId, source: AudioSource, volume: u8) -> Result<()> {
-        if volume > 100 {
-            return Err(Error::Config("the volume goes from 0 to 100".into()));
-        }
-        self.inner
-            .change_listen(peer, source, |l| l.volume = volume)
+        self.inner.set_volume(peer, source, volume)
     }
 
     /// Mutes or unmutes `source` of `peer`, stored with the listen.
     pub fn set_muted(&self, peer: DeviceId, source: AudioSource, muted: bool) -> Result<()> {
-        self.inner.change_listen(peer, source, |l| l.muted = muted)
+        self.inner.set_muted(peer, source, muted)
     }
 
     /// Sounds of peers played here, then sounds of this device heard by
@@ -488,6 +417,97 @@ impl Node {
 }
 
 impl Inner {
+    /// See [`Node::virtual_microphone`].
+    pub(super) fn virtual_microphone(&self) -> VirtualMicrophone {
+        match self.audio.host() {
+            Ok(host) => host.virtual_microphone(),
+            Err(_) => VirtualMicrophone::Unsupported("no audio here".into()),
+        }
+    }
+
+    /// See [`Node::listen`] and [`Node::listen_on`].
+    pub(super) fn listen_where(
+        self: &Arc<Self>,
+        peer: DeviceId,
+        source: AudioSource,
+        to: Option<Destination>,
+    ) -> Result<()> {
+        if !self.audio.can_play {
+            return Err(Error::Unsupported("playing audio of peers".into()));
+        }
+        if to == Some(Destination::VirtualMicrophone) {
+            match self.virtual_microphone() {
+                VirtualMicrophone::Ready => {}
+                VirtualMicrophone::NotInstalled => {
+                    return Err(Error::Config(
+                        "the virtual microphone is not installed".into(),
+                    ));
+                }
+                VirtualMicrophone::Unsupported(why) => {
+                    return Err(Error::Unsupported(format!("the virtual microphone: {why}")));
+                }
+            }
+        }
+        let mut st = self.lock();
+        if !st.trust.contains(peer) {
+            return Err(Error::UnknownDevice(peer.to_string()));
+        }
+        let same = |l: &AudioListen| (l.peer, l.source) == (peer, source);
+        let stored = st.layout.listens().iter().copied().find(|l| same(l));
+        let live = st
+            .listens
+            .values()
+            .any(|l| same(&l.listen) && l.cancel.is_some());
+        let listen = match stored {
+            Some(old) if to.is_some_and(|to| to != old.to) => {
+                let listen = AudioListen {
+                    to: to.unwrap_or(old.to),
+                    ..old
+                };
+                st.layout.set_listen(listen)?;
+                st.end_listens("moved to another destination", same);
+                self.release(old.to);
+                listen
+            }
+            Some(_) if live => return Ok(()),
+            Some(old) => old,
+            None if st.layout.listens().len() >= MAX_LISTENS => {
+                return Err(Error::Config("too many sounds of peers".into()));
+            }
+            None => st.layout.listen(peer, source, to.unwrap_or_default())?,
+        };
+        self.start_listen(&mut st, listen);
+        Ok(())
+    }
+
+    /// See [`Node::unlisten`].
+    pub(super) fn unlisten(self: &Arc<Self>, peer: DeviceId, source: AudioSource) -> Result<()> {
+        let mut st = self.lock();
+        let same = |l: &AudioListen| (l.peer, l.source) == (peer, source);
+        let to = st.layout.listens().iter().find(|l| same(l)).map(|l| l.to);
+        if !st.layout.unlisten(peer, source)? {
+            return Err(Error::Config(format!("not playing that {source}")));
+        }
+        st.end_listens("stopped", same);
+        if let Some(to) = to {
+            self.release(to);
+        }
+        Ok(())
+    }
+
+    /// See [`Node::set_volume`].
+    pub(super) fn set_volume(&self, peer: DeviceId, source: AudioSource, volume: u8) -> Result<()> {
+        if volume > 100 {
+            return Err(Error::Config("the volume goes from 0 to 100".into()));
+        }
+        self.change_listen(peer, source, |l| l.volume = volume)
+    }
+
+    /// See [`Node::set_muted`].
+    pub(super) fn set_muted(&self, peer: DeviceId, source: AudioSource, muted: bool) -> Result<()> {
+        self.change_listen(peer, source, |l| l.muted = muted)
+    }
+
     /// Starts the supervisor of a listen. One for a device that is not paired
     /// any more stays unused.
     pub(super) fn start_listen(self: &Arc<Self>, st: &mut State, listen: AudioListen) {

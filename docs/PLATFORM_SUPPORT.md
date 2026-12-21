@@ -145,6 +145,16 @@ application's stream through PipeWire (D54).
 | App: Start when I sign in (per-user sign-in entry) | 5 | 3 | 5 | R1 pass B. Windows: a test writes, reads and removes the Run value under a scratch subkey of `HKCU\Software`; the texts are unit-tested on every OS. Linux (WSL, Ubuntu 26.04): the autostart desktop entry written and removed in a temporary folder, the AppImage rule unit-tested. macOS: the LaunchAgent text and file round trip tested on Windows and Linux, the macOS code path type-checked only. The switch has never been clicked in the app, and no sign-in has started the app on any OS |
 | Updater: check, signature, install steps (`wsf update`, the app's Updates card) | 5 | 3 | 5 | R2. Unit tests without network: the feed, versions, redirects, every signature refusal with minisign fixtures, the place of each install kind, the setup's arguments, the swap with each rename failing and everything put back, the AppImage rules (Linux: a planted link, permissions kept), the downloads folder, an archive unpacked by the system's `tar`, the archive and bundle replacements on temporary folders, the CLI's consent and the card's texts. Windows: one check against GitHub from a debug build (no update information for 0.1.0). Linux (WSL, Ubuntu 26.04): the same tests and the card rendered offscreen. macOS: type-checked only. No install step has run on a real install, and the app's card has never been clicked |
 
+## Phase 6: workstation contexts
+
+D58 to D60. Pass 1: the core, the protocol and the console; the app shows
+nothing of it yet. The code is the same on every OS.
+
+| Capability | Windows | macOS | Linux | Evidence and notes |
+|---|---|---|---|---|
+| Contexts: save, switch, rename and delete across devices, the `contexts` permission, unpairing | 5 | 3 | 5 | Unit tests of the file, its bounds, the difference between setups and a peer's reply made safe; loopback integration tests between two nodes on 127.0.0.1 with placements, key maps and synthetic displays (`tests/contexts.rs`), a raw peer the context does not name, crossed switches; a console test with two `wsf run` processes. Run on Windows and in WSL (Ubuntu 26.04) on 2026-12-21. macOS: type-checked only. Never between two machines |
+| Clipboard pause per context (D60) | 5 | 3 | 5 | Loopback test with fake clipboards: sharing stops on both nodes while the context is active and resumes with another, `peers.json` unchanged, the pause held after a restart. Run on Windows and in WSL (Ubuntu 26.04) on 2026-12-21. macOS: type-checked only. No real clipboard |
+
 ## Later phases
 
 All at level 2 (researched). Details and sources in

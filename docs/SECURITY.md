@@ -268,6 +268,11 @@ each other: each tells the other with an announcement on the session (see
 before it writes text from the other. `deny` on either side stops the next copy
 at once, before the other side has heard of it.
 
+The active workstation context may pause sharing with a peer (D60): this
+device then announces that it does not share, stops sending and drops text
+from that peer, while `peers.json` stays as it is. A context only pauses; it
+never turns sharing on for a peer that the permission does not allow.
+
 While sharing is on, every copy that no app marked as private leaves this
 device within about half a second, whatever window it came from. That is the
 feature, and the reason it needs a permission on both ends.
@@ -651,6 +656,77 @@ macOS an output runs only the device's output streams, so playing into the
 virtual microphone or a headset never records. A sound and a microphone in opposite directions stay allowed. Not
 detected: loops through three or more devices, and a loop through a default
 input that is a loopback device, which records what `wsf` plays.
+
+## Contexts (Phase 6)
+
+A workstation context is a named setup across devices. Decisions D58 to D60
+in [DECISIONS.md](DECISIONS.md); the wire format in
+[PROTOCOL.md](PROTOCOL.md#contexts).
+
+### Permission
+
+`allow_contexts` on a paired peer means the peer may save, switch, rename and
+delete this device's parts of contexts that name it. From Phase 6's actions
+on, a switch from that peer also runs the actions this device saved in that
+context. It is off by default, pairing does not grant it, `allow <peer>
+contexts` and `deny <peer> contexts` change it, and unpairing removes it with
+the peer. Withdrawing it ends nothing, because nothing runs on it. A request
+for a context that does not name the requester is answered as if the context
+did not exist.
+
+Changing this device's displays and sound is a different trust from driving
+its keyboard, so the `control` permission does not cover it.
+
+### Parts never cross the network
+
+Each device keeps only its own part in `contexts.json` and applies only that.
+A request carries a context ID, a name and an operation, never a setup; a
+reply carries per item a text and an error. So a peer can only make this
+device save or apply what this device's own user set up, through the same
+functions and checks as the console commands, and what `wsf` parses from a
+peer for this feature is an ID, a name, a list of device IDs and a report.
+A device applies only its own part and forwards nothing: no chains (D15).
+
+### What a peer may touch
+
+- Save: replaces only the setup of this device's part with this device's
+  current setup, and its name and devices. It never creates, changes or
+  removes this device's own settings (the clipboard pause); those are set
+  only on the device itself. A context here that does not name the peer is
+  refused.
+- Switch: applies this device's part. Views and listens are requests that
+  their sources accept or refuse with their own permissions.
+- Rename: changes the name only.
+- Delete: removes a part that holds no setting of this device's own. One that
+  holds some stays, without the peer among its devices, and the report says
+  so.
+
+Permissions are never part of a context: no switch grants a right.
+`peers.json` never changes because of a context.
+
+### The clipboard pause
+
+A context may name peers the clipboard is not shared with while it is
+active. The pause sits on top of the `clipboard` permission: this device
+announces that it does not share, stops sending and drops text from those
+peers. It cannot turn sharing on for a peer that the permission does not
+allow. It holds after a restart while the context stays active.
+
+### Untrusted input and limits
+
+Everything from a peer is untrusted, on both ends: names are sanitized,
+capped at 40 characters and become `Unnamed` when empty; device lists lose
+repeats and are capped at 16; of a reply at most 64 items are kept, capped at
+160 characters, with errors capped at 200. A device keeps at most 32 contexts.
+A file edited by hand is bounded the same way when it loads. Each request to
+a peer is bounded by 20 s.
+
+### Visible on both ends
+
+The device that starts an operation prints one line per device of the
+context (`context Work: MacBook: 2 changes, 1 failed: ...`). A device that a
+peer switched, saved, renamed or deleted prints a line too (`MacBook switched
+this device to context Work: 3 changes`). Refused requests are logged.
 
 ## Decoding video from peers (Phase 3c)
 
@@ -1114,7 +1190,8 @@ place each kind replaces is found before anything is downloaded.
   a session until the user grants a capability.
 - Grant permissions per peer and per capability: send input, receive input,
   view displays, create virtual displays, send audio, receive audio,
-  microphone, clipboard, file transfer, automation actions.
+  microphone, clipboard, switch contexts (implemented in Phase 6, see
+  "Contexts"), file transfer, automation actions.
 - No arbitrary remote command execution. Automation actions are typed,
   inspectable, and individually authorized per machine.
 - Show a visible indicator whenever input forwarding, screen capture,
