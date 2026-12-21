@@ -68,8 +68,11 @@ nodes on one Windows PC only; the app's page was never clicked.
 
 Phase 7 (production readiness) has started: the identity key moves into the
 OS credential store (Windows data protection, the macOS keychain, the Linux
-Secret Service, or its file where none is available), and files can be sent
-to a paired device from the app, the tray or the console. Tested on one
+Secret Service, or its file where none is available), files can be sent
+to a paired device from the app, the tray or the console, sway, Hyprland and
+other wlroots desktops can be controlled, windows can be placed on sway,
+Hyprland and KDE Plasma 6, and media keys can act on the controlled device
+(the `media-keys` key map preset). Tested on one
 Windows PC and in WSL; nothing of it has run between two real machines.
 
 ## Install

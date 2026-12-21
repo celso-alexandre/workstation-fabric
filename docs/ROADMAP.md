@@ -257,8 +257,8 @@ never run is listed in [PROGRESS.md](PROGRESS.md).
 
 | Item | Decision | Status |
 |---|---|---|
-| Identity keys in the OS credential stores | D64 | Built on 2026-12-21: DPAPI, the macOS keychain, the Secret Service, the file where none is usable; tested on Windows and against a private gnome-keyring in WSL, the keychain type-checked; never on a real install ([PROGRESS.md](PROGRESS.md)) |
-| File transfer | D65, D66 | Built on 2026-12-21, from the app, the tray and the console; tested between nodes on loopback, a lying sender included; a fresh-context review and its fixes; never between two machines |
-| Linux: wlroots input and window placement on sway, Hyprland and KWin | D67, D68 | Built on 2026-12-21: tested against a headless sway and a headless KWin in WSL; Hyprland tested as text only. Linux input capture is not part of Phase 7 (D67) |
+| Identity keys in the OS credential stores | D64 | Built on 2026-12-21: DPAPI, the macOS keychain, the Secret Service, the file where none is usable; tested on Windows and against a private gnome-keyring in WSL, the keychain type-checked; two rounds of fresh-context reviews and fixes; never on a real install ([PROGRESS.md](PROGRESS.md)) |
+| File transfer | D65, D66 | Built on 2026-12-21, from the app, the tray and the console; tested between nodes on loopback, a lying sender included; two rounds of fresh-context reviews and fixes; never between two machines |
+| Linux: wlroots input and window placement on sway, Hyprland and KWin | D67, D68 | Built on 2026-12-21: tested against a headless sway and a headless KWin (Plasma 6) in WSL; Hyprland tested as text only; two rounds of fresh-context reviews and fixes. Linux input capture is not part of Phase 7 (D67) |
 | Extra peripherals: media keys | D69 | Built on 2026-12-21: the `media-keys` preset; unit and loopback tests; never with real keys |
 | Code signing and notarization | D70 | Decided: Windows through SignPath Foundation once it accepts the project, macOS keeps the self-signed certificate; nothing in the release workflow changed ([RELEASING.md](RELEASING.md)) |

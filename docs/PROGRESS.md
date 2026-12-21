@@ -19,7 +19,12 @@ below). Phase 6 (workstation contexts) was built on 2026-12-21 as far as it
 goes without hardware: the core, the protocol, the console, the app's
 Contexts page and the local actions with an adapter per OS, none of which
 has run against a real program, window, monitor or notification service
-(Phase 6 status below). Criteria are
+(Phase 6 status below). Phase 7 (production readiness) was built on
+2026-12-21 as far as it goes without hardware: identity keys in the OS
+credential stores, file transfer between paired devices, input and window
+placement on wlroots compositors and KWin, and media keys, each reviewed
+twice with fresh eyes and fixed (Phase 7 status and the review below); the
+signing decision changed nothing in the release workflow. Criteria are
 from [ROADMAP.md](ROADMAP.md); levels from
 [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md). Where a status table further down
 says "simulation" or "type-checked", a hardware session may have gone further.
@@ -198,6 +203,37 @@ traction; macOS keeps the self-signed certificate. Nothing in the release
 workflow changed, since none of it can be rehearsed without a SignPath
 account; the steps are in [RELEASING.md](RELEASING.md), "Signing and
 notarization".
+
+## Review of the Phase 7 code (2026-12-21)
+
+Fresh-context reviews, as for Phase 6, of everything that parses data from
+peers (file names, sizes and contents included), stores or reads identity
+keys, or injects input on Linux. Each area had a review, its fixes, a second
+review of the fixes and a second round of fixes; every fix with a test that
+fails without it where one could be made deterministic.
+
+| Round | Scope | Main findings | Fixed in |
+|---|---|---|---|
+| 1 | File transfer (d34d97f) | No path escape, link overwrite or size bypass. Partial files left unmarked after a crash; refused offers from a peer without the permission filled the list; the shown name could differ from the saved one; names Windows Explorer reads by itself (`.url`, `.lnk`, `desktop.ini` and others) could leak the sign-in hash; a rename could replace a file saved meanwhile; queued files failed on a disconnect | c40684c |
+| 1 | Key storage and Linux input (e25d933, 4620d16) | No silent new identity and no deleted key file before a read-back in a later start. A Secret Service default kept only in memory could pass the read-back and lose the key at logout; the app's key card did not show while a store waited on a prompt; Wayland waits without a bound; KWin scripts left loaded after a timeout | 91b2f89, 959daf3 |
+| 2 | File transfer fixes (c40684c) | The length cut could drop the `.txt` of a `.url` name; a test that depended on timing, and file tests that timed out under load (the test proxy slept between packets); the record of partial files synced on the async runtime | 17a1319 |
+| 2 | Key and input fixes (959daf3, 91b2f89) | Pointer motion stayed dead after the last output came back (a regression of the first round); listing the screens on wlroots without a bound; a move that could complete without a boot ID; the app's Restart and Quit while it waited for a starting service | 9adce86, 86a39d7 |
+
+After round 2 the file transfer tests passed 48 of 48 runs on Windows while a
+release build loaded the machine, and 3 of 3 in WSL.
+
+Open, recorded where they apply: the viewer's Wayland window still connects
+without a time limit; the node never rebuilds an injector whose connection
+died (control then has no input until `wsf` restarts); lock seeding of the
+wlroots keyboard never happens in practice (no focus); on FAT and exFAT the
+final rename checks the name first, a known race; a power loss may lose the
+last change of the partial-file record.
+
+Seen once during a gate run on 2026-12-21 and not explained: a `wsf console
+shutdown` started by the CLI demo test (`console_commands_reach_a_service`)
+on the test PC kept one core busy in user mode and could not be terminated
+(Windows reported it gone while it kept running); the test passed before and
+after. A reboot clears it.
 
 ## Phase 6 status (2026-12-21)
 

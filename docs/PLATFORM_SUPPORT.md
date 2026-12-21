@@ -13,7 +13,9 @@ observed:
 | 6 | Tested on real hardware (two physical machines on a real network) |
 | 7 | Fully validated (level 6 across the supported OS versions, with measurements) |
 
-Last updated 2026-12-17, after two sessions with two machines: a Windows 11
+Phase 7 rows were added on 2026-12-21 from tests on the Windows PC and in
+WSL (private daemons and headless compositors); none of them met a second
+machine. The rest was last updated 2026-12-17, after two sessions with two machines: a Windows 11
 Pro PC (x86_64, GeForce RTX 3080, Ethernet) and a MacBook Pro (Apple silicon,
 macOS 27.2.1, 14-inch panel, Wi-Fi) on one LAN. "Hardware session" below means
 the first one, "second session" the second; their results are in

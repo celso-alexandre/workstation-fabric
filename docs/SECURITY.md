@@ -6,7 +6,7 @@ surveillance or remote control. Security is a product requirement, not a
 feature.
 
 This document covers what is implemented in Phase 1, Phase 2 (software KVM: 2a
-core and Windows, 2b macOS, 2c Linux receiver, and the shared clipboard), Phase 3 (display streams), Phase 4 (audio streams, with adapters per OS that no real machine has run) and the update check (R2), and the model later phases must follow. The pairing protocol
+core and Windows, 2b macOS, 2c Linux receiver, and the shared clipboard), Phase 3 (display streams), Phase 4 (audio streams, with adapters per OS that no real machine has run), Phase 6 (workstation contexts), Phase 7 (identity keys in the OS credential stores, file transfer, input on wlroots compositors; none of it has run between two real machines) and the update check (R2), and the model later phases must follow. The pairing protocol
 has not been audited by a third party.
 
 ## Assets
