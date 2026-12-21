@@ -279,6 +279,11 @@ fixed the same way:
   `a_failed_release_does_not_keep_the_next_episode_from_holding`.
 - Docs: the DDC/CI test vectors are the specification's as ddcutil quotes
   them; the specification itself was not read.
+- Found while closing the app's gaps: the console took `<ctx> clipboard`
+  and `<ctx> forget` before an action, so a launch whose arguments ended in
+  those words was refused. A context line now splits at its first setting
+  word, and arguments after `launch` may hold any word. Test:
+  `the_first_setting_word_splits_a_context_line`.
 
 ## Phase 4 status (2026-12-20)
 

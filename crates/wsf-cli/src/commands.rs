@@ -554,37 +554,47 @@ fn context(out: &mut String, svc: &Service, args: &[&str]) -> Result<()> {
             );
         }
         ["show", ctx @ ..] if !ctx.is_empty() => print_context(out, node, resolve(ctx)?),
-        [ctx @ .., "clipboard", prefix, on @ ("on" | "off")] if !ctx.is_empty() => {
-            let (id, peer) = (resolve(ctx)?, node.resolve(prefix)?);
-            node.set_context_clipboard(id, peer, *on == "on")?;
-            let (name, peer) = (context_name(node, id), describe_peer(node, peer));
-            match *on {
-                "on" => say!(
-                    out,
-                    "context {name} shares the clipboard with {peer} as allowed"
-                ),
-                _ => say!(out, "context {name} pauses the clipboard with {peer}"),
-            }
-        }
-        [ctx @ .., "forget", prefix] if !ctx.is_empty() => {
-            let (id, peer) = (resolve(ctx)?, node.resolve(prefix)?);
-            node.forget_context_device(id, peer)?;
-        }
         _ => {
-            // `<ctx> <word> ...`: the context is what comes before the first
-            // action word.
-            let found = args.iter().position(|w| ACTION_WORDS.contains(w));
-            let Some(at) = found.filter(|at| *at > 0) else {
+            let Some((ctx, word, rest)) = split_context_words(args) else {
                 bail!(CONTEXT_USAGE)
             };
-            let id = resolve(&args[..at])?;
-            context_action(out, svc, id, args[at], &args[at + 1..])?;
+            let id = resolve(ctx)?;
+            match (word, rest) {
+                ("clipboard", [prefix, on @ ("on" | "off")]) => {
+                    let peer = node.resolve(prefix)?;
+                    node.set_context_clipboard(id, peer, *on == "on")?;
+                    let (name, peer) = (context_name(node, id), describe_peer(node, peer));
+                    match *on {
+                        "on" => say!(
+                            out,
+                            "context {name} shares the clipboard with {peer} as allowed"
+                        ),
+                        _ => say!(out, "context {name} pauses the clipboard with {peer}"),
+                    }
+                }
+                ("forget", [prefix]) => {
+                    node.forget_context_device(id, node.resolve(prefix)?)?;
+                }
+                (word, rest) if ACTION_WORDS.contains(&word) => {
+                    context_action(out, svc, id, word, rest)?;
+                }
+                _ => bail!(CONTEXT_USAGE),
+            }
         }
     }
     Ok(())
 }
 
 const ACTION_WORDS: [&str; 5] = ["launch", "place", "input", "quiet", "remove"];
+
+/// `<ctx> <word> <rest...>`: the context is what comes before the first word
+/// that names something to set in it, so that a program's arguments after
+/// `launch` may hold any word, `clipboard` and `forget` included.
+fn split_context_words<'a>(args: &'a [&'a str]) -> Option<(&'a [&'a str], &'a str, &'a [&'a str])> {
+    let named = |w: &&str| ACTION_WORDS.contains(w) || matches!(*w, "clipboard" | "forget");
+    let at = args.iter().position(named).filter(|at| *at > 0)?;
+    Some((&args[..at], args[at], &args[at + 1..]))
+}
 
 /// `context <ctx> launch|place|input|quiet|remove ...`: this device's actions
 /// and notification policy in the context.
@@ -1304,6 +1314,22 @@ async fn pair_addr(node: &Node, target: &str) -> Result<(SocketAddr, Option<Devi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A program's arguments may end in words that also name a setting.
+    #[test]
+    fn the_first_setting_word_splits_a_context_line() {
+        let launch = ["0123abcd", "launch", r"C:\x.exe", "clipboard", "ab", "on"];
+        let (ctx, word, rest) = split_context_words(&launch).unwrap();
+        assert_eq!((ctx, word), (&launch[..1], "launch"));
+        assert_eq!(rest, &launch[2..]);
+        let pause = ["My", "Work", "clipboard", "ab", "off"];
+        assert_eq!(
+            split_context_words(&pause),
+            Some((&pause[..2], "clipboard", &pause[3..]))
+        );
+        assert_eq!(split_context_words(&["forget", "ab"]), None);
+        assert_eq!(split_context_words(&["Work", "rename"]), None);
+    }
 
     #[test]
     fn quoted_parts_are_one_word() {
