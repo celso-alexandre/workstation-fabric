@@ -227,13 +227,22 @@ without a time limit; the node never rebuilds an injector whose connection
 died (control then has no input until `wsf` restarts); lock seeding of the
 wlroots keyboard never happens in practice (no focus); on FAT and exFAT the
 final rename checks the name first, a known race; a power loss may lose the
-last change of the partial-file record.
+last change of the partial-file record; a file can arrive twice (the second
+as " (1)") when a simultaneous reconnect replaces the session exactly as the
+receiver saves it, since the sender then sends it again.
 
-Seen once during a gate run on 2026-12-21 and not explained: a `wsf console
-shutdown` started by the CLI demo test (`console_commands_reach_a_service`)
-on the test PC kept one core busy in user mode and could not be terminated
-(Windows reported it gone while it kept running); the test passed before and
-after. A reboot clears it.
+Seen once during a gate run on 2026-12-21 and not explained, a possible hang
+at exit: a `wsf console shutdown` started by the CLI demo test
+(`console_commands_reach_a_service`) on the test PC kept one core busy in
+user mode after the request and could not be terminated (Windows reported it
+gone while its last thread kept running). Samples of that thread's
+instruction pointer all fell inside the heap code of `ntdll` during process
+exit, which suggests a damaged heap or a heap lock left by a thread killed at
+exit; the stack could not be read. The test passed before and after, and the
+pipe code it uses was read again without finding a fault. It matters beyond
+tests: the Windows setup runs `wsf.exe console shutdown` (10 s timeout) to
+stop the service before replacing files, and a client hanging this way keeps
+`wsf.exe` locked, as it did for the gate run. Open; a reboot clears it.
 
 ## Phase 6 status (2026-12-21)
 

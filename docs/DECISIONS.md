@@ -356,7 +356,7 @@ Karabiner-Elements has changed them, so a Mac with that setup that
 controls the PC could use `swap-ctrl-command`. A probe confirmed that the tap
 sees the changed keys; the map on a Mac as the controller has not run.
 
-## D22. Linux receiver first, through the portal and EI or XTest (2026-12-17)
+## D22. Linux receiver first, through the portal and EI or XTest (2026-12-17, amended by D67)
 
 Phase 2c makes a Linux machine controllable; controlling peers from Linux
 (capture) comes after it, because the test setup's keyboard and mouse sit on the
@@ -377,7 +377,7 @@ Windows PC. The adapter picks a path by session type at runtime
   pure-Rust connection, so no libxcb or libX11.
 - Hyprland, Sway and other wlroots compositors have no RemoteDesktop
   portal; they get an `Unsupported` message naming it. Their virtual
-  pointer and keyboard protocols are a later batch.
+  pointer and keyboard protocols are a later batch (built in Phase 7, D67).
 
 New crates in the tree, all MIT or MIT OR Apache-2.0 and Linux-only:
 `ashpd`, `zbus` and its helpers, `reis`, `enumflags2`, `x11rb`,
@@ -386,7 +386,7 @@ New crates in the tree, all MIT or MIT OR Apache-2.0 and Linux-only:
 `remote_desktop` feature needs its `screencast` feature to compile; no
 screencast call is made.
 
-## D23. uinput deferred (2026-12-17)
+## D23. uinput deferred (2026-12-17, confirmed by D67)
 
 uinput works under every compositor, at the login screen and on TTYs, but a
 process with access to `/dev/uinput` can type into any session on the seat,
@@ -2210,7 +2210,7 @@ every card open at once (a long page once contexts hold actions).
 Would change: names that need editing in the middle; a snapshot that says
 which operation waits.
 
-## D62. Local actions of a context: launch, place, switch a monitor's input (2026-12-21)
+## D62. Local actions of a context: launch, place, switch a monitor's input (2026-12-21, point 4 on Linux amended by D68)
 
 Decided without review on 2026-12-21. Research in
 [research/contexts.md](research/contexts.md), section 3. The implementation
@@ -2256,7 +2256,7 @@ Windows; the text below says what was built.
      then size), with the Accessibility permission `wsf` already asks for to
      inject input. "The whole screen" is the display's bounds: macOS keeps the
      window below the menu bar, and the Dock may cover a part of it.
-   - Linux: not built. Wayland lets no client place another's windows; sway,
+   - Linux (superseded by D68 for sway, Hyprland and KDE Plasma 6): not built. Wayland lets no client place another's windows; sway,
      Hyprland and KWin have their own interfaces and GNOME none without an
      extension; X11 sessions are gone from GNOME 50, Ubuntu 26.04's session and
      Plasma 6.8. The item is refused with that reason and the app shows the

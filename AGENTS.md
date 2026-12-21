@@ -70,6 +70,15 @@ private session bus and gnome-keyring in a temporary folder
 (`WSF_KEYRING_PREFIX` names unpacked packages); it touches neither the desktop
 nor its keyring.
 
+On Linux, `scripts/linux-wlroots-test.sh` runs the wlroots input and window
+placement tests against a private headless sway and, with `WSF_KWIN_PREFIX`,
+a private headless KWin on its own session bus (`WSF_SWAY_PREFIX` and
+`WSF_KWIN_PREFIX` name unpacked packages). It sets `WSF_WLROOTS_TESTS=1` and
+`WSF_KWIN_TESTS=1` itself, unsets the session's display variables, gives each
+compositor a runtime folder of its own and stops if the socket it would use is
+outside that folder, so it never reaches the desktop's compositor (WSLg's
+included).
+
 ## Dependencies
 
 - Licenses must be permissive and allowed by [deny.toml](deny.toml). No GPL,
