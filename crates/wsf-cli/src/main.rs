@@ -373,6 +373,8 @@ async fn serve(
         // Touches nothing until an action runs or `monitors` asks.
         desktop: Some(wsf_platform::desktop(&home)),
         key_store: key_store(&home),
+        disk: Arc::new(wsf_platform::files::Disk),
+        default_folder: wsf_platform::files::downloads_dir(),
         ..NodeConfig::new(home.clone())
     };
     let node = Arc::new(Node::start(cfg).await?);

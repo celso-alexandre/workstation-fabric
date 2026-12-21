@@ -17,6 +17,7 @@ use wsf_core::control::{
 };
 use wsf_core::ddc;
 use wsf_core::desktop::{Area, DesktopAbilities, Monitor};
+use wsf_core::files::{Direction, KEEP_FREE, LIMITS_GB, Problem, TransferInfo, TransferState};
 use wsf_core::keymap::{self, PRESETS};
 use wsf_core::kvm::Side;
 use wsf_core::protocol::ScreenInfo;
@@ -199,6 +200,18 @@ pub enum Command {
     },
     /// Ask the monitors for their inputs over DDC/CI.
     FindMonitors,
+    /// Send the file at `path` (a full path) to `peer`.
+    SendFile {
+        peer: DeviceId,
+        path: String,
+    },
+    CancelTransfer(u32),
+    /// Forget the finished transfers.
+    ClearTransfers,
+    /// Save received files in this folder (a full path).
+    FilesFolder(String),
+    /// The largest file a device may send, in GB.
+    FilesLimit(u32),
 }
 
 /// A switch of `service.json`.
@@ -218,6 +231,7 @@ fn capability_word(what: Capability) -> &'static str {
         Capability::Audio => "audio",
         Capability::Microphone => "microphone",
         Capability::Contexts => "contexts",
+        Capability::Files => "files",
     }
 }
 
@@ -334,6 +348,11 @@ impl Command {
             }
             Command::ContextRemoveAction { id, number } => format!("context {id} remove {number}"),
             Command::FindMonitors => "monitors".into(),
+            Command::SendFile { peer, path } => format!("file send {peer} \"{path}\""),
+            Command::CancelTransfer(id) => format!("file cancel {id}"),
+            Command::ClearTransfers => "file clear".into(),
+            Command::FilesFolder(path) => format!("file folder \"{path}\""),
+            Command::FilesLimit(gb) => format!("file limit {gb}"),
         }
     }
 }
@@ -345,6 +364,9 @@ pub enum TrayAction {
     Open,
     /// Open the window on the Contexts page with the name field open.
     SaveContext,
+    /// Choose files with the OS chooser and send them to this device; the
+    /// window may stay closed.
+    SendFile(DeviceId),
     Quit,
 }
 
@@ -539,6 +561,7 @@ pub fn permission_rows(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Vec<Pe
             on: p.allow_microphone,
             locked: !captures(AudioSource::Microphone),
         },
+        files_permission(snapshot, peer),
         PermissionRow {
             what: Capability::Contexts,
             title: "May switch contexts here".into(),
@@ -1488,6 +1511,11 @@ pub fn tray_menu(service: ServiceView<'_>, os: &str) -> Vec<MenuEntry> {
     for peer in peers {
         entries.push(device_submenu(s, peer, os));
     }
+    let transfers = transfer_submenus(s);
+    if !transfers.is_empty() {
+        entries.push(MenuEntry::Separator);
+        entries.extend(transfers);
+    }
     entries.push(MenuEntry::Separator);
     entries.push(contexts_submenu(s));
     entries.push(MenuEntry::Separator);
@@ -1528,6 +1556,8 @@ fn device_submenu(s: &Snapshot, peer: &PeerInfo, os: &str) -> MenuEntry {
     for (label, command) in monitor_actions(s, peer) {
         entries.push(item(label, run(command)));
     }
+    let send = send_file_block(s, peer).is_none();
+    entries.push(item(SEND_FILE, send.then_some(TrayAction::SendFile(id))));
     let check = |label: String, what: Capability, on: bool, locked: bool| MenuEntry::Check {
         label,
         checked: on,
@@ -2877,6 +2907,7 @@ fn kind_word(kind: LineKind) -> &'static str {
         LineKind::Other => "other",
         LineKind::Audio => "audio",
         LineKind::Contexts => "contexts",
+        LineKind::Files => "files",
     }
 }
 
@@ -2934,6 +2965,370 @@ pub fn report(snapshot: &Snapshot, tz: &TimeZone) -> String {
         ));
     }
     out.join("\n") + "\n"
+}
+
+/// The button of the device card and the tray item that send files.
+pub const SEND_FILE: &str = "Send a file…";
+
+/// `1.2 GB`, in units of 1000 as the Settings page counts GB.
+pub fn size_text(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1000 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1000.0;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    match value < 10.0 {
+        true => format!("{value:.1} {}", UNITS[unit]),
+        false => format!("{value:.0} {}", UNITS[unit]),
+    }
+}
+
+/// The free space a received file must leave, in whole GB as the settings
+/// name sizes: "2 GB".
+pub fn keep_free_text() -> String {
+    format!("{} GB", KEEP_FREE / 1_000_000_000)
+}
+
+/// `1.2 of 3.4 GB`: the unit once when both have it.
+pub fn progress_text(done: u64, size: u64) -> String {
+    let (done, size) = (size_text(done), size_text(size));
+    match (done.rsplit_once(' '), size.rsplit_once(' ')) {
+        (Some((d, du)), Some((s, su))) if du == su => format!("{d} of {s} {su}"),
+        _ => format!("{done} of {size}"),
+    }
+}
+
+/// The last component of a folder: `Downloads`.
+fn folder_name(folder: &Path) -> String {
+    let name = folder.file_name().map(|n| n.to_string_lossy().into_owned());
+    name.unwrap_or_else(|| folder.display().to_string())
+}
+
+/// "Send files here" of the Devices page.
+fn files_permission(snapshot: &Snapshot, peer: &PeerInfo) -> PermissionRow {
+    let p = &peer.peer;
+    let detail = match &snapshot.files_folder {
+        _ if !snapshot.files => "The background service cannot receive files".to_string(),
+        Some(folder) => format!(
+            "Saved in {} without asking, never opened. Up to {} GB each",
+            folder_name(folder),
+            snapshot.files_limit_gb
+        ),
+        None => "No receiving folder: choose one in Settings".to_string(),
+    };
+    PermissionRow {
+        what: Capability::Files,
+        title: "Send files here".into(),
+        detail,
+        on: p.allow_files,
+        locked: !snapshot.files,
+    }
+}
+
+/// Why "Send a file…" is off for `peer`, or `None` when it is on.
+pub fn send_file_block(snapshot: &Snapshot, peer: &PeerInfo) -> Option<String> {
+    let session = peer.session.as_ref();
+    Some(match session {
+        _ if !snapshot.files => "The background service cannot send files".into(),
+        None => "The device is offline".into(),
+        Some(s) if !wsf_core::protocol::files_supported(s.protocol_minor) => {
+            "Its version cannot receive files".into()
+        }
+        Some(_) => return None,
+    })
+}
+
+/// The line that sends a chosen file, or why its path cannot go in a
+/// console line.
+pub fn send_file_command(peer: DeviceId, path: &Path) -> Result<Command, &'static str> {
+    Ok(Command::SendFile {
+        peer,
+        path: console_path(path)?,
+    })
+}
+
+/// The line that makes a chosen folder the receiving folder.
+pub fn folder_command(folder: &Path) -> Result<Command, &'static str> {
+    Ok(Command::FilesFolder(console_path(folder)?))
+}
+
+/// A transfer on the device's Files card.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileRow {
+    pub id: u32,
+    /// "Receiving holiday.mov", "budget.xlsx was not sent".
+    pub title: String,
+    pub detail: String,
+    /// The detail says what went wrong.
+    pub warn: bool,
+    /// While it runs: how far, 0 to 1.
+    pub progress: Option<f32>,
+    /// Running and waiting ones.
+    pub cancel: Option<Command>,
+    /// A received file: shown in the file manager, never opened.
+    pub reveal: Option<std::path::PathBuf>,
+}
+
+/// The transfers with `peer`: running, then waiting, then finished ones,
+/// newest first, as the service lists them.
+pub fn file_rows(snapshot: &Snapshot, peer: &DeviceId, os: &str) -> Vec<FileRow> {
+    let with = snapshot.transfers.iter().filter(|t| t.peer == *peer);
+    with.map(|t| file_row(snapshot, t, os)).collect()
+}
+
+/// Whether "Clear finished" has something to clear.
+pub fn finished_files(snapshot: &Snapshot, peer: &DeviceId) -> bool {
+    let mut with = snapshot.transfers.iter().filter(|t| t.peer == *peer);
+    with.any(|t| t.state.is_finished())
+}
+
+fn file_row(s: &Snapshot, t: &TransferInfo, os: &str) -> FileRow {
+    let peer = peer_name(s, &t.peer);
+    let (name, outgoing) = (&t.name, t.direction == Direction::Outgoing);
+    let saved = t.file.as_deref();
+    let saved_name = saved.map(folder_name).unwrap_or_else(|| name.clone());
+    let in_folder = saved.and_then(Path::parent).map(folder_name);
+    let in_folder = in_folder.unwrap_or_else(|| "the receiving folder".into());
+    let mut row = FileRow {
+        id: t.id,
+        title: String::new(),
+        detail: String::new(),
+        warn: false,
+        progress: None,
+        cancel: None,
+        reveal: None,
+    };
+    let gone = if outgoing {
+        "was not sent"
+    } else {
+        "was not received"
+    };
+    match t.state {
+        TransferState::Running => {
+            row.title = match outgoing {
+                true => format!("Sending {name}"),
+                false => format!("Receiving {name}"),
+            };
+            let done = progress_text(t.done, t.size);
+            row.detail = match outgoing {
+                true => done,
+                false => format!("{done} · saved as {saved_name} in {in_folder} when complete"),
+            };
+            row.progress = Some(match t.size {
+                0 => 0.0,
+                size => (t.done.min(size) as f64 / size as f64) as f32,
+            });
+            row.cancel = Some(Command::CancelTransfer(t.id));
+        }
+        TransferState::Waiting => {
+            row.title = format!("Sending {name}");
+            row.detail = "Waiting: one file at a time to each device".into();
+            row.cancel = Some(Command::CancelTransfer(t.id));
+        }
+        TransferState::Saved => {
+            row.title = format!("Received {name}");
+            let leaf = wsf_core::files::leaf_name(name);
+            row.detail = if saved_name == *name {
+                format!("Saved in {in_folder}")
+            } else if saved_name == leaf {
+                format!("Saved in {in_folder} as {saved_name}")
+            } else {
+                format!("Saved as {saved_name}: a file named {leaf} was already there")
+            };
+            row.reveal = saved.map(Path::to_path_buf);
+        }
+        TransferState::Sent => {
+            row.title = format!("Sent {name}");
+            row.detail = format!("Saved on {peer}, in its receiving folder");
+        }
+        TransferState::Cancelled { by_peer } => {
+            row.title = format!("{name} was cancelled");
+            let by = match by_peer {
+                true => format!("Cancelled on {peer}"),
+                false => "Cancelled here".into(),
+            };
+            row.detail = match outgoing {
+                true => by,
+                false => format!("{by}; the partial file was deleted"),
+            };
+        }
+        TransferState::Refused(why) => {
+            row.title = format!("{name} {gone}");
+            row.detail = refusal_text(s, why, outgoing, &peer, os, t.detail.as_deref());
+            row.warn = true;
+        }
+        TransferState::Failed(why) => {
+            row.title = format!("{name} {gone}");
+            let text = failure_text(why, outgoing, &peer, t.detail.as_deref());
+            row.detail = match outgoing {
+                true => text,
+                false => format!("{text}; the partial file was deleted"),
+            };
+            row.warn = true;
+        }
+    }
+    row
+}
+
+/// Why the receiver refused a file, as the sender (`outgoing`) or the
+/// receiver says it. Only the receiver has `detail`, its own error text.
+fn refusal_text(
+    s: &Snapshot,
+    why: Problem,
+    outgoing: bool,
+    peer: &str,
+    os: &str,
+    detail: Option<&str>,
+) -> String {
+    let kind = device_kind(os);
+    let free = keep_free_text();
+    if outgoing {
+        let me = &s.device.name;
+        return match why {
+            Problem::NotAllowed => format!("Not allowed: on {peer}, allow {me} to send files"),
+            Problem::TooLarge => format!("Larger than {peer} takes"),
+            Problem::DiskFull => format!("{peer} would have less than {free} free"),
+            Problem::Busy => format!("{peer} is receiving other files; send it again later"),
+            Problem::NoFolder => format!("{peer} has no receiving folder"),
+            Problem::NameTaken => format!("Every name like it is taken on {peer}"),
+            Problem::Invalid => "Its name is too long".into(),
+            Problem::OlderVersion => format!("{peer}'s version cannot receive files"),
+            _ => format!("{peer} could not take it"),
+        };
+    }
+    let text = match why {
+        Problem::NotAllowed => "Not allowed: \u{201c}Send files here\u{201d} is off".to_string(),
+        Problem::TooLarge => format!(
+            "Larger than the {} GB this {kind} takes (Settings)",
+            s.files_limit_gb
+        ),
+        Problem::DiskFull => format!("It would leave less than {free} free here"),
+        Problem::Busy => "Another file was arriving".into(),
+        Problem::NoFolder => "No receiving folder (Settings)".into(),
+        Problem::NameTaken => "Every name like it is taken in the receiving folder".into(),
+        Problem::Invalid => "Its name was too long".into(),
+        _ => "It could not be saved".into(),
+    };
+    match detail {
+        Some(detail) => format!("{text}: {detail}"),
+        None => text,
+    }
+}
+
+/// Why a running transfer failed, on either end.
+fn failure_text(why: Problem, outgoing: bool, peer: &str, detail: Option<&str>) -> String {
+    let text = match why {
+        Problem::NotAllowed if outgoing => format!("{peer} withdrew the permission"),
+        Problem::NotAllowed => "\u{201c}Send files here\u{201d} was turned off".into(),
+        Problem::Stalled => "Nothing moved for 30 seconds".into(),
+        Problem::WrongSize if outgoing => {
+            format!("{peer} got more or fewer bytes than announced")
+        }
+        Problem::WrongSize => format!("{peer} sent more or fewer bytes than it announced"),
+        Problem::WriteFailed if outgoing => format!("{peer} could not save it"),
+        Problem::WriteFailed => "It could not be written".into(),
+        Problem::ReadFailed if outgoing => "The file changed or could not be read".into(),
+        Problem::ReadFailed => format!("{peer} stopped sending it"),
+        Problem::OlderVersion => format!("{peer}'s version cannot receive files"),
+        Problem::NotConnected => format!("{peer} was not connected"),
+        Problem::Disconnected => "The connection ended".into(),
+        Problem::Unpaired => "Unpaired".into(),
+        Problem::Shutdown => "The background service stopped".into(),
+        _ => "It failed".into(),
+    };
+    match detail {
+        Some(detail) => format!("{text}: {detail}"),
+        None => text,
+    }
+}
+
+/// The tray's line of each running or waiting transfer, with Cancel. The
+/// labels change only when a transfer starts, ends or changes state, never
+/// with its byte count: the native menu is rebuilt when they change.
+fn transfer_submenus(s: &Snapshot) -> Vec<MenuEntry> {
+    let live = s.transfers.iter().filter(|t| !t.state.is_finished());
+    live.map(|t| {
+        let peer = peer_name(s, &t.peer);
+        let label = match (t.direction, t.state) {
+            (Direction::Outgoing, TransferState::Waiting) => {
+                format!("Waiting: {} to {peer}", t.name)
+            }
+            (Direction::Outgoing, _) => format!("Sending {} to {peer}", t.name),
+            (Direction::Incoming, _) => format!("Receiving {} from {peer}", t.name),
+        };
+        MenuEntry::Submenu {
+            label,
+            entries: vec![item("Cancel", run(Command::CancelTransfer(t.id)))],
+        }
+    })
+    .collect()
+}
+
+/// The tray icon's tooltip and whether it carries the dot of a running
+/// transfer. The tooltip holds the live numbers; Windows shows at most 127
+/// characters of it.
+pub fn tray_status(service: ServiceView<'_>) -> (String, bool) {
+    const TITLE: &str = "Workstation Fabric";
+    let ServiceView::Connected(s) = service else {
+        return (TITLE.into(), false);
+    };
+    let running: Vec<&TransferInfo> = (s.transfers.iter())
+        .filter(|t| t.state == TransferState::Running)
+        .collect();
+    let text = match running.as_slice() {
+        [] => return (TITLE.into(), false),
+        [t] => {
+            let verb = match t.direction {
+                Direction::Outgoing => "sending",
+                Direction::Incoming => "receiving",
+            };
+            let percent = (t.done.min(t.size) * 100).checked_div(t.size).unwrap_or(0);
+            format!("{TITLE} · {verb} {} · {percent}%", t.name)
+        }
+        many => {
+            let (done, size) = many
+                .iter()
+                .fold((0, 0), |(d, s), t| (d + t.done.min(t.size), s + t.size));
+            let percent = (done * 100).checked_div(size).unwrap_or(0);
+            format!("{TITLE} · {} files · {percent}%", many.len())
+        }
+    };
+    let mut end = text.len().min(127);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (text[..end].to_string(), true)
+}
+
+/// "Save received files in" of the Settings page.
+pub fn folder_detail(snapshot: &Snapshot) -> String {
+    match &snapshot.files_folder {
+        Some(folder) => folder.display().to_string(),
+        None => "No folder: every file is refused".into(),
+    }
+}
+
+/// "Largest file a device may send": each choice, its label and whether it
+/// is the one in effect.
+pub fn limit_choices(snapshot: &Snapshot) -> Vec<(String, bool, Command)> {
+    let choice = |gb: u32| {
+        let on = snapshot.files_limit_gb == gb;
+        (format!("{gb} GB"), on, Command::FilesLimit(gb))
+    };
+    LIMITS_GB.into_iter().map(choice).collect()
+}
+
+/// The text under "Largest file a device may send".
+pub fn limit_detail() -> String {
+    format!(
+        "Files are also refused when they would leave less than {} free",
+        keep_free_text()
+    )
 }
 
 #[cfg(test)]
@@ -3191,6 +3586,7 @@ mod tests {
                 dialed_by_self: true,
                 platform: "macos/aarch64".into(),
                 os: "macos".into(),
+                protocol_minor: 3,
             }),
         }
     }
@@ -3240,6 +3636,10 @@ mod tests {
             monitors: Vec::new(),
             monitors_at: None,
             key_storage: "Windows data protection (DPAPI)".into(),
+            transfers: Vec::new(),
+            files_folder: Some("/home/user/Downloads".into()),
+            files_limit_gb: 4,
+            files: true,
         }
     }
 
@@ -5014,5 +5414,270 @@ mod tests {
             "This device's identity key cannot be read"
         );
         assert_eq!(last_line(" \n"), None);
+    }
+
+    fn transfer(id: u32, direction: Direction, name: &str, state: TransferState) -> TransferInfo {
+        TransferInfo {
+            id,
+            peer: DeviceId([MAC; 32]),
+            direction,
+            name: name.into(),
+            size: 3_400_000_000,
+            done: 1_200_000_000,
+            state,
+            file: None,
+            detail: None,
+        }
+    }
+
+    /// The Files card of the mockup (screen 12), each row from its state.
+    #[test]
+    fn file_rows_say_what_happened_on_each_end() {
+        use Direction::{Incoming, Outgoing};
+        use TransferState::*;
+        let mut s = snapshot(vec![peer(MAC, "MacBook Pro", true)]);
+        let downloads = std::path::PathBuf::from("/home/user/Downloads");
+        let mut receiving = transfer(7, Incoming, "holiday.mov", Running);
+        receiving.file = Some(downloads.join("holiday.mov"));
+        let mut received = transfer(5, Incoming, "report.pdf", Saved);
+        received.file = Some(downloads.join("report (1).pdf"));
+        let mut wrote = transfer(4, Incoming, "data.bin", Failed(Problem::WriteFailed));
+        wrote.detail = Some("disk full".into());
+        s.transfers = vec![
+            receiving,
+            transfer(8, Outgoing, "slides.key", Waiting),
+            received,
+            transfer(3, Outgoing, "notes.txt", Sent),
+            transfer(2, Outgoing, "budget.xlsx", Refused(Problem::NotAllowed)),
+            transfer(1, Incoming, "backup.zip", Refused(Problem::TooLarge)),
+            transfer(0, Incoming, "movie.mkv", Cancelled { by_peer: true }),
+            wrote,
+            transfer(9, Outgoing, "old.txt", Failed(Problem::OlderVersion)),
+        ];
+        let rows = file_rows(&s, &DeviceId([MAC; 32]), "windows");
+        let text: Vec<(&str, &str, bool)> = rows
+            .iter()
+            .map(|r| (r.title.as_str(), r.detail.as_str(), r.warn))
+            .collect();
+        assert_eq!(
+            text,
+            [
+                (
+                    "Receiving holiday.mov",
+                    "1.2 of 3.4 GB · saved as holiday.mov in Downloads when complete",
+                    false
+                ),
+                (
+                    "Sending slides.key",
+                    "Waiting: one file at a time to each device",
+                    false
+                ),
+                (
+                    "Received report.pdf",
+                    "Saved as report (1).pdf: a file named report.pdf was already there",
+                    false
+                ),
+                (
+                    "Sent notes.txt",
+                    "Saved on MacBook Pro, in its receiving folder",
+                    false
+                ),
+                (
+                    "budget.xlsx was not sent",
+                    "Not allowed: on MacBook Pro, allow Desktop PC to send files",
+                    true
+                ),
+                (
+                    "backup.zip was not received",
+                    "Larger than the 4 GB this PC takes (Settings)",
+                    true
+                ),
+                (
+                    "movie.mkv was cancelled",
+                    "Cancelled on MacBook Pro; the partial file was deleted",
+                    false
+                ),
+                (
+                    "data.bin was not received",
+                    "It could not be written: disk full; the partial file was deleted",
+                    true
+                ),
+                (
+                    "old.txt was not sent",
+                    "MacBook Pro's version cannot receive files",
+                    true
+                ),
+            ]
+        );
+        let progress = rows[0].progress.unwrap();
+        assert!((progress - 0.3529).abs() < 0.001, "{progress}");
+        assert_eq!(
+            rows[0].cancel.as_ref().map(Command::line),
+            Some("file cancel 7".into())
+        );
+        assert_eq!(rows[1].cancel, Some(Command::CancelTransfer(8)));
+        assert!(rows[1].progress.is_none());
+        assert_eq!(rows[2].reveal, Some(downloads.join("report (1).pdf")));
+        assert!(rows[2..].iter().all(|r| r.cancel.is_none()));
+        assert!(rows.iter().filter(|r| r.reveal.is_some()).count() == 1);
+        assert!(finished_files(&s, &DeviceId([MAC; 32])));
+        assert!(file_rows(&s, &DeviceId([LINUX; 32]), "windows").is_empty());
+        // A name the receiver had to change is saved under its own leaf.
+        let mut renamed = transfer(1, Incoming, "CON", Saved);
+        renamed.file = Some(downloads.join("_CON"));
+        s.transfers = vec![renamed];
+        let row = &file_rows(&s, &DeviceId([MAC; 32]), "macos")[0];
+        assert_eq!(row.detail, "Saved in Downloads as _CON");
+    }
+
+    #[test]
+    fn sizes_and_progress_read_in_units_of_1000() {
+        assert_eq!(size_text(999), "999 B");
+        assert_eq!(size_text(1_000), "1.0 KB");
+        assert_eq!(size_text(12_345_678), "12 MB");
+        assert_eq!(size_text(4_000_000_000), "4.0 GB");
+        assert_eq!(keep_free_text(), "2 GB");
+        assert_eq!(progress_text(1_200_000_000, 3_400_000_000), "1.2 of 3.4 GB");
+        assert_eq!(progress_text(500, 3_400_000), "500 B of 3.4 MB");
+    }
+
+    #[test]
+    fn send_a_file_needs_an_online_device_that_can_receive() {
+        let mut s = snapshot(vec![peer(MAC, "Mac", true), peer(LINUX, "Linux", false)]);
+        let id = DeviceId([MAC; 32]);
+        assert_eq!(send_file_block(&s, &s.peers[0]), None);
+        assert_eq!(
+            send_file_block(&s, &s.peers[1]).as_deref(),
+            Some("The device is offline")
+        );
+        let menu = tray_menu(ServiceView::Connected(&s), "windows");
+        let send = find(submenu(&menu, "Mac ·"), SEND_FILE);
+        assert!(matches!(
+            send,
+            Some(MenuEntry::Item { action: Some(TrayAction::SendFile(p)), .. }) if *p == id
+        ));
+        let offline = find(submenu(&menu, "Linux ·"), SEND_FILE);
+        assert!(matches!(
+            offline,
+            Some(MenuEntry::Item { action: None, .. })
+        ));
+        if let Some(session) = s.peers[0].session.as_mut() {
+            session.protocol_minor = 2;
+        }
+        assert_eq!(
+            send_file_block(&s, &s.peers[0]).as_deref(),
+            Some("Its version cannot receive files")
+        );
+        // Chosen paths go in double quotes; one with a quote cannot.
+        let path = Path::new("/home/user/My Files/a b.txt");
+        assert_eq!(
+            send_file_command(id, path).unwrap().line(),
+            format!("file send {id} \"/home/user/My Files/a b.txt\"")
+        );
+        assert!(send_file_command(id, Path::new("/tmp/say \"hi\".txt")).is_err());
+        assert_eq!(
+            folder_command(Path::new("/data/in")).unwrap().line(),
+            "file folder \"/data/in\""
+        );
+        assert_eq!(Command::ClearTransfers.line(), "file clear");
+        assert_eq!(Command::FilesLimit(16).line(), "file limit 16");
+    }
+
+    #[test]
+    fn the_files_permission_names_the_folder_and_the_limit() {
+        let mut s = snapshot(vec![peer(MAC, "Mac", true)]);
+        let row = |s: &Snapshot| {
+            let rows = permission_rows(s, &s.peers[0], "windows");
+            let row = rows.into_iter().find(|r| r.what == Capability::Files);
+            row.unwrap()
+        };
+        let files = row(&s);
+        assert_eq!(files.title, "Send files here");
+        assert_eq!(
+            files.detail,
+            "Saved in Downloads without asking, never opened. Up to 4 GB each"
+        );
+        assert!(!files.on && !files.locked);
+        let id = DeviceId([MAC; 32]);
+        assert_eq!(files.toggle(id).line(), format!("allow {id} files"));
+        s.files_folder = None;
+        assert_eq!(
+            row(&s).detail,
+            "No receiving folder: choose one in Settings"
+        );
+        s.files = false;
+        assert!(row(&s).locked);
+        // Settings.
+        let s = snapshot(Vec::new());
+        assert_eq!(folder_detail(&s), "/home/user/Downloads");
+        let choices = limit_choices(&s);
+        let labels: Vec<(&str, bool)> =
+            choices.iter().map(|(l, on, _)| (l.as_str(), *on)).collect();
+        assert_eq!(
+            labels,
+            [
+                ("1 GB", false),
+                ("4 GB", true),
+                ("16 GB", false),
+                ("64 GB", false)
+            ]
+        );
+        assert_eq!(
+            limit_detail(),
+            "Files are also refused when they would leave less than 2 GB free"
+        );
+    }
+
+    /// The menu changes only when a transfer starts, ends or changes state;
+    /// the tooltip carries the numbers.
+    #[test]
+    fn the_tray_lists_transfers_without_their_numbers() {
+        let mut s = snapshot(vec![peer(MAC, "Mac", true)]);
+        let (tip, dot) = tray_status(ServiceView::Connected(&s));
+        assert_eq!((tip.as_str(), dot), ("Workstation Fabric", false));
+        s.transfers = vec![
+            transfer(
+                2,
+                Direction::Incoming,
+                "holiday.mov",
+                TransferState::Running,
+            ),
+            transfer(3, Direction::Outgoing, "slides.key", TransferState::Waiting),
+            transfer(1, Direction::Outgoing, "old.txt", TransferState::Sent),
+        ];
+        let menu = tray_menu(ServiceView::Connected(&s), "windows");
+        let receiving = submenu(&menu, "Receiving holiday.mov from Mac");
+        assert_eq!(
+            line_of(find(receiving, "Cancel")),
+            Some("file cancel 2".into())
+        );
+        let waiting = submenu(&menu, "Waiting: slides.key to Mac");
+        assert_eq!(
+            line_of(find(waiting, "Cancel")),
+            Some("file cancel 3".into())
+        );
+        assert!(
+            !menu.iter().any(
+                |e| matches!(e, MenuEntry::Submenu { label, .. } if label.contains("old.txt"))
+            )
+        );
+        let (tip, dot) = tray_status(ServiceView::Connected(&s));
+        assert_eq!(tip, "Workstation Fabric · receiving holiday.mov · 35%");
+        assert!(dot);
+        // More bytes: the same menu, another tooltip.
+        s.transfers[0].done = 3_000_000_000;
+        assert_eq!(tray_menu(ServiceView::Connected(&s), "windows"), menu);
+        let (tip, _) = tray_status(ServiceView::Connected(&s));
+        assert_eq!(tip, "Workstation Fabric · receiving holiday.mov · 88%");
+        // Two running.
+        s.transfers[1].state = TransferState::Running;
+        let (tip, _) = tray_status(ServiceView::Connected(&s));
+        assert_eq!(tip, "Workstation Fabric · 2 files · 61%");
+        // A long name stays within Windows' tooltip.
+        s.transfers.truncate(1);
+        s.transfers[0].name = "ü".repeat(200);
+        let (tip, _) = tray_status(ServiceView::Connected(&s));
+        assert!(tip.len() <= 127, "{}", tip.len());
+        assert!(!tray_status(ServiceView::Stopped).1);
     }
 }

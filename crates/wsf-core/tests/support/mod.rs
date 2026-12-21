@@ -39,6 +39,7 @@ pub fn timeouts() -> Timeouts {
         window_wait: Duration::from_millis(600),
         window_retry: Duration::from_millis(20),
         desktop_call: Duration::from_secs(5),
+        file_stall: Duration::from_secs(5),
     }
 }
 
@@ -419,6 +420,9 @@ pub struct NetSim {
     pub blackhole: Arc<AtomicBool>,
     /// Packets dropped so far, both directions.
     pub dropped: Arc<AtomicU32>,
+    /// Microseconds the proxy waits after each packet it forwards client ->
+    /// target, which caps that direction's rate; 0: no wait.
+    pub pace_us: Arc<AtomicU64>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -431,6 +435,8 @@ impl NetSim {
         let loss_down = Arc::new(AtomicU32::new(0));
         let blackhole = Arc::new(AtomicBool::new(false));
         let dropped = Arc::new(AtomicU32::new(0));
+        let pace_us = Arc::new(AtomicU64::new(0));
+        let pace = pace_us.clone();
         let (up, down, hole) = (loss_up.clone(), loss_down.clone(), blackhole.clone());
         let count = dropped.clone();
         let task = tokio::spawn(async move {
@@ -458,6 +464,10 @@ impl NetSim {
                         if !drop_packet(&up) {
                             let _ = upstream.send_to(&a[..n], target).await;
                         }
+                        let wait = pace.load(Ordering::Relaxed);
+                        if wait > 0 {
+                            tokio::time::sleep(Duration::from_micros(wait)).await;
+                        }
                     }
                     Ok((n, _)) = upstream.recv_from(&mut b) => {
                         if let Some(client) = client && !drop_packet(&down) {
@@ -473,6 +483,7 @@ impl NetSim {
             loss_down,
             blackhole,
             dropped,
+            pace_us,
             task,
         }
     }
@@ -488,6 +499,12 @@ impl NetSim {
 
     pub fn set_blackhole(&self, on: bool) {
         self.blackhole.store(on, Ordering::Relaxed);
+    }
+
+    /// Slows client -> target down to about one packet per `pace`.
+    pub fn set_pace(&self, pace: Duration) {
+        let micros = u64::try_from(pace.as_micros()).unwrap_or(u64::MAX);
+        self.pace_us.store(micros, Ordering::Relaxed);
     }
 }
 

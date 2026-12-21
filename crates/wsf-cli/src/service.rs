@@ -288,6 +288,7 @@ impl Service {
             .collect();
         let contexts = node.contexts();
         let (monitors, monitors_at) = node.monitors();
+        let files = node.files();
         let st = self.state();
         let native_modes = (local_screens.iter())
             .map(|screen| native_mode(&st.native_modes, screen))
@@ -325,6 +326,7 @@ impl Service {
                         dialed_by_self: s.dialed_by_self,
                         platform: s.platform.to_string(),
                         os: s.platform.os,
+                        protocol_minor: s.protocol_minor,
                     }),
                     peer: p.peer,
                     clipboard_shared: p.clipboard_shared,
@@ -410,6 +412,10 @@ impl Service {
             monitors,
             monitors_at,
             key_storage: node.key_storage().to_string(),
+            transfers: files.transfers,
+            files_folder: files.folder,
+            files_limit_gb: files.limit_gb,
+            files: true,
         }
     }
 }

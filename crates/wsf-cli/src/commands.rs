@@ -15,6 +15,7 @@ use wsf_core::context::{
 use wsf_core::control::{LineKind, PairingPrompt, ServiceSettings};
 use wsf_core::ddc;
 use wsf_core::desktop::Area;
+use wsf_core::files::{Direction, TransferInfo, TransferState};
 use wsf_core::keymap::{FKeys, KeyMap, PRESETS, key_name, parse_key};
 use wsf_core::kvm::{Ownership, Side};
 use wsf_core::protocol::ScreenInfo;
@@ -84,14 +85,15 @@ fn describe_ownership(node: &Node) -> String {
 fn describe_permissions(peer: &PairedPeer) -> String {
     let word = |allowed| if allowed { "allowed" } else { "denied" };
     format!(
-        "control {} view {} extend {} clipboard {} audio {} microphone {} contexts {}",
+        "control {} view {} extend {} clipboard {} audio {} microphone {} contexts {} files {}",
         word(peer.allow_control),
         word(peer.allow_view),
         word(peer.allow_extend),
         word(peer.allow_clipboard),
         word(peer.allow_audio),
         word(peer.allow_microphone),
-        word(peer.allow_contexts)
+        word(peer.allow_contexts),
+        word(peer.allow_files)
     )
 }
 
@@ -312,7 +314,130 @@ pub fn describe_event(node: &Node, event: &NodeEvent) -> (LineKind, String) {
             };
             (Contexts, text)
         }
+        NodeEvent::Transfer(t) => (Files, describe_transfer(node, t)),
+        // Only a snapshot changes.
+        NodeEvent::TransferProgress => (Files, String::new()),
     }
+}
+
+/// `1.2 MB`, in units of 1000 as the app shows them.
+pub fn describe_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1000 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1000.0;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    match value < 10.0 {
+        true => format!("{value:.1} {}", UNITS[unit]),
+        false => format!("{value:.0} {}", UNITS[unit]),
+    }
+}
+
+/// The line of a transfer that was queued, started or ended. The receiver's
+/// line names the saved file and its own error text; neither crossed the
+/// network.
+fn describe_transfer(node: &Node, t: &TransferInfo) -> String {
+    let (n, name, peer) = (t.id, &t.name, peer_name(node, t.peer));
+    let size = describe_size(t.size);
+    let saved = (t.file.as_ref())
+        .and_then(|f| f.file_name())
+        .map_or_else(|| name.clone(), |f| f.to_string_lossy().into_owned());
+    let detail = t
+        .detail
+        .as_ref()
+        .map(|d| format!(" ({d})"))
+        .unwrap_or_default();
+    let outgoing = t.direction == Direction::Outgoing;
+    let (verb, way) = match outgoing {
+        true => ("sending", "to"),
+        false => ("receiving", "from"),
+    };
+    let text = match t.state {
+        TransferState::Waiting => format!("{name} ({size}) waits to go to {peer}"),
+        TransferState::Running if outgoing => format!("sending {name} ({size}) to {peer}"),
+        TransferState::Running => {
+            format!("receiving {name} ({size}) from {peer} as {saved}")
+        }
+        TransferState::Saved => format!("received {name} from {peer}, saved as {saved}"),
+        TransferState::Sent => format!("sent {name} to {peer}"),
+        TransferState::Refused(why) if outgoing => format!("{peer} refused {name}: {why}"),
+        TransferState::Refused(why) => format!("refused {name} from {peer}: {why}{detail}"),
+        TransferState::Failed(why) => format!("{verb} {name} {way} {peer} failed: {why}{detail}"),
+        TransferState::Cancelled { by_peer } => {
+            let by = if by_peer {
+                format!("on {peer}")
+            } else {
+                "here".into()
+            };
+            format!("{verb} {name} {way} {peer} was cancelled {by}")
+        }
+    };
+    format!("file {n}: {text}")
+}
+
+/// `files`: the transfers, then the receiving folder and the limit.
+fn print_files(out: &mut String, node: &Node) {
+    let status = node.files();
+    if status.transfers.is_empty() {
+        say!(out, "no file transfers");
+    }
+    for t in &status.transfers {
+        let mut line = describe_transfer(node, t);
+        if t.state == TransferState::Running && t.size > 0 {
+            let percent = t.done.saturating_mul(100) / t.size;
+            let (done, size) = (describe_size(t.done), describe_size(t.size));
+            line.push_str(&format!(", {percent}% ({done} of {size})"));
+        }
+        say!(out, "{line}");
+    }
+    match &status.folder {
+        Some(folder) => say!(out, "received files go to {}", folder.display()),
+        None => say!(
+            out,
+            "no receiving folder: every file is refused; set one with `file folder`"
+        ),
+    }
+    say!(
+        out,
+        "largest file a device may send: {} GB",
+        status.limit_gb
+    );
+}
+
+const FILE_USAGE: &str = "usage: file send <id-prefix> \"<path>\" | cancel <n> | folder \"<path>\" | limit 1|4|16|64 | clear";
+
+/// `file ...`
+fn file(out: &mut String, node: &Node, args: &[&str]) -> Result<()> {
+    match args {
+        ["send", prefix, path] => {
+            let peer = node.resolve(prefix)?;
+            let id = node.send_file(peer, std::path::Path::new(path))?;
+            say!(out, "file {id}: queued for {}", peer_name(node, peer));
+        }
+        ["cancel", n] => {
+            let id = n.parse().context(FILE_USAGE)?;
+            node.cancel_transfer(id)?;
+        }
+        ["folder", path] => {
+            node.set_files_folder(std::path::Path::new(path))?;
+            say!(out, "received files go to {path}");
+        }
+        ["limit", gb] => {
+            node.set_files_limit(gb.parse().context(FILE_USAGE)?)?;
+            say!(out, "largest file a device may send: {gb} GB");
+        }
+        ["clear"] => {
+            let n = node.clear_transfers();
+            say!(out, "cleared {n} finished transfers");
+        }
+        _ => bail!(FILE_USAGE),
+    }
+    Ok(())
 }
 
 /// Failures listed after an item count.
@@ -1005,7 +1130,7 @@ pub const HELP: &str = "commands:
   accept [secs]             open the pairing window (default 120 s)
   unpair <id-prefix>        remove a paired device
   ping <id-prefix> [count]  measure round-trip time
-  allow <id-prefix> [control|view|extend|clipboard|audio|microphone|contexts]
+  allow <id-prefix> [control|view|extend|clipboard|audio|microphone|contexts|files]
                             let the device control this keyboard and mouse
                             (default), view the screens, add virtual displays
                             and view those, share the clipboard (plain text,
@@ -1013,8 +1138,9 @@ pub const HELP: &str = "commands:
                             too), hear this device's sound or its microphone,
                             or save, switch, rename and delete this device's
                             parts of contexts that name it (and run the
-                            actions this device saved in them)
-  deny <id-prefix> [control|view|extend|clipboard|audio|microphone|contexts]
+                            actions this device saved in them), or send files,
+                            saved in the receiving folder without a question
+  deny <id-prefix> [control|view|extend|clipboard|audio|microphone|contexts|files]
                             withdraw that (takes effect at once)
   place <id-prefix> left|right|above|below  where the device sits
   unplace <id-prefix>       remove the placement
@@ -1089,6 +1215,14 @@ pub const HELP: &str = "commands:
                             Actions run only here, after the setup, also on a
                             switch from a device allowed `contexts`; nothing
                             about them crosses the network
+  files                     file transfers, the receiving folder and the limit
+  file send <id-prefix> \"<path>\"  send a file (its full path; \"quotes\" for
+                            spaces). Files to one device go one at a time; the
+                            device saves it only if it allows `files` here
+  file cancel <n>           cancel transfer n, on both ends
+  file folder \"<path>\"      save received files in this existing folder
+  file limit 1|4|16|64      the largest file a device may send, in GB
+  file clear                forget the finished transfers
   settings                  what `wsf service` starts with (service.json) and
                             what is in effect now
   settings kvm|inject|discovery on|off  change service.json; applies at the
@@ -1260,6 +1394,8 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
         ("contexts", []) => print_contexts(&mut out, node),
         ("context", args) => context(&mut out, svc, args)?,
         ("monitors", []) => print_monitors(&mut out, &node.find_monitors().await?),
+        ("files", []) => print_files(&mut out, node),
+        ("file", args) => file(&mut out, node, args)?,
         _ => bail!("unknown command or arguments; type `help`"),
     }
     Ok(out)

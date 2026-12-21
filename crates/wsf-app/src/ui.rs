@@ -555,6 +555,41 @@ pub fn open_main_window(store: &Entity<Store>, cx: &mut App) {
     .detach();
 }
 
+/// Asks for files with the OS chooser (files only, several allowed) and sends
+/// each to `peer`, one `file send` line each. Works with the window closed
+/// (the tray).
+pub fn send_files(store: &Entity<Store>, peer: DeviceId, cx: &mut App) {
+    let chosen = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: true,
+        prompt: Some("Send".into()),
+    });
+    let store = store.clone();
+    cx.spawn(async move |cx| {
+        let Ok(Ok(Some(paths))) = chosen.await else {
+            return;
+        };
+        cx.update(|cx| {
+            store.update(cx, |s, cx| {
+                for path in paths {
+                    match model::send_file_command(peer, &path) {
+                        Ok(command) => s.run(&command),
+                        Err(why) => {
+                            s.notice = Some(Notice {
+                                error: true,
+                                text: why.into(),
+                            })
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        });
+    })
+    .detach();
+}
+
 /// The pages of the left rail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -895,6 +930,29 @@ impl MainWindow {
             let _ = this.update(cx, |this, cx| {
                 then(this, path, cx);
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// "Change…" of the receiving folder: asks for a folder with the OS
+    /// chooser.
+    fn choose_folder(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let Some(folder) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.send_or_refuse(model::folder_command(&folder), cx);
             });
         })
         .detach();
@@ -1920,6 +1978,17 @@ impl MainWindow {
                     b.on_click(run(Command::Control(id)))
                 })
         };
+        let blocked = model::send_file_block(s, peer);
+        let store = self.store.clone();
+        let send_file = ui
+            .button("send-file", model::SEND_FILE, Kind::Normal)
+            .aria_label(SharedString::from(format!("Send a file to {}", p.name)))
+            .when_some(blocked.clone(), |b, why| {
+                b.opacity(0.55).aria_description(why)
+            })
+            .when(live && blocked.is_none(), |b| {
+                b.on_click(move |_, _, cx| send_files(&store, id, cx))
+            });
         let top = ui
             .card()
             .p(px(16.))
@@ -1942,13 +2011,19 @@ impl MainWindow {
                             )),
                     )
                     .child(
-                        div().flex().flex_none().gap(px(10.)).child(control).child(
-                            ui.button("show-display", "Show a display…", Kind::Normal)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.go(Page::Displays, cx);
-                                    this.open_chooser(Some(id), cx);
-                                })),
-                        ),
+                        div()
+                            .flex()
+                            .flex_none()
+                            .gap(px(10.))
+                            .child(control)
+                            .child(
+                                ui.button("show-display", "Show a display…", Kind::Normal)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.go(Page::Displays, cx);
+                                        this.open_chooser(Some(id), cx);
+                                    })),
+                            )
+                            .child(send_file),
                     ),
             )
             .when(!capture && !controlling, |d| {
@@ -2070,10 +2145,91 @@ impl MainWindow {
             })
             .child(actions);
 
+        let file_rows = model::file_rows(s, &id, os);
+        let files = (!file_rows.is_empty()).then(|| {
+            let clear = model::finished_files(s, &id).then(|| {
+                ui.button("clear-files", "Clear finished", Kind::Normal)
+                    .mb(px(4.))
+                    .when(live, |b| b.on_click(run(Command::ClearTransfers)))
+            });
+            let heading = div()
+                .flex()
+                .items_end()
+                .justify_between()
+                .child(ui.label("files-label", format!("Files with {}", p.name)))
+                .children(clear);
+            let rows = file_rows.into_iter().enumerate().map(|(i, row)| {
+                let key = row.id;
+                let detail = ui
+                    .muted(eid(format!("file-detail-{key}")), row.detail.clone())
+                    .when(row.warn, |d| d.text_color(t.warn));
+                let action = match (&row.cancel, &row.reveal) {
+                    (Some(cancel), _) => Some(
+                        ui.button(eid(format!("file-cancel-{key}")), "Cancel", Kind::Normal)
+                            .aria_label(SharedString::from(format!("Cancel {}", row.title)))
+                            .when(live, |b| b.on_click(run(cancel.clone())))
+                            .into_any_element(),
+                    ),
+                    (None, Some(path)) => {
+                        let path = path.clone();
+                        Some(
+                            ui.button(
+                                eid(format!("file-reveal-{key}")),
+                                "Show in folder",
+                                Kind::Normal,
+                            )
+                            .on_click(move |_, _, cx| cx.reveal_path(&path))
+                            .into_any_element(),
+                        )
+                    }
+                    (None, None) => None,
+                };
+                let bar = row.progress.map(|done| {
+                    div().mt(px(8.)).h(px(6.)).rounded_full().bg(t.side).child(
+                        div()
+                            .h_full()
+                            .rounded_full()
+                            .bg(t.accent)
+                            .w(gpui::relative(done.clamp(0.0, 1.0))),
+                    )
+                });
+                div()
+                    .px(px(16.))
+                    .py(px(11.))
+                    .when(i > 0, |d| d.border_t_1().border_color(t.line))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(16.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .child(
+                                        ui.text(
+                                            eid(format!("file-title-{key}")),
+                                            row.title.clone(),
+                                        )
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                    )
+                                    .child(detail),
+                            )
+                            .children(action),
+                    )
+                    .children(bar)
+            });
+            div().child(heading).child(ui.card().children(rows))
+        });
+
         div()
             .flex()
             .flex_col()
             .child(top)
+            .children(files)
             .child(ui.label(
                 "permissions-label",
                 format!("What {} may do on this {kind}", p.name),
@@ -2220,6 +2376,36 @@ impl MainWindow {
                     "Content a password manager marks as private is never sent. Always on",
                 ),
             ));
+        let change_folder = ui
+            .button("files-folder", "Change…", Kind::Normal)
+            .aria_label("Change the folder received files are saved in")
+            .when(live && s.files, |b| {
+                b.on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx)))
+            });
+        let limits = ui
+            .segments("files-limit", "Largest file a device may send")
+            .children(
+                model::limit_choices(&s)
+                    .into_iter()
+                    .map(|(label, on, command)| {
+                        ui.segment(eid(format!("limit-{label}")), label, on)
+                            .when(live && s.files, |d| d.on_click(on_run(&bridge, command)))
+                    }),
+            );
+        let files = ui
+            .card()
+            .child(ui.setting(
+                true,
+                "Save received files in",
+                model::folder_detail(&s),
+                change_folder,
+            ))
+            .child(ui.setting(
+                false,
+                "Largest file a device may send",
+                model::limit_detail(),
+                limits,
+            ));
         let network = ui
             .card()
             .child(ui.setting(
@@ -2268,6 +2454,8 @@ impl MainWindow {
             })
             .child(ui.label("safety-label", "Safety"))
             .child(safety)
+            .child(ui.label("files-settings-label", "Files"))
+            .child(files)
             .child(ui.label("network-label", "Network"))
             .child(network)
             .child(ui.label("updates-label", "Updates"))

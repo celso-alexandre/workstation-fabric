@@ -33,7 +33,8 @@ has not been audited by a third party.
    Pairing establishes identity, not permission. Permissions are per peer:
    control of this device's input (Phase 2a), viewing its screens and extending
    it with virtual displays (Phase 3b), sharing the clipboard, hearing its
-   sound and hearing its microphone (Phase 4).
+   sound and hearing its microphone (Phase 4), switching its contexts (Phase
+   6) and sending it files (Phase 7).
 3. Other local users and processes on the same computer. Protected by OS
    file permissions on the node home directory, and for the running node by
    the local control channel, which only the same OS user can open (see
@@ -64,6 +65,9 @@ has not been audited by a third party.
 | A paired peer reading what is copied here | The clipboard goes to a peer only while this device allows it (`allow_clipboard`, off by default, never granted by pairing) and the peer announced that it allows this device too. Content that an app marks as private is never sent |
 | A paired peer pushing text into the clipboard | The receiver writes only text from a peer it allows at that moment. Text over 1 MiB and text that is not UTF-8 are dropped |
 | Clipboard text relayed between devices | Text written here from a peer is never sent on, neither back nor to a third device: a hash of the last text received or sent is compared |
+| A paired peer writing files onto this device | Receiving needs the per-peer `allow_files` permission, off by default and never granted by pairing. Offers without it are refused `NotAllowed` before anything is created. Files go only into the receiving folder, under a leaf name the receiver makes itself, never over an existing file, never executable, marked as downloaded where the OS has a mark, and never opened. See "File transfer" |
+| A paired peer filling the disk or lying about a file | A largest file setting (4 GB by default), at least 2 GB left free after the files still arriving, one file at a time per peer and 4 in all, 30 s without data fails; more or fewer bytes than offered fail; partial files are always deleted |
+| A peer probing the receiving folder | Replies carry a small reason, never the saved name, a path or an error text |
 | A paired peer listening to this device | Hearing its system audio needs the per-peer `allow_audio` permission, its microphone `allow_microphone`. Both are off by default, never granted by pairing and independent of each other and of the rest. Requests without them are rejected `NotAllowed` |
 | A device pushing sound onto a speaker | Only the listener starts a stream; a media connection is taken only for a stream number it waits for, from the peer it asked, once |
 | Hostile audio datagrams from a paired peer | Datagrams of at most 2568 bytes, nothing after the message, packets of 1 to 1276 bytes; a packet is decoded only after its TOC byte says one 10 ms frame, and the output is bounded (see "Audio streams") |
@@ -798,6 +802,122 @@ does not leave notifications off for good. A setting the user had turned off
 is left alone. Windows and macOS have no public interface; nothing
 undocumented is used.
 
+## File transfer (Phase 7)
+
+A paired device can send a file to this one. Decisions D65 and D66 in
+[DECISIONS.md](DECISIONS.md); the wire format in
+[PROTOCOL.md](PROTOCOL.md#files).
+
+### Permission
+
+`allow_files` on a paired peer means the peer may send files, which this
+device saves in its receiving folder without asking, as clipboard text is
+written without asking. It is off by default, pairing does not grant it,
+`allow <peer> files` and `deny <peer> files` change it ("Send files here" in
+the app), and unpairing removes it with the peer. It is checked when an offer
+arrives and again after the last byte, before the file gets its name: a
+`deny` while a file arrives aborts it and deletes what was written.
+Sending needs nothing on the sender: the receiver decides alone. A peer
+without the permission learns only `NotAllowed`; the receiver checks the
+permission before anything else, so such a peer learns nothing about the
+folder, the limit or the free space.
+
+### What a peer may do
+
+Offer one file at a time, with a name and a size. Nothing else reaches the
+disk: no folders, no paths, no permissions or modes, no timestamps, no
+"open it" request. The receiver never opens, runs or previews a received
+file; "Show in folder" in the app shows it in the file manager.
+
+### Names
+
+The receiver uses only a leaf name it makes itself from the peer's name
+(`files::leaf_name`), the same on every OS: control characters (C0, C1, DEL)
+and bidi and other invisible format characters (U+200B to U+200F, U+202A to
+U+202E, U+2060 to U+206F, U+061C, U+FEFF) are dropped, so a right-to-left
+override cannot disguise an extension; `/ \ : * ? " < > |` become `_`, so no
+separator, drive, UNC prefix or NTFS stream name survives; leading and
+trailing dots and spaces are stripped, so no hidden dot file and no name
+Windows would trim; a Windows device name before the first dot, in any case
+(`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0` to `COM9`, `LPT0` to
+`LPT9`, and the superscript forms `COM¹` to `LPT³`), gets a leading `_`; an
+empty result becomes `file`; the name is cut to 200 bytes on a character
+boundary, keeping an extension of up to 16 bytes. Offers with a name over
+1024 bytes are refused. Before writing, the receiver checks that the joined
+path is one component inside the folder. Names are not NFC-normalized (no
+crate for it in the tree): two names that look alike may both be saved.
+
+### No overwrite
+
+The final name is reserved by creating an empty file that must not exist
+(`create_new`, which also refuses an existing link). A taken name gets
+" (1)", " (2)" and so on before its extension, up to " (999)", then the
+file is refused. The data goes to `<name>.wsf-part`, created the same way;
+when complete it is flushed, synced and renamed over the reserved empty file.
+Any failure, cancel, deny, unpairing, lost session or stopping service
+removes the part file and the reserved one (the latter only while it is still
+empty), whatever ends the transfer.
+
+### Marks
+
+A received file is never executable: on Unix both files are created with mode
+0644 (less the umask). On Windows it gets the Mark of the Web, a
+`Zone.Identifier` stream with zone 3 (Internet), written directly rather than
+through `IAttachmentExecute`, which may run the antivirus and change the
+file; on macOS the `com.apple.quarantine` attribute. So opening it asks, as
+for a browser download. The mark goes on the part file before the rename, so
+the file never shows under its name unmarked. A failure to mark is logged,
+not fatal: FAT volumes have no streams. Linux has no mark the OS enforces.
+
+### Caps
+
+The receiver takes files up to its largest file setting (1, 4, 16 or 64 GB,
+10^9 bytes each; 4 by default) and refuses one that would leave less than
+2 GB free on the folder's volume, counting the bytes the files still
+arriving will write. One file at a time from each peer and 4 in
+all; more are refused as busy. A transfer that moves no byte for 30 s fails.
+A sender that sends more or fewer bytes than it offered fails and its partial
+file is deleted: the receiver reads at most the offered size and one byte
+more. The sender sends one file at a time to each peer and queues at most 32
+for all peers together. Finished transfers are kept for the window, the last
+20, until cleared.
+
+### What the sender learns
+
+Whether the file was saved, refused or failed, and a reason from a small set
+(not allowed, too large, disk would get too full, busy, no receiving folder,
+name taken, cancelled, stalled, wrong size, write failed). Never the name the
+file was saved under, a path or an error text of the receiver: a peer cannot
+probe which names exist in the folder. The receiver's own window and event
+line show the saved name and the full error.
+
+### Visible on both ends
+
+Both ends print an event line when a transfer starts and when it ends, and
+list it with its progress on the device's Files card. While one runs the tray
+icon carries a dot and its tooltip names the transfer. Either end can cancel;
+the other end shows who did.
+
+### Logs and storage
+
+Event lines name the file and the peer, never content. Logs carry transfer
+numbers and byte counts. Received files stay where they were saved; `wsf`
+keeps no copy. The receiving folder and the limit live in `files.json` in the
+node home; a folder that is not absolute or a limit that is not one of the
+four falls back to the default when it loads.
+
+### Limits
+
+- No resume: a transfer that fails starts again from the beginning.
+- No folders: one file per transfer.
+- A file shares the session's congestion window with input. Its lower stream
+  priority puts input first; a test through the impairment simulator keeps
+  control running beside a transfer under 2 % loss, but a slow link with a
+  large file was not measured.
+- The receiving folder defaults to the user's Downloads. On macOS, `wsf` may
+  need the Downloads permission (Files and Folders); without it every file
+  fails to be written. Never tried on a Mac.
+
 ## Decoding video from peers (Phase 3c)
 
 A viewer decodes whatever the source sends. The source is paired and the user
@@ -1345,7 +1465,7 @@ keyring travels with the user's own backups. Pairing again is the way back.
   listener's jitter buffer, and are never written anywhere.
 - Logs contain device IDs, names and addresses, display modes, audio
   configurations and stream statistics, never pictures, sound, clipboard
-  text, key material, pairing nonces or codes.
+  text, file contents, key material, pairing nonces or codes.
 
 ## Rules for later phases
 
@@ -1354,11 +1474,13 @@ keyring travels with the user's own backups. Pairing again is the way back.
 - Grant permissions per peer and per capability: send input, receive input,
   view displays, create virtual displays, send audio, receive audio,
   microphone, clipboard, switch contexts (implemented in Phase 6, see
-  "Contexts"), file transfer, automation actions.
+  "Contexts"), file transfer (implemented in Phase 7, see "File transfer"),
+  automation actions.
 - No arbitrary remote command execution. Automation actions are typed,
   inspectable, and individually authorized per machine.
 - Show a visible indicator whenever input forwarding, screen capture,
-  microphone forwarding or clipboard sync is active.
+  microphone forwarding or clipboard sync is active, and while a file
+  transfer runs (the tray dot, Phase 7).
 - Respect OS permission systems. Never bypass secure input, UAC or the
   secure desktop, login screens, protected content or anti-cheat.
 - Run unprivileged. Isolate anything that needs elevation (drivers,

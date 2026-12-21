@@ -2410,8 +2410,8 @@ Decided without review on 2026-12-21. Research in
    no receiving folder, cancelled, stalled, wrong size, could not be
    written), so a peer cannot probe which names the folder holds.
 4. **Caps.** The largest file a device takes is a setting (1, 4, 16 or 64 GB,
-   4 GB by default); a file that would leave less than 2 GiB free is
-   refused; one incoming transfer per peer and four in all; 30 s without data
+   4 GB by default); a file that would leave less than 2 GB free, after
+   the bytes the files still arriving will write, is refused; one incoming transfer per peer and four in all; 30 s without data
    fails. A sender sends one file at a time to each device and queues the
    rest (at most 32). A sender that sends more or less than it announced
    fails, and the partial file is deleted.

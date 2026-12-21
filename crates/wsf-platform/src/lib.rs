@@ -38,10 +38,13 @@
 //! - [`autostart`]: the per-user entry that starts the app at sign-in.
 //! - [`mac_microphone`]: installs, updates and removes the macOS virtual
 //!   microphone's plug-in through the administrator prompt (the app does).
+//! - [`files`]: free space, the "downloaded" mark of received files and
+//!   the Downloads folder, for file transfer.
 //! - [`ipc`]: the transport of the local control channel, open only to the
 //!   same OS user.
 
 pub mod autostart;
+pub mod files;
 pub mod ipc;
 pub mod mac_microphone;
 /// The names the macOS virtual microphone's plug-in (`crates/wsf-microphone`)

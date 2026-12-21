@@ -1,6 +1,6 @@
 # Wire protocol
 
-Protocol major version 1, minor version 2. This document describes what is
+Protocol major version 1, minor version 3. This document describes what is
 implemented; change it in the same commit as the code.
 
 Until the first release (0.1.0) the protocol stays at 1.0 even when it
@@ -8,7 +8,8 @@ changes: there are no deployed peers to stay compatible with. Phase 2a added
 `Control::Screens`, the input stream and pointer datagrams, Phase 3b display
 requests and media connections, without bumping the minor version. From the
 first release on, the minor version rules below apply: minor version 1 added
-audio streams, minor version 2 workstation contexts.
+audio streams, minor version 2 workstation contexts, minor version 3 file
+transfer.
 
 ## Transport
 
@@ -133,6 +134,7 @@ enum StreamOpen {
     Clipboard,                     // see "Clipboard"
     Audio(AudioRequest),           // minor 1, see "Audio streams"
     Context(ContextRequest),       // minor 2, see "Contexts"
+    File(FileOffer),               // minor 3, see "Files"
 }
 ```
 
@@ -146,10 +148,11 @@ in minor version N is sent only when the effective minor version is at least
 N. Variants are only ever appended, never reordered or removed within a major
 version. Receiving an unknown variant is a `PROTOCOL_ERROR`.
 
-The minor version is 2. Minor version 1 added `StreamOpen::Audio` and minor
-version 2 `StreamOpen::Context`; a node opens such a stream only on a session
-whose peer announced at least that minor version in its `Hello`, and otherwise
-reports that the peer's version cannot stream audio or does not know contexts.
+The minor version is 3. Minor version 1 added `StreamOpen::Audio`, minor
+version 2 `StreamOpen::Context` and minor version 3 `StreamOpen::File`; a node
+opens such a stream only on a session whose peer announced at least that minor
+version in its `Hello`, and otherwise reports that the peer's version cannot
+stream audio, does not know contexts or cannot receive files.
 A 0.1.1 build (minor 0) would close the whole session on either, and a
 development build that had audio but not contexts (it said 1) on a context
 request; contexts were moved to minor 2 for that reason (amended on
@@ -957,6 +960,100 @@ No lock is held while waiting for a peer, so two devices that switch at the
 same moment never wait on each other. Their setups may end up crossed: each
 device applies the request that reached it last. This is a known limit.
 
+## Files
+
+A paired device sends a file on a bidirectional stream of the session
+connection, one file per stream; the receiver saves it only while the sender
+has its `files` permission. Added in minor version 3. Implemented in
+`wsf-core` (`files.rs`, `node/files.rs`); the free space and the "downloaded"
+mark in `wsf-platform` (`files.rs`). Decisions D65 and D66 in
+[DECISIONS.md](DECISIONS.md); the rules a receiver follows are in
+[SECURITY.md](SECURITY.md), "File transfer".
+
+### File stream
+
+The sender opens the stream only to a peer whose `Hello` says minor version 3
+or later (see "Minor versions"); to an older peer the transfer fails at once,
+nothing is sent. It sets the stream's priority below the other streams' (-1;
+input and the others keep 0), so input and display requests go first when
+both have data. The congestion window is still shared: see "Limits" below.
+
+```rust
+// Sender to receiver, the first frame.
+struct FileOffer { name: String, size: u64 }
+
+// Receiver to sender, the first frame of its side.
+enum FileReply { Accepted, Rejected(FileRefusal) }
+enum FileRefusal { NotAllowed, TooLarge, DiskFull, Busy, NoFolder, NameTaken, Invalid, Failed }
+
+// Receiver to sender, the last frame of its side; then it finishes.
+enum FileDone { Saved, Failed(FileFailure) }
+enum FileFailure { Cancelled, NotAllowed, Stalled, WrongSize, WriteFailed, Failed }
+```
+
+`name` is the sender's leaf name, `size` the file's size in bytes when it was
+opened. After `Accepted` the sender writes exactly `size` bytes and finishes
+its side. If its file turns out shorter or longer than it said, it resets the
+stream (`FAILED`) instead.
+
+The receiver checks the offer in this order and answers `Rejected` with the
+first that fails, before it writes anything: the sender has the `files`
+permission (`NotAllowed`), the name is at most 1024 bytes (`Invalid`), no
+other file from this sender runs and fewer than 4 run in all (`Busy`), it has
+a receiving folder that is a folder (`NoFolder`), `size` is at most the
+largest file it takes (`TooLarge`), and the free space of the folder's volume
+minus `size` and the bytes the other running incoming files still have to
+write stays at 2 GB or more (`DiskFull`). Then it reserves a name
+(`NameTaken` when the name and its numbered forms up to 999 are all taken,
+`Failed` when the folder cannot be written) and answers `Accepted`.
+
+It reads at most `size` bytes and one probe more. More data, a finish before
+`size` bytes (`WrongSize`), a reset by the sender, 30 s without any byte
+(`Stalled`, `Timeouts::file_stall`) or a write error (`WriteFailed`) fail the
+transfer. After the last byte it flushes and syncs the file, checks the
+permission again (`NotAllowed` if it was withdrawn meanwhile), gives the file
+its name and answers `Saved`. Every failure deletes the partial file first,
+then the receiver answers `Failed` with the reason, finishes its side and
+stops the sender's side (`stop_sending`). The sender, whose writes then fail,
+reads that last frame for the reason; without one it reports a cancel when the
+code is `CANCELLED`, else a failure. While waiting for the reply to the offer
+or for the last frame, the sender gives up after 30 s (120 s for the last
+frame, which follows the receiver's sync of the whole file).
+
+Neither reply carries the saved name, a path or an error text: refusals and
+failures are the enums above, so a peer cannot learn which names exist in the
+folder or where it is. The receiver keeps its own texts.
+
+### Cancel and end
+
+| Code | Name | Used by |
+|---|---|---|
+| 0x01 | `CANCELLED` | The user at that end cancelled: the sender resets its side, the receiver stops the sender's side |
+| 0x02 | `FAILED` | That end stopped for another reason: the sender's file changed or could not be read; the receiver failed, refused or lost the permission |
+
+These are stream codes (`reset`, `stop_sending`), not connection close codes.
+Each end reports who cancelled. On the receiver, `deny <peer> files`, unpairing
+and the end of the session abort a running incoming transfer from that peer
+and delete its partial file; unpairing and the end of the session also end
+outgoing ones, and a stopping service ends all of them. A cancel on the sender
+after its last byte went out comes too late and is ignored: the receiver's
+answer decides.
+
+### Sender queue
+
+A node sends one file at a time to each peer. Further files wait in a queue,
+at most 32 for all peers together; more are refused locally. A file in the
+queue can be cancelled without anything reaching the peer. A file's size is
+read again when its turn comes. No resume and no folders.
+
+### Limits
+
+The file shares the session's congestion window with input. The stream's lower
+priority puts input first in each packet, and the receiver's flow control
+window (1.25 MB per stream) bounds what a file has in flight. A test through
+the impairment simulator (2 % loss) keeps a control episode running beside an
+8 MB transfer (`tests/files.rs`); a slower or busier link was not measured.
+
 ## Pairing (`wsf-pair/1`)
 
 Pairing is a numeric comparison with a commit-reveal step, bound to the TLS
@@ -1077,7 +1174,7 @@ Service to client:
 
 Events: `changed` (state changed: fetch a snapshot), `line {time_ms, kind,
 text}` with `kind` one of `network`, `pairing`, `control`, `displays`,
-`clipboard`, `audio`, `contexts`, `other` (the lines the console prints), `pairing {prompt}` (a
+`clipboard`, `audio`, `contexts`, `files`, `other` (the lines the console prints), `pairing {prompt}` (a
 prompt appeared, or `null`: it is gone) and `raise`. At most one prompt is
 pending; a newer one rejects the older, and each gets a new id. A prompt
 nobody answers within 120 s is rejected and removed (`pairing {prompt: null}`,
@@ -1092,7 +1189,7 @@ inject, display host, display viewer, clipboard, discovery, audio),
 `permissions` (the OS report read when the service started),
 `peers` (the paired peer as in `peers.json`, `clipboard_shared`,
 `placement`, `session`: address, `rtt_ms`, `since`, `dialed_by_self`,
-platform text, OS), `discovered`, `ownership` (`local`, `controlling` or
+platform text, OS, `protocol_minor` of its `Hello`), `discovered`, `ownership` (`local`, `controlling` or
 `controlled_by` a peer), `displays` (role, peer, target, screen, state text,
 configuration text, the counters as text lines), `local_screens`,
 `peer_screens`, `keymaps` (per peer: entries as names, `fkeys`, the presets
@@ -1110,8 +1207,14 @@ operation started here that ended: per device what it did), `context_busy`
 (an operation started here waits for devices), `desktop` (for `launch`,
 `place`, `monitors` and `quiet`: null where this device can, otherwise why
 not), `monitors` (what the last `monitors` command found: key, name, the
-input values offered, the current one) and `monitors_at` (when it ran, null
-before). Fields are only added within a version.
+input values offered, the current one), `monitors_at` (when it ran, null
+before), `transfers` (running, waiting, then the last 20 finished file
+transfers: number, peer, direction, display name, size, bytes done, state,
+and for an incoming one its file in the receiving folder and this device's
+own error text), `files_folder` (null: no receiving folder),
+`files_limit_gb` and `files` (the service sends and receives files). While
+transfers run, `changed` comes at most four times a second. Fields are only
+added within a version.
 
 ## Untrusted strings
 
@@ -1127,6 +1230,9 @@ result becomes `unnamed`.
 Context names are capped at 40 characters instead and become `Unnamed` when
 empty; the items of a context reply at 160 characters and their errors at 200
 (see "Contexts").
+The name of a file offer is sanitized the same way for display; the name the
+file is saved under is made from it by its own rule (see "Files" and
+[SECURITY.md](SECURITY.md), "File transfer").
 
 ## Close codes
 

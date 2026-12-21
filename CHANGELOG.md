@@ -8,6 +8,19 @@ publish a version without a section in this file.
 
 ### Added
 
+- File transfer between paired devices: "Send a file…" on a device in the
+  app and in the tray (several files go one after another), or `file send
+  <device> "<path>"`. The receiving device saves a file only while it allows
+  the sender with the new permission `allow <device> files` ("Send files
+  here"), off by default; then without a question, in its receiving folder
+  (Downloads unless changed in Settings or with `file folder`), under a name
+  it makes itself, never over another file, never executable, marked as
+  downloaded on Windows and macOS, and never opened. Files up to 4 GB by
+  default (`file limit 1|4|16|64`), never closer than 2 GiB to a full disk.
+  Both ends show the progress on the device's Files card and can cancel;
+  the tray icon carries a dot while a file moves. `files` lists them, `file
+  cancel <n>` and `file clear`. Protocol minor version 3. Never run between
+  two machines.
 - Linux: a PC with an NVIDIA GPU shows displays of peers on Wayland, decoded
   on the GPU (NVDEC). X11 sessions cannot show them yet. Never tried on a
   Linux desktop.

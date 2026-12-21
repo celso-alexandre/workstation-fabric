@@ -218,3 +218,87 @@ fn mix(from: [u8; 3], to: [u8; 3], t: f32) -> [u8; 3] {
         (f32::from(from[i]) + (f32::from(to[i]) - f32::from(from[i])) * t).round() as u8
     })
 }
+
+/// Puts the dot that marks a running file transfer on an icon from [`rgba`],
+/// `side` pixels square: a filled circle at the lower right, in the ribbon's
+/// light blue (black in a template), inside a ring that cuts the icon (the
+/// background colour, transparent in a template) so it reads on any bar.
+pub fn add_dot(pixels: &mut [u8], side: usize, template: bool) {
+    const SAMPLES: usize = 4;
+    let radius = side as f32 * 0.2;
+    let ring = side as f32 * 0.08;
+    let centre = side as f32 - radius - ring;
+    let dot = if template {
+        [0, 0, 0, 255]
+    } else {
+        let [r, g, b] = RIBBON_LIGHT;
+        [r, g, b, 255]
+    };
+    let cut = if template {
+        [0, 0, 0, 0]
+    } else {
+        let [r, g, b] = BACK_BOTTOM;
+        [r, g, b, 255]
+    };
+    for y in 0..side {
+        for x in 0..side {
+            let (mut on_dot, mut on_ring) = (0usize, 0usize);
+            for sy in 0..SAMPLES {
+                for sx in 0..SAMPLES {
+                    let at = |p: usize, s: usize| p as f32 + (s as f32 + 0.5) / SAMPLES as f32;
+                    let (dx, dy) = (at(x, sx) - centre, at(y, sy) - centre);
+                    let d = (dx * dx + dy * dy).sqrt();
+                    if d <= radius {
+                        on_dot += 1;
+                    } else if d <= radius + ring {
+                        on_ring += 1;
+                    }
+                }
+            }
+            if on_dot + on_ring == 0 {
+                continue;
+            }
+            let total = (SAMPLES * SAMPLES) as f32;
+            let i = (y * side + x) * 4;
+            let old: [u8; 4] = pixels[i..i + 4].try_into().expect("four channels");
+            let weights = [
+                (dot, on_dot as f32 / total),
+                (cut, on_ring as f32 / total),
+                (old, 1.0 - (on_dot + on_ring) as f32 / total),
+            ];
+            // Blend with premultiplied alpha.
+            let alpha: f32 = weights.iter().map(|(c, w)| f32::from(c[3]) * w).sum();
+            for channel in 0..3 {
+                let sum: f32 = weights
+                    .iter()
+                    .map(|(c, w)| f32::from(c[channel]) * f32::from(c[3]) * w)
+                    .sum();
+                pixels[i + channel] = if alpha > 0.0 {
+                    (sum / alpha).round() as u8
+                } else {
+                    0
+                };
+            }
+            pixels[i + 3] = alpha.round() as u8;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_dot_sits_at_the_lower_right_and_leaves_the_rest() {
+        let plain = rgba(32, 0, 4, false);
+        let mut dotted = plain.clone();
+        add_dot(&mut dotted, 32, false);
+        let pixel = |p: &[u8], x: usize, y: usize| p[(y * 32 + x) * 4..][..4].to_vec();
+        let [r, g, b] = RIBBON_LIGHT;
+        assert_eq!(pixel(&dotted, 24, 24), [r, g, b, 255]);
+        assert_eq!(pixel(&dotted, 8, 8), pixel(&plain, 8, 8));
+        let mut template = rgba(32, 0, 4, true);
+        add_dot(&mut template, 32, true);
+        assert_eq!(pixel(&template, 24, 24), [0, 0, 0, 255]);
+    }
+}

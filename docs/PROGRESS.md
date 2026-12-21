@@ -74,6 +74,11 @@ Windows PC, key maps, locking, pairing and reconnection.
   a locked keyring's unlock prompt), DPAPI under a real install's home, the
   move of a real install's key across two starts, and the app's card for a
   lost key with its buttons clicked.
+- File transfer (D65, D66) between two real machines; the OS file chooser of
+  "Send a file…" and of the receiving folder; the tray dot and tooltip; the
+  quarantine attribute on a Mac and the permission prompt macOS may show to
+  `wsf` for the Downloads folder; the Mark of the Web on a real install,
+  opened from Explorer.
 
 ## Phase 7 status (2026-12-21)
 
@@ -101,7 +106,30 @@ moved and nothing was written to this PC's Credential Manager.
 
 ### File transfer
 
-Not built yet.
+D65 and D66. A paired device sends files from the app's device card or the
+tray ("Send a file…", the OS's file chooser, several files one after
+another) or with `file send`; the receiver saves them in its receiving folder
+only while it allows the sender `files`, under a name it makes itself, never
+over an existing file, never executable, marked as downloaded on Windows and
+macOS, never opened. Protocol minor 3. Progress, cancel on both ends, the
+device's Files card, "Send files here", the Settings rows for the folder and
+the largest file, a dot on the tray icon and the tooltip. The tests below ran
+on Windows and in WSL (Ubuntu 26.04) on 2026-12-21, between nodes on
+127.0.0.1 and with temporary receiving folders only; nothing was clicked and
+no file chooser was opened.
+
+| Item | Status | Evidence |
+|---|---|---|
+| Leaf names from a peer's name (D66) | Unit-tested | `files.rs` unit tests: `../../x`, `..\..\x`, `/etc/passwd`, `C:\x`, `\\server\share`, `a:stream`, `CON`, `con.txt`, `COM¹`, `CONIN$`, `CONOUT$.log`, `.bashrc`, `. .`, `...`, `name. . `, an RTL override, NUL, C1 controls and zero-width characters, 1000-byte, three-byte and emoji names cut on a character, a long extension, a cut ending on a dot; the numbered forms |
+| A file sent and saved | Done in simulation | `tests/files.rs`: the file arrives byte for byte under its name, the sender reports it sent, the receiver's start event names the reserved file, the mark is asked for the part file, no exec bit (Unix); the same name twice more gets " (1)" and " (2)" and the first file stays |
+| Permission, size and free space | Done in simulation | `tests/files.rs`: without `files` refused on both ends and nothing written; the stand-in disk's free space refuses a file that would leave less than 2 GB and takes one that leaves exactly that; with two raw peers, a second file that fits alone but not beside the bytes the first still has to write is refused, and a smaller one is taken; a raw peer's offer above the limit is refused before anything is created |
+| Cancel on either end, deny, lost connection, unpairing | Done in simulation | `tests/files.rs` through the impairment proxy, slowed so the file is still running: each end's cancel reported on both ends with who cancelled; a deny, a blackholed link and an unpairing abort it; nothing left in the folder each time |
+| A sender that lies | Done in simulation | `tests/files.rs` with a raw peer writing its own offers: names from the list above land only as their leaf inside the folder and nothing appears above it; more or fewer bytes than offered fail with nothing left; an offer over 1024 bytes of name refused; an empty file saved; a second file while one runs refused as busy; a reset midway leaves nothing |
+| Sender queue and checks | Done in simulation | `tests/files.rs`: three files queued run one after another and all arrive; a relative path, a folder, a missing file and an unpaired device refused at once; a peer of minor version 2 is never offered a file |
+| Control beside a transfer under loss | Done in simulation | `tests/files.rs`: an 8 MB file through the impairment proxy at 2 % loss while the sender controls the receiver; control does not end and pointer motions arrive |
+| Mark of the Web, free space, Downloads (wsf-platform) | Tested on Windows | `files.rs` unit test on Windows: the `Zone.Identifier` stream written on a part file is there after the rename; free space read with `GetDiskFreeSpaceExW`. The `user-dirs.dirs` parser unit-tested everywhere. macOS `com.apple.quarantine` and `statvfs`: type-checked only |
+| Console (`file send`, `cancel`, `folder`, `limit`, `clear`, `files`, `allow … files`) and event lines | Compiled | Lines built from the node's state; not run in a console test |
+| App: "Send a file…" on the card and in the tray, the Files card, "Send files here", Settings (folder, largest file), the tray's transfer lines, tooltip and dot | Unit-tested | Model tests on Windows: every row of the Files mockup and its Cancel or Show in folder, sizes in units of 1000, why "Send a file…" is off, the quoted `file send` line and a path with a double quote refused, the permission row's text, the limit choices, the tray's transfer lines with Cancel unchanged while only the byte count changes, the tooltip within 127 characters. The dot drawn on the icon (unit test). Rendered offscreen in WSL (lavapipe, no window) light and dark: the Devices page with the Files card and the Settings page. Never clicked |
 
 ### Linux compositors
 

@@ -131,6 +131,13 @@ impl Node {
                 s.peer == id && s.needs() == what
             });
             st.audio_withdrawn(id, what);
+            if what == Capability::Files {
+                let incoming = |t: &crate::files::TransferInfo| {
+                    t.peer == id && t.direction == crate::files::Direction::Incoming
+                };
+                self.inner
+                    .stop_transfers(&mut st, incoming, super::files::Stop::Denied);
+            }
             let controlled =
                 matches!(st.ownership, Ownership::ControlledBy { peer, .. } if peer == id);
             if what == Capability::Control && controlled {
@@ -259,13 +266,14 @@ impl Inner {
         }
     }
 
-    /// A peer was unpaired: end its episode, display and audio streams, drop
-    /// its placement, assignments, listens and screens, and its entries and
-    /// items in every context.
+    /// A peer was unpaired: end its episode, display and audio streams and
+    /// file transfers, drop its placement, assignments, listens and screens,
+    /// and its entries and items in every context.
     pub(super) fn forget_peer(self: &Arc<Self>, st: &mut State, peer: DeviceId) {
         self.end_episode(st, Some(peer), "unpaired", RevokeReason::Unpaired);
         st.end_displays(Some(peer), "unpaired", DisplayEnd::Unpaired);
         st.end_audio(Some(peer), "unpaired", AudioEnd::Unpaired);
+        self.stop_transfers(st, |t| t.peer == peer, super::files::Stop::Unpaired);
         self.forget_clipboard_offer(st, peer);
         let destinations: Vec<_> = (st.layout.listens().iter())
             .filter(|l| l.peer == peer)

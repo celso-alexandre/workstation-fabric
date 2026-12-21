@@ -194,6 +194,8 @@ fn service_event(
             _ => ServiceView::Stopped,
         };
         tray.update(model::tray_menu(view, std::env::consts::OS));
+        let (tooltip, dot) = model::tray_status(view);
+        tray.set_status(tooltip, dot);
     }
     if open {
         open_main_window(store, cx);
@@ -204,6 +206,7 @@ fn service_event(
 fn tray_action(store: &Entity<Store>, action: TrayAction, cx: &mut App) {
     match action {
         TrayAction::Open => open_main_window(store, cx),
+        TrayAction::SendFile(peer) => ui::send_files(store, peer, cx),
         TrayAction::Run(command) => store.update(cx, |s, cx| {
             s.run(&command);
             cx.notify();

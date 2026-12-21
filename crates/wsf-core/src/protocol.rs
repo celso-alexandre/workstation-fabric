@@ -12,13 +12,15 @@ use crate::{DeviceId, Error, Result};
 pub const ALPN_SESSION: &[u8] = b"wsf/1";
 pub const ALPN_PAIR: &[u8] = b"wsf-pair/1";
 pub const ALPN_MEDIA: &[u8] = b"wsf-media/1";
-pub const PROTOCOL_MINOR: u16 = 2;
+pub const PROTOCOL_MINOR: u16 = 3;
 /// The minor version that added audio streams (`StreamOpen::Audio`).
 pub const AUDIO_MINOR: u16 = 1;
 /// The minor version that added workstation contexts (`StreamOpen::Context`).
 /// 2, not 1: development builds that had audio but not contexts said 1, and a
 /// peer closes the session on a variant it does not know.
 pub const CONTEXT_MINOR: u16 = 2;
+/// The minor version that added file transfer (`StreamOpen::File`).
+pub const FILES_MINOR: u16 = 3;
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Largest accepted frame payload.
@@ -196,6 +198,10 @@ pub enum StreamOpen {
     /// Minor version 2: sent only to a peer for which [`contexts_supported`]
     /// holds.
     Context(ContextRequest),
+    /// Minor version 3: sent only to a peer for which [`files_supported`]
+    /// holds. Exactly `size` bytes of the file follow once the receiver
+    /// answered [`FileReply::Accepted`].
+    File(FileOffer),
 }
 
 /// Whether a peer that announced `peer_minor` in its `Hello` understands
@@ -209,6 +215,85 @@ pub fn audio_supported(peer_minor: u16) -> bool {
 /// `StreamOpen::Context`.
 pub fn contexts_supported(peer_minor: u16) -> bool {
     peer_minor.min(PROTOCOL_MINOR) >= CONTEXT_MINOR
+}
+
+/// Whether a peer that announced `peer_minor` in its `Hello` understands
+/// `StreamOpen::File`.
+pub fn files_supported(peer_minor: u16) -> bool {
+    peer_minor.min(PROTOCOL_MINOR) >= FILES_MINOR
+}
+
+/// Longest file name accepted in an offer, in UTF-8 bytes. A longer one is
+/// refused as [`FileRefusal::Invalid`].
+pub const MAX_FILE_NAME: usize = 1024;
+
+/// Sender to receiver: one file. `name` is the sender's leaf name, untrusted:
+/// the receiver makes its own from it (`files::leaf_name`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileOffer {
+    pub name: String,
+    pub size: u64,
+}
+
+/// Receiver to sender, the first frame on a file stream. Never carries the
+/// saved name, a path or an error text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileReply {
+    Accepted,
+    Rejected(FileRefusal),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileRefusal {
+    /// The sender lacks the `files` permission.
+    NotAllowed,
+    /// Larger than the largest file the receiver takes.
+    TooLarge,
+    /// It would leave less free space than the receiver keeps.
+    DiskFull,
+    /// A file from this sender is running already, or too many in all.
+    Busy,
+    /// The receiver has no receiving folder.
+    NoFolder,
+    /// The name and its numbered forms up to 999 are all taken.
+    NameTaken,
+    /// The offer's name is too long.
+    Invalid,
+    Failed,
+}
+
+/// Receiver to sender, the last frame on a file stream; the receiver then
+/// finishes its side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileDone {
+    Saved,
+    Failed(FileFailure),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileFailure {
+    /// The receiver's user cancelled it.
+    Cancelled,
+    /// The permission was withdrawn while it ran.
+    NotAllowed,
+    /// No byte arrived for the stall time.
+    Stalled,
+    /// More or fewer bytes than offered.
+    WrongSize,
+    /// The receiver could not write or keep it.
+    WriteFailed,
+    Failed,
+}
+
+/// Application codes of `reset` and `stop_sending` on a file stream.
+pub mod file_code {
+    use quinn::VarInt;
+
+    /// The user at the end that used it cancelled the transfer.
+    pub const CANCELLED: VarInt = VarInt::from_u32(0x01);
+    /// The end that used it stopped for another reason: the sender's file
+    /// changed size or could not be read; the receiver failed or refused.
+    pub const FAILED: VarInt = VarInt::from_u32(0x02);
 }
 
 /// Requester to receiver; the receiver answers with one [`ContextReply`].
@@ -854,6 +939,19 @@ mod tests {
                 .unwrap(),
             context
         );
+        // Files came after contexts.
+        let file = StreamOpen::File(FileOffer {
+            name: "notes.txt".into(),
+            size: 12,
+        });
+        let bytes = encode_frame(&file).unwrap();
+        assert_eq!(bytes[4], 5);
+        assert_eq!(
+            read_frame::<StreamOpen, _>(&mut bytes.as_slice())
+                .await
+                .unwrap(),
+            file
+        );
         // No other input frame passes for a stream's first one.
         for frame in [
             InputFrame::Key {
@@ -921,6 +1019,9 @@ mod tests {
         // Development builds with audio but not contexts said minor 1.
         assert!(!contexts_supported(1));
         assert!(contexts_supported(2));
+        assert!(!files_supported(2));
+        assert!(files_supported(3));
+        assert!(files_supported(9));
     }
 
     #[test]

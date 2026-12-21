@@ -43,6 +43,9 @@ pub struct PairedPeer {
     /// workstation contexts that name it.
     #[serde(default)]
     pub allow_contexts: bool,
+    /// This peer may send files, which are saved here without a question.
+    #[serde(default)]
+    pub allow_files: bool,
 }
 
 impl PairedPeer {
@@ -60,6 +63,7 @@ impl PairedPeer {
             allow_audio: false,
             allow_microphone: false,
             allow_contexts: false,
+            allow_files: false,
         }
     }
 
@@ -72,6 +76,7 @@ impl PairedPeer {
             Capability::Audio => self.allow_audio,
             Capability::Microphone => self.allow_microphone,
             Capability::Contexts => self.allow_contexts,
+            Capability::Files => self.allow_files,
         }
     }
 }
@@ -90,6 +95,8 @@ pub enum Capability {
     /// Save, switch, rename and delete this device's parts of workstation
     /// contexts that name the peer.
     Contexts,
+    /// Send files, saved in the receiving folder.
+    Files,
 }
 
 impl std::str::FromStr for Capability {
@@ -104,8 +111,9 @@ impl std::str::FromStr for Capability {
             "audio" => Ok(Capability::Audio),
             "microphone" => Ok(Capability::Microphone),
             "contexts" => Ok(Capability::Contexts),
+            "files" => Ok(Capability::Files),
             _ => Err(Error::Config(format!(
-                "unknown permission {s:?}; use control, view, extend, clipboard, audio, microphone or contexts"
+                "unknown permission {s:?}; use control, view, extend, clipboard, audio, microphone, contexts or files"
             ))),
         }
     }
@@ -202,6 +210,7 @@ impl TrustStore {
             Capability::Audio => &mut peer.allow_audio,
             Capability::Microphone => &mut peer.allow_microphone,
             Capability::Contexts => &mut peer.allow_contexts,
+            Capability::Files => &mut peer.allow_files,
         };
         if *flag != allow {
             *flag = allow;
@@ -338,8 +347,10 @@ mod tests {
             "contexts".parse::<Capability>().unwrap(),
             Capability::Contexts
         );
+        assert_eq!("files".parse::<Capability>().unwrap(), Capability::Files);
         let stored = TrustStore::load(&home).unwrap().get(id).cloned().unwrap();
         assert!(!stored.allows(Capability::Contexts), "a file of 0.1.1");
+        assert!(!stored.allows(Capability::Files), "a file of 0.1.1");
         // Unpair removes the permissions with the peer.
         store.remove(id).unwrap();
         store.insert(peer(1)).unwrap();

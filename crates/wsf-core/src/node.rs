@@ -7,13 +7,14 @@
 //!
 //! Control episodes (input stream, pointer datagrams) live in `input`,
 //! display streams in `display`, audio streams in `audio`, the shared clipboard
-//! in `clipboard`, workstation contexts in `context`.
+//! in `clipboard`, workstation contexts in `context`, file transfer in `files`.
 
 mod audio;
 mod clipboard;
 mod context;
 mod desktop;
 mod display;
+mod files;
 mod input;
 
 use std::collections::{BTreeMap, HashMap};
@@ -37,6 +38,7 @@ use crate::audio::{AudioConfig, AudioHost, AudioSource};
 use crate::context::{ContextAction, ContextId, ContextReport, ContextStore, ItemReport};
 use crate::desktop::{Desktop, DesktopAbilities, Monitor};
 use crate::discovery::{self, DiscoveredPeer, Discovery};
+use crate::files::{Disk, StandInDisk, TransferInfo};
 use crate::identity::KeyStore;
 use crate::kvm::{InputInjector, Layout, Lease, Ownership, Side};
 use crate::pairing::{self, Exchange, Local, PendingPairing, format_code};
@@ -57,6 +59,7 @@ pub use audio::{AudioRole, AudioStats, AudioStatus};
 pub use clipboard::Clipboard;
 pub use context::{ContextStatus, ContextsStatus};
 pub use display::{DisplayRole, DisplayState, DisplayStats, DisplayStatus};
+pub use files::FilesStatus;
 
 /// Default UDP port.
 pub const DEFAULT_PORT: u16 = 47800;
@@ -112,6 +115,8 @@ pub struct Timeouts {
     /// Bounds a call to the desktop adapter; asking for the monitors gets
     /// twice as long.
     pub desktop_call: Duration,
+    /// A file transfer fails when no byte moves for this long.
+    pub file_stall: Duration,
 }
 
 impl Default for Timeouts {
@@ -135,6 +140,7 @@ impl Default for Timeouts {
             window_wait: Duration::from_secs(10),
             window_retry: Duration::from_millis(250),
             desktop_call: Duration::from_secs(15),
+            file_stall: Duration::from_secs(30),
         }
     }
 }
@@ -171,6 +177,12 @@ pub struct NodeConfig {
     /// The OS credential store the identity key moves into. Without one it
     /// stays in `identity.key`.
     pub key_store: Option<Box<dyn KeyStore>>,
+    /// Free space and the marks of received files. The default reports
+    /// unlimited space and marks nothing.
+    pub disk: Arc<dyn Disk>,
+    /// Where received files go unless `files.json` names a folder. `None`
+    /// (the default): no receiving folder, so every file is refused.
+    pub default_folder: Option<PathBuf>,
 }
 
 impl NodeConfig {
@@ -189,6 +201,8 @@ impl NodeConfig {
             audio_host: None,
             desktop: None,
             key_store: None,
+            disk: Arc::new(StandInDisk::default()),
+            default_folder: None,
         }
     }
 }
@@ -305,6 +319,11 @@ pub enum NodeEvent {
         on: bool,
         reason: String,
     },
+    /// A file transfer was queued, started or ended.
+    Transfer(TransferInfo),
+    /// Bytes of running transfers moved; at most four a second for all of
+    /// them together.
+    TransferProgress,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,6 +360,8 @@ pub struct SessionInfo {
     pub dialed_by_self: bool,
     pub app_version: String,
     pub platform: PlatformInfo,
+    /// The minor protocol version of its `Hello`.
+    pub protocol_minor: u16,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -412,6 +433,8 @@ struct State {
     /// The last list of monitors asked for, and when (seconds since the Unix
     /// epoch).
     monitors: Option<(Vec<Monitor>, u64)>,
+    /// File transfers and the receiving folder.
+    files: files::Files,
 }
 
 impl State {
@@ -481,6 +504,11 @@ struct Inner {
     desktop_stuck: AtomicUsize,
     /// Notified when the last of them returns.
     desktop_settled: Notify,
+    disk: Arc<dyn Disk>,
+    /// When the last progress event of file transfers went out.
+    progress_at: Mutex<Instant>,
+    /// Notified when a file transfer ended.
+    files_settled: Notify,
 }
 
 /// A running node. Call [`shutdown`](Node::shutdown) to stop it gracefully;
@@ -571,6 +599,7 @@ impl Node {
                 context_busy: 0,
                 quiet_wanted: false,
                 monitors: None,
+                files: files::Files::new(&cfg.home, cfg.default_folder),
             }),
             unauthenticated: Arc::new(Semaphore::new(MAX_UNAUTHENTICATED)),
             next_id: AtomicU64::new(1),
@@ -598,6 +627,9 @@ impl Node {
                 .as_ref()
                 .map_or_else(Default::default, |d| d.abilities()),
             desktop: Mutex::new(desktop::Local::new(cfg.desktop)),
+            disk: cfg.disk,
+            progress_at: Mutex::new(Instant::now()),
+            files_settled: Notify::new(),
         });
         info!(id = %inner.identity.id(), name = %inner.name, %local_addr, "node started");
         {
@@ -675,6 +707,7 @@ impl Node {
                     dialed_by_self: s.dialed_by_self,
                     app_version: s.hello.app_version.clone(),
                     platform: s.hello.platform.clone(),
+                    protocol_minor: s.hello.protocol_minor,
                 }),
                 placement: st.layout.side_of(peer.id),
                 clipboard_shared: st.clipboard.is_shared(peer.id),
@@ -861,6 +894,8 @@ impl Node {
                 .end_episode(&mut st, None, "shutdown", RevokeReason::Shutdown);
             st.end_displays(None, "shutdown", DisplayEnd::Shutdown);
             st.end_audio(None, "shutdown", AudioEnd::Shutdown);
+            self.inner
+                .stop_transfers(&mut st, |_| true, files::Stop::Shutdown);
             self.inner.refresh_quiet(&mut st);
             st.episode.as_mut().and_then(|e| e.done.take())
         };
@@ -878,6 +913,10 @@ impl Node {
             warn!("stopping without letting notifications show again: the system did not answer");
         }
         let _ = timeout(self.inner.timeouts.handshake, self.inner.close_displays()).await;
+        // Running transfers tell their peers and remove their partial files.
+        self.inner
+            .transfers_ended(self.inner.timeouts.handshake)
+            .await;
         let sessions: Vec<Session> = {
             let mut st = self.inner.lock();
             for (_, (_, task)) in st.supervisors.drain() {
@@ -923,6 +962,8 @@ impl Node {
         st.clipboard.stop_watching();
         st.end_displays(None, "shutdown", DisplayEnd::Shutdown);
         st.end_audio(None, "shutdown", AudioEnd::Shutdown);
+        self.inner
+            .stop_transfers(&mut st, |_| true, files::Stop::Shutdown);
         for (_, (_, task)) in st.supervisors.drain() {
             task.abort();
         }
@@ -1665,6 +1706,9 @@ async fn serve_streams(inner: Arc<Inner>, peer: DeviceId, conn: quinn::Connectio
                 }
                 Ok(Ok(StreamOpen::Context(request))) => {
                     context::serve(inner, peer, request, send).await;
+                }
+                Ok(Ok(StreamOpen::File(offer))) => {
+                    files::receive(inner, peer, offer, send, recv).await;
                 }
                 Ok(Err(Error::Protocol(e))) => {
                     warn!(peer = %peer.short(), "invalid first frame of a stream: {e}");

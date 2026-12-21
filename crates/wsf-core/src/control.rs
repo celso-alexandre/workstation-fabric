@@ -22,6 +22,7 @@ use tracing::{debug, warn};
 use crate::audio::{AudioSource, Destination, VirtualMicrophone};
 use crate::context::{Action, ContextItem, ContextReport};
 use crate::desktop::{DesktopAbilities, Monitor};
+use crate::files::TransferInfo;
 use crate::kvm::Side;
 use crate::protocol::ScreenInfo;
 use crate::video::{DisplayMode, DisplayTarget};
@@ -122,6 +123,7 @@ pub enum LineKind {
     Other,
     Audio,
     Contexts,
+    Files,
 }
 
 /// A pairing waiting for the user's answer. Each prompt gets a new id.
@@ -235,6 +237,23 @@ pub struct Snapshot {
     /// [`Node::key_storage`]: crate::Node::key_storage
     #[serde(default)]
     pub key_storage: String,
+    /// File transfers: running, waiting, then the last finished ones.
+    #[serde(default)]
+    pub transfers: Vec<TransferInfo>,
+    /// Where received files go; `None`: no receiving folder.
+    #[serde(default)]
+    pub files_folder: Option<std::path::PathBuf>,
+    /// The largest file a peer may send, in GB of 10^9 bytes.
+    #[serde(default = "default_limit_gb")]
+    pub files_limit_gb: u32,
+    /// This service sends and receives files; false from one that
+    /// predates them.
+    #[serde(default)]
+    pub files: bool,
+}
+
+fn default_limit_gb() -> u32 {
+    crate::files::DEFAULT_LIMIT_GB
 }
 
 /// This device's part of a workstation context.
@@ -315,6 +334,10 @@ pub struct SessionView {
     pub dialed_by_self: bool,
     pub platform: String,
     pub os: String,
+    /// The minor protocol version of its `Hello`: 3 and later receive
+    /// files.
+    #[serde(default)]
+    pub protocol_minor: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

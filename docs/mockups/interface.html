@@ -344,7 +344,7 @@ section.screen + section.screen { margin-top: 56px; }
             </div>
             <div class="ft"><span>Take input back: <span class="mono">Ctrl+Alt+Shift+F12</span></span><span class="btn">Open</span></div>
           </div>
-          <div class="taskbar"><span>ENG</span><span class="trayicon" title="Workstation Fabric · receiving 1 file"><svg class="ico"><use href="#i-fabric"/></svg><span class="badge"></span></span><span>16:25</span></div>
+          <div class="taskbar"><span>ENG</span><span class="trayicon" title="Workstation Fabric · receiving holiday.mov · 35%"><svg class="ico"><use href="#i-fabric"/></svg><span class="badge"></span></span><span>16:25</span></div>
         </div>
       </div>
       <div class="stage">
@@ -363,7 +363,7 @@ section.screen + section.screen { margin-top: 56px; }
             <div class="m"><span><span class="tick"></span>Share the clipboard</span></div>
             <div class="sep"></div>
             <div class="m"><span>Shown on Desktop PC: 2560×1440 at 60 Hz</span></div>
-            <div class="m"><span>Sending notes.pdf to Desktop PC · 60%</span><span class="s">›</span></div>
+            <div class="m"><span>Sending notes.pdf to Desktop PC</span><span class="s">›</span></div>
             <div class="m"><span>Stop all streams</span></div>
             <div class="sep"></div>
             <div class="m hl"><span>Contexts</span><span class="s">›</span></div>
@@ -384,7 +384,7 @@ section.screen + section.screen { margin-top: 56px; }
         <li>The flyout lists paired devices only. Pairing a new one opens the main window.</li>
         <li>The Contexts submenu, in the Windows tray menu too, ticks the active context; choosing one switches to it as Switch on the Contexts page does (<code>context switch</code>). "Save current setup…" opens the window on the Contexts page with the name field open. Without contexts it reads "No contexts yet".</li>
         <li>The emergency hotkey is printed in the footer, so it is never more than a glance away.</li>
-        <li>While a file is sent or received the tray icon carries a dot, its tooltip names the transfer, and the menu lists each transfer with its progress and a Cancel item. Each device's submenu has "Send a file…", which opens the system's file chooser (Files).</li>
+        <li>While a file is sent or received the tray icon carries a dot, its tooltip names the transfer with its progress, and the menu lists each running or waiting transfer with a Cancel item (no numbers: the native menu is rebuilt only when a transfer starts, ends or changes state). Each device's submenu has "Send a file…", which opens the system's file chooser (Files).</li>
         <li>On the Mac the permissions are what this Mac grants, the same as <code>allow</code> and <code>deny</code> there. A tick changes it at once, like <code>deny</code> does today.</li>
         <li>D11: GPUI has no tray API. The tray uses <code>tray-icon</code> on Windows and macOS and <code>ksni</code> on Linux, beside GPUI.</li>
       </ul></div>
@@ -1082,7 +1082,7 @@ section.screen + section.screen { margin-top: 56px; }
         <li>The receiving device decides alone: "Send files here" (<code>allow … files</code>) on its Devices page, off by default and never granted by pairing. With it, files are saved in its receiving folder without a question, as clipboard text is written without one. Without it the sender's row says how to allow it there.</li>
         <li>The receiving folder is Downloads unless changed in Settings. A file never replaces another: a name that is taken gets " (1)", " (2)" before its extension. The file is written under a temporary name and gets its own only when complete; a cancelled or failed transfer deletes it.</li>
         <li>Names from the other device are untrusted: no folders, no path, no control or direction characters, no names Windows reserves (CON, NUL, COM1…), no characters Windows forbids, no leading dots, at most 200 bytes. A received file is never made executable and never opened; on Windows and macOS it carries the system's "downloaded" mark, so opening it asks as for a browser download.</li>
-        <li>Caps: the largest file the device takes (Settings, 4 GB by default), never closer than 2 GB to a full disk, one file at a time from each device and four in all. A sender that sends more or less than it announced fails, and the partial file is deleted.</li>
+        <li>Caps: the largest file the device takes (Settings, 4 GB by default), never closer than 2 GB to a full disk, counting the files still arriving, one file at a time from each device and four in all. A sender that sends more or less than it announced fails, and the partial file is deleted.</li>
         <li>Either end cancels with Cancel, in the window or the tray; the other end shows who cancelled. A transfer that stalls for 30 s fails.</li>
         <li>While a transfer runs the tray icon carries a dot and its tooltip names it (Tray and menu bar).</li>
         <li>"Show in folder" shows the file in the system's file manager; nothing opens the file itself.</li>

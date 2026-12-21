@@ -10,6 +10,7 @@ pub mod control;
 pub mod ddc;
 pub mod desktop;
 pub mod discovery;
+pub mod files;
 pub mod identity;
 pub mod keymap;
 pub mod kvm;
@@ -31,8 +32,8 @@ pub use discovery::DiscoveredPeer;
 pub use identity::{DeviceId, Identity};
 pub use node::{
     AudioRole, AudioStats, AudioStatus, Clipboard, ContextStatus, ContextsStatus, ControlRole,
-    DEFAULT_PORT, DisplayRole, DisplayState, DisplayStats, DisplayStatus, Node, NodeConfig,
-    NodeEvent, PeerStatus, SessionInfo, Timeouts, device_name,
+    DEFAULT_PORT, DisplayRole, DisplayState, DisplayStats, DisplayStatus, FilesStatus, Node,
+    NodeConfig, NodeEvent, PeerStatus, SessionInfo, Timeouts, device_name,
 };
 pub use pairing::PendingPairing;
 pub use platform::PlatformInfo;

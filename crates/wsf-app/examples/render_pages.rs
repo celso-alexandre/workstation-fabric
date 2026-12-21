@@ -36,6 +36,7 @@ mod linux {
         ServiceSettings, SessionView, Snapshot,
     };
     use wsf_core::desktop::{Area, DesktopAbilities, Monitor};
+    use wsf_core::files::{Direction, Problem, TransferInfo, TransferState};
     use wsf_core::kvm::Side;
     use wsf_core::protocol::ScreenInfo;
     use wsf_core::video::{DisplayMode, DisplayTarget};
@@ -112,6 +113,7 @@ mod linux {
                         dialed_by_self: false,
                         platform: "macos/aarch64".into(),
                         os: "macos".into(),
+                        protocol_minor: 3,
                     }),
                 },
                 PeerInfo {
@@ -276,7 +278,85 @@ mod linux {
             ],
             monitors_at: Some(1_797_400_100),
             key_storage: "Windows data protection (DPAPI)".into(),
+            transfers: transfers(mac),
+            files_folder: Some("/home/user/Downloads".into()),
+            files_limit_gb: 4,
+            files: true,
         }
+    }
+
+    /// The transfers of the Files mockup (screen 12) with the MacBook.
+    fn transfers(mac: DeviceId) -> Vec<TransferInfo> {
+        let downloads = std::path::PathBuf::from("/home/user/Downloads");
+        let one = |id, direction, name: &str, size, done, state| TransferInfo {
+            id,
+            peer: mac,
+            direction,
+            name: name.into(),
+            size,
+            done,
+            state,
+            file: None,
+            detail: None,
+        };
+        use Direction::{Incoming, Outgoing};
+        vec![
+            TransferInfo {
+                file: Some(downloads.join("holiday.mov")),
+                ..one(
+                    7,
+                    Incoming,
+                    "holiday.mov",
+                    3_400_000_000,
+                    1_200_000_000,
+                    TransferState::Running,
+                )
+            },
+            one(
+                8,
+                Outgoing,
+                "slides.key",
+                52_000_000,
+                0,
+                TransferState::Waiting,
+            ),
+            TransferInfo {
+                file: Some(downloads.join("report (1).pdf")),
+                ..one(
+                    6,
+                    Incoming,
+                    "report.pdf",
+                    812_000,
+                    812_000,
+                    TransferState::Saved,
+                )
+            },
+            one(5, Outgoing, "notes.txt", 4_100, 4_100, TransferState::Sent),
+            one(
+                4,
+                Outgoing,
+                "budget.xlsx",
+                92_000,
+                0,
+                TransferState::Refused(Problem::NotAllowed),
+            ),
+            one(
+                3,
+                Incoming,
+                "backup.zip",
+                6_200_000_000,
+                0,
+                TransferState::Refused(Problem::TooLarge),
+            ),
+            one(
+                2,
+                Incoming,
+                "movie.mkv",
+                2_000_000_000,
+                700_000_000,
+                TransferState::Cancelled { by_peer: true },
+            ),
+        ]
     }
 
     const WORK: &str = "3f9a0c27d1e84b6a9c5d2e1f0a7b8c6d";
@@ -635,7 +715,8 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 1100.,
                 &path,
             );
-            // The Devices page down to the contexts permission.
+            // The Devices page with the Files card, down to the contexts
+            // permission.
             let path = dir.join(format!("devices-full-{theme}.png"));
             render(
                 &mut cx,
@@ -643,7 +724,18 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 Page::Devices,
                 dark,
                 |_| {},
-                1000.,
+                1500.,
+                &path,
+            );
+            // The whole Settings page, its Files section included.
+            let path = dir.join(format!("settings-full-{theme}.png"));
+            render(
+                &mut cx,
+                fixture(false),
+                Page::Settings,
+                dark,
+                |_| {},
+                1500.,
                 &path,
             );
             let path = dir.join(format!("pairing-{theme}.png"));

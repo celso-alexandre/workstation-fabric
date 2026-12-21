@@ -66,6 +66,12 @@ device keeps and applies only its own part (placements, key maps, displays
 shown, sounds played) and decides with its own permission. Tested between
 nodes on one Windows PC only; the app's page was never clicked.
 
+Phase 7 (production readiness) has started: the identity key moves into the
+OS credential store (Windows data protection, the macOS keychain, the Linux
+Secret Service, or its file where none is available), and files can be sent
+to a paired device from the app, the tray or the console. Tested on one
+Windows PC and in WSL; nothing of it has run between two real machines.
+
 ## Install
 
 Version 0.1.1 (2026-12-20) is on the
@@ -206,6 +212,14 @@ every connected device saves its own setup under the same context. Later
 pauses the clipboard with that device while the context is active. The app's
 Contexts page and the tray's Contexts menu do the same, and the Devices page
 has the "May switch contexts here" switch.
+
+Files: on the receiving device, `allow <id-prefix> files` for the sender
+(the Devices page's "Send files here"). Then `file send <id-prefix>
+"D:\Docs\report.pdf"` on the sender, or "Send a file…" on the device's
+card or in the tray. Files land in the receiver's Downloads folder unless
+`file folder "<path>"` or Settings names another, never replace a file and
+are never opened; `files` lists them, `file cancel <n>` stops one on either
+end, `file limit 16` raises the largest file taken to 16 GB.
 
 A context can also run local actions on each device after its setup, set
 up on that device: `context Work launch "C:\Program Files\App\app.exe"`,
