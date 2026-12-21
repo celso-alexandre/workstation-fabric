@@ -266,6 +266,13 @@ mod linux {
                     inputs: vec![0x0F, 0x11, 0x12],
                     current: Some(0x11),
                 },
+                // Its capabilities list no inputs.
+                Monitor {
+                    key: "AOC-2402-0".into(),
+                    name: "AOC 24G2".into(),
+                    inputs: Vec::new(),
+                    current: Some(0x0F),
+                },
             ],
             monitors_at: Some(1_797_400_100),
         }
@@ -581,6 +588,37 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 dark,
                 |_| {},
                 |view| view.choose_input(WORK, "GSM-5b7f-0", 0x12),
+                1900.,
+                &path,
+            );
+            // A monitor that lists no inputs: the standard ones offered.
+            let path = dir.join(format!("contexts-unlisted-{theme}.png"));
+            render_with(
+                &mut cx,
+                fixture(false),
+                Page::Contexts,
+                dark,
+                |_| {},
+                |view| view.choose_input(WORK, "AOC-2402-0", 0x1B),
+                1900.,
+                &path,
+            );
+            // The Arguments field after "Open an app…", with a long line typed:
+            // its end stays in view.
+            let path = dir.join(format!("contexts-arguments-{theme}.png"));
+            render_with(
+                &mut cx,
+                fixture(false),
+                Page::Contexts,
+                dark,
+                |_| {},
+                |view| {
+                    view.type_arguments(
+                        WORK,
+                        "/usr/share/code/code",
+                        "--new-window --profile Work \"/home/user/Projects/Quarterly report\" --goto notes.md:12",
+                    )
+                },
                 1900.,
                 &path,
             );

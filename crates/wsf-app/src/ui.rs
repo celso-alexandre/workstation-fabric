@@ -3,7 +3,7 @@
 //! [`crate::model`].
 
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use std::ops::Range;
@@ -635,6 +635,8 @@ pub struct MainWindow {
     /// The open name field of the Contexts page.
     name: Option<NameEdit>,
     name_focus: FocusHandle,
+    /// The field just opened: the next render focuses it.
+    focus_name: bool,
     /// The context whose Delete asks for confirmation, by ID.
     confirm_delete: Option<String>,
     /// The context card shown open: `None`, the active one; `Some(None)`,
@@ -652,9 +654,6 @@ struct NameEdit {
     /// Why the typed name was refused.
     error: Option<&'static str>,
 }
-
-/// What the empty name field shows.
-const NAME_PLACEHOLDER: &str = "Work, Gaming, Calls…";
 
 /// "Place an app's windows…" or "Switch a monitor's input…" while open.
 #[derive(Clone)]
@@ -710,6 +709,7 @@ impl MainWindow {
             tick: None,
             name: None,
             name_focus: cx.focus_handle().tab_stop(true),
+            focus_name: false,
             confirm_delete: None,
             open_card: None,
             action_chooser: None,
@@ -740,6 +740,22 @@ impl MainWindow {
         self.action_chooser = Some((context.to_string(), chooser));
     }
 
+    /// For renders: opens the Arguments field of "Open an app…" for
+    /// `program` with `text` typed in it, focused.
+    pub fn type_arguments(&mut self, context: &str, program: &str, text: &str) {
+        let name_for = NameFor::Launch {
+            id: context.to_string(),
+            program: program.to_string(),
+        };
+        let (_, _, limit) = name_for.field();
+        self.name = Some(NameEdit {
+            name_for,
+            text: NameText::with_limit(text, limit),
+            error: None,
+        });
+        self.focus_name = true;
+    }
+
     /// Moves the focus into a new pairing dialog, and back when it closes.
     fn store_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = self.store.read(cx).prompt().map(|p| p.id);
@@ -754,7 +770,7 @@ impl MainWindow {
         if self.store.read(cx).save_context {
             self.store.update(cx, |s, _| s.save_context = false);
             self.go(Page::Contexts, cx);
-            self.open_name(NameFor::Save, "", window, cx);
+            self.open_name(NameFor::Save, "", cx);
         }
     }
 
@@ -767,21 +783,18 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Opens the name field, focused, with `text` in it.
-    fn open_name(
-        &mut self,
-        name_for: NameFor,
-        text: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Opens the one-line field with `text` in it; the next render focuses
+    /// it.
+    fn open_name(&mut self, name_for: NameFor, text: &str, cx: &mut Context<Self>) {
+        let (_, _, limit) = name_for.field();
         self.name = Some(NameEdit {
             name_for,
-            text: NameText::new(text),
+            text: NameText::with_limit(text, limit),
             error: None,
         });
         self.confirm_delete = None;
-        window.focus(&self.name_focus, cx);
+        self.action_chooser = None;
+        self.focus_name = true;
         cx.notify();
     }
 
@@ -1399,6 +1412,9 @@ impl Ui {
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.focus_name) {
+            window.focus(&self.name_focus, cx);
+        }
         self.tick_if_needed(cx);
         self.poll_if_needed(cx);
         let dark = self
@@ -2924,9 +2940,9 @@ impl MainWindow {
                 ui.button("context-save-open", model::SAVE_CONTEXT, Kind::Primary)
                     .when(!can_send, |b| b.opacity(0.55))
                     .when(can_send, |b| {
-                        b.on_click(cx.listener(|this, _, window, cx| {
-                            this.open_name(NameFor::Save, "", window, cx)
-                        }))
+                        b.on_click(
+                            cx.listener(|this, _, _, cx| this.open_name(NameFor::Save, "", cx)),
+                        )
                     }),
             );
         let saving = matches!(self.name.as_ref(), Some(n) if n.name_for == NameFor::Save);
@@ -3064,8 +3080,8 @@ impl MainWindow {
             .child(
                 button("rename", "Rename", Kind::Normal, can_send).when(can_send, |b| {
                     let (id, name) = (id.clone(), name.clone());
-                    b.on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_name(NameFor::Rename(id.clone()), &name, window, cx)
+                    b.on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_name(NameFor::Rename(id.clone()), &name, cx)
                     }))
                 }),
             )
@@ -3313,13 +3329,15 @@ impl MainWindow {
             .child(clipboard)
             .child(ui.label(eid(format!("{key}-devices-label")), "Devices"))
             .child(devices)
-            .child(self.actions_section(ui, &key, &c, s, live, cx));
+            .child(self.actions_section(ui, &key, &c, s, live, window, cx));
         card
     }
 
     /// "Actions on this PC" of an open card: the numbered actions with
     /// Remove, the three ways to add one (each locked with the reason where
-    /// this OS cannot), the open chooser, and the quiet switch.
+    /// this OS cannot), the Arguments field or the open chooser, and the
+    /// quiet switch.
+    #[allow(clippy::too_many_arguments)]
     fn actions_section(
         &self,
         ui: &Ui,
@@ -3327,6 +3345,7 @@ impl MainWindow {
         c: &model::ContextCard,
         s: &Snapshot,
         live: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let t = ui.t;
@@ -3403,7 +3422,10 @@ impl MainWindow {
                 b.on_click(cx.listener(move |this, _, _, cx| {
                     let id = id.clone();
                     this.choose_program(cx, move |this, path, cx| {
-                        this.send_or_refuse(model::launch_command(&id, &path), cx)
+                        match model::launch_field(&id, &path) {
+                            Ok(field) => this.open_name(field, "", cx),
+                            Err(why) => this.send_or_refuse(Err(why), cx),
+                        }
                     })
                 }))
             });
@@ -3453,6 +3475,35 @@ impl MainWindow {
         let chooser = match &self.action_chooser {
             Some((open, chooser)) if *open == c.id => {
                 Some(self.action_chooser_card(ui, key, c, chooser.clone(), s, live, cx))
+            }
+            _ => None,
+        };
+        // The Arguments field of a program just chosen with "Open an app…".
+        let arguments = match self.name.as_ref().map(|n| &n.name_for) {
+            Some(NameFor::Launch { id, program }) if *id == c.id => {
+                let file = Path::new(program)
+                    .file_name()
+                    .map_or_else(|| program.clone(), |n| n.to_string_lossy().into_owned());
+                let field = self.name_row(ui, &format!("{key}-arguments"), "Add", live, window, cx);
+                Some(
+                    div()
+                        .mt(px(12.))
+                        .p(px(14.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(t.line)
+                        .bg(t.bg)
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(ui.heading(
+                            eid(format!("{key}-arguments-title")),
+                            format!("Open {file}"),
+                            3,
+                        ))
+                        .child(ui.muted(eid(format!("{key}-arguments-path")), program.clone()))
+                        .child(field),
+                )
             }
             _ => None,
         };
@@ -3513,6 +3564,7 @@ impl MainWindow {
                     .mt(px(6.))
                     .children(reasons),
             )
+            .children(arguments)
             .children(chooser)
             .child(ui.label(eid(format!("{key}-quiet-label")), "Notifications"))
             .child(quiet)
@@ -3685,34 +3737,46 @@ impl MainWindow {
                         rows.push(ui.field("Monitor", list));
                     }
                     if let Some(m) = chosen {
-                        let inputs = match m.inputs.is_empty() {
-                            true => ui
-                                .muted(
-                                    eid(format!("{key}-input-none")),
-                                    "This monitor lists no inputs; the console's `context … input` takes a number.",
-                                )
-                                .into_any_element(),
-                            false => ui
-                                .segments(eid(format!("{key}-input-value")), "Input")
+                        // What the monitor lists first, then the standard
+                        // inputs it does not list; one choice across both.
+                        let group = |what: &str, label: &str, list: &[(u16, String)]| {
+                            ui.segments(eid(format!("{key}-input-{what}")), label.to_string())
                                 .flex_wrap()
-                                .children(m.inputs.iter().map(|(value, name)| {
+                                // Wraps within the chooser instead of running past it.
+                                .flex_shrink(1.)
+                                .min_w(px(0.))
+                                .children(list.iter().map(|(value, name)| {
                                     let value = *value;
                                     ui.segment(
-                                        eid(format!("{key}-input-value-{value}")),
+                                        eid(format!("{key}-input-{what}-{value}")),
                                         name.clone(),
                                         input == Some(value),
                                     )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.edit_action_chooser(cx, |c| {
-                                            if let ActionChooser::Input { input, .. } = c {
-                                                *input = Some(value);
-                                            }
-                                        })
-                                    }))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.edit_action_chooser(cx, |c| {
+                                                if let ActionChooser::Input { input, .. } = c {
+                                                    *input = Some(value);
+                                                }
+                                            })
+                                        },
+                                    ))
                                 }))
-                                .into_any_element(),
                         };
-                        rows.push(ui.field("Input", inputs));
+                        let listed = match m.inputs.is_empty() {
+                            true => ui
+                                .muted(
+                                    eid(format!("{key}-input-none")),
+                                    "This monitor lists no inputs.",
+                                )
+                                .into_any_element(),
+                            false => group("value", "Input", &m.inputs).into_any_element(),
+                        };
+                        let other = group("other", "Other inputs", &m.other_inputs);
+                        rows.push(ui.field("Input", listed));
+                        if !m.other_inputs.is_empty() {
+                            rows.push(ui.field("Other inputs", other));
+                        }
                         rows.push(ui.field(
                             "",
                             ui.muted(eid(format!("{key}-input-now")), m.current.clone()),
@@ -3770,6 +3834,8 @@ impl MainWindow {
             return div();
         };
         let t = ui.t;
+        let (label, _, _) = edit.name_for.field();
+        let hint = edit.name_for.hint(std::env::consts::OS);
         let field = self.name_field(ui, key, edit, window, cx);
         div()
             .flex()
@@ -3780,7 +3846,7 @@ impl MainWindow {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(div().text_color(t.muted).child("Name"))
+                    .child(div().flex_none().text_color(t.muted).child(label))
                     .child(field)
                     .child(
                         ui.button(
@@ -3802,6 +3868,9 @@ impl MainWindow {
                             ),
                     ),
             )
+            .when_some(hint, |d, hint| {
+                d.child(ui.muted(eid(format!("{key}-hint")), hint))
+            })
             .when_some(edit.error, |d, error| {
                 d.child(
                     ui.text(eid(format!("{key}-error")), error)
@@ -3832,6 +3901,11 @@ impl MainWindow {
             text[..marked.start].to_string(),
             text[marked.end..].to_string(),
         );
+        let (label, placeholder, _) = edit.name_for.field();
+        let width = match edit.name_for {
+            NameFor::Launch { .. } => 460.,
+            _ => 280.,
+        };
         let entity = cx.entity();
         let focus = self.name_focus.clone();
         let input = canvas(
@@ -3847,16 +3921,19 @@ impl MainWindow {
         div()
             .id(eid(key.to_string()))
             .role(Role::TextInput)
-            .aria_label("Name")
+            .aria_label(label)
             .aria_value(text.clone())
-            .aria_placeholder(NAME_PLACEHOLDER)
+            .aria_placeholder(placeholder)
             .track_focus(&self.name_focus)
             .relative()
             .flex()
             .flex_none()
             .items_center()
+            // With the spacer at the end, a text longer than the field keeps
+            // its end, where the caret is, in view.
+            .justify_end()
             .overflow_hidden()
-            .w(px(280.))
+            .w(px(width))
             .h(px(30.))
             .px(px(9.))
             .rounded(px(6.))
@@ -3883,8 +3960,9 @@ impl MainWindow {
                 d.child(div().flex_none().w(px(1.5)).h(px(16.)).bg(t.fg))
             })
             .when(text.is_empty(), |d| {
-                d.child(div().text_color(t.muted).child(NAME_PLACEHOLDER))
+                d.child(div().text_color(t.muted).child(placeholder))
             })
+            .child(div().flex_1())
             .child(input)
     }
 

@@ -2182,11 +2182,23 @@ Decided without review on 2026-12-21.
    splits words; a name with a double quote is refused, so that the console
    grammar can group quoted words later. The UTF-16 handling is adapted from
    GPUI's `examples/input.rs` (Apache-2.0, THIRD_PARTY_NOTICES.md).
+   Amended: the same field, without the 40-character cap, takes the
+   arguments of a program chosen with "Open an app…" (optional, Add or
+   Cancel), split as the console splits words and checked as the core checks
+   a launch (no control characters, at most 32 of at most 1024 characters,
+   every double quote closed); on macOS its hint names a Shortcut run
+   through `/usr/bin/shortcuts` (D60 point 2). A long line keeps its end in
+   view.
 5. **The tray** has a Contexts submenu: a check per context, the active one
    ticked, that switches to it (off while an operation waits), then "Save
    current setup…", which opens the window on the Contexts page with the name
    field open. Without contexts it reads "No contexts yet". The menu is
    rebuilt only when its entries change.
+6. **Inputs a monitor does not list.** "Switch a monitor's input…" offers,
+   after the inputs a monitor's capabilities list, the standard MCCS inputs
+   it does not list under "Other inputs" (DisplayPort, HDMI, DVI and VGA 1
+   and 2, and USB-C as 0x1b, marked not standard), so the app reaches what
+   the console's raw values reach for monitors that list none or not all.
 
 Rejected: a fixed list of names to choose from (a context is named by its
 user; the input handler was a small part of the work); a full text editor

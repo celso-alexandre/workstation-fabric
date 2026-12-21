@@ -9,7 +9,7 @@ use jiff::tz::TimeZone;
 use wsf_core::audio::{AudioSource, Destination, VirtualMicrophone};
 use wsf_core::context::{
     self, Action, ContextAction, ContextItem, ContextReport, DeviceOutcome, ItemKind, ItemReport,
-    MAX_CONTEXT_NAME,
+    MAX_ACTION_TEXT, MAX_ARGS, MAX_CONTEXT_NAME,
 };
 use wsf_core::control::{
     AudioInfo, ContextInfo, DisplayInfo, EventLine, KeyMapInfo, LineKind, OwnershipInfo,
@@ -172,6 +172,8 @@ pub enum Command {
     ContextLaunch {
         id: String,
         program: String,
+        /// As typed: the console splits them into words.
+        args: String,
     },
     /// Place `program`'s windows on local screen `screen`, counted from 1.
     ContextPlace {
@@ -307,7 +309,10 @@ impl Command {
                 format!("context {id} clipboard {peer} {on}")
             }
             Command::ContextForget { id, peer } => format!("context {id} forget {peer}"),
-            Command::ContextLaunch { id, program } => format!("context {id} launch \"{program}\""),
+            Command::ContextLaunch { id, program, args } => match args.is_empty() {
+                true => format!("context {id} launch \"{program}\""),
+                false => format!("context {id} launch \"{program}\" {args}"),
+            },
             Command::ContextPlace {
                 id,
                 program,
@@ -1084,9 +1089,10 @@ fn console_path(path: &Path) -> Result<String, &'static str> {
     console_text(path.to_str().ok_or("This path is not valid Unicode.")?)
 }
 
-/// "Open an app…": the line that adds the chosen program.
-pub fn launch_command(id: &str, program: &Path) -> Result<Command, &'static str> {
-    Ok(Command::ContextLaunch {
+/// "Open an app…": what the Arguments field adds the chosen program to, or
+/// why the path cannot go in a console line.
+pub fn launch_field(id: &str, program: &Path) -> Result<NameFor, &'static str> {
+    Ok(NameFor::Launch {
         id: id.to_string(),
         program: console_path(program)?,
     })
@@ -1133,8 +1139,22 @@ pub struct MonitorRow {
     pub name: String,
     /// "Input now: HDMI 1".
     pub current: String,
-    /// Each input it offers, with its name.
+    /// Each input its capabilities list, with its name.
     pub inputs: Vec<(u16, String)>,
+    /// The standard inputs it does not list: some monitors list none or not
+    /// all.
+    pub other_inputs: Vec<(u16, String)>,
+}
+
+/// The MCCS inputs offered when a monitor does not list them, and USB-C,
+/// which has no standard value; 0x1b is the one monitors use most.
+const STANDARD_INPUTS: [u16; 9] = [0x0F, 0x10, 0x11, 0x12, 0x03, 0x04, 0x01, 0x02, 0x1B];
+
+fn input_label(value: u16) -> String {
+    match value {
+        0x1B => "USB-C (input 0x1b, not standard)".into(),
+        v => ddc::input_name(v),
+    }
 }
 
 /// The monitors the last "Find monitors" found.
@@ -1148,6 +1168,10 @@ pub fn monitor_rows(snapshot: &Snapshot) -> Vec<MonitorRow> {
         },
         inputs: (m.inputs.iter())
             .map(|v| (*v, ddc::input_name(*v)))
+            .collect(),
+        other_inputs: (STANDARD_INPUTS.into_iter())
+            .filter(|s| !m.inputs.iter().any(|v| ddc::same_input(*v, *s)))
+            .map(|s| (s, input_label(s)))
             .collect(),
     };
     snapshot.monitors.iter().map(row).collect()
@@ -1171,19 +1195,98 @@ pub fn monitors_note(snapshot: &Snapshot, finding: bool, error: Option<&str>) ->
     }
 }
 
-/// What the name field of the Contexts page names.
+/// What the one-line field of the Contexts page is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NameFor {
     /// A new context: "Save current setup…".
     Save,
     /// The context with this ID.
     Rename(String),
+    /// The arguments of a program chosen with "Open an app…", which the
+    /// field's line adds to the context with this ID.
+    Launch { id: String, program: String },
 }
 
-/// The line that saves or renames with the typed name, or why the name is
-/// refused. Spaces collapse as the console splits words; a double quote is
-/// refused because the console may group quoted words later.
+impl NameFor {
+    /// The field's label, placeholder and the most characters it keeps.
+    pub fn field(&self) -> (&'static str, &'static str, usize) {
+        match self {
+            NameFor::Launch { .. } => ("Arguments", "None", MAX_ARGS * MAX_ACTION_TEXT),
+            _ => ("Name", "Work, Gaming, Calls…", MAX_CONTEXT_NAME),
+        }
+    }
+
+    /// The line under the field.
+    pub fn hint(&self, os: &str) -> Option<&'static str> {
+        match (self, os) {
+            (NameFor::Launch { .. }, "macos") => Some(
+                "Optional. Separate arguments with spaces; put one with spaces in double \
+                 quotes. To turn on a Focus, open /usr/bin/shortcuts with: run \"Shortcut name\"",
+            ),
+            (NameFor::Launch { .. }, _) => Some(
+                "Optional. Separate arguments with spaces; put one with spaces in double quotes.",
+            ),
+            _ => None,
+        }
+    }
+}
+
+/// The words of a console line as the console splits them: at spaces, a
+/// part in double quotes is one word without them, no escapes (a copy of
+/// `wsf-cli`'s `words`, which the app does not link).
+fn console_words(line: &str) -> Vec<String> {
+    let (mut words, mut word, mut quoted) = (Vec::new(), None::<String>, false);
+    for c in line.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                word.get_or_insert_with(String::new);
+            }
+            c if c.is_whitespace() && !quoted => words.extend(word.take()),
+            c => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    words.extend(word);
+    words
+}
+
+/// Typed arguments, checked as the core checks a launch (`Action::validate`):
+/// no control characters, at most [`MAX_ARGS`] of at most
+/// [`MAX_ACTION_TEXT`] characters each, and every double quote closed.
+fn launch_args(text: &str) -> Result<String, &'static str> {
+    let text = text.trim();
+    if text.chars().any(char::is_control) {
+        return Err("Arguments cannot contain control characters.");
+    }
+    if text.matches('"').count() % 2 == 1 {
+        return Err("A double quote in the arguments is not closed.");
+    }
+    let words = console_words(text);
+    if words.len() > MAX_ARGS {
+        return Err("A program takes at most 32 arguments here.");
+    }
+    if words.iter().any(|w| w.chars().count() > MAX_ACTION_TEXT) {
+        return Err("An argument has at most 1024 characters.");
+    }
+    Ok(text.to_string())
+}
+
+/// The line the one-line field sends, or why its text is refused: a name to
+/// save or rename (spaces collapse as the console splits words; a double
+/// quote is refused because the console groups quoted words), or a launch's
+/// arguments.
 pub fn name_command(name_for: &NameFor, text: &str) -> Result<Command, &'static str> {
+    let rename = match name_for {
+        NameFor::Launch { id, program } => {
+            return Ok(Command::ContextLaunch {
+                id: id.clone(),
+                program: console_text(program)?,
+                args: launch_args(text)?,
+            });
+        }
+        NameFor::Save => None,
+        NameFor::Rename(id) => Some(id.clone()),
+    };
     let name = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if name.is_empty() {
         return Err("Type a name.");
@@ -1194,12 +1297,9 @@ pub fn name_command(name_for: &NameFor, text: &str) -> Result<Command, &'static 
     if name.chars().count() > MAX_CONTEXT_NAME {
         return Err("A name has at most 40 characters.");
     }
-    Ok(match name_for {
-        NameFor::Save => Command::ContextSave(name),
-        NameFor::Rename(id) => Command::ContextRename {
-            id: id.clone(),
-            name,
-        },
+    Ok(match rename {
+        None => Command::ContextSave(name),
+        Some(id) => Command::ContextRename { id, name },
     })
 }
 
@@ -3611,12 +3711,41 @@ mod tests {
     #[test]
     fn chosen_programs_and_monitors_become_quoted_lines() {
         let path = Path::new(r"C:\Program Files\App\app.exe");
+        // "Open an app…", then its Arguments field: empty, or split as the
+        // console splits them.
+        let field = launch_field(CTX, path).unwrap();
+        assert_eq!(field.field().0, "Arguments");
         assert_eq!(
-            launch_command(CTX, path).map(|c| c.line()),
+            name_command(&field, "  ").map(|c| c.line()),
             Ok(format!(
                 "context {CTX} launch \"C:\\Program Files\\App\\app.exe\""
             ))
         );
+        let shortcuts = launch_field(CTX, Path::new("/usr/bin/shortcuts")).unwrap();
+        assert_eq!(
+            name_command(&shortcuts, "run \"Do Not Disturb\" ").map(|c| c.line()),
+            Ok(format!(
+                "context {CTX} launch \"/usr/bin/shortcuts\" run \"Do Not Disturb\""
+            ))
+        );
+        assert_eq!(
+            name_command(&shortcuts, "run \"Do Not Disturb"),
+            Err("A double quote in the arguments is not closed.")
+        );
+        assert_eq!(
+            name_command(&shortcuts, "a\tb"),
+            Err("Arguments cannot contain control characters.")
+        );
+        let many = vec!["a"; MAX_ARGS + 1].join(" ");
+        assert!(name_command(&shortcuts, &many).is_err());
+        assert!(name_command(&shortcuts, &vec!["a"; MAX_ARGS].join(" ")).is_ok());
+        let long = "x".repeat(MAX_ACTION_TEXT + 1);
+        assert!(name_command(&shortcuts, &long).is_err());
+        // A name keeps its 40 characters; arguments may be longer.
+        assert_eq!(NameFor::Save.field().2, MAX_CONTEXT_NAME);
+        assert!(shortcuts.field().2 > MAX_ACTION_TEXT);
+        assert!(shortcuts.hint("macos").unwrap().contains("shortcuts"));
+        assert!(!shortcuts.hint("windows").unwrap().contains("shortcuts"));
         assert_eq!(
             place_command(CTX, path, 2, Area::Right).map(|c| c.line()),
             Ok(format!(
@@ -3627,7 +3756,7 @@ mod tests {
             input_command(CTX, "DEL-a0b1-12345", 0x11).map(|c| c.line()),
             Ok(format!("context {CTX} input \"DEL-a0b1-12345\" 17"))
         );
-        assert!(launch_command(CTX, Path::new("/opt/odd\"name")).is_err());
+        assert!(launch_field(CTX, Path::new("/opt/odd\"name")).is_err());
         assert!(input_command(CTX, "a\"b", 1).is_err());
         assert_eq!(Command::FindMonitors.line(), "monitors");
 
@@ -3667,6 +3796,20 @@ mod tests {
                 (0x11, "HDMI 1".to_string())
             ]
         );
+        // The standard inputs it does not list, in the order offered.
+        let others: Vec<u16> = rows[0].other_inputs.iter().map(|(v, _)| *v).collect();
+        assert_eq!(others, [0x10, 0x12, 0x03, 0x04, 0x01, 0x02, 0x1B]);
+        assert_eq!(
+            rows[0].other_inputs.last().map(|(_, n)| n.as_str()),
+            Some("USB-C (input 0x1b, not standard)")
+        );
+        // A monitor that lists none is offered every standard input; one
+        // that repeats a value in the high byte still lists it.
+        s.monitors[0].inputs = vec![0x0111];
+        let others = monitor_rows(&s)[0].other_inputs.len();
+        assert_eq!(others, 8, "HDMI 1 is listed as 0x0111");
+        s.monitors[0].inputs.clear();
+        assert_eq!(monitor_rows(&s)[0].other_inputs.len(), 9);
         assert_eq!(
             place_screens(&s),
             ["Monitor 1, 2560×1440", "Monitor 2, 2560×1440"]

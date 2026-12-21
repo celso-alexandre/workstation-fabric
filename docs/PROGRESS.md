@@ -62,7 +62,8 @@ Windows PC, key maps, locking, pairing and reconnection.
 - The app's Contexts page and the tray's Contexts menu (D61) on any OS,
   including typing a name with dead keys or an input method. Its action
   screens: the file chooser (the portal on Linux, an app bundle on macOS),
-  "Find monitors" and the input chooser, the quiet switch.
+  a launch's Arguments field, "Find monitors" and the input chooser with its
+  other inputs, the quiet switch.
 - The local actions of contexts (D62, D63) on every OS: opening a program
   (Windows, Linux, macOS), placing its windows (Windows, macOS), switching a
   monitor's input over DDC/CI (Windows, Linux, macOS on Apple silicon), and

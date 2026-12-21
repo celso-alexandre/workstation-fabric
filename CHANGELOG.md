@@ -104,6 +104,10 @@ publish a version without a section in this file.
   started from the console waits for devices, and the console prints a line
   when one starts waiting. Never clicked: unit tests and offscreen renders
   only.
+- The app takes a program's arguments after "Open an app…" (on macOS, for
+  example a Shortcut run through `/usr/bin/shortcuts`), and "Switch a
+  monitor's input…" also offers the standard inputs a monitor does not list,
+  USB-C among them. Never clicked: unit tests and offscreen renders only.
 
 ### Changed
 

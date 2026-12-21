@@ -1,5 +1,6 @@
-//! The text of the one-line name field of the Contexts page: at most
-//! [`MAX_CONTEXT_NAME`] characters, the caret always at the end, no selection.
+//! The text of the one-line field of the Contexts page (a context's name, a
+//! launch's arguments): at most `limit` characters, the caret always at the
+//! end, no selection.
 //! Input methods address the text in UTF-16 offsets and compose into a marked
 //! range; the conversions and the replacing are adapted from GPUI's
 //! `examples/input.rs` (gpui 0.3.0, Apache-2.0, Copyright 2022 - 2025 Zed
@@ -10,16 +11,27 @@ use std::ops::Range;
 
 use wsf_core::context::MAX_CONTEXT_NAME;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NameText {
     pub text: String,
     /// What an input method is composing, in bytes of `text`.
     pub marked: Option<Range<usize>>,
+    /// The most characters committed text keeps.
+    limit: usize,
 }
 
 impl NameText {
+    /// A context's name: at most [`MAX_CONTEXT_NAME`] characters.
     pub fn new(text: &str) -> NameText {
-        let mut field = NameText::default();
+        NameText::with_limit(text, MAX_CONTEXT_NAME)
+    }
+
+    pub fn with_limit(text: &str, limit: usize) -> NameText {
+        let mut field = NameText {
+            text: String::new(),
+            marked: None,
+            limit,
+        };
         field.replace(None, text, false);
         field
     }
@@ -73,7 +85,7 @@ impl NameText {
         let new: String = new.chars().filter(|c| !c.is_control()).collect();
         self.text.replace_range(range.clone(), &new);
         self.marked = (mark && !new.is_empty()).then(|| range.start..range.start + new.len());
-        if !mark && let Some((cut, _)) = self.text.char_indices().nth(MAX_CONTEXT_NAME) {
+        if !mark && let Some((cut, _)) = self.text.char_indices().nth(self.limit) {
             self.text.truncate(cut);
         }
     }
@@ -118,5 +130,8 @@ mod tests {
         assert_eq!(f.text.chars().count(), MAX_CONTEXT_NAME);
         assert!(f.text.ends_with('b'));
         assert_eq!(NameText::new("Calls\r\n").text, "Calls");
+        // Another limit, for a launch's arguments.
+        let args = NameText::with_limit(&"a".repeat(100), 64);
+        assert_eq!(args.text.chars().count(), 64);
     }
 }
