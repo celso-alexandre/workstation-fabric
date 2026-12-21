@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs the Secret Service test of wsf-platform against a private session bus
 # and gnome-keyring, one step per state: no provider; a provider without a
-# default keyring; a keyring with an empty password that the provider starts
+# default keyring; its session collection made the default (refused: never
+# saved); a keyring with an empty password that the provider starts
 # on demand (bus activation), where an item is put; the same keyring after a
 # restart of the daemon, where the item is read back and deleted; and a
 # keyring locked with a password and no prompter, where reading must fail
@@ -110,7 +111,13 @@ run absent
 # A provider without a default keyring: never created.
 start_keyring
 run no-default
+# Its session collection, which is never saved, made the default.
+dbus-send --session --print-reply --dest=org.freedesktop.secrets /org/freedesktop/secrets \
+  org.freedesktop.Secret.Service.SetAlias string:default \
+  objpath:/org/freedesktop/secrets/collection/session >/dev/null
+run session-default
 stop_keyring
+rm -f "$keyrings"/*
 
 # A login keyring with an empty password: gnome-keyring keeps it as plain
 # text and unlocks it without a prompt. The bus starts the daemon on demand.

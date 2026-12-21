@@ -2386,6 +2386,16 @@ entitlements this project's self-signed certificate cannot give); the `keyring`
 crate (new crates for one call per OS); deleting the file in the start that
 copied it (a store that drops items would lose every pairing).
 
+Amended on 2026-12-21 after a review: a read-back in the same running
+keyring proves little, so a store may name an epoch (on Linux the boot ID)
+and the pending marker records it; the move completes only in a later epoch,
+after a restart of the computer. DPAPI and the keychain write through and
+have none, so they complete at the next start. A Secret Service default
+that is the in-memory `session` collection counts as unavailable. When the
+marker says the move is done, a damaged leftover `identity.key` gives way to
+the store's key. The app shows the key card also when a store waits on a
+prompt, and waits up to 180 s while the service it started still runs.
+
 Would change: a Developer ID (D70), which would allow the data protection
 keychain; a need to move an identity between computers.
 

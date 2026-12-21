@@ -5,8 +5,10 @@
 //!
 //! It never creates a collection: that asks for a new keyring password. With
 //! no provider or no default collection the store is unavailable and the key
-//! stays in its file. A locked collection is unlocked through the provider's
-//! prompt; every call gives up after [`LIMIT`].
+//! stays in its file; so it is when the default alias names gnome-keyring's
+//! `session` collection, which is never saved. A move pending since this
+//! boot stays pending ([`KeyStore::epoch`]). A locked collection is unlocked
+//! through the provider's prompt; every call gives up after [`LIMIT`].
 //!
 //! Verification: against gnome-keyring 50 on a private session bus
 //! (`scripts/linux-secret-service-test.sh`), not on a desktop.
@@ -20,6 +22,10 @@ use wsf_core::DeviceId;
 use wsf_core::identity::{KeyBytes, KeyStore, StoreKind};
 
 const PROVIDER: &str = "org.freedesktop.secrets";
+const SESSION_COLLECTION: &str = "/org/freedesktop/secrets/collection/session";
+/// Changes at each boot: a provider kept a key it read back under another
+/// one, so it saved it.
+const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 const APPLICATION: &str = "workstation-fabric";
 const LABEL: &str = "Workstation Fabric device key";
 /// How long a call may take, an unlock prompt included.
@@ -85,6 +91,12 @@ impl KeyStore for SecretService {
             Ok(())
         })
     }
+
+    fn epoch(&self) -> Option<String> {
+        let id = std::fs::read_to_string(BOOT_ID).ok()?;
+        let id = id.trim();
+        (!id.is_empty() && !id.contains(char::is_whitespace)).then(|| id.to_string())
+    }
 }
 
 impl SecretService {
@@ -141,12 +153,17 @@ async fn default_collection(limit: Duration) -> Result<Collection, String> {
     }
     let service = (Service::new_with_connection(&bus).await)
         .map_err(|e| format!("cannot open a Secret Service session: {e}"))?;
-    (service.with_alias(Service::DEFAULT_COLLECTION).await)
+    let collection = (service.with_alias(Service::DEFAULT_COLLECTION).await)
         .map_err(|e| format!("cannot find the default keyring: {e}"))?
         .ok_or_else(|| {
             "the Secret Service has no default keyring, and Workstation Fabric does not create one"
                 .to_string()
-        })
+        })?;
+    // gnome-keyring's session collection lives in memory until logout.
+    if collection.path().as_str() == SESSION_COLLECTION {
+        return Err("the default keyring is not saved to disk".into());
+    }
+    Ok(collection)
 }
 
 /// The `default` collection, unlocked through the provider's prompt if it
@@ -165,6 +182,13 @@ async fn unlocked(limit: Duration) -> Result<Collection, String> {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn the_epoch_is_this_boot() {
+        let boot = std::fs::read_to_string(BOOT_ID).unwrap();
+        let store = SecretService { limit: LIMIT };
+        assert_eq!(store.epoch().as_deref(), Some(boot.trim()));
+    }
 
     /// A prompt nobody answers: the call gives up at the limit. Runs inside
     /// a runtime, as in `Node::start`.
@@ -203,6 +227,11 @@ mod tests {
             "no-default" => {
                 let reason = store.available().unwrap_err();
                 assert!(reason.contains("no default keyring"), "{reason}");
+            }
+            // gnome-keyring's session collection made the default.
+            "session-default" => {
+                let reason = store.available().unwrap_err();
+                assert!(reason.contains("not saved to disk"), "{reason}");
             }
             "put" => {
                 store.available().unwrap();

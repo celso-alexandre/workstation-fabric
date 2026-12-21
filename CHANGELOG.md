@@ -151,8 +151,17 @@ publish a version without a section in this file.
 - The identity key moves into the OS credential store at the next starts,
   keeping the device ID and every pairing: Windows data protection (DPAPI),
   the macOS login keychain, or the Secret Service of a Linux desktop. Where
-  none can be used, it stays in `identity.key`. Tested on Windows and
-  against gnome-keyring on a private bus; the keychain never ran on a Mac.
+  none can be used, it stays in `identity.key`. On Linux the move finishes
+  only after a restart of the computer, and a default keyring that is not
+  saved to disk is not used. Tested on Windows and against gnome-keyring on
+  a private bus; the keychain never ran on a Mac.
+- Once the key moved, an older release (0.1.1 and earlier) cannot start on
+  that home, and nothing exports the key back to a file: going back needs
+  `wsf identity reset --yes` first and pairing every device again.
+- The app waits up to 180 s for a background service it started while that
+  service still runs, since a keychain or keyring prompt can hold its start,
+  and shows the identity key card also when the service stopped after an
+  earlier attempt gave up waiting.
 
 - The Windows display driver and a Windows virtual microphone are out of
   scope for now: both need Microsoft's driver signing, and the app works

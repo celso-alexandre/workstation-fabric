@@ -6,7 +6,7 @@
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -16,6 +16,9 @@ use wsf_platform::ipc::{self, ClientStream};
 
 /// How long a starting or restarting service may take to answer.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a service this app started may take while it runs: an OS key
+/// store may wait 60 s on a prompt, and a start can make several calls.
+const PROMPT_TIMEOUT: Duration = Duration::from_secs(180);
 const RETRY: Duration = Duration::from_millis(100);
 /// How often snapshots are fetched while the window shows display counters.
 const POLL: Duration = Duration::from_secs(1);
@@ -326,7 +329,8 @@ async fn connect_or_start(
     home: &Path,
     child: &mut Option<Child>,
 ) -> Result<Client<ClientStream>, ConnectError> {
-    let deadline = Instant::now() + START_TIMEOUT;
+    let begun = Instant::now();
+    let log = home.join("service.log");
     let mut started = false;
     loop {
         match ipc::connect(home).await {
@@ -346,38 +350,32 @@ async fn connect_or_start(
                 // So does a service this app started that still runs: it
                 // takes the lock only after its adapters are open, and on
                 // Wayland that waits for the portal's permission dialog.
-                let still_starting = child
-                    .as_mut()
-                    .is_some_and(|old| matches!(old.try_wait(), Ok(None)));
-                if !started && !still_starting && !home_locked(home) {
+                // A service this app started that stopped, in this call or
+                // after an earlier one gave up on it: exit code 3 says why,
+                // read before a new start truncates its log. An earlier one
+                // that stopped otherwise (asked to, say) is just replaced.
+                let exited = child.as_mut().and_then(|c| c.try_wait().ok().flatten());
+                if let Some(status) = exited {
+                    *child = None;
+                    if status.code() == Some(EXIT_KEY) || started {
+                        return Err(exit_error(status, &log));
+                    }
+                }
+                let running = child.is_some();
+                if !started && !running && !home_locked(home) {
                     *child = Some(start_service(home).map_err(|e| {
                         ConnectError::Other(format!("cannot start the background service: {e}"))
                     })?);
                     started = true;
                 }
-                started |= still_starting;
-                let log = home.join("service.log");
-                let exited = started
-                    .then(|| child.as_mut()?.try_wait().ok().flatten())
-                    .flatten();
-                if let Some(status) = exited {
-                    if status.code() == Some(EXIT_KEY) {
-                        let text = fs::read_to_string(&log).unwrap_or_default();
-                        return Err(ConnectError::KeyProblem(
-                            crate::model::last_line(&text)
-                                .unwrap_or_default()
-                                .to_string(),
-                        ));
-                    }
+                // Also one an earlier call started and still waits for.
+                started |= running;
+                let limit = wait_limit(started && child.is_some());
+                if begun.elapsed() >= limit {
                     return Err(ConnectError::Other(format!(
-                        "the background service stopped at its start ({status}); see {}",
-                        log.display()
-                    )));
-                }
-                if Instant::now() >= deadline {
-                    return Err(ConnectError::Other(format!(
-                        "the background service did not answer within 10 s; it may be waiting \
+                        "the background service did not answer within {} s; it may be waiting \
                          for a permission dialog. See {}",
+                        limit.as_secs(),
                         log.display()
                     )));
                 }
@@ -385,6 +383,30 @@ async fn connect_or_start(
             }
             Err(e) => return Err(ConnectError::Other(e.to_string())),
         }
+    }
+}
+
+/// Why a service this app started stopped at its start: with exit code 3
+/// the last line of its log (the identity key), else the status.
+fn exit_error(status: ExitStatus, log: &Path) -> ConnectError {
+    if status.code() == Some(EXIT_KEY) {
+        let text = fs::read_to_string(log).unwrap_or_default();
+        let line = crate::model::last_line(&text).unwrap_or_default();
+        return ConnectError::KeyProblem(line.to_string());
+    }
+    ConnectError::Other(format!(
+        "the background service stopped at its start ({status}); see {}",
+        log.display()
+    ))
+}
+
+/// How long to wait for the service to answer: longer while one this app
+/// started still runs, since an OS key store may wait for a prompt.
+fn wait_limit(own_service_runs: bool) -> Duration {
+    if own_service_runs {
+        PROMPT_TIMEOUT
+    } else {
+        START_TIMEOUT
     }
 }
 
@@ -500,4 +522,47 @@ pub fn raise_running(home: &Path) -> wsf_core::Result<()> {
             .await
             .map_err(|_| wsf_core::Error::Timeout)?
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exited_with(code: u32) -> ExitStatus {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::ExitStatusExt;
+            ExitStatus::from_raw(code)
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            ExitStatus::from_raw((code as i32) << 8)
+        }
+    }
+
+    #[test]
+    fn exit_code_3_shows_the_last_line_of_the_service_log() {
+        let dir = std::env::temp_dir().join(format!("wsf-bridge-exit-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("service.log");
+        let line = "cannot read the identity key from the Secret Service: it stayed locked";
+        fs::write(&log, format!("WARN earlier\n{line}\n")).unwrap();
+        assert!(matches!(
+            exit_error(exited_with(3), &log),
+            ConnectError::KeyProblem(text) if text == line
+        ));
+        assert!(matches!(
+            exit_error(exited_with(1), &log),
+            ConnectError::Other(text) if text.contains("stopped at its start")
+        ));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_running_service_of_this_app_gets_time_for_key_store_prompts() {
+        // Three key store calls of 60 s each.
+        assert_eq!(wait_limit(true), Duration::from_secs(180));
+        assert_eq!(wait_limit(false), Duration::from_secs(10));
+    }
 }

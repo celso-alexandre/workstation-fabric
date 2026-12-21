@@ -374,6 +374,14 @@ gh release download vX.Y.Z --repo gabaeba/workstation-fabric --pattern '*_x64-se
 The release page shows each asset's SHA-256 to compare with `Get-FileHash` or
 `sha256sum`.
 
+Going back to an older release is not always possible without a new
+identity. Since the identity key moves into the OS credential store (D64),
+a release from before that (0.1.1 and earlier) refuses to start on a home
+whose key moved, and nothing exports the key back into a file. A downgrade
+then needs `wsf identity reset --yes` of the newer release first and pairing
+every device again ([SECURITY.md](SECURITY.md#older-releases)). Release notes
+of the first release with the move say so.
+
 ## The updater's signing key
 
 The sign job signs with a minisign (Ed25519) key whose secret half is

@@ -1436,7 +1436,10 @@ certificate whose hash is the device ID, stays a file in the node home.
   attributes `application=workstation-fabric` and `device=<ID>` and the label
   "Workstation Fabric device key". Available only when a provider owns or can
   start `org.freedesktop.secrets` and a default collection exists: wsf never
-  creates a collection, since that asks for a new keyring password.
+  creates a collection, since that asks for a new keyring password. A
+  default alias that names gnome-keyring's `session` collection, which lives
+  in memory until logout, counts as unavailable ("the default keyring is not
+  saved to disk").
 - Elsewhere, and where the store is unavailable (a headless Linux machine, no
   provider, no default collection): `identity.key`, a file in the node home,
   as before. On macOS and Linux it has mode 0600; on Windows it inherits the
@@ -1457,12 +1460,19 @@ device ID, so every pairing stays:
 
 1. A key in `identity.key` and a usable store: the key is put into the store,
    the marker says `<store> pending`, and this start still uses the file.
-2. The next start reads the key back. The same key: the marker loses
+   On Linux the line also holds the boot ID (`<store> pending <boot ID>`).
+2. The next start reads the key back; on Linux only once the boot ID
+   changed, since a provider that never restarted may hold the key in
+   memory only (until then the snapshot says the move finishes after a
+   restart of the computer, and the file stays). A marker without a boot ID
+   (written before it existed) is read back at the next start. The same key: the marker loses
    `pending` and `identity.key` is deleted. Missing or different (a provider
    that accepts an item without keeping it): the key is given again, the
    marker stays pending, a warning is logged, the file stays.
 3. A crash between the marker and the deletion leaves both; the next start
-   deletes the file once the store's key equals it.
+   deletes the file once the store's key equals it. A leftover file that does
+   not parse or does not belong to `identity.crt` is ignored with a warning:
+   the store's key counts, and the file goes once that key checks out.
 
 A store that cannot be used at a step leaves the key in its file. `wsf id`
 reads the key the same way but never moves or deletes anything.
@@ -1491,6 +1501,16 @@ the old identity, so every paired device must be paired again. It refuses
 while a node holds the home lock; without `--yes` it says what it would
 delete and does nothing. The app's "Make a new identity…" runs it.
 
+It finds the store's item by the device ID in `identity.crt`, so the item
+stays behind when the certificate is already gone or when it runs with
+`WSF_KEY_STORE=file`; delete it by hand then (Keychain Access, Seahorse,
+`secret-tool clear application workstation-fabric device <ID>`; the DPAPI
+blob is in the home and goes anyway). Two homes copied from one home whose
+key had moved share one item, since the item is keyed by the device ID: a
+reset in either deletes it for both, and the other then stops with "the
+identity key of this device is missing". A copied home is the same device
+to its peers anyway; reset one of them before using both.
+
 ### What each store protects against
 
 - DPAPI encrypts the key for the Windows user: another user of the machine,
@@ -1512,6 +1532,12 @@ delete and does nothing. The app's "Make a new identity…" runs it.
   the user could read the file.
 - None of them stops malware running as the user while the keyring is
   unlocked.
+- In memory: the bytes read from a store or from `identity.key` while the
+  node loads them are wiped when dropped (`zeroize`), but the copy the node
+  keeps for TLS (rustls' `PrivatePkcs8KeyDer`, and what rustls derives from
+  it) lives unwiped for as long as the node runs and is not wiped when it
+  stops. A process that can read the node's memory or a core dump of it gets
+  the key.
 
 ### Backups
 
@@ -1520,6 +1546,16 @@ restoring the home on another machine or user account ends in the "missing"
 or "cannot read" error, and a new identity. The DPAPI blob decrypts only for
 the same user (on a roaming profile, on other machines too); a keychain or
 keyring travels with the user's own backups. Pairing again is the way back.
+
+### Older releases
+
+A release from before the move (0.1.1 and earlier) knows only
+`identity.key`: on a home whose key moved it refuses to start, since it
+finds `identity.crt` without its key, and never makes a new identity there.
+There is no command that exports the key back into a file, so going back to
+such a release needs a new identity: run `wsf identity reset --yes` of the
+newer release before going back (older releases lack it), then pair every
+device again.
 
 ## Privacy
 

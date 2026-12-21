@@ -9,7 +9,7 @@ use std::str::FromStr;
 
 use ring::digest::{SHA256, digest};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::{Error, Result, write_atomic};
 
@@ -158,6 +158,13 @@ pub trait KeyStore: Send + Sync {
     fn get(&self, device: DeviceId) -> Result<Option<KeyBytes>, String>;
     /// Removes the item; no item is no error.
     fn delete(&self, device: DeviceId) -> Result<(), String>;
+    /// What changes when the store's provider has certainly restarted (the
+    /// Linux boot ID), one word. A move pending since the same epoch stays
+    /// pending: reading the key back from a provider that never restarted
+    /// does not show that it keeps the key on disk. `None`: no such wait.
+    fn epoch(&self) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -267,8 +274,26 @@ impl Identity {
             }
         };
         let id = DeviceId::from_cert(&cert);
-        let Some(file_key) = file_key else {
-            let Some((kind, pending)) = marker else {
+        let mut leftover = false;
+        let file = match file_key {
+            Some(key) => {
+                let identity = Identity::from_parts(cert.clone(), key.to_vec());
+                match identity.check() {
+                    Ok(()) => Some((identity, key)),
+                    // A damaged file left beside a finished move: the
+                    // store's key counts.
+                    Err(e) if marker.as_ref().is_some_and(|m| !m.pending) => {
+                        warn!("ignoring identity.key, left beside a key in a store: {e}");
+                        leftover = true;
+                        None
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            None => None,
+        };
+        let Some((identity, file_key)) = file else {
+            let Some(Marker { kind, pending, .. }) = marker else {
                 return Err(Error::Identity(format!(
                     "{} has only one of identity.key and identity.crt; refusing to create a new identity",
                     home.display()
@@ -281,20 +306,21 @@ impl Identity {
                 reason: "it does not belong to identity.crt".into(),
             })?;
             if migrate && pending {
-                write_marker(home, kind, false)?;
+                write_done(home, kind)?;
+            }
+            if migrate && leftover {
+                fs::remove_file(&key_path)?;
             }
             return Ok((identity, kind.name().into()));
         };
-        let identity = Identity::from_parts(cert, file_key.to_vec());
-        identity.check()?;
         let Some(store) = store else {
             return Ok((identity, IN_FILE.into()));
         };
         // A marker of another store: the file is the key, start over.
-        let marked = marker.is_some_and(|(kind, _)| kind == store.kind());
+        let marked = marker.filter(|m| m.kind == store.kind());
         let storage = if migrate {
             move_key(home, store, id, &file_key, marked)?
-        } else if marked {
+        } else if marked.is_some() {
             moving(store.kind())
         } else {
             IN_FILE.into()
@@ -375,20 +401,31 @@ fn move_key(
     store: &dyn KeyStore,
     id: DeviceId,
     file_key: &[u8],
-    marked: bool,
+    marked: Option<Marker>,
 ) -> Result<String> {
     let kind = store.kind();
     if let Err(reason) = store.available() {
-        return Ok(if marked {
+        return Ok(if marked.is_some() {
             format!("{} ({reason})", moving(kind))
         } else {
             format!("{IN_FILE} ({reason})")
         });
     }
-    if marked {
+    let epoch = store.epoch();
+    if let Some(marker) = marked {
+        if marker.pending && epoch.is_some() && marker.epoch == epoch {
+            debug!(
+                "the move into {} finishes after a restart of the computer",
+                kind.name()
+            );
+            return Ok(format!(
+                "{}, which finishes after a restart of the computer",
+                moving(kind)
+            ));
+        }
         match store.get(id) {
             Ok(Some(stored)) if *stored == file_key => {
-                write_marker(home, kind, false)?;
+                write_done(home, kind)?;
                 fs::remove_file(home.join(KEY_FILE))?;
                 return Ok(kind.name().into());
             }
@@ -412,7 +449,8 @@ fn move_key(
     }
     match store.put(id, file_key) {
         Ok(()) => {
-            write_marker(home, kind, true)?;
+            let epoch = epoch.map_or_else(String::new, |e| format!(" {e}"));
+            write_marker(home, &format!("{} pending{epoch}", kind.word()))?;
             Ok(moving(kind))
         }
         Err(e) => {
@@ -425,30 +463,55 @@ fn move_key(
     }
 }
 
-/// The store and whether the move is pending; `None` without a marker.
-fn read_marker(home: &Path) -> Result<Option<(StoreKind, bool)>> {
+/// What [`MARKER_FILE`] says: `<store>`, `<store> pending` or
+/// `<store> pending <epoch>`.
+struct Marker {
+    kind: StoreKind,
+    pending: bool,
+    /// The store's epoch when the key was put.
+    epoch: Option<String>,
+}
+
+/// `None` without a marker.
+fn read_marker(home: &Path) -> Result<Option<Marker>> {
     let path = home.join(MARKER_FILE);
     let Some(bytes) = read_opt(&path)? else {
         return Ok(None);
     };
     let text = String::from_utf8_lossy(&bytes);
-    let mut words = text.split_whitespace();
-    let kind =
-        (words.next()).and_then(|word| StoreKind::ALL.into_iter().find(|k| k.word() == word));
-    match (kind, words.next(), words.next()) {
-        (Some(kind), None, _) => Ok(Some((kind, false))),
-        (Some(kind), Some("pending"), None) => Ok(Some((kind, true))),
-        _ => Err(Error::InvalidFile {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let (word, pending, epoch) = match words[..] {
+        [word] => (word, false, None),
+        [word, "pending"] => (word, true, None),
+        [word, "pending", epoch] => (word, true, Some(epoch.to_string())),
+        _ => ("", false, None),
+    };
+    match StoreKind::ALL.into_iter().find(|k| k.word() == word) {
+        Some(kind) => Ok(Some(Marker {
+            kind,
+            pending,
+            epoch,
+        })),
+        None => Err(Error::InvalidFile {
             path,
-            reason: format!("expected `<store>` or `<store> pending`, found {text:?}"),
+            reason: format!(
+                "expected `<store>`, `<store> pending` or `<store> pending <epoch>`, found {text:?}"
+            ),
         }),
     }
 }
 
-fn write_marker(home: &Path, kind: StoreKind, pending: bool) -> Result<()> {
-    let pending = if pending { " pending" } else { "" };
-    let line = format!("{}{pending}\n", kind.word());
-    write_atomic(&home.join(MARKER_FILE), line.as_bytes(), false)
+/// Marks the move into a store of `kind` as done.
+fn write_done(home: &Path, kind: StoreKind) -> Result<()> {
+    write_marker(home, kind.word())
+}
+
+fn write_marker(home: &Path, line: &str) -> Result<()> {
+    write_atomic(
+        &home.join(MARKER_FILE),
+        format!("{line}\n").as_bytes(),
+        false,
+    )
 }
 
 fn read_opt(path: &Path) -> Result<Option<Vec<u8>>> {
@@ -572,6 +635,7 @@ mod tests {
         /// Why it is unavailable.
         down: Option<String>,
         puts: usize,
+        epoch: Option<String>,
     }
 
     impl Fake {
@@ -602,6 +666,67 @@ mod tests {
             self.state().items.remove(&device);
             Ok(())
         }
+        fn epoch(&self) -> Option<String> {
+            self.state().epoch.clone()
+        }
+    }
+
+    #[test]
+    fn the_move_waits_for_a_restart_of_the_computer() {
+        let home = crate::temp_dir("store-epoch");
+        let store = Fake::default();
+        store.state().epoch = Some("boot-1".into());
+        let (id, _) = start(&home, &store).unwrap();
+        assert_eq!(
+            marker(&home).as_deref(),
+            Some("secret-service pending boot-1\n")
+        );
+        // The same boot: the provider may keep the key in memory only.
+        let (again, at) = start(&home, &store).unwrap();
+        assert_eq!(again, id);
+        assert_eq!(
+            at,
+            "a file in the home, moving to Secret Service, which finishes after a restart of the computer"
+        );
+        assert!(home.join("identity.key").exists());
+        assert_eq!(store.state().puts, 1);
+
+        store.state().epoch = Some("boot-2".into());
+        assert_eq!(start(&home, &store).unwrap(), (id, "Secret Service".into()));
+        assert!(!home.join("identity.key").exists());
+        assert_eq!(marker(&home).as_deref(), Some("secret-service\n"));
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_pending_marker_without_an_epoch_completes_as_before() {
+        let home = crate::temp_dir("store-old-marker");
+        let store = Fake::default();
+        let (id, _) = start(&home, &store).unwrap();
+        assert_eq!(marker(&home).as_deref(), Some("secret-service pending\n"));
+        // A version that knows epochs starts on the same boot.
+        store.state().epoch = Some("boot-1".into());
+        assert_eq!(start(&home, &store).unwrap(), (id, "Secret Service".into()));
+        assert!(!home.join("identity.key").exists());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_file_left_beside_a_moved_key_gives_way_to_the_store() {
+        let (home, store, id) = moved("store-damaged");
+        let other = Identity::generate().unwrap();
+        let other_key = other.key.secret_pkcs8_der().to_vec();
+        for leftover in [b"not a key".to_vec(), other_key] {
+            fs::write(home.join("identity.key"), &leftover).unwrap();
+            assert_eq!(start(&home, &store).unwrap(), (id, "Secret Service".into()));
+            assert!(!home.join("identity.key").exists());
+        }
+        // Without the store's key the leftover stays, and the start fails.
+        fs::write(home.join("identity.key"), b"not a key").unwrap();
+        store.delete(id).unwrap();
+        assert!(matches!(start(&home, &store), Err(Error::KeyLost { .. })));
+        assert!(home.join("identity.key").exists());
+        fs::remove_dir_all(home).unwrap();
     }
 
     fn start(home: &Path, store: &Fake) -> Result<(DeviceId, String)> {

@@ -71,12 +71,20 @@ fn blob_of(data: &[u8]) -> CRYPT_INTEGER_BLOB {
 
 /// Copies the output of a DPAPI call and frees it.
 fn take(out: CRYPT_INTEGER_BLOB) -> KeyBytes {
-    // SAFETY: DPAPI returned `cbData` bytes at `pbData`, allocated with
-    // LocalAlloc; they are copied before LocalFree, and nothing else holds
-    // the pointer.
-    let bytes = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize) };
-    let copy = KeyBytes::new(bytes.to_vec());
-    // SAFETY: as above; freed exactly once.
+    if out.pbData.is_null() {
+        return KeyBytes::default();
+    }
+    let copy = if out.cbData == 0 {
+        KeyBytes::default()
+    } else {
+        // SAFETY: DPAPI returned `cbData` bytes at the non-null `pbData`,
+        // allocated with LocalAlloc; they are copied before LocalFree, and
+        // nothing else holds the pointer.
+        let bytes = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize) };
+        KeyBytes::new(bytes.to_vec())
+    };
+    // SAFETY: a non-null pointer DPAPI allocated with LocalAlloc, freed
+    // exactly once.
     unsafe { LocalFree(Some(HLOCAL(out.pbData.cast()))) };
     copy
 }
@@ -154,5 +162,12 @@ mod tests {
         let last = blob.len() - 1;
         blob[last] ^= 1;
         assert!(unprotect(&blob, ENTROPY).is_err());
+    }
+
+    #[test]
+    fn an_empty_output_is_an_empty_key() {
+        assert!(take(CRYPT_INTEGER_BLOB::default()).is_empty());
+        let blob = protect(b"", ENTROPY).unwrap();
+        assert!(unprotect(&blob, ENTROPY).unwrap().is_empty());
     }
 }
