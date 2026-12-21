@@ -846,7 +846,11 @@ arrives and again after the last byte, before the file gets its name: a
 Sending needs nothing on the sender: the receiver decides alone. A peer
 without the permission learns only `NotAllowed`; the receiver checks the
 permission before anything else, so such a peer learns nothing about the
-folder, the limit or the free space.
+folder, the limit or the free space. Such an offer leaves no trace here but
+a debug log: no entry in the list and no event line, so a peer without the
+permission cannot flood either. Just before the file gets its name, after
+the flush and sync, the permission and the stop signal are checked again
+under the state lock: a cancel or a deny that arrives meanwhile wins.
 
 ### What a peer may do
 
@@ -860,29 +864,56 @@ file; "Show in folder" in the app shows it in the file manager.
 The receiver uses only a leaf name it makes itself from the peer's name
 (`files::leaf_name`), the same on every OS: control characters (C0, C1, DEL)
 and bidi and other invisible format characters (U+200B to U+200F, U+202A to
-U+202E, U+2060 to U+206F, U+061C, U+FEFF) are dropped, so a right-to-left
-override cannot disguise an extension; `/ \ : * ? " < > |` become `_`, so no
+U+202E, U+2060 to U+206F, U+061C, U+FEFF) are dropped, and so are other
+characters that show as nothing or a blank (U+00AD, U+034F, U+115F, U+1160,
+U+180E, U+2028, U+2029, U+3164, U+FFA0, U+FFF9 to U+FFFB, U+E0000 to
+U+E007F; device and context names lose them too), so a right-to-left
+override or padding cannot disguise an extension; `/ \ : * ? " < > |` become `_`, so no
 separator, drive, UNC prefix or NTFS stream name survives; leading and
 trailing dots and spaces are stripped, so no hidden dot file and no name
 Windows would trim; a Windows device name before the first dot, in any case
 (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0` to `COM9`, `LPT0` to
-`LPT9`, and the superscript forms `COM¹` to `LPT³`), gets a leading `_`; an
-empty result becomes `file`; the name is cut to 200 bytes on a character
+`LPT9`, and the superscript forms `COM¹` to `LPT³`), gets a leading `_`; a name
+Windows Explorer parses when it only shows the folder gets `.txt` added, on
+every OS: an extension `url`, `scf`, `lnk`, `library-ms` or
+`searchconnector-ms` (any case), or the whole name `desktop.ini` or
+`autorun.inf`. Such a file can carry an icon path to a share on the peer, and
+showing the folder (as "Show in folder" does) would make Windows send the
+user's sign-in hash there. An empty result becomes `file`; the name is cut to 200 bytes on a character
 boundary, keeping an extension of up to 16 bytes. Offers with a name over
 1024 bytes are refused. Before writing, the receiver checks that the joined
 path is one component inside the folder. Names are not NFC-normalized (no
 crate for it in the tree): two names that look alike may both be saved.
+The window and the event lines show the name the file gets (before its
+number), whole: no shorter cut that could hide an extension. Where the tray
+must shorten one, it cuts in the middle and keeps the end.
 
 ### No overwrite
 
 The final name is reserved by creating an empty file that must not exist
 (`create_new`, which also refuses an existing link). A taken name gets
 " (1)", " (2)" and so on before its extension, up to " (999)", then the
-file is refused. The data goes to `<name>.wsf-part`, created the same way;
-when complete it is flushed, synced and renamed over the reserved empty file.
-Any failure, cancel, deny, unpairing, lost session or stopping service
-removes the part file and the reserved one (the latter only while it is still
-empty), whatever ends the transfer.
+file is refused. The data goes to `<name>.wsf-part`, created the same way.
+When complete it is flushed and synced; the reserved placeholder is removed
+if it is still empty, and the part gets its name with a hard link, which
+fails when the name exists, so nothing is ever replaced: a file someone put
+in the placeholder's place stays, and the received one takes the next
+numbered name. On a volume without hard links (FAT, exFAT) the part is
+renamed after checking that the name is free; another program could take the
+name between the check and the rename there. Any failure, cancel, deny,
+unpairing, lost session or stopping service removes the part file and the
+reserved one (the latter only while it is still an empty file), whatever ends
+the transfer.
+
+### Leftovers after a crash
+
+While a file arrives, the node home lists its reserved and part files in
+`files-partial.json` (written atomically; an entry goes when the transfer
+ends). At its next start the node removes what that file lists: the part
+always, the reserved file only while it is an empty regular file, and only
+pairs whose part is the reserved file's name with `.wsf-part` in the same
+folder. A killed or crashed node therefore leaves nothing after it runs
+again.
 
 ### Marks
 
@@ -891,8 +922,10 @@ A received file is never executable: on Unix both files are created with mode
 `Zone.Identifier` stream with zone 3 (Internet), written directly rather than
 through `IAttachmentExecute`, which may run the antivirus and change the
 file; on macOS the `com.apple.quarantine` attribute. So opening it asks, as
-for a browser download. The mark goes on the part file before the rename, so
-the file never shows under its name unmarked. A failure to mark is logged,
+for a browser download. The mark goes on the part file right after it is
+created, before any byte, and stays with the data under its final name (a
+hard link or a rename keeps it), so the file never shows unmarked, not even
+after a crash. A failure to mark is logged,
 not fatal: FAT volumes have no streams. Linux has no mark the OS enforces.
 
 ### Caps
@@ -905,7 +938,8 @@ all; more are refused as busy. A transfer that moves no byte for 30 s fails.
 A sender that sends more or fewer bytes than it offered fails and its partial
 file is deleted: the receiver reads at most the offered size and one byte
 more. The sender sends one file at a time to each peer and queues at most 32
-for all peers together. Finished transfers are kept for the window, the last
+for all peers together; queued files wait while the peer is offline and go
+when its session is back. Finished transfers are kept for the window, the last
 20, until cleared.
 
 ### What the sender learns
@@ -914,7 +948,10 @@ Whether the file was saved, refused or failed, and a reason from a small set
 (not allowed, too large, disk would get too full, busy, no receiving folder,
 name taken, cancelled, stalled, wrong size, write failed). Never the name the
 file was saved under, a path or an error text of the receiver: a peer cannot
-probe which names exist in the folder. The receiver's own window and event
+probe which names exist in the folder. A peer with `files` can tell whether
+a size fits (refused as the disk would get too full, or accepted), which
+bounds the receiver's free space by probing; the largest file setting caps
+what it can measure. The receiver's own window and event
 line show the saved name and the full error.
 
 ### Visible on both ends

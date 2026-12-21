@@ -67,7 +67,9 @@ mod imp {
 
     pub fn downloads_dir() -> Option<PathBuf> {
         // SAFETY: a known folder ID and no token; on success the string is
-        // ours to free with CoTaskMemFree.
+        // ours to free with CoTaskMemFree. On failure the `windows` wrapper
+        // keeps the pointer to itself, so it cannot be freed here (once per
+        // start at most).
         let path =
             unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None) }.ok()?;
         // SAFETY: `path` is a NUL-terminated wide string from the call.
@@ -86,6 +88,23 @@ mod imp {
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
 
+    /// `statfs` on macOS, whose block counts are 64-bit (those of `statvfs`
+    /// are 32-bit there and clamp on large volumes).
+    #[cfg(target_os = "macos")]
+    pub fn free_space(folder: &Path) -> io::Result<u64> {
+        let name = CString::new(folder.as_os_str().as_bytes()).map_err(io::Error::other)?;
+        // SAFETY: an all-zero statfs is a valid value to be overwritten.
+        let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `name` is NUL-terminated and `stat` a valid statfs the call
+        // fills; both outlive it.
+        if unsafe { libc::statfs(name.as_ptr(), &mut stat) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // Blocks free to unprivileged users, in block-size units.
+        Ok(stat.f_bavail.saturating_mul(u64::from(stat.f_bsize)))
+    }
+
+    #[cfg(not(target_os = "macos"))]
     pub fn free_space(folder: &Path) -> io::Result<u64> {
         let name = CString::new(folder.as_os_str().as_bytes()).map_err(io::Error::other)?;
         // SAFETY: an all-zero statvfs is a valid value to be overwritten.
@@ -226,25 +245,34 @@ mod tests {
         assert_eq!(quarantine(0x6578_9abc), "0081;65789abc;Workstation Fabric;");
     }
 
-    /// The mark goes on a part file and stays with it when it is renamed to
-    /// its final name, as the node does. A temporary folder only.
+    /// The mark goes on a part file when it is created, before any data, and
+    /// stays with the file under its final name, given with a hard link as the
+    /// node does, or a rename where a volume has no links. A temporary folder
+    /// only.
     #[test]
-    fn the_mark_survives_the_rename() {
+    fn the_mark_survives_the_link_and_the_rename() {
         let dir = std::env::temp_dir().join(format!("wsf-mark-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let part = dir.join("report.pdf.wsf-part");
         let saved = dir.join("report.pdf");
-        std::fs::write(&part, b"data").unwrap();
+        // As the node does: the mark while the new file is open, then the
+        // data through that handle.
+        let mut file = std::fs::File::create_new(&part).unwrap();
         Disk.mark(&part).unwrap();
-        std::fs::rename(&part, &saved).unwrap();
+        std::io::Write::write_all(&mut file, b"data").unwrap();
+        drop(file);
+        std::fs::hard_link(&part, &saved).unwrap();
+        std::fs::remove_file(&part).unwrap();
+        let renamed = dir.join("renamed.pdf");
+        std::fs::rename(&saved, &renamed).unwrap();
         #[cfg(windows)]
         {
-            let mut stream = saved.as_os_str().to_owned();
+            let mut stream = renamed.as_os_str().to_owned();
             stream.push(":Zone.Identifier");
             assert_eq!(std::fs::read(stream).unwrap(), ZONE_IDENTIFIER);
         }
-        assert_eq!(std::fs::read(&saved).unwrap(), b"data");
+        assert_eq!(std::fs::read(&renamed).unwrap(), b"data");
         assert!(Disk.free_space(&dir).unwrap() > 0);
         std::fs::remove_dir_all(dir).unwrap();
     }

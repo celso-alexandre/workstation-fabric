@@ -16,7 +16,11 @@ publish a version without a section in this file.
   (Downloads unless changed in Settings or with `file folder`), under a name
   it makes itself, never over another file, never executable, marked as
   downloaded on Windows and macOS, and never opened. Files up to 4 GB by
-  default (`file limit 1|4|16|64`), never closer than 2 GiB to a full disk.
+  default (`file limit 1|4|16|64`), never closer than 2 GB to a full disk.
+  Shortcut and folder-setting files that Windows reads when it shows a
+  folder (`.url`, `.lnk`, `desktop.ini` and the like) arrive with `.txt`
+  added; partial files a crash left are removed at the next start; files
+  queued for a device that goes offline wait for it.
   Both ends show the progress on the device's Files card and can cancel;
   the tray icon carries a dot while a file moves. `files` lists them, `file
   cancel <n>` and `file clear`. Protocol minor version 3. Never run between

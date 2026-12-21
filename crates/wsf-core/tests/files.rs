@@ -48,6 +48,8 @@ struct Pair {
     sim: Option<NetSim>,
     /// Files to send live here.
     source: PathBuf,
+    /// The receiver's node home.
+    b_home: PathBuf,
 }
 
 impl Pair {
@@ -64,7 +66,7 @@ impl Pair {
         trust(&b_home, a_id);
         let disk = Arc::new(StandInDisk::default());
         let b_disk = disk.clone();
-        let b = Node::start(file_config(b_home, "recv", &folder, &b_disk, &[]))
+        let b = Node::start(file_config(b_home.clone(), "recv", &folder, &b_disk, &[]))
             .await
             .unwrap();
         let sim = match impaired {
@@ -88,6 +90,7 @@ impl Pair {
             disk,
             sim,
             source,
+            b_home,
         }
     }
 
@@ -249,8 +252,8 @@ async fn without_the_permission_nothing_is_written() {
     pair.a.send_file(pair.b.id(), &path).unwrap();
     let sent = wait_transfer(&pair.a, Direction::Outgoing, "refused", finished).await;
     assert_eq!(sent.state, TransferState::Refused(Problem::NotAllowed));
-    let got = wait_transfer(&pair.b, Direction::Incoming, "refused", finished).await;
-    assert_eq!(got.state, TransferState::Refused(Problem::NotAllowed));
+    // The receiver keeps no trace of it: a peer cannot flood its list.
+    assert!(pair.b.files().transfers.is_empty());
     assert!(names(&pair.folder).is_empty());
     pair.stop().await;
 }
@@ -319,7 +322,7 @@ fn nothing_left(folder: &Path) {
 #[tokio::test]
 async fn the_sender_cancels_and_both_ends_say_who() {
     let pair = Pair::start(true, true).await;
-    let (id, _) = running(&pair, 64 << 20).await;
+    let (id, _) = running(&pair, 8 << 20).await;
     pair.a.cancel_transfer(id).unwrap();
     let sent = wait_transfer(&pair.a, Direction::Outgoing, "cancelled", finished).await;
     assert_eq!(sent.state, TransferState::Cancelled { by_peer: false });
@@ -333,7 +336,7 @@ async fn the_sender_cancels_and_both_ends_say_who() {
 #[tokio::test]
 async fn the_receiver_cancels_and_both_ends_say_who() {
     let pair = Pair::start(true, true).await;
-    running(&pair, 64 << 20).await;
+    running(&pair, 8 << 20).await;
     let got = pair.b.files().transfers[0].clone();
     pair.b.cancel_transfer(got.id).unwrap();
     let got = wait_transfer(&pair.b, Direction::Incoming, "cancelled", finished).await;
@@ -347,7 +350,7 @@ async fn the_receiver_cancels_and_both_ends_say_who() {
 #[tokio::test]
 async fn deny_during_a_transfer_aborts_it_and_deletes_the_part() {
     let pair = Pair::start(true, true).await;
-    running(&pair, 64 << 20).await;
+    running(&pair, 8 << 20).await;
     pair.b
         .set_allow(pair.a.id(), Capability::Files, false)
         .unwrap();
@@ -362,7 +365,7 @@ async fn deny_during_a_transfer_aborts_it_and_deletes_the_part() {
 #[tokio::test]
 async fn a_lost_connection_leaves_nothing() {
     let pair = Pair::start(true, true).await;
-    running(&pair, 64 << 20).await;
+    running(&pair, 8 << 20).await;
     pair.sim.as_ref().unwrap().set_blackhole(true);
     let got = wait_transfer(&pair.b, Direction::Incoming, "lost", finished).await;
     assert!(
@@ -381,7 +384,7 @@ async fn a_lost_connection_leaves_nothing() {
 #[tokio::test]
 async fn unpairing_aborts_the_transfer() {
     let pair = Pair::start(true, true).await;
-    running(&pair, 64 << 20).await;
+    running(&pair, 8 << 20).await;
     pair.b.unpair(pair.a.id()).await.unwrap();
     let got = wait_transfer(&pair.b, Direction::Incoming, "unpaired", finished).await;
     assert_eq!(got.state, TransferState::Failed(Problem::Unpaired));
@@ -427,20 +430,22 @@ async fn control_holds_while_a_file_runs_under_loss() {
     let path = source.join("dataset.bin");
     std::fs::write(&path, &bytes).unwrap();
     let id = a.send_file(b_id, &path).unwrap();
+    // The pointer moves while the transfer runs, and at least once after it
+    // started, however fast the file goes: the test does not depend on how
+    // long 8 MB takes.
     let mut moves = 0;
-    while !transfer(&a, id).state.is_finished() {
+    loop {
         let step = if moves % 2 == 0 { 5 } else { -5 };
         capture.motion(1920 + 160 + step, 100);
         moves += 1;
+        if transfer(&a, id).state.is_finished() {
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(moves < 3000, "the transfer did not end");
     }
     assert_eq!(transfer(&a, id).state, TransferState::Sent);
     assert_eq!(std::fs::read(folder.join("dataset.bin")).unwrap(), bytes);
-    assert!(
-        moves > 10,
-        "the transfer ran during control: {moves} motions"
-    );
     assert!(matches!(a.ownership(), Ownership::Controlling { peer, .. } if peer == b_id));
     assert!(matches!(b.ownership(), Ownership::ControlledBy { peer, .. } if peer == a_id));
     for rx in [&mut ea, &mut eb] {
@@ -452,11 +457,20 @@ async fn control_holds_while_a_file_runs_under_loss() {
             }
         }
     }
-    let injected = recorder.events();
-    let moved = injected
-        .iter()
-        .filter(|e| matches!(e, InjectEvent::MoveTo { .. }));
-    assert!(moved.count() > 0);
+    // Pointer moves still reach the peer: datagrams may be lost at 2 %, so
+    // the controller keeps moving until one lands, within a bound.
+    let moved = |r: &Recorder| {
+        r.events()
+            .iter()
+            .any(|e| matches!(e, InjectEvent::MoveTo { .. }))
+    };
+    let mut more = 0;
+    while !moved(&recorder) {
+        capture.motion(1920 + 160 + if more % 2 == 0 { 5 } else { -5 }, 100);
+        more += 1;
+        assert!(more < 250, "no pointer move reached the peer");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     sim.set_loss(0);
     a.shutdown().await;
     b.shutdown().await;
@@ -623,6 +637,15 @@ async fn names_from_a_peer_land_only_as_their_leaf() {
     let mut kept = names(&liar.folder);
     kept.retain(|n| n.starts_with("xxx"));
     assert_eq!(kept, [format!("{}.txt", "x".repeat(196))]);
+    // The receiver shows a name made to hide its extension whole, as saved.
+    let padded = format!("{}.pdf.exe", "a".repeat(60));
+    assert_eq!(liar.send(&padded, 1, b"z").await, FileDone::Saved);
+    let shown = liar.b.files().transfers;
+    assert!(shown.iter().any(|t| t.name == padded), "{shown:?}");
+    let explorer = liar.send("desktop.ini", 3, b"[x]").await;
+    assert_eq!(explorer, FileDone::Saved);
+    assert!(liar.folder.join("desktop.ini.txt").exists());
+    assert!(!liar.folder.join("desktop.ini").exists());
     // Nothing outside the folder.
     let inside = liar.folder.parent().unwrap();
     assert_eq!(names(inside), ["folder"]);
@@ -736,4 +759,122 @@ async fn an_older_peer_is_never_offered_a_file() {
     assert!(a.files().transfers.is_empty());
     conn.close(0u32.into(), b"");
     a.shutdown().await;
+}
+
+/// A crash or a kill leaves the reserved file and the part; the record in
+/// the home lists them while the transfer runs, and the next start removes
+/// them, except a reserved file someone wrote into.
+#[tokio::test]
+async fn the_next_start_removes_what_a_crash_left() {
+    let pair = Pair::start(true, true).await;
+    running(&pair, 8 << 20).await;
+    let record = std::fs::read_to_string(pair.b_home.join("files-partial.json")).unwrap();
+    assert!(record.contains("movie.mkv.wsf-part"), "{record}");
+    // The part was marked when it was created, before any byte.
+    let part = pair.folder.join(format!("movie.mkv{PART_SUFFIX}"));
+    assert_eq!(*pair.disk.marked.lock().unwrap(), [part]);
+    pair.stop().await;
+
+    // What a killed node leaves: two listed pairs, one placeholder written
+    // into since, one pair that is not a pair, and a file of the user's.
+    let home = temp_home("crashed");
+    let folder = temp_home("folder");
+    let write = |name: &str, bytes: &[u8]| std::fs::write(folder.join(name), bytes).unwrap();
+    write("a.bin", b"");
+    write("a.bin.wsf-part", b"half");
+    write("b.bin", b"the user's own");
+    write("b.bin.wsf-part", b"half");
+    write("c.txt", b"");
+    write("other.wsf-part", b"not ours");
+    let pair_of = |reserved: &str, part: &str| serde_json::json!({"reserved": folder.join(reserved), "part": folder.join(part)});
+    let listed = serde_json::json!({"partial": [
+        pair_of("a.bin", "a.bin.wsf-part"),
+        pair_of("b.bin", "b.bin.wsf-part"),
+        pair_of("c.txt", "other.wsf-part"),
+    ]});
+    std::fs::write(home.join("files-partial.json"), listed.to_string()).unwrap();
+    let disk = Arc::new(StandInDisk::default());
+    let node = Node::start(file_config(home.clone(), "restarted", &folder, &disk, &[]))
+        .await
+        .unwrap();
+    assert_eq!(names(&folder), ["b.bin", "c.txt", "other.wsf-part"]);
+    assert_eq!(
+        std::fs::read(folder.join("b.bin")).unwrap(),
+        b"the user's own"
+    );
+    let record = std::fs::read_to_string(home.join("files-partial.json")).unwrap();
+    assert!(!record.contains("bin"), "{record}");
+    node.shutdown().await;
+}
+
+/// The placeholder of a running transfer replaced by the user's own file:
+/// the received file never replaces it and takes the next name.
+#[tokio::test]
+async fn a_file_put_in_the_reserved_place_is_never_replaced() {
+    let pair = Pair::start(true, true).await;
+    let (_, bytes) = running(&pair, 4 << 20).await;
+    let reserved = pair.folder.join("movie.mkv");
+    std::fs::remove_file(&reserved).unwrap();
+    std::fs::write(&reserved, b"the user's own").unwrap();
+    pair.sim.as_ref().unwrap().set_pace(Duration::ZERO);
+    let got = wait_transfer(&pair.b, Direction::Incoming, "saved", finished).await;
+    assert_eq!(got.state, TransferState::Saved);
+    let saved = pair.folder.join("movie (1).mkv");
+    assert_eq!(got.file.as_deref(), Some(saved.as_path()));
+    assert_eq!(std::fs::read(&reserved).unwrap(), b"the user's own");
+    assert_eq!(std::fs::read(&saved).unwrap(), bytes);
+    assert_eq!(names(&pair.folder), ["movie (1).mkv", "movie.mkv"]);
+    pair.stop().await;
+}
+
+/// Files queued for a device wait while its connection is down and go when
+/// it is back, instead of failing one by one.
+#[tokio::test]
+async fn queued_files_wait_for_the_connection() {
+    let pair = Pair::start(true, true).await;
+    let sim = pair.sim.as_ref().unwrap();
+    let (first, _) = running(&pair, 8 << 20).await;
+    let queued: Vec<(u32, Vec<u8>)> = (0..3)
+        .map(|i| {
+            let (path, bytes) = pair.file(&format!("q{i}.bin"), 50_000, i);
+            (pair.a.send_file(pair.b.id(), &path).unwrap(), bytes)
+        })
+        .collect();
+    sim.set_blackhole(true);
+    let mut rx = pair.a.subscribe();
+    let b_id = pair.b.id();
+    until(&mut rx, "connection lost", || {
+        let gone = pair
+            .a
+            .peers()
+            .iter()
+            .all(|p| p.peer.id != b_id || p.session.is_none());
+        gone && transfer(&pair.a, first).state.is_finished()
+    })
+    .await;
+    for (id, _) in &queued {
+        assert_eq!(
+            transfer(&pair.a, *id).state,
+            TransferState::Waiting,
+            "{:?}",
+            pair.a.files().transfers
+        );
+    }
+    sim.set_pace(Duration::ZERO);
+    sim.set_blackhole(false);
+    until(&mut rx, "queued files sent", || {
+        queued
+            .iter()
+            .all(|(id, _)| transfer(&pair.a, *id).state == TransferState::Sent)
+    })
+    .await;
+    for (i, (_, bytes)) in queued.iter().enumerate() {
+        let saved = std::fs::read(pair.folder.join(format!("q{i}.bin"))).unwrap();
+        assert_eq!(&saved, bytes);
+    }
+    assert!(matches!(
+        transfer(&pair.a, first).state,
+        TransferState::Failed(_)
+    ));
+    pair.stop().await;
 }

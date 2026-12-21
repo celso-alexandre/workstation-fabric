@@ -2428,6 +2428,13 @@ in reserve if a transfer is shown to delay input (PROGRESS.md records the
 loopback test). Rejected: a hash of the content (QUIC already authenticates
 every byte).
 
+Amended on 2026-12-21 after a review: a peer without the permission leaves
+no trace on the receiver (no entry, no event, a debug log line), so it
+cannot fill the list; queued files wait while the peer is not connected and
+go when its session comes back, and a new session ends the incoming
+transfers that still ran on the old one; the receiver shows the name a file
+gets (its leaf name), never a shortened form of the peer's.
+
 Would change: input delayed by transfers in use; requests for folders.
 
 ## D66. Received files: names, no overwriting, marks (2026-12-21)
@@ -2459,6 +2466,21 @@ Decided without review on 2026-12-21. Research in
 Rejected: keeping the peer's name as it is where the receiving OS allows it
 (a name would change between OSes, and each OS would need its own checks);
 replacing an existing file of the same name (never wanted from a peer).
+
+Amended on 2026-12-21 after a review:
+- Names that Windows Explorer reads by itself when it shows a folder
+  (`.url`, `.scf`, `.lnk`, `.library-ms`, `.searchConnector-ms`,
+  `desktop.ini`, `autorun.inf`) get `.txt` added on every OS: an icon path
+  in them pointing at a share of the peer would make Windows send the
+  user's sign-in hash there.
+- The part file is marked as downloaded when it is created, not at the end,
+  so a crash never leaves unmarked bytes; the paths of running transfers are
+  kept in `files-partial.json` in the home, and the next start removes what
+  a crash left (the placeholder only while it is still empty).
+- A complete file gets its name by a hard link that fails if the name is
+  taken (then the next numbered name), never by a rename that replaces; on a
+  volume without hard links (FAT, exFAT) a rename follows a check that the
+  name is free, a known race on those volumes.
 
 Would change: requests to keep names exactly.
 

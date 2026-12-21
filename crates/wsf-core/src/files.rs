@@ -50,7 +50,7 @@ pub const SETTINGS_FILE: &str = "files.json";
 pub fn leaf_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
-        .filter(|c| !c.is_control() && !is_format(*c))
+        .filter(|c| !c.is_control() && !is_format(*c) && !crate::protocol::invisible(*c))
         .map(|c| match c {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
             c => c,
@@ -60,10 +60,27 @@ pub fn leaf_name(name: &str) -> String {
     if is_reserved(&leaf) {
         leaf.insert(0, '_');
     }
+    if explorer_reads(&leaf) {
+        leaf.push_str(".txt");
+    }
     if leaf.is_empty() {
         return "file".into();
     }
     cap(&leaf)
+}
+
+/// A file Windows Explorer parses when it only shows the folder: a shortcut or
+/// folder setting whose icon path points at a peer's share makes Windows send
+/// its sign-in hash there. Such names get `.txt` (on every OS: the folder may
+/// be shared or synced to a Windows machine).
+fn explorer_reads(leaf: &str) -> bool {
+    let lower = leaf.to_lowercase();
+    let extension = lower.rsplit_once('.').map(|(_, e)| e);
+    matches!(lower.as_str(), "desktop.ini" | "autorun.inf")
+        || matches!(
+            extension,
+            Some("url" | "scf" | "lnk" | "library-ms" | "searchconnector-ms")
+        )
 }
 
 /// Zero-width, bidi and other invisible format characters.
@@ -400,6 +417,18 @@ mod tests {
             ("x<y>z|?*\"", "x_y_z____"),
             ("日本語のファイル.txt", "日本語のファイル.txt"),
             ("🦀 crab.rs", "🦀 crab.rs"),
+            ("link.url", "link.url.txt"),
+            ("Report.LNK", "Report.LNK.txt"),
+            ("x.scf", "x.scf.txt"),
+            ("Docs.library-ms", "Docs.library-ms.txt"),
+            ("a.searchConnector-ms", "a.searchConnector-ms.txt"),
+            ("desktop.ini", "desktop.ini.txt"),
+            ("Desktop.INI. ", "Desktop.INI.txt"),
+            ("autorun.inf", "autorun.inf.txt"),
+            ("my desktop.ini", "my desktop.ini"),
+            ("url", "url"),
+            ("a.url\u{200b}", "a.url.txt"),
+            ("a\u{ad}b\u{34f}c\u{3164}d\u{e0041}e\u{2028}f", "abcdef"),
         ] {
             assert_eq!(leaf_name(name), leaf, "{name:?}");
         }
@@ -421,6 +450,10 @@ mod tests {
         // A long extension is cut with the rest.
         let odd = format!("x.{}", "e".repeat(300));
         assert_eq!(leaf_name(&odd).len(), MAX_LEAF);
+        // A neutralised name stays within the cap and keeps `.txt`.
+        let shortcut = leaf_name(&format!("{}.url", "s".repeat(300)));
+        assert_eq!(shortcut.len(), MAX_LEAF);
+        assert!(shortcut.ends_with(".txt"), "{shortcut}");
         // A cut that ends on a dot does not leave it.
         let dots = format!("{}.{}", "a".repeat(199), "b".repeat(20));
         assert_eq!(leaf_name(&dots), "a".repeat(199));

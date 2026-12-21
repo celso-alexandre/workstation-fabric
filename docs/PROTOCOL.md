@@ -1011,8 +1011,12 @@ It reads at most `size` bytes and one probe more. More data, a finish before
 `size` bytes (`WrongSize`), a reset by the sender, 30 s without any byte
 (`Stalled`, `Timeouts::file_stall`) or a write error (`WriteFailed`) fail the
 transfer. After the last byte it flushes and syncs the file, checks the
-permission again (`NotAllowed` if it was withdrawn meanwhile), gives the file
-its name and answers `Saved`. Every failure deletes the partial file first,
+permission and its own stop signal again (`NotAllowed` if the permission was
+withdrawn meanwhile, `Cancelled` after a cancel there), gives the file its
+name without replacing anything (the next numbered name if the reserved one
+was taken meanwhile) and answers `Saved`. An offer from a peer without the
+permission is answered `NotAllowed` and leaves nothing on the receiver; while
+the receiver stops, offers are answered `Busy`. Every failure deletes the partial file first,
 then the receiver answers `Failed` with the reason, finishes its side and
 stops the sender's side (`stop_sending`). The sender, whose writes then fail,
 reads that last frame for the reason; without one it reports a cancel when the
@@ -1034,8 +1038,11 @@ folder or where it is. The receiver keeps its own texts.
 These are stream codes (`reset`, `stop_sending`), not connection close codes.
 Each end reports who cancelled. On the receiver, `deny <peer> files`, unpairing
 and the end of the session abort a running incoming transfer from that peer
-and delete its partial file; unpairing and the end of the session also end
-outgoing ones, and a stopping service ends all of them. A cancel on the sender
+and delete its partial file, and so does a new session with that peer for a
+transfer still arriving on an older connection (which is gone even if this
+end has not noticed yet), so the peer can send again at once; a transfer that
+is stopping no longer counts as running. Unpairing and the end of the session
+also end outgoing ones, and a stopping service ends all of them. A cancel on the sender
 after its last byte went out comes too late and is ignored: the receiver's
 answer decides.
 
@@ -1044,7 +1051,9 @@ answer decides.
 A node sends one file at a time to each peer. Further files wait in a queue,
 at most 32 for all peers together; more are refused locally. A file in the
 queue can be cancelled without anything reaching the peer. A file's size is
-read again when its turn comes. No resume and no folders.
+read again when its turn comes. While the peer has no session the files wait;
+the next one starts when a session with that peer comes up. No resume and no
+folders.
 
 ### Limits
 
@@ -1224,15 +1233,16 @@ reply are sanitized where they enter the node:
 control characters (which neutralizes ANSI escapes, `
 ` and `
 `) and bidi
-controls (U+200E, U+200F, U+061C, U+202A to U+202E, U+2066 to U+2069) are
-removed, the result is trimmed and capped at 64 characters, and an empty
+controls (U+200E, U+200F, U+061C, U+202A to U+202E, U+2066 to U+2069) and
+characters that show as nothing or a blank (U+00AD, U+034F, U+115F, U+1160,
+U+180E, U+2028, U+2029, U+3164, U+FFA0, U+FFF9 to U+FFFB, U+E0000 to
+U+E007F) are removed, the result is trimmed and capped at 64 characters, and an empty
 result becomes `unnamed`.
 Context names are capped at 40 characters instead and become `Unnamed` when
 empty; the items of a context reply at 160 characters and their errors at 200
 (see "Contexts").
-The name of a file offer is sanitized the same way for display; the name the
-file is saved under is made from it by its own rule (see "Files" and
-[SECURITY.md](SECURITY.md), "File transfer").
+The name of a file offer is shown as the name the file gets, made by its own
+rule (see "Files" and [SECURITY.md](SECURITY.md), "File transfer").
 
 ## Close codes
 

@@ -703,12 +703,34 @@ pub fn sanitize(name: &str) -> String {
     }
 }
 
+/// Characters that show as nothing, or as a blank, and can hide or pad text:
+/// soft hyphen, combining grapheme joiner, Hangul fillers, Mongolian vowel
+/// separator, line and paragraph separators, interlinear annotations and
+/// tags. Both [`clean`] and file names (`files::leaf_name`) drop them.
+pub fn invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{180E}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{3164}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
 /// [`sanitize`] with a cap of `max` characters, and empty stays empty.
 pub fn clean(text: &str, max: usize) -> String {
     let cleaned: String = text
         .chars()
         .filter(|&c| {
             !c.is_control()
+                && !invisible(c)
                 && !matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
         })
         .collect();
@@ -1029,6 +1051,13 @@ mod tests {
         assert_eq!(sanitize("  desk  "), "desk");
         assert_eq!(sanitize("\x1b[31mevil\r\nname\x07"), "[31mevilname");
         assert_eq!(sanitize("a\u{202E}b\u{2066}c\u{200F}d"), "abcd");
+        assert_eq!(
+            sanitize(
+                "a\u{ad}b\u{34f}c\u{115f}\u{1160}d\u{180e}e\u{2028}\u{2029}f\u{3164}g\u{ffa0}h\u{fff9}\u{fffb}i\u{e0001}\u{e007f}j"
+            ),
+            "abcdefghij"
+        );
+        assert_eq!(sanitize("\u{3164}\u{3164}"), "unnamed");
         assert_eq!(sanitize("\u{0085}\t\n"), "unnamed");
         assert_eq!(sanitize(""), "unnamed");
         let long = "é".repeat(100);

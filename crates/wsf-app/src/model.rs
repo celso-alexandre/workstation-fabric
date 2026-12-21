@@ -3248,6 +3248,27 @@ fn failure_text(why: Problem, outgoing: bool, peer: &str, detail: Option<&str>) 
     }
 }
 
+/// The most characters of a file name in the tray's lines and tooltip.
+const SHORT_NAME: usize = 40;
+
+/// `name` in at most `max` characters (`max` at least 3): cut in the middle
+/// with an ellipsis, so its end, the extensions, stays. A name padded to push
+/// `.exe` out of view keeps it.
+pub fn short_name(name: &str, max: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= max {
+        return name.to_string();
+    }
+    let tail = max / 2;
+    let head = max - tail - 1;
+    let (start, end) = (&chars[..head], &chars[chars.len() - tail..]);
+    format!(
+        "{}…{}",
+        start.iter().collect::<String>(),
+        end.iter().collect::<String>()
+    )
+}
+
 /// The tray's line of each running or waiting transfer, with Cancel. The
 /// labels change only when a transfer starts, ends or changes state, never
 /// with its byte count: the native menu is rebuilt when they change.
@@ -3257,10 +3278,14 @@ fn transfer_submenus(s: &Snapshot) -> Vec<MenuEntry> {
         let peer = peer_name(s, &t.peer);
         let label = match (t.direction, t.state) {
             (Direction::Outgoing, TransferState::Waiting) => {
-                format!("Waiting: {} to {peer}", t.name)
+                format!("Waiting: {} to {peer}", short_name(&t.name, SHORT_NAME))
             }
-            (Direction::Outgoing, _) => format!("Sending {} to {peer}", t.name),
-            (Direction::Incoming, _) => format!("Receiving {} from {peer}", t.name),
+            (Direction::Outgoing, _) => {
+                format!("Sending {} to {peer}", short_name(&t.name, SHORT_NAME))
+            }
+            (Direction::Incoming, _) => {
+                format!("Receiving {} from {peer}", short_name(&t.name, SHORT_NAME))
+            }
         };
         MenuEntry::Submenu {
             label,
@@ -3289,7 +3314,10 @@ pub fn tray_status(service: ServiceView<'_>) -> (String, bool) {
                 Direction::Incoming => "receiving",
             };
             let percent = (t.done.min(t.size) * 100).checked_div(t.size).unwrap_or(0);
-            format!("{TITLE} · {verb} {} · {percent}%", t.name)
+            format!(
+                "{TITLE} · {verb} {} · {percent}%",
+                short_name(&t.name, SHORT_NAME)
+            )
         }
         many => {
             let (done, size) = many
@@ -5685,5 +5713,37 @@ mod tests {
         let (tip, _) = tray_status(ServiceView::Connected(&s));
         assert!(tip.len() <= 127, "{}", tip.len());
         assert!(!tray_status(ServiceView::Stopped).1);
+    }
+    /// The review's cases: a name made to hide its real extension keeps it
+    /// wherever the app shortens it, and the Files card shows it whole.
+    #[test]
+    fn shortened_names_keep_their_extension() {
+        let padded = format!("{}.pdf.exe", "a".repeat(60));
+        let short = short_name(&padded, 40);
+        assert_eq!(short.chars().count(), 40);
+        assert!(short.ends_with(".pdf.exe"), "{short}");
+        let spaces = format!("invoice{}.exe", " ".repeat(50));
+        assert!(short_name(&spaces, 40).ends_with(".exe"));
+        assert_eq!(short_name("notes.txt", 40), "notes.txt");
+        let mut s = snapshot(vec![peer(MAC, "Mac", true)]);
+        s.transfers = vec![transfer(
+            1,
+            Direction::Incoming,
+            &padded,
+            TransferState::Running,
+        )];
+        let (tip, _) = tray_status(ServiceView::Connected(&s));
+        assert!(tip.ends_with(".pdf.exe · 35%"), "{tip}");
+        let menu = tray_menu(ServiceView::Connected(&s), "windows");
+        let line = menu.iter().find_map(|e| match e {
+            MenuEntry::Submenu { label, .. } if label.starts_with("Receiving") => Some(label),
+            _ => None,
+        });
+        assert!(
+            line.is_some_and(|l| l.contains(".pdf.exe from Mac")),
+            "{line:?}"
+        );
+        let row = &file_rows(&s, &DeviceId([MAC; 32]), "windows")[0];
+        assert_eq!(row.title, format!("Receiving {padded}"));
     }
 }

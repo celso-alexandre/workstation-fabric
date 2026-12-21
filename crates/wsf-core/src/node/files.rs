@@ -19,7 +19,7 @@ use tokio::sync::watch;
 use super::*;
 use crate::files::{
     Direction, FileSettings, KEEP_FREE, LIMITS_GB, MAX_FINISHED, MAX_INCOMING,
-    MAX_INCOMING_PER_PEER, MAX_NUMBER, MAX_WAITING, PART_SUFFIX, Problem, TransferInfo,
+    MAX_INCOMING_PER_PEER, MAX_LEAF, MAX_NUMBER, MAX_WAITING, PART_SUFFIX, Problem, TransferInfo,
     TransferState, leaf_name, numbered,
 };
 use crate::protocol::{
@@ -51,6 +51,9 @@ pub(super) enum Stop {
     Denied,
     Unpaired,
     Shutdown,
+    /// A new session with the peer replaced the one it ran on (incoming
+    /// only): that connection is gone, even if this end has not noticed.
+    Replaced,
 }
 
 impl Stop {
@@ -59,6 +62,7 @@ impl Stop {
             Stop::Denied => Problem::NotAllowed,
             Stop::Unpaired => Problem::Unpaired,
             Stop::Shutdown => Problem::Shutdown,
+            Stop::Replaced => Problem::Disconnected,
             Stop::Cancelled => Problem::Failed,
         }
     }
@@ -95,6 +99,8 @@ struct Entry {
     stop: watch::Sender<Option<Stop>>,
     /// Outgoing: the file to send.
     source: Option<PathBuf>,
+    /// Incoming: the connection it arrives on (`stable_id`).
+    conn: Option<usize>,
 }
 
 impl Files {
@@ -141,6 +147,7 @@ impl Files {
             done: Arc::default(),
             stop: watch::channel(None).0,
             source,
+            conn: None,
         });
         self.trim();
         self.list.last_mut().expect("just pushed")
@@ -172,9 +179,14 @@ impl Files {
             .fold(0, u64::saturating_add)
     }
 
-    fn incoming_running(&self) -> usize {
+    /// Incoming transfers running and not asked to stop, from `peer` or
+    /// from all: one that is stopping no longer holds its place.
+    fn incoming_running(&self, peer: Option<DeviceId>) -> usize {
         let runs = |e: &&Entry| {
-            e.info.direction == Direction::Incoming && e.info.state == TransferState::Running
+            e.info.direction == Direction::Incoming
+                && e.info.state == TransferState::Running
+                && e.stop.borrow().is_none()
+                && peer.is_none_or(|p| p == e.info.peer)
         };
         self.list.iter().filter(runs).count()
     }
@@ -244,7 +256,8 @@ impl Node {
         }
         std::fs::File::open(path)?;
         let name = path.file_name().map(OsStr::to_string_lossy);
-        let name = sanitize(name.as_deref().unwrap_or_default());
+        // Long names stay whole: the app shortens them keeping the extension.
+        let name = crate::protocol::clean(name.as_deref().unwrap_or_default(), MAX_LEAF);
         let inner = &self.inner;
         let mut st = inner.lock();
         if !st.trust.contains(peer) {
@@ -374,6 +387,21 @@ impl Inner {
         }
     }
 
+    /// A session with `peer` on connection `conn` became the active one:
+    /// incoming transfers from it on another connection stop, so that the
+    /// peer can send again at once.
+    pub(super) fn session_replaced(&self, st: &mut State, peer: DeviceId, conn: usize) {
+        let stale = |e: &&mut Entry| {
+            e.info.peer == peer
+                && e.info.direction == Direction::Incoming
+                && e.info.state == TransferState::Running
+                && e.conn.is_some_and(|c| c != conn)
+        };
+        for entry in st.files.list.iter_mut().filter(stale) {
+            entry.stop.send_replace(Some(Stop::Replaced));
+        }
+    }
+
     /// Waits, bounded, until no transfer runs.
     pub(super) async fn transfers_ended(&self, wait: Duration) {
         let _ = timeout(wait, async {
@@ -390,9 +418,13 @@ impl Inner {
         .await;
     }
 
-    /// Starts the next waiting file to `peer` if none runs.
-    fn start_next(self: &Arc<Self>, st: &mut State, peer: DeviceId) {
-        if st.closing || st.files.running(peer, Direction::Outgoing) > 0 {
+    /// Starts the next waiting file to `peer` if none runs and a session is
+    /// up; without one the files wait for it.
+    pub(super) fn start_next(self: &Arc<Self>, st: &mut State, peer: DeviceId) {
+        let busy = st.files.running(peer, Direction::Outgoing) > 0;
+        // A session whose connection just closed is about to go.
+        let up = (st.sessions.get(&peer)).is_some_and(|s| s.conn.close_reason().is_none());
+        if st.closing || busy || !up {
             return;
         }
         let next = st.files.list.iter_mut().find(|e| {
@@ -442,10 +474,6 @@ impl Inner {
             drop(last);
             self.emit(NodeEvent::TransferProgress);
         }
-    }
-
-    fn allows_files(&self, peer: DeviceId) -> bool {
-        self.lock().trust.get(peer).is_some_and(|p| p.allow_files)
     }
 
     /// Sends the file of transfer `id` on a stream of its own. The state it
@@ -623,28 +651,128 @@ async fn wait_stop(stop: &mut watch::Receiver<Option<Stop>>, cancellable: bool) 
 }
 
 /// The reserved final file and the part file of one incoming transfer.
-/// Both are removed when it drops, unless `keep` was set after the rename;
-/// the reserved one only while it is still empty, so a file someone put in
-/// its place stays.
+/// Both are removed when it drops, unless `keep` was set once the file got
+/// its name; the reserved one only while it is still empty, so a file someone
+/// put in its place stays. Dropping it also removes the pair from the record
+/// of leftovers.
 struct Partial {
     reserved: PathBuf,
     part: PathBuf,
+    folder: PathBuf,
+    leaf: String,
+    /// The number of the reserved name.
+    number: u32,
+    leftovers: Arc<Leftovers>,
     part_made: bool,
     keep: bool,
 }
 
 impl Drop for Partial {
     fn drop(&mut self) {
-        if self.keep {
-            return;
+        if !self.keep {
+            if self.part_made {
+                let _ = std::fs::remove_file(&self.part);
+            }
+            remove_if_empty(&self.reserved);
         }
-        if self.part_made {
-            let _ = std::fs::remove_file(&self.part);
+        self.leftovers.remove(&self.reserved);
+    }
+}
+
+/// Removes `path` while it is an empty regular file (not a link): a
+/// placeholder nobody wrote into.
+fn remove_if_empty(path: &Path) {
+    let empty = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0);
+    if empty {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// The most leftover pairs read from the file at start.
+const MAX_LEFTOVERS: usize = 64;
+/// The record of running incoming transfers' files in the node home.
+pub(super) const LEFTOVERS_FILE: &str = "files-partial.json";
+
+/// A reserved file and its part file.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Leftover {
+    reserved: PathBuf,
+    part: PathBuf,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct LeftoverFile {
+    partial: Vec<Leftover>,
+}
+
+/// The reserved and part files of the running incoming transfers, kept in
+/// [`LEFTOVERS_FILE`] (written atomically) so that the next start removes
+/// what a crash or a kill left behind.
+pub(super) struct Leftovers {
+    path: PathBuf,
+    list: Mutex<Vec<Leftover>>,
+}
+
+impl Leftovers {
+    /// Removes what the file lists from an earlier run, the part always, the
+    /// reserved file only while it is an empty regular file, and starts an
+    /// empty record. Only pairs whose part is the reserved file's name with
+    /// [`PART_SUFFIX`] in the same folder count.
+    pub(super) fn clean(home: &Path) -> Leftovers {
+        let path = home.join(LEFTOVERS_FILE);
+        let read: Option<LeftoverFile> = read_json(&path).unwrap_or_else(|e| {
+            warn!("ignoring {LEFTOVERS_FILE}: {e}");
+            None
+        });
+        for left in read.unwrap_or_default().partial.iter().take(MAX_LEFTOVERS) {
+            let name = left.reserved.file_name().map(|n| {
+                let mut part = n.to_os_string();
+                part.push(PART_SUFFIX);
+                part
+            });
+            let paired = left.part.parent() == left.reserved.parent()
+                && name.as_deref() == left.part.file_name();
+            if !paired {
+                continue;
+            }
+            if std::fs::symlink_metadata(&left.part).is_ok_and(|m| !m.is_dir()) {
+                let _ = std::fs::remove_file(&left.part);
+            }
+            remove_if_empty(&left.reserved);
+            info!("removed the partial file of a transfer an earlier run left");
         }
-        let empty =
-            std::fs::symlink_metadata(&self.reserved).is_ok_and(|m| m.is_file() && m.len() == 0);
-        if empty {
-            let _ = std::fs::remove_file(&self.reserved);
+        let leftovers = Leftovers {
+            path,
+            list: Mutex::default(),
+        };
+        leftovers.save(&[]);
+        leftovers
+    }
+
+    fn save(&self, list: &[Leftover]) {
+        let file = LeftoverFile {
+            partial: list.to_vec(),
+        };
+        if let Err(e) = write_json(&self.path, &file) {
+            warn!("cannot save {LEFTOVERS_FILE}: {e}");
+        }
+    }
+
+    fn add(&self, reserved: &Path, part: &Path) {
+        let mut list = lock(&self.list);
+        list.push(Leftover {
+            reserved: reserved.to_path_buf(),
+            part: part.to_path_buf(),
+        });
+        self.save(&list);
+    }
+
+    fn remove(&self, reserved: &Path) {
+        let mut list = lock(&self.list);
+        let before = list.len();
+        list.retain(|l| l.reserved != reserved);
+        if list.len() != before {
+            self.save(&list);
         }
     }
 }
@@ -679,6 +807,7 @@ type Slot = (
 /// name of `leaf` in `folder` and creates its part file. Blocking.
 fn prepare(
     disk: &dyn crate::files::Disk,
+    leftovers: &Arc<Leftovers>,
     folder: &Path,
     leaf: &str,
     size: u64,
@@ -711,15 +840,28 @@ fn prepare(
             Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(failed(e)),
         }
+        // Recorded before the part exists, so a crash from here on leaves
+        // nothing after the next start.
+        let part = folder.join(format!("{name}{PART_SUFFIX}"));
+        leftovers.add(&reserved, &part);
         let mut partial = Partial {
-            part: folder.join(format!("{name}{PART_SUFFIX}")),
+            part,
             reserved,
+            folder: folder.to_path_buf(),
+            leaf: leaf.to_string(),
+            number,
+            leftovers: leftovers.clone(),
             part_made: false,
             keep: false,
         };
         match create_new(&partial.part) {
             Ok(file) => {
                 partial.part_made = true;
+                // Marked before the first byte: the mark stays with the
+                // data under every name it gets, and after a crash too.
+                if let Err(e) = disk.mark(&partial.part) {
+                    warn!("cannot mark a received file as downloaded: {e}");
+                }
                 return Ok((partial, file));
             }
             // Another transfer's part: try the next name.
@@ -728,6 +870,44 @@ fn prepare(
         }
     }
     Err((FileRefusal::NameTaken, None))
+}
+
+/// Gives the complete part a name without ever replacing a file. The
+/// reserved placeholder goes first if it is still empty; then the part is
+/// hard-linked to the first free name from the transfer's own number on (a
+/// link fails when the name exists) and the part removed. On a volume
+/// without hard links (FAT, exFAT) it is renamed, only after checking that
+/// the name is free: another program could take the name between the check
+/// and the rename. Blocking. Returns the file's path.
+fn place(
+    folder: &Path,
+    leaf: &str,
+    first: u32,
+    reserved: &Path,
+    part: &Path,
+) -> std::io::Result<PathBuf> {
+    remove_if_empty(reserved);
+    for number in first..=MAX_NUMBER {
+        let target = folder.join(numbered(leaf, number));
+        match std::fs::hard_link(part, &target) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(part);
+                return Ok(target);
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(_) => match std::fs::symlink_metadata(&target) {
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    std::fs::rename(part, &target)?;
+                    return Ok(target);
+                }
+                _ => continue,
+            },
+        }
+    }
+    Err(std::io::Error::new(
+        ErrorKind::AlreadyExists,
+        "every numbered form of the name is taken",
+    ))
 }
 
 /// How taking the data of an incoming file ended early.
@@ -769,18 +949,31 @@ impl Inner {
     /// The checks a file offer passes under the state lock, in this order:
     /// the permission (so a peer without it learns nothing else), the name's
     /// length, the running transfers, the folder and the size. A refused
-    /// offer is kept as a finished transfer.
-    fn admit_file(&self, peer: DeviceId, offer: &FileOffer) -> Result<Slot, FileRefusal> {
+    /// offer is kept as a finished transfer, except one from a peer without
+    /// the permission: that one leaves no trace but a debug log, so a peer
+    /// cannot flood the list and the event lines. While the node stops,
+    /// every offer is refused as busy.
+    fn admit_file(
+        &self,
+        peer: DeviceId,
+        conn: usize,
+        offer: &FileOffer,
+    ) -> Result<Slot, FileRefusal> {
         let mut st = self.lock();
+        if !st.trust.get(peer).is_some_and(|p| p.allow_files) {
+            debug!(peer = %peer.short(), "file refused: not allowed");
+            return Err(FileRefusal::NotAllowed);
+        }
+        if st.closing {
+            return Err(FileRefusal::Busy);
+        }
         let files = &st.files;
         let folder = files.folder();
         let owed = files.incoming_owed();
-        let refusal = if !st.trust.get(peer).is_some_and(|p| p.allow_files) {
-            Some(FileRefusal::NotAllowed)
-        } else if offer.name.len() > MAX_FILE_NAME {
+        let refusal = if offer.name.len() > MAX_FILE_NAME {
             Some(FileRefusal::Invalid)
-        } else if files.running(peer, Direction::Incoming) >= MAX_INCOMING_PER_PEER
-            || files.incoming_running() >= MAX_INCOMING
+        } else if files.incoming_running(Some(peer)) >= MAX_INCOMING_PER_PEER
+            || files.incoming_running(None) >= MAX_INCOMING
         {
             Some(FileRefusal::Busy)
         } else if folder.is_none() {
@@ -794,10 +987,13 @@ impl Inner {
             Some(why) => TransferState::Refused(why.into()),
             None => TransferState::Running,
         };
-        let name = sanitize(&offer.name);
+        // The name the file gets, before numbering: never a shorter cut that
+        // could hide its extension.
+        let name = leaf_name(&offer.name);
         let entry = st
             .files
             .insert(peer, Direction::Incoming, name, offer.size, state, None);
+        entry.conn = Some(conn);
         let slot = (entry.info.id, entry.stop.subscribe(), entry.done.clone());
         match (refusal, folder) {
             (None, Some(folder)) => Ok((slot.0, slot.1, slot.2, folder, owed)),
@@ -851,31 +1047,50 @@ impl Inner {
         }
     }
 
-    /// Saves the complete part under the reserved name, if the permission
-    /// still holds. The mark goes on the part first, so the file never
-    /// shows unmarked.
+    /// Saves the complete part under its name (see [`place`]), if no stop came
+    /// and the permission still holds once the data is on disk: a cancel or a
+    /// deny during the flush and sync wins. Returns the file's path.
     async fn keep(
         &self,
         peer: DeviceId,
         partial: &mut Partial,
         mut file: tokio::fs::File,
-    ) -> Result<(), Take> {
+        stop: &watch::Receiver<Option<Stop>>,
+    ) -> Result<PathBuf, Take> {
         file.flush().await.map_err(Take::Write)?;
         file.sync_all().await.map_err(Take::Write)?;
         drop(file);
-        if !self.allows_files(peer) {
-            return Err(Take::Stopped(Stop::Denied));
+        // Under the state lock, where a deny or a cancel is decided.
+        {
+            let st = self.lock();
+            if let Some(stopped) = *stop.borrow() {
+                return Err(Take::Stopped(stopped));
+            }
+            if !st.trust.get(peer).is_some_and(|p| p.allow_files) {
+                return Err(Take::Stopped(Stop::Denied));
+            }
         }
-        let (disk, part) = (self.disk.clone(), partial.part.clone());
-        let marked = self.rt.spawn_blocking(move || disk.mark(&part)).await;
-        if let Ok(Err(e)) = marked {
-            warn!(peer = %peer.short(), "cannot mark a received file as downloaded: {e}");
+        let (folder, leaf, number) = (partial.folder.clone(), partial.leaf.clone(), partial.number);
+        let (reserved, part) = (partial.reserved.clone(), partial.part.clone());
+        let placed = self
+            .rt
+            .spawn_blocking(move || place(&folder, &leaf, number, &reserved, &part))
+            .await;
+        match placed {
+            Ok(Ok(path)) => {
+                partial.keep = true;
+                Ok(path)
+            }
+            Ok(Err(e)) => Err(Take::Write(e)),
+            Err(e) => Err(Take::Write(std::io::Error::other(e))),
         }
-        tokio::fs::rename(&partial.part, &partial.reserved)
-            .await
-            .map_err(Take::Write)?;
-        partial.keep = true;
-        Ok(())
+    }
+
+    /// The name a received file got, which may differ from the reserved one.
+    fn saved_as(&self, id: u32, file: PathBuf) {
+        if let Some(entry) = self.lock().files.get_mut(id) {
+            entry.info.file = Some(file);
+        }
     }
 
     /// Records the reserved name of a running incoming transfer and reports
@@ -908,19 +1123,21 @@ async fn reject(
 pub(super) async fn receive(
     inner: Arc<Inner>,
     peer: DeviceId,
+    conn: usize,
     offer: FileOffer,
     mut send: quinn::SendStream,
     mut recv: quinn::RecvStream,
 ) {
     let wait = inner.timeouts.handshake;
-    let (id, mut stop, done, folder, owed) = match inner.admit_file(peer, &offer) {
+    let (id, mut stop, done, folder, owed) = match inner.admit_file(peer, conn, &offer) {
         Ok(slot) => slot,
         Err(why) => return reject(wait, send, recv, why).await,
     };
     let (disk, leaf, size) = (inner.disk.clone(), leaf_name(&offer.name), offer.size);
+    let leftovers = inner.leftovers.clone();
     let prepared = inner
         .rt
-        .spawn_blocking(move || prepare(&*disk, &folder, &leaf, size, owed))
+        .spawn_blocking(move || prepare(&*disk, &leftovers, &folder, &leaf, size, owed))
         .await;
     let (mut partial, file) = match prepared {
         Ok(Ok(prepared)) => prepared,
@@ -945,14 +1162,17 @@ pub(super) async fn receive(
         .take_data(size, &mut recv, &mut file, &mut stop, &done)
         .await;
     let kept = match taken {
-        Ok(()) => inner.keep(peer, &mut partial, file).await,
+        Ok(()) => inner.keep(peer, &mut partial, file, &stop).await,
         Err(why) => {
             drop(file);
             Err(why)
         }
     };
     let (last, state, detail) = match kept {
-        Ok(()) => (FileDone::Saved, TransferState::Saved, None),
+        Ok(path) => {
+            inner.saved_as(id, path);
+            (FileDone::Saved, TransferState::Saved, None)
+        }
         Err(why) => {
             // The partial file goes before anyone hears of the failure.
             let (failure, state, detail) = why.outcome();

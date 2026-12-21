@@ -509,6 +509,8 @@ struct Inner {
     progress_at: Mutex<Instant>,
     /// Notified when a file transfer ended.
     files_settled: Notify,
+    /// The files of running incoming transfers, recorded for the next start.
+    leftovers: Arc<files::Leftovers>,
 }
 
 /// A running node. Call [`shutdown`](Node::shutdown) to stop it gracefully;
@@ -630,6 +632,7 @@ impl Node {
             disk: cfg.disk,
             progress_at: Mutex::new(Instant::now()),
             files_settled: Notify::new(),
+            leftovers: Arc::new(files::Leftovers::clean(&cfg.home)),
         });
         info!(id = %inner.identity.id(), name = %inner.name, %local_addr, "node started");
         {
@@ -1218,6 +1221,10 @@ impl Inner {
         st.live.insert(session.sid, (peer, session.conn.clone()));
         st.wake_views(|v| v.peer == peer);
         st.wake_listens(peer);
+        // Files still arriving on an older connection of the peer are gone.
+        self.session_replaced(&mut st, peer, session.conn.stable_id());
+        // Files that waited for the peer go now.
+        self.start_next(&mut st, peer);
         // A peer that still shares says so again on the new session.
         self.forget_clipboard_offer(&mut st, peer);
         if let Err(e) = st
@@ -1708,7 +1715,7 @@ async fn serve_streams(inner: Arc<Inner>, peer: DeviceId, conn: quinn::Connectio
                     context::serve(inner, peer, request, send).await;
                 }
                 Ok(Ok(StreamOpen::File(offer))) => {
-                    files::receive(inner, peer, offer, send, recv).await;
+                    files::receive(inner, peer, conn.stable_id(), offer, send, recv).await;
                 }
                 Ok(Err(Error::Protocol(e))) => {
                     warn!(peer = %peer.short(), "invalid first frame of a stream: {e}");
