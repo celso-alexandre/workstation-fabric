@@ -66,10 +66,10 @@ fn wayland_error(what: &str, e: impl std::fmt::Display) -> Error {
 
 /// What the compositor said about an output.
 #[derive(Debug, Default)]
-struct OutputState {
+pub(super) struct OutputState {
     /// Its global's name, which `global_remove` names.
-    name: u32,
-    proxy: Option<WlOutput>,
+    pub(super) name: u32,
+    pub(super) proxy: Option<WlOutput>,
     position: (i32, i32),
     mode: (i32, i32),
     /// Turned by 90 or 270 degrees: the mode's sides swap.
@@ -80,7 +80,17 @@ struct OutputState {
 }
 
 impl OutputState {
-    fn output(&self) -> Option<Output> {
+    /// An output bound as global `name`, of which nothing is known yet.
+    pub(super) fn new(name: u32, proxy: WlOutput) -> OutputState {
+        OutputState {
+            name,
+            proxy: Some(proxy),
+            scale: 1,
+            ..OutputState::default()
+        }
+    }
+
+    pub(super) fn output(&self) -> Option<Output> {
         let side = |v: i32| u32::try_from(v).ok().filter(|&v| v > 0);
         let (w, h) = (side(self.mode.0)?, side(self.mode.1)?);
         let pixels = if self.turned { (h, w) } else { (w, h) };
@@ -101,6 +111,45 @@ impl OutputState {
             },
             pixels,
         })
+    }
+
+    pub(super) fn output_event(&mut self, event: wl_output::Event) {
+        match event {
+            wl_output::Event::Geometry {
+                x, y, transform, ..
+            } => {
+                self.position = (x, y);
+                self.turned = matches!(
+                    transform,
+                    WEnum::Value(
+                        Transform::_90
+                            | Transform::_270
+                            | Transform::Flipped90
+                            | Transform::Flipped270
+                    )
+                );
+            }
+            wl_output::Event::Mode {
+                flags: WEnum::Value(flags),
+                width,
+                height,
+                ..
+            } if flags.contains(wl_output::Mode::Current) => self.mode = (width, height),
+            wl_output::Event::Scale { factor } => self.scale = factor,
+            _ => {}
+        }
+    }
+
+    pub(super) fn xdg_event(&mut self, event: zxdg_output_v1::Event) {
+        match event {
+            zxdg_output_v1::Event::LogicalPosition { x, y } => {
+                self.logical_position = Some((x, y));
+            }
+            zxdg_output_v1::Event::LogicalSize { width, height } => {
+                self.logical_size = Some((width, height));
+            }
+            _ => {}
+        }
     }
 }
 
@@ -143,32 +192,8 @@ impl Dispatch<WlOutput, usize> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(output) = state.outputs.get_mut(*index) else {
-            return;
-        };
-        match event {
-            wl_output::Event::Geometry {
-                x, y, transform, ..
-            } => {
-                output.position = (x, y);
-                output.turned = matches!(
-                    transform,
-                    WEnum::Value(
-                        Transform::_90
-                            | Transform::_270
-                            | Transform::Flipped90
-                            | Transform::Flipped270
-                    )
-                );
-            }
-            wl_output::Event::Mode {
-                flags: WEnum::Value(flags),
-                width,
-                height,
-                ..
-            } if flags.contains(wl_output::Mode::Current) => output.mode = (width, height),
-            wl_output::Event::Scale { factor } => output.scale = factor,
-            _ => {}
+        if let Some(output) = state.outputs.get_mut(*index) {
+            output.output_event(event);
         }
     }
 }
@@ -182,17 +207,8 @@ impl Dispatch<ZxdgOutputV1, usize> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(output) = state.outputs.get_mut(*index) else {
-            return;
-        };
-        match event {
-            zxdg_output_v1::Event::LogicalPosition { x, y } => {
-                output.logical_position = Some((x, y));
-            }
-            zxdg_output_v1::Event::LogicalSize { width, height } => {
-                output.logical_size = Some((width, height));
-            }
-            _ => {}
+        if let Some(output) = state.outputs.get_mut(*index) {
+            output.xdg_event(event);
         }
     }
 }
@@ -333,12 +349,7 @@ impl Display {
             if let Some(manager) = &manager {
                 manager.get_xdg_output(&proxy, &handle, index);
             }
-            state.outputs.push(OutputState {
-                name: global.name,
-                proxy: Some(proxy),
-                scale: 1,
-                ..OutputState::default()
-            });
+            state.outputs.push(OutputState::new(global.name, proxy));
         }
         queue
             .roundtrip(&mut state)

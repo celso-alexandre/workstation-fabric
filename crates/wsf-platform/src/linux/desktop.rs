@@ -42,7 +42,7 @@ const MAX_FRAGMENTS: usize = 256;
 /// How long `gsettings` and a D-Bus call to the notification service get.
 const SETTLE_TIME: Duration = Duration::from_secs(5);
 
-const NO_PLACE: &str = "this desktop gives no app a way to place another app's windows (wsf can on sway, Hyprland and KDE Plasma; GNOME has none)";
+const NO_PLACE: &str = "this desktop gives no app a way to place another app's windows (wsf can on sway, Hyprland and KDE Plasma 6; GNOME has none)";
 /// How long a compositor's IPC socket may take to answer.
 const IPC_TIME: Duration = Duration::from_secs(5);
 
@@ -90,7 +90,10 @@ fn placer() -> Option<Placer> {
         return Some(Placer::Hyprland(socket));
     }
     let wayland = super::session() == Some(SessionKind::Wayland);
-    (wayland && notifications() == Notifications::Kde).then_some(Placer::Kwin)
+    // Plasma 6 only: the script uses its API (`windowList`), and Plasma 5
+    // never ran here.
+    let plasma6 = std::env::var("KDE_SESSION_VERSION").as_deref() == Ok("6");
+    (wayland && plasma6 && notifications() == Notifications::Kde).then_some(Placer::Kwin)
 }
 
 fn ipc_error(what: &str) -> impl Fn(std::io::Error) -> Error + '_ {
@@ -182,27 +185,43 @@ fn kwin_place(pids: &[u32], rect: Rect) -> Result<usize> {
 /// for the unique bus name it reports its one string to, with `callDBus`
 /// to [`KWIN_REPLY_PATH`], method `Placed`; that string is returned.
 pub(super) fn kwin_run(script: impl FnOnce(&str) -> Option<String> + Send) -> Result<String> {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static SCRIPTS: AtomicU32 = AtomicU32::new(0);
-    let n = SCRIPTS.fetch_add(1, Ordering::Relaxed);
-    let name = format!("wsf-place-{}-{n}", std::process::id());
-    let dir = std::env::temp_dir().join(&name);
+    use std::hash::{BuildHasher, Hasher};
+    // Not to be guessed by another user of a shared temporary folder.
+    let random = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish();
+    let name = format!("wsf-place-{}-{random:016x}", std::process::id());
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|d| !d.is_empty())
+        .map_or_else(std::env::temp_dir, PathBuf::from);
+    let dir = base.join(&name);
     std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
         .create(&dir)
         .map_err(ipc_error("a folder for the KWin script"))?;
     let file = dir.join("script.js");
-    let answer = on_bus("KWin", async move || {
+    let plugin = name.clone();
+    let answer = on_bus("KWin", SETTLE_TIME, async move || {
         use ashpd::zbus::{Connection, Error as BusError, MessageStream, message::Type};
-        const SCRIPTING: &str = "org.kde.kwin.Scripting";
         let bus = Connection::session().await?;
         let me = bus.unique_name().map(|n| n.to_string()).unwrap_or_default();
         let text =
             script(&me).ok_or_else(|| BusError::Failure(format!("unexpected bus name {me:?}")))?;
         std::fs::write(&file, text).map_err(|e| BusError::Failure(e.to_string()))?;
+        // Only KWin's own connection may answer.
+        let owner = bus
+            .call_method(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                Some("org.freedesktop.DBus"),
+                "GetNameOwner",
+                &(KWIN,),
+            )
+            .await?;
+        let owner: String = owner.body().deserialize()?;
         // Listening before the script runs, so its answer cannot be missed.
         let mut messages = MessageStream::from(&bus);
         let path = file.to_string_lossy().into_owned();
-        let body = (path.as_str(), name.as_str());
+        let body = (path.as_str(), plugin.as_str());
         let loaded = bus
             .call_method(
                 Some(KWIN),
@@ -224,6 +243,7 @@ pub(super) fn kwin_run(script: impl FnOnce(&str) -> Option<String> + Send) -> Re
                 let message = message?;
                 let header = message.header();
                 let ours = message.message_type() == Type::MethodCall
+                    && header.sender().is_some_and(|s| s.as_str() == owner)
                     && header.path().is_some_and(|p| p.as_str() == KWIN_REPLY_PATH)
                     && header.member().is_some_and(|m| m.as_str() == "Placed");
                 if ours {
@@ -235,19 +255,39 @@ pub(super) fn kwin_run(script: impl FnOnce(&str) -> Option<String> + Send) -> Re
             Err(BusError::Failure("the bus closed".into()))
         };
         let answer = ran.await;
-        let body = (name.as_str(),);
-        bus.call_method(
-            Some(KWIN),
-            "/Scripting",
-            Some(SCRIPTING),
-            "unloadScript",
-            &body,
-        )
-        .await?;
+        unload_script(&bus, &plugin).await?;
         answer
     });
+    if answer.is_err() {
+        // Also when the call above timed out before it could unload.
+        let unloaded = on_bus("KWin", UNLOAD_TIME, async || {
+            let bus = ashpd::zbus::Connection::session().await?;
+            unload_script(&bus, &name).await
+        });
+        if let Err(e) = unloaded {
+            warn!("the KWin script {name} may still be loaded: {e}");
+        }
+    }
     let _ = std::fs::remove_dir_all(&dir);
     answer
+}
+
+const SCRIPTING: &str = "org.kde.kwin.Scripting";
+/// How long a second try to unload a KWin script may take.
+const UNLOAD_TIME: Duration = Duration::from_secs(2);
+
+/// Unloads the KWin script `name`; one that is not loaded is no error.
+async fn unload_script(bus: &ashpd::zbus::Connection, name: &str) -> ashpd::zbus::Result<()> {
+    let body = (name,);
+    bus.call_method(
+        Some(KWIN),
+        "/Scripting",
+        Some(SCRIPTING),
+        "unloadScript",
+        &body,
+    )
+    .await
+    .map(drop)
 }
 
 /// The adapter. If GNOME's banners were left off by a `wsf` that stopped
@@ -699,12 +739,13 @@ const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
 /// a blocking thread of the node's runtime.
 fn on_bus<T: Send>(
     what: &str,
+    limit: Duration,
     exchange: impl AsyncFnOnce() -> ashpd::zbus::Result<T> + Send,
 ) -> Result<T> {
     let run = || {
         let rt = super::runtime()?;
         // The timer is made inside the runtime: tokio's timers need one.
-        match rt.block_on(async { tokio::time::timeout(SETTLE_TIME, exchange()).await }) {
+        match rt.block_on(async { tokio::time::timeout(limit, exchange()).await }) {
             Err(_) => Err(Error::Desktop(format!("{what} did not answer in time"))),
             Ok(done) => done.map_err(|e| Error::Desktop(format!("{what}: {e}"))),
         }
@@ -715,7 +756,7 @@ fn on_bus<T: Send>(
 
 /// Plasma's `Inhibit`, on a connection kept while it holds.
 fn kde_inhibit() -> Result<(ashpd::zbus::Connection, u32)> {
-    on_bus(NOTIFICATION_SERVICE, async || {
+    on_bus(NOTIFICATION_SERVICE, SETTLE_TIME, async || {
         let bus = ashpd::zbus::Connection::session().await?;
         let hints: HashMap<&str, ashpd::zbus::Variant<'_>> = HashMap::new();
         let body = ("wsf", "Another device controls this one", hints);
@@ -734,7 +775,7 @@ fn kde_inhibit() -> Result<(ashpd::zbus::Connection, u32)> {
 }
 
 fn kde_uninhibit(bus: ashpd::zbus::Connection, cookie: u32) -> Result<()> {
-    on_bus(NOTIFICATION_SERVICE, async move || {
+    on_bus(NOTIFICATION_SERVICE, SETTLE_TIME, async move || {
         let body = (cookie,);
         let call = bus.call_method(
             Some(NOTIFICATIONS),

@@ -249,7 +249,7 @@ mod linux {
                 launch: None,
                 place: Some(
                     "this desktop gives no app a way to place another app's windows (wsf can \
-                     on sway, Hyprland and KDE Plasma; GNOME has none)"
+                     on sway, Hyprland and KDE Plasma 6; GNOME has none)"
                         .into(),
                 ),
                 monitors: None,

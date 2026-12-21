@@ -7,8 +7,14 @@
 //! The keyboard gets the seat's own keymap, taken once at start, or a
 //! keymap of includes when the seat has no keyboard. The compositor derives
 //! no modifier state from a virtual keyboard's keys, so the injector sends
-//! it ([`VirtualKeys`]). Pointer positions are absolute over the bounding
-//! box of the outputs, the units of [`super::screens`].
+//! it ([`VirtualKeys`]). Caps Lock and Num Lock start as the seat reports
+//! them, which compositors do only to the client with the keyboard focus:
+//! `wsf` has no window, so in practice they start off. Pointer positions
+//! are absolute over the bounding box of the outputs, the units of
+//! [`super::screens`], which this connection follows itself.
+//!
+//! Every wait for the compositor is bounded ([`roundtrip`]): a compositor
+//! that stops answering makes a call fail, never hang.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -17,13 +23,15 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::FileExt;
 use std::time::{Duration, Instant};
 
-use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_keyboard::{self, KeymapFormat, WlKeyboard};
+use wayland_client::protocol::wl_output::{self, WlOutput};
 use wayland_client::protocol::wl_pointer::{Axis, AxisSource, ButtonState};
-use wayland_client::protocol::wl_registry::WlRegistry;
+use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
+use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1;
+use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_v1::{self, ZxdgOutputV1};
 use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1;
 use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1;
 use wsf_core::kvm::{InjectEvent, InputInjector};
@@ -31,7 +39,7 @@ use wsf_core::{Error, Result};
 
 use self::protocol::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1;
 use self::protocol::zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1;
-use super::wayland;
+use super::wayland::OutputState;
 use crate::linux_state::{
     FALLBACK_KEYMAP, VirtualKeys, absolute_in, bounding_box, evdev_button, evdev_key,
     ralt_is_level3, wheel_steps,
@@ -60,31 +68,116 @@ mod protocol {
     wayland_scanner::generate_client_code!("protocols/virtual-keyboard-unstable-v1.xml");
 }
 
-/// How long the compositor may take to answer at start.
+/// How long the compositor may take to answer.
 const ANSWER: Duration = Duration::from_secs(2);
 /// Largest seat keymap taken; real ones are tens of kilobytes.
 const MAX_KEYMAP: usize = 1 << 20;
-/// How old the bounding box of the outputs may get before it is read again.
-const OUTPUTS_AGE: Duration = Duration::from_secs(2);
 /// `wl_pointer` axis units per wheel step, as wayvnc sends them.
 const STEP: f64 = 15.0;
 
+/// What this connection knows: the globals, the outputs and the seat's
+/// keyboard as it was at start.
 #[derive(Debug, Default)]
 struct State {
+    /// Name, interface and version of the globals other than outputs.
+    registry: Option<WlRegistry>,
+    globals: Vec<(u32, String, u32)>,
+    outputs: Vec<OutputState>,
+    xdg_outputs: Option<ZxdgOutputManagerV1>,
     keyboard_capable: bool,
     keymap: Option<Vec<u8>>,
+    /// The seat keyboard's locked modifiers, if it said.
+    locked: Option<u32>,
     synced: u32,
 }
 
-impl Dispatch<WlRegistry, GlobalListContents> for State {
+impl State {
+    fn global(&self, interface: &str) -> Option<(u32, u32)> {
+        let found = self.globals.iter().find(|g| g.1 == interface);
+        found.map(|g| (g.0, g.2))
+    }
+
+    /// The bounding box of the outputs' logical rectangles.
+    fn bounds(&self) -> Option<(i32, i32, u32, u32)> {
+        let screens: Vec<_> = self
+            .outputs
+            .iter()
+            .filter_map(|o| Some(o.output()?.screen))
+            .collect();
+        bounding_box(&screens)
+    }
+}
+
+/// Follows the globals, so outputs that come and go are tracked.
+impl Dispatch<WlRegistry, ()> for State {
     fn event(
-        _: &mut Self,
-        _: &WlRegistry,
-        _: <WlRegistry as Proxy>::Event,
-        _: &GlobalListContents,
+        state: &mut Self,
+        registry: &WlRegistry,
+        event: wl_registry::Event,
+        _: &(),
+        _: &Connection,
+        handle: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } => match interface.as_str() {
+                "wl_output" => {
+                    let output: WlOutput = registry.bind(name, version.min(4), handle, name);
+                    if let Some(manager) = &state.xdg_outputs {
+                        manager.get_xdg_output(&output, handle, name);
+                    }
+                    state.outputs.push(OutputState::new(name, output));
+                }
+                "zxdg_output_manager_v1" => {
+                    let manager: ZxdgOutputManagerV1 =
+                        registry.bind(name, version.min(3), handle, ());
+                    for output in state.outputs.iter().filter_map(|o| o.proxy.as_ref()) {
+                        let name = output.data::<u32>().copied().unwrap_or_default();
+                        manager.get_xdg_output(output, handle, name);
+                    }
+                    state.xdg_outputs = Some(manager);
+                }
+                _ => state.globals.push((name, interface, version)),
+            },
+            wl_registry::Event::GlobalRemove { name } => {
+                state.outputs.retain(|o| o.name != name);
+                state.globals.retain(|g| g.0 != name);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlOutput, u32> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlOutput,
+        event: wl_output::Event,
+        name: &u32,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if let Some(output) = state.outputs.iter_mut().find(|o| o.name == *name) {
+            output.output_event(event);
+        }
+    }
+}
+
+impl Dispatch<ZxdgOutputV1, u32> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZxdgOutputV1,
+        event: zxdg_output_v1::Event,
+        name: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let Some(output) = state.outputs.iter_mut().find(|o| o.name == *name) {
+            output.xdg_event(event);
+        }
     }
 }
 
@@ -115,23 +208,25 @@ impl Dispatch<WlKeyboard, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let wl_keyboard::Event::Keymap {
-            format: WEnum::Value(KeymapFormat::XkbV1),
-            fd,
-            size,
-        } = event
-        else {
-            return;
-        };
-        let size = size as usize;
-        if size == 0 || size > MAX_KEYMAP {
-            return;
-        }
-        // At offset 0 and without moving the file's offset, which the
-        // compositor may share between clients.
-        let mut keymap = vec![0; size];
-        if File::from(fd).read_exact_at(&mut keymap, 0).is_ok() {
-            state.keymap = Some(keymap);
+        match event {
+            wl_keyboard::Event::Keymap {
+                format: WEnum::Value(KeymapFormat::XkbV1),
+                fd,
+                size,
+            } => {
+                let size = size as usize;
+                if size == 0 || size > MAX_KEYMAP {
+                    return;
+                }
+                // At offset 0 and without moving the file's offset, which
+                // the compositor may share between clients.
+                let mut keymap = vec![0; size];
+                if File::from(fd).read_exact_at(&mut keymap, 0).is_ok() {
+                    state.keymap = Some(keymap);
+                }
+            }
+            wl_keyboard::Event::Modifiers { mods_locked, .. } => state.locked = Some(mods_locked),
+            _ => {}
         }
     }
 }
@@ -155,6 +250,7 @@ delegate_noop!(State: ZwlrVirtualPointerManagerV1);
 delegate_noop!(State: ignore ZwlrVirtualPointerV1);
 delegate_noop!(State: ZwpVirtualKeyboardManagerV1);
 delegate_noop!(State: ignore ZwpVirtualKeyboardV1);
+delegate_noop!(State: ZxdgOutputManagerV1);
 
 fn lost(e: impl std::fmt::Display) -> Error {
     Error::Injection(format!("the Wayland connection ended: {e}"))
@@ -211,18 +307,51 @@ fn roundtrip(
     }
 }
 
+/// A connection with its globals and outputs, each wait bounded. The
+/// registry stays bound, so later outputs arrive with [`pump`].
+fn open() -> Result<(Connection, EventQueue<State>, State)> {
+    let connection = Connection::connect_to_env()
+        .map_err(|e| Error::Unsupported(format!("Wayland: no connection: {e}")))?;
+    let mut queue = connection.new_event_queue();
+    let mut state = State {
+        registry: Some(connection.display().get_registry(&queue.handle(), ())),
+        ..State::default()
+    };
+    // The globals, then what the outputs and the seat say.
+    roundtrip(&connection, &mut queue, &mut state, ANSWER)?;
+    roundtrip(&connection, &mut queue, &mut state, ANSWER)?;
+    Ok((connection, queue, state))
+}
+
+/// Binds the global `interface` in `versions`.
+fn bind<I: Proxy + 'static>(
+    queue: &EventQueue<State>,
+    state: &State,
+    versions: std::ops::RangeInclusive<u32>,
+) -> Option<I>
+where
+    State: Dispatch<I, ()>,
+{
+    let name = I::interface().name;
+    let (global, version) = state.global(name)?;
+    let version = version.min(*versions.end());
+    if version < *versions.start() {
+        return None;
+    }
+    let registry = state.registry.as_ref()?;
+    Some(registry.bind(global, version, &queue.handle(), ()))
+}
+
 /// Whether the compositor offers both protocols.
 pub fn available() -> bool {
-    let Ok(connection) = Connection::connect_to_env() else {
-        return false;
-    };
-    let Ok((globals, queue)) = registry_queue_init::<State>(&connection) else {
-        return false;
-    };
-    let handle = queue.handle();
-    let pointer = globals.bind::<ZwlrVirtualPointerManagerV1, _, _>(&handle, 1..=2, ());
-    let keyboard = globals.bind::<ZwpVirtualKeyboardManagerV1, _, _>(&handle, 1..=1, ());
-    pointer.is_ok() && keyboard.is_ok()
+    open().is_ok_and(|(_, _, state)| {
+        state
+            .global(ZwlrVirtualPointerManagerV1::interface().name)
+            .is_some()
+            && state
+                .global(ZwpVirtualKeyboardManagerV1::interface().name)
+                .is_some()
+    })
 }
 
 /// The injector, on a connection of its own.
@@ -235,8 +364,6 @@ pub struct Wlroots {
     keys: VirtualKeys,
     buttons: BTreeSet<u32>,
     scroll: Scroll,
-    /// The bounding box of the outputs and when it was read.
-    outputs: ((i32, i32, u32, u32), Instant),
     start: Instant,
 }
 
@@ -244,13 +371,6 @@ impl std::fmt::Debug for Wlroots {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Wlroots").finish_non_exhaustive()
     }
-}
-
-/// The bounding box of the outputs' logical rectangles.
-fn outputs_box() -> Result<(i32, i32, u32, u32)> {
-    let screens: Vec<_> = wayland::outputs()?.into_iter().map(|o| o.screen).collect();
-    bounding_box(&screens)
-        .ok_or_else(|| Error::Unsupported("the Wayland compositor has no output".into()))
 }
 
 /// A sealed memory file with `bytes`, for the compositor to map.
@@ -273,24 +393,22 @@ impl Wlroots {
     /// Connects to the compositor and creates the virtual devices. `None`
     /// when it lacks either protocol.
     pub fn connect() -> Result<Option<Wlroots>> {
-        let unsupported = |what: &str, e: &dyn std::fmt::Display| {
-            Error::Unsupported(format!("Wayland: {what}: {e}"))
-        };
-        let connection =
-            Connection::connect_to_env().map_err(|e| unsupported("no connection", &e))?;
-        let (globals, mut queue) = registry_queue_init::<State>(&connection)
-            .map_err(|e| unsupported("no registry", &e))?;
+        let (connection, mut queue, mut state) = open()?;
         let handle = queue.handle();
-        let pointers = globals.bind::<ZwlrVirtualPointerManagerV1, _, _>(&handle, 1..=2, ());
-        let keyboards = globals.bind::<ZwpVirtualKeyboardManagerV1, _, _>(&handle, 1..=1, ());
-        let (Ok(pointers), Ok(keyboards)) = (pointers, keyboards) else {
+        let pointers = bind::<ZwlrVirtualPointerManagerV1>(&queue, &state, 1..=2);
+        let keyboards = bind::<ZwpVirtualKeyboardManagerV1>(&queue, &state, 1..=1);
+        let (Some(pointers), Some(keyboards)) = (pointers, keyboards) else {
             return Ok(None);
         };
-        let seat: WlSeat = globals
-            .bind(&handle, 1..=7, ())
-            .map_err(|e| unsupported("no seat", &e))?;
-        let mut state = State::default();
-        // The seat's keymap, once: later the seat's keyboard may be ours.
+        let seat = bind::<WlSeat>(&queue, &state, 1..=7)
+            .ok_or_else(|| Error::Unsupported("Wayland: no seat".into()))?;
+        if state.bounds().is_none() {
+            return Err(Error::Unsupported(
+                "the Wayland compositor has no output".into(),
+            ));
+        }
+        // The seat's keymap (and maybe its locks), once: later the seat's
+        // keyboard may be ours.
         roundtrip(&connection, &mut queue, &mut state, ANSWER)?;
         if state.keyboard_capable {
             let keyboard = seat.get_keyboard(&handle, ());
@@ -310,15 +428,17 @@ impl Wlroots {
             keymap.push(0);
         }
         let text = String::from_utf8_lossy(&keymap);
-        let keys = VirtualKeys::new(ralt_is_level3(&text));
+        let keys = VirtualKeys::new(ralt_is_level3(&text), state.locked.unwrap_or(0));
         let file = sealed(&keymap)?;
         let keyboard = keyboards.create_virtual_keyboard(&seat, &handle, ());
         let size = u32::try_from(keymap.len()).unwrap_or(u32::MAX);
         keyboard.keymap(KeymapFormat::XkbV1, file.as_fd(), size);
+        if keys.locked() != 0 {
+            keyboard.modifiers(0, 0, keys.locked(), 0);
+        }
         let pointer = pointers.create_virtual_pointer(Some(&seat), &handle, ());
         // A compositor that refuses them ends the connection here.
         roundtrip(&connection, &mut queue, &mut state, ANSWER)?;
-        let now = Instant::now();
         Ok(Some(Wlroots {
             connection,
             queue,
@@ -328,8 +448,7 @@ impl Wlroots {
             keys,
             buttons: BTreeSet::new(),
             scroll: Scroll::default(),
-            outputs: (outputs_box()?, now),
-            start: now,
+            start: Instant::now(),
         }))
     }
 
@@ -357,15 +476,6 @@ impl Wlroots {
         };
         self.pointer.button(self.time(), code, state);
         self.pointer.frame();
-    }
-
-    fn bounds(&mut self) -> (i32, i32, u32, u32) {
-        if self.outputs.1.elapsed() >= OUTPUTS_AGE {
-            // A failure keeps the last box.
-            let bbox = outputs_box().unwrap_or(self.outputs.0);
-            self.outputs = (bbox, Instant::now());
-        }
-        self.outputs.0
     }
 }
 
@@ -402,7 +512,13 @@ impl InputInjector for Wlroots {
                 }
             }
             InjectEvent::MoveTo { x, y } => {
-                let (x, y, width, height) = absolute_in(self.bounds(), x, y);
+                // Outputs that changed arrived with the last pump.
+                let Some(bounds) = self.state.bounds() else {
+                    return Err(Error::Injection(
+                        "the Wayland compositor has no output now".into(),
+                    ));
+                };
+                let (x, y, width, height) = absolute_in(bounds, x, y);
                 self.pointer
                     .motion_absolute(self.time(), x, y, width, height);
                 self.pointer.frame();

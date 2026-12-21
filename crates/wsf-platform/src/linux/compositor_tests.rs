@@ -475,7 +475,48 @@ fn wlroots_sway_injects_and_places() {
             );
         }
     }
+
+    // sway stops answering (SIGSTOP): nothing waits longer than its bound.
+    let mut injector = super::injector(&home).unwrap();
+    let pid = std::env::var("WSF_SWAY_PID").expect("WSF_SWAY_PID");
+    let frozen = Frozen::stop(&pid);
+    let start = Instant::now();
+    injector
+        .inject(&InjectEvent::MoveTo { x: 10, y: 10 })
+        .unwrap();
+    assert!(
+        start.elapsed() < Duration::from_millis(500),
+        "inject waited"
+    );
+    let start = Instant::now();
+    let refused = super::wlroots::Wlroots::connect();
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(start.elapsed() < Duration::from_secs(4), "connect waited");
+    assert!(!super::wlroots::available());
+    let start = Instant::now();
+    drop(injector);
+    assert!(start.elapsed() < Duration::from_secs(4), "drop waited");
+    drop(frozen);
     let _ = std::fs::remove_dir_all(home);
+}
+
+/// A stopped process, continued when this is dropped (also on a panic).
+struct Frozen<'a>(&'a str);
+
+impl<'a> Frozen<'a> {
+    fn stop(pid: &'a str) -> Frozen<'a> {
+        let signal = |s| std::process::Command::new("kill").args([s, pid]).status();
+        assert!(signal("-STOP").unwrap().success());
+        Frozen(pid)
+    }
+}
+
+impl Drop for Frozen<'_> {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("kill")
+            .args(["-CONT", self.0])
+            .status();
+    }
 }
 
 /// The `rect` of node `id` in sway's tree.

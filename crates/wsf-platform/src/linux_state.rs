@@ -150,10 +150,13 @@ pub struct VirtualKeys {
 
 impl VirtualKeys {
     /// `ralt_level3`: the keymap makes the right Alt AltGr
-    /// ([`ralt_is_level3`]).
-    pub fn new(ralt_level3: bool) -> VirtualKeys {
+    /// ([`ralt_is_level3`]). `seat_locked`: the locked modifiers the seat
+    /// keyboard reported, of which Caps Lock and Num Lock are kept; 0 when
+    /// it reported none, and both start off.
+    pub fn new(ralt_level3: bool, seat_locked: u32) -> VirtualKeys {
         VirtualKeys {
             ralt_level3,
+            locked: seat_locked & (MOD_LOCK | MOD_NUM_LOCK),
             ..VirtualKeys::default()
         }
     }
@@ -473,7 +476,7 @@ mod tests {
 
     #[test]
     fn a_virtual_keyboard_reports_its_modifiers() {
-        let mut keys = VirtualKeys::new(false);
+        let mut keys = VirtualKeys::new(false, 0);
         assert_eq!(keys.key(30, true), None, "A is no modifier");
         assert_eq!(keys.key(KEY_LEFTSHIFT, true), Some((MOD_SHIFT, 0)));
         assert_eq!(
@@ -507,13 +510,31 @@ mod tests {
             assert_eq!(keys.key(code, true), Some((mask, MOD_NUM_LOCK)));
             keys.key(code, false);
         }
-        let mut altgr = VirtualKeys::new(true);
+        let mut altgr = VirtualKeys::new(true, 0);
         assert_eq!(altgr.key(KEY_RIGHTALT, true), Some((MOD_LEVEL3, 0)));
         altgr.key(30, true);
         let mut held = altgr.release_all();
         held.sort_unstable();
         assert_eq!(held, [30, KEY_RIGHTALT]);
         assert!(altgr.release_all().is_empty());
+    }
+
+    /// Caps Lock and Num Lock on at the seat (with Mod3 locked by some
+    /// layout): the first Caps Lock press turns Caps Lock off, not on.
+    #[test]
+    fn locks_start_as_the_seat_reported_them() {
+        let mut keys = VirtualKeys::new(false, MOD_LOCK | MOD_NUM_LOCK | 0x20);
+        assert_eq!(keys.locked(), MOD_LOCK | MOD_NUM_LOCK, "only the two locks");
+        assert_eq!(keys.key(KEY_CAPSLOCK, true), Some((0, MOD_NUM_LOCK)));
+        assert_eq!(
+            keys.key(KEY_LEFTSHIFT, true),
+            Some((MOD_SHIFT, MOD_NUM_LOCK))
+        );
+        assert_eq!(
+            VirtualKeys::new(false, 0).locked(),
+            0,
+            "no report: both off"
+        );
     }
 
     #[test]

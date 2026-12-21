@@ -2582,6 +2582,12 @@ form of Hyprland's float uses the action `enable`; a version `wsf` cannot
 read tries Lua, then the classic form. Hyprland never ran here (it needs a
 DRM device), so its requests are tested only as text.
 
+Amended on 2026-12-21 after a review: KWin placement is offered on KDE
+Plasma 6 only (`KDE_SESSION_VERSION=6`); Plasma 5 never ran here and its
+scripting interface differs. A script whose call times out is unloaded by a
+second bounded call, its folder is private and randomly named under
+`$XDG_RUNTIME_DIR`, and its answer counts only from KWin's own bus name.
+
 Would change: Hyprland changing its IPC again; requests to keep tiled
 windows tiled.
 

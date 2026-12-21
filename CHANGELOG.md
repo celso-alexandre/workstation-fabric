@@ -137,7 +137,7 @@ publish a version without a section in this file.
   have no remote desktop portal, through their virtual pointer and keyboard.
   Nothing asks the user there; the control permission is the gate. Tested
   against a headless sway, never on a desktop.
-- Linux: "Place an app's windows" works on sway, Hyprland and KDE Plasma
+- Linux: "Place an app's windows" works on sway, Hyprland and KDE Plasma 6
   through their own interfaces. Tested against a headless sway and KWin;
   never on Hyprland or a desktop.
 - Media keys (Play/Pause, Next, Previous, Stop, Mute, the volume keys) act on

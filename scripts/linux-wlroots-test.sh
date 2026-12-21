@@ -18,7 +18,7 @@ test=$(cargo test -p wsf-platform --locked --no-run --message-format=json |
   grep -o '"executable":"[^"]*wsf_platform-[^"]*"' | cut -d'"' -f4)
 
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY SWAYSOCK I3SOCK HYPRLAND_INSTANCE_SIGNATURE
-unset DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP
+unset DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP KDE_SESSION_VERSION
 
 home=
 pid=
@@ -80,7 +80,7 @@ display=$(cd "$home" && ls wayland-* | grep -v lock | head -1)
 own_socket "$home/$display"
 socket=$(ls "$home"/sway-ipc.*.sock | head -1)
 own_socket "$socket"
-WAYLAND_DISPLAY=$display SWAYSOCK=$socket XDG_SESSION_TYPE=wayland WSF_WLROOTS_TESTS=1 \
+WAYLAND_DISPLAY=$display SWAYSOCK=$socket XDG_SESSION_TYPE=wayland WSF_WLROOTS_TESTS=1 WSF_SWAY_PID=$pid \
   run linux::compositor_tests::wlroots_sway_injects_and_places
 stop
 unset LD_LIBRARY_PATH
@@ -109,7 +109,7 @@ for _ in $(seq 100); do
   sleep 0.1
 done
 status=0
-WAYLAND_DISPLAY=wsf-kwin XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE WSF_KWIN_TESTS=1 \
+WAYLAND_DISPLAY=wsf-kwin XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE KDE_SESSION_VERSION=6 WSF_KWIN_TESTS=1 \
   LD_LIBRARY_PATH= timeout 120 "$TEST" --ignored --exact --nocapture \
   linux::compositor_tests::kwin_places_windows || status=$?
 kill "$kwin"

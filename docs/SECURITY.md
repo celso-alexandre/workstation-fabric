@@ -788,15 +788,18 @@ characters, at most 32 arguments, a valid screen, an input from 1 to 255).
   input.
 - On Linux, placing windows goes through the compositor's own interface
   (D68): sway's IPC socket (`$SWAYSOCK`), Hyprland's request socket in
-  the user's runtime folder, or a KWin script loaded over the session bus.
+  the user's runtime folder, or on KDE Plasma 6 a KWin script loaded over
+  the session bus.
   These are open to every process of the user anyway, and `wsf` adds no
   rights. What goes into a request is numbers and process IDs, and Hyprland
   window addresses only in the form `0x` and hex digits; a window title or
   anything from a peer never does. The KWin script is made from those
-  numbers alone, written to a folder of its own (mode 0700) under the
-  temporary folder, loaded under a unique name, run, unloaded and deleted;
-  it reports how many windows it placed to `wsf`'s own bus name. Replies
-  are read with a 5 s timeout and at most 16 MiB. GNOME has no interface
+  numbers alone, written to a folder of its own (mode 0700, a random name)
+  in the user's runtime folder (else the temporary folder), loaded under
+  that name, run, unloaded and deleted; a call that timed out unloads it
+  with a second, short call. It reports how many windows it placed to
+  `wsf`'s own bus name, and only an answer from KWin's own connection
+  counts. Replies are read with a 5 s timeout and at most 16 MiB. GNOME has no interface
   and stays without placement.
 
 ### Monitor inputs (DDC/CI)
