@@ -24,6 +24,7 @@ impl Wsf {
 
     fn start_with(name: &'static str, home: &Path, bind: &str, args: &[&str]) -> Wsf {
         let mut child = Command::new(env!("CARGO_BIN_EXE_wsf"))
+            .env("WSF_KEY_STORE", "file")
             .arg("--home")
             .arg(home)
             .args([
@@ -321,6 +322,7 @@ fn console_commands_reach_a_service() {
     assert!(!ok && err.contains("start `wsf service`"), "{err}");
 
     let mut service = Command::new(env!("CARGO_BIN_EXE_wsf"))
+        .env("WSF_KEY_STORE", "file")
         .arg("--home")
         .arg(&home)
         .args([
@@ -422,4 +424,55 @@ fn two_nodes_pair_ping_restart_unpair() {
     b.quit();
     let _ = std::fs::remove_dir_all(home_a);
     let _ = std::fs::remove_dir_all(home_b);
+}
+
+/// `wsf` in the given home with the key kept in files; returns the exit
+/// code, stdout and stderr.
+fn wsf(home: &Path, words: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_wsf"))
+        .env("WSF_KEY_STORE", "file")
+        .arg("--home")
+        .arg(home)
+        .args(words)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run wsf");
+    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+    (out.status.code(), text(out.stdout), text(out.stderr))
+}
+
+#[test]
+fn an_unreadable_key_stops_the_service_with_code_3_until_a_reset() {
+    let home = temp_home("key");
+    let (code, out, _) = wsf(&home, &["id"]);
+    assert_eq!(code, Some(0));
+    assert!(out.contains("key   a file in the home"), "{out}");
+    let id = out.lines().next().unwrap().to_string();
+    // The key went to a store that this process does not use.
+    std::fs::remove_file(home.join("identity.key")).unwrap();
+    std::fs::write(home.join("identity.key.where"), "dpapi\n").unwrap();
+    let service = ["service", "--bind", "127.0.0.1:0", "--no-discovery"];
+    let (code, _, err) = wsf(&home, &service);
+    assert_eq!(code, Some(3), "{err}");
+    assert_eq!(
+        err.trim_end().lines().last(),
+        Some(
+            "cannot read the identity key from the Windows data protection (DPAPI): \
+             this process does not use it"
+        )
+    );
+
+    let (code, out, _) = wsf(&home, &["identity", "reset"]);
+    assert_eq!(code, Some(0));
+    assert!(out.contains("--yes"), "{out}");
+    assert!(
+        home.join("identity.key.where").exists(),
+        "nothing without --yes"
+    );
+    let (code, _, err) = wsf(&home, &["identity", "reset", "--yes"]);
+    assert_eq!(code, Some(0), "{err}");
+    let (code, out, _) = wsf(&home, &["id"]);
+    assert_eq!(code, Some(0));
+    assert_ne!(out.lines().next().unwrap(), id, "a new identity");
+    let _ = std::fs::remove_dir_all(home);
 }

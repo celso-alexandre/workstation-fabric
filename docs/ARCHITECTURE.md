@@ -90,7 +90,7 @@ which `block2` does not.
 
 | Module | Contents |
 |---|---|
-| `identity` | Ed25519 key and self-signed certificate, `DeviceId`, base32 text form, persistence |
+| `identity` | Ed25519 key and self-signed certificate, `DeviceId`, base32 text form, persistence, the `KeyStore` trait and the move of the key into an OS credential store over two starts (D64) |
 | `trust` | Trust store of paired peers, atomic JSON persistence |
 | `protocol` | Message types, length-prefixed `postcard` framing, close codes, ALPN constants |
 | `tls` | rustls client and server configs, signature-only certificate verifiers |
@@ -165,7 +165,9 @@ data directory (`%LOCALAPPDATA%\workstation-fabric`,
 
 | File | Contents |
 |---|---|
-| `identity.key` | Ed25519 private key, PKCS#8 DER. Mode 0600 on Unix |
+| `identity.key` | Ed25519 private key, PKCS#8 DER, mode 0600 on Unix: where no OS credential store is usable, and until a later start has read the key back from one (D64) |
+| `identity.key.where` | Where the key went: one line, the store (`dpapi`, `keychain`, `secret-service`) and `pending` until the move is checked. Missing while the key is only in `identity.key` |
+| `identity.key.dpapi` | Windows only: the key encrypted with DPAPI for the signed-in user |
 | `identity.crt` | Self-signed certificate, DER |
 | `node.json` | Device name (`wsf run --name` changes it) |
 | `peers.json` | Paired peers: id, name, paired time, last addresses, the permissions to control, view, extend, share the clipboard, hear the sound and hear the microphone, and save, switch, rename and delete this device's parts of contexts (`allow_contexts`) |

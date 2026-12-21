@@ -931,7 +931,8 @@ So only the OS user who runs the service may reach it (trust boundary 3).
   service keeps accepting. Only failing to create the socket or a new pipe
   instance stops the channel, which the service reports as an event line.
 - Same user means the same user. Any process of that user can open the
-  channel, as it could read the identity key in the home already. There is no
+  channel, as it could read the identity key already (its file, its DPAPI
+  blob, or an unlocked keychain or keyring; see "Key storage"). There is no
   further authentication between processes of one user.
 - Untrusted input still: every line is capped at 1 MiB while it is read, a
   line over the cap or one that is not a request closes that client only, the
@@ -1231,16 +1232,108 @@ place each kind replaces is found before anything is downloaded.
 
 ## Key storage
 
-- `identity.key` holds the Ed25519 private key as a PKCS#8 file in the node
-  home directory.
-- On macOS and Linux the file is created with mode 0600.
-- On Windows it inherits the ACL of `%LOCALAPPDATA%`, which grants the user,
-  SYSTEM and Administrators. It is not encrypted at rest.
-- Gap: the OS credential stores (Windows DPAPI or Credential Manager, macOS
-  Keychain, Linux Secret Service) are not used yet. Moving the key there is
-  planned for Phase 7; the first public release ships without it (decided on
-  2026-12-18, D40). Until then, anyone who can read the user's profile can
-  copy the identity and pose as this device to its paired peers.
+The device's Ed25519 private key (PKCS#8) lives in the OS credential store
+where one is available (Phase 7, D64); `identity.crt`, the public
+certificate whose hash is the device ID, stays a file in the node home.
+
+### Where the key goes
+
+- Windows: data protection (DPAPI), user scope, with
+  `CRYPTPROTECT_UI_FORBIDDEN` and a fixed entropy string. The encrypted blob
+  is `identity.key.dpapi` in the node home. Nothing global is written, not
+  the Credential Manager either.
+- macOS: the login keychain (the file-based one), a generic password of the
+  service "Workstation Fabric" whose account is the device ID. Not the data
+  protection keychain, which needs a team ID and a provisioning profile.
+- Linux: the Secret Service (gnome-keyring, KWallet's ksecretd, oo7, KeePassXC)
+  over the session bus, in the collection the `default` alias names, with the
+  attributes `application=workstation-fabric` and `device=<ID>` and the label
+  "Workstation Fabric device key". Available only when a provider owns or can
+  start `org.freedesktop.secrets` and a default collection exists: wsf never
+  creates a collection, since that asks for a new keyring password.
+- Elsewhere, and where the store is unavailable (a headless Linux machine, no
+  provider, no default collection): `identity.key`, a file in the node home,
+  as before. On macOS and Linux it has mode 0600; on Windows it inherits the
+  ACL of `%LOCALAPPDATA%` (the user, SYSTEM and Administrators) and is not
+  encrypted. The app's Diagnostics page and `wsf id` say where the key is and,
+  for a file, why.
+- Only `wsf run` and `wsf service` use a store. `WSF_KEY_STORE=file` keeps the
+  key in its file; the tests that start `wsf` set it so that they never touch
+  the store of whoever runs them.
+
+### Moving an existing key
+
+`identity.key.where` in the home, one line, says which store holds the key
+(`dpapi`, `keychain`, `secret-service`), with ` pending` while the move is
+not confirmed. It exists only for keys that went to a store. The move
+happens at node start, under the home lock, over two starts, and keeps the
+device ID, so every pairing stays:
+
+1. A key in `identity.key` and a usable store: the key is put into the store,
+   the marker says `<store> pending`, and this start still uses the file.
+2. The next start reads the key back. The same key: the marker loses
+   `pending` and `identity.key` is deleted. Missing or different (a provider
+   that accepts an item without keeping it): the key is given again, the
+   marker stays pending, a warning is logged, the file stays.
+3. A crash between the marker and the deletion leaves both; the next start
+   deletes the file once the store's key equals it.
+
+A store that cannot be used at a step leaves the key in its file. `wsf id`
+reads the key the same way but never moves or deletes anything.
+
+### Lost, locked and unreadable keys
+
+- The marker names a store without `pending` and no `identity.key` exists:
+  the key must come from that store and belong to `identity.crt`.
+- The store has no item for the device: the node refuses to start with "the
+  identity key of this device is missing from the ...". The store cannot be
+  read (provider gone, keyring locked and the unlock refused, a prompt not
+  answered within 60 s, DPAPI cannot decrypt as this user): it refuses with
+  "cannot read the identity key from the ...: <reason>". Both exit with
+  code 3 and one line on standard error, which lands in `service.log`.
+- wsf never makes a new identity on its own in either case. The app shows
+  the line with "Try again" and "Make a new identity…", which asks first.
+- A locked keychain or Secret Service collection is unlocked through the
+  OS's own prompt. Each store call gives up after 60 s.
+
+### `wsf identity reset`
+
+`wsf identity reset --yes` deletes the store's item (errors only logged),
+`identity.key`, `identity.key.dpapi`, `identity.key.where`, `identity.crt`
+and `peers.json`; the next start makes a new identity. Every pairing named
+the old identity, so every paired device must be paired again. It refuses
+while a node holds the home lock; without `--yes` it says what it would
+delete and does nothing. The app's "Make a new identity…" runs it.
+
+### What each store protects against
+
+- DPAPI encrypts the key for the Windows user: another user of the machine,
+  or someone with a copy of the disk or the home and not the user's
+  password, cannot decrypt it. Any program running as the user can: the
+  entropy string is not secret and only keeps other DPAPI callers from
+  decrypting the blob by accident. DPAPI survives the user's own password
+  change; it is lost when an administrator resets a local account's
+  password (a domain account recovers through the domain's backup key), and
+  then the node refuses to start as above.
+- The login keychain encrypts the key with the keychain password and lets
+  only the program that added it read it without a prompt. Its access list
+  follows the code signature: a build signed ad hoc gets the keychain prompt
+  again after each rebuild; releases signed with the project's certificate
+  keep one designated requirement. Whether "Always Allow" survives an update
+  was not checked on a Mac.
+- The Secret Service encrypts the key at rest with the keyring password.
+  Unlocked, any program on the session bus can read it, as any program of
+  the user could read the file.
+- None of them stops malware running as the user while the keyring is
+  unlocked.
+
+### Backups
+
+A backup of the node home alone no longer carries the key once it moved:
+restoring the home on another machine or user account ends in the "missing"
+or "cannot read" error, and a new identity. The DPAPI blob decrypts only for
+the same user (on a roaming profile, on other machines too); a keychain or
+keyring travels with the user's own backups. Pairing again is the way back.
 
 ## Privacy
 

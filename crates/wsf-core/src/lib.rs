@@ -52,6 +52,15 @@ pub enum Error {
     InvalidFile { path: PathBuf, reason: String },
     #[error("identity error: {0}")]
     Identity(String),
+    /// The marker places the identity key in a store that has no item for
+    /// it. Never followed by a new identity without `wsf identity reset`.
+    #[error(
+        "the identity key of this device is missing from the {store}; `wsf identity reset --yes` makes a new identity, and every paired device must then be paired again"
+    )]
+    KeyLost { store: &'static str },
+    /// The store that holds the identity key cannot be read now.
+    #[error("cannot read the identity key from the {store}: {reason}")]
+    KeyUnreadable { store: &'static str, reason: String },
     #[error("TLS error: {0}")]
     Tls(#[from] rustls::Error),
     #[error("cannot connect: {0}")]

@@ -275,6 +275,7 @@ mod linux {
                 },
             ],
             monitors_at: Some(1_797_400_100),
+            key_storage: "Windows data protection (DPAPI)".into(),
         }
     }
 

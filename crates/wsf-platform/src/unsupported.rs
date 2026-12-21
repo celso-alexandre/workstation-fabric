@@ -114,3 +114,8 @@ impl wsf_core::desktop::Desktop for NoDesktop {
         Err(unsupported("holding notifications"))
     }
 }
+
+/// No OS credential store on this OS: the identity key stays in its file.
+pub fn key_store(_home: &Path) -> Option<Box<dyn wsf_core::identity::KeyStore>> {
+    None
+}

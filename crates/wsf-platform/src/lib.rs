@@ -33,6 +33,8 @@
 //! - [`clipboard`]: the local clipboard as plain text, for sharing it with
 //!   peers (Windows and macOS). Content an app marked as private reads as
 //!   no text.
+//! - [`key_store`]: the OS credential store for the identity key (DPAPI,
+//!   the login keychain, the Secret Service), or none.
 //! - [`autostart`]: the per-user entry that starts the app at sign-in.
 //! - [`mac_microphone`]: installs, updates and removes the macOS virtual
 //!   microphone's plug-in through the administrator prompt (the app does).
@@ -52,7 +54,7 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{
     Capture, KeepAwake, audio_host, clipboard, desktop, display_host, display_viewer, injector,
-    keep_awake, screens, warp_cursor,
+    keep_awake, key_store, screens, warp_cursor,
 };
 
 #[cfg(target_os = "macos")]
@@ -60,7 +62,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{
     Capture, KeepAwake, audio_host, clipboard, desktop, display_host, display_viewer, injector,
-    keep_awake, permissions, screens, warp_cursor, with_app,
+    keep_awake, key_store, permissions, screens, warp_cursor, with_app,
 };
 // For `tests/macos_window.rs`, which needs the main thread.
 #[cfg(target_os = "macos")]
@@ -71,7 +73,7 @@ pub use macos::show_test_pictures;
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{
-    KeepAwake, audio_host, desktop, display_host, display_viewer, injector, keep_awake,
+    KeepAwake, audio_host, desktop, display_host, display_viewer, injector, keep_awake, key_store,
     permissions, screens,
 };
 
@@ -86,6 +88,8 @@ pub use unsupported::desktop;
 pub use unsupported::display_host;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::display_viewer;
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub use unsupported::key_store;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use unsupported::{Capture, warp_cursor};
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]

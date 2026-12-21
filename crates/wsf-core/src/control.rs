@@ -229,6 +229,12 @@ pub struct Snapshot {
     /// When that ran, in seconds since the Unix epoch.
     #[serde(default)]
     pub monitors_at: Option<u64>,
+    /// Where the identity key is, for people ([`Node::key_storage`]). Empty
+    /// from a service that predates it.
+    ///
+    /// [`Node::key_storage`]: crate::Node::key_storage
+    #[serde(default)]
+    pub key_storage: String,
 }
 
 /// This device's part of a workstation context.

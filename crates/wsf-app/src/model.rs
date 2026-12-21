@@ -1856,6 +1856,25 @@ pub struct Updates {
 pub const INSTALL_WARNING: &str = "Installing stops the background service: connections, \
      control and display streams end until the new version starts.";
 
+/// The last line of a log that is not blank.
+pub fn last_line(log: &str) -> Option<&str> {
+    log.lines().map(str::trim).rfind(|line| !line.is_empty())
+}
+
+/// The heading of the card shown when the service stopped over its identity
+/// key; `line` is the last line of service.log.
+pub fn key_problem_title(line: &str) -> &'static str {
+    if line.starts_with("the identity key of this device is missing") {
+        "This device's identity key is missing"
+    } else {
+        "This device's identity key cannot be read"
+    }
+}
+
+/// What the card asks before "Make a new identity…" runs.
+pub const NEW_IDENTITY_QUESTION: &str = "Make a new identity? This device gets a new ID, and \
+     every paired device must be paired again.";
+
 /// What the tray's Quit says while an update is being installed.
 pub const QUIT_WHILE_INSTALLING: &str =
     "An update is being installed. Workstation Fabric quits and starts again when it is done.";
@@ -2769,6 +2788,18 @@ pub fn ability_rows(snapshot: &Snapshot, os: &str) -> Vec<AbilityRow> {
             (false, false) => row("Find devices", Status::Off, "Off in Settings"),
         },
     ];
+    // Empty from a service that predates it.
+    let key = snapshot.key_storage.as_str();
+    if !key.is_empty() {
+        let file = key.starts_with("a file");
+        let status = if file && !key.contains("moving to") {
+            Status::Missing
+        } else {
+            Status::Ok
+        };
+        let reason = if file { capitalized(key) } else { key.into() };
+        rows.push(row("Identity key", status, &reason));
+    }
     for p in &snapshot.permissions {
         let (status, word) = if p.granted {
             (Status::Ok, "Granted")
@@ -3208,6 +3239,7 @@ mod tests {
             desktop: Default::default(),
             monitors: Vec::new(),
             monitors_at: None,
+            key_storage: "Windows data protection (DPAPI)".into(),
         }
     }
 
@@ -4936,5 +4968,51 @@ mod tests {
             diagnostics_header(&s, "windows"),
             "This PC, version 0.1.0, listening on port 47800."
         );
+    }
+
+    #[test]
+    fn diagnostics_say_where_the_identity_key_is() {
+        let mut s = snapshot(Vec::new());
+        let key_row = |s: &Snapshot| {
+            ability_rows(s, "windows")
+                .into_iter()
+                .find(|r| r.title == "Identity key")
+                .map(|r| (r.status, r.reason))
+        };
+        assert_eq!(
+            key_row(&s),
+            Some((Status::Ok, "Windows data protection (DPAPI)".into()))
+        );
+        s.key_storage = "a file in the home, moving to Secret Service".into();
+        assert_eq!(
+            key_row(&s),
+            Some((
+                Status::Ok,
+                "A file in the home, moving to Secret Service".into()
+            ))
+        );
+        s.key_storage = "a file in the home (no Secret Service provider runs)".into();
+        assert_eq!(key_row(&s).map(|r| r.0), Some(Status::Missing));
+        // A service from before the field.
+        s.key_storage = String::new();
+        assert_eq!(key_row(&s), None);
+    }
+
+    #[test]
+    fn the_key_card_takes_the_last_line_of_the_service_log() {
+        let log = "2026-12-21 WARN something earlier\n\
+                   the identity key of this device is missing from the macOS keychain; \
+                   `wsf identity reset --yes` makes a new identity\n\n";
+        let line = last_line(log).unwrap();
+        assert!(line.starts_with("the identity key of this device is missing"));
+        assert_eq!(
+            key_problem_title(line),
+            "This device's identity key is missing"
+        );
+        assert_eq!(
+            key_problem_title("cannot read the identity key from the Secret Service: locked"),
+            "This device's identity key cannot be read"
+        );
+        assert_eq!(last_line(" \n"), None);
     }
 }

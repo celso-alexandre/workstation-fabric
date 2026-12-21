@@ -166,13 +166,17 @@ fn service_event(
             *first && (show || s.peers.is_empty() || s.pairing.prompt.is_some())
         }
         // Nothing else would tell that the app could not reach the service.
-        FromService::State(ServiceState::Stopped(_) | ServiceState::Mismatch(_)) => *first,
+        FromService::State(
+            ServiceState::Stopped(_) | ServiceState::Mismatch(_) | ServiceState::KeyProblem(_),
+        ) => *first,
         _ => false,
     };
     if matches!(
         msg,
         FromService::Snapshot(_)
-            | FromService::State(ServiceState::Stopped(_) | ServiceState::Mismatch(_))
+            | FromService::State(
+                ServiceState::Stopped(_) | ServiceState::Mismatch(_) | ServiceState::KeyProblem(_)
+            )
     ) {
         *first = false;
     }

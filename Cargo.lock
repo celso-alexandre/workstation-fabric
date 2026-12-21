@@ -7592,6 +7592,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -7626,9 +7627,11 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "objc2-screen-capture-kit",
  "objc2-video-toolbox",
+ "oo7",
  "raw-window-handle",
  "reis",
  "rustix",
+ "security-framework",
  "tokio",
  "tracing",
  "wayland-backend",

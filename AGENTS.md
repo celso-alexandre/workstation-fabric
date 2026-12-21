@@ -60,6 +60,16 @@ touches neither the desktop nor its PipeWire. `WSF_PIPEWIRE_PREFIX` names a fold
 with unpacked packages (`pipewire`, `wireplumber` and their libraries) if they are
 not installed.
 
+The identity key moves into the OS credential store only where `wsf` wires
+one: tests use temporary homes and keep the key in a file, and tests that start
+`wsf` set `WSF_KEY_STORE=file`. The macOS keychain test needs
+`WSF_LIVE_KEYCHAIN_TESTS=1` and adds and removes an item of a test-only name in
+the login keychain of whoever runs it. On Linux,
+`scripts/linux-secret-service-test.sh` runs the Secret Service test against a
+private session bus and gnome-keyring in a temporary folder
+(`WSF_KEYRING_PREFIX` names unpacked packages); it touches neither the desktop
+nor its keyring.
+
 ## Dependencies
 
 - Licenses must be permissive and allowed by [deny.toml](deny.toml). No GPL,

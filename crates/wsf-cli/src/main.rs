@@ -47,8 +47,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Print this device's ID, name and home. Creates the identity if missing.
+    /// Print this device's ID, name, home and where its key is. Creates the
+    /// identity if missing.
     Id,
+    /// This device's identity.
+    Identity {
+        #[command(subcommand)]
+        command: IdentityCommand,
+    },
     /// Browse the local network for other nodes.
     Discover {
         #[arg(long, default_value_t = 3)]
@@ -91,6 +97,22 @@ enum Command {
         json: bool,
     },
 }
+
+#[derive(Subcommand)]
+enum IdentityCommand {
+    /// Delete this device's identity and every pairing, while no node runs;
+    /// the next start makes a new identity. Paired devices no longer know
+    /// this one and must be paired again. Without --yes it only says what it
+    /// would delete.
+    Reset {
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+/// The exit code of `wsf run` and `wsf service` when the identity key is
+/// lost or cannot be read; the app offers a new identity for it.
+const EXIT_KEY: u8 = 3;
 
 #[derive(Args)]
 struct NodeArgs {
@@ -169,11 +191,23 @@ fn main() -> ExitCode {
     let result = on_runtime(cli);
     match result {
         Ok(()) => ExitCode::SUCCESS,
+        // One plain line: the app shows the last line of service.log.
+        Err(e) if is_key_problem(&e) => {
+            eprintln!("{e}");
+            ExitCode::from(EXIT_KEY)
+        }
         Err(e) => {
             eprintln!("error: {e:#}");
             ExitCode::FAILURE
         }
     }
+}
+
+fn is_key_problem(e: &anyhow::Error) -> bool {
+    matches!(
+        e.downcast_ref(),
+        Some(wsf_core::Error::KeyLost { .. } | wsf_core::Error::KeyUnreadable { .. })
+    )
 }
 
 fn on_runtime(cli: Cli) -> Result<()> {
@@ -192,13 +226,19 @@ async fn run(cli: Cli) -> Result<()> {
         .context("cannot find a data directory; pass --home or set WSF_HOME")?;
     match cli.command {
         Command::Id => {
-            let identity = Identity::load_or_create(&home)?;
+            // Reads where the key is; only a node start moves it.
+            let store = key_store(&home);
+            let (identity, key) = Identity::load(&home, store.as_deref(), false)?;
             let name = wsf_core::device_name(&home, None)?;
             println!("id    {}", identity.id());
             println!("short {}", identity.id().short());
             println!("name  {name}");
             println!("home  {}", home.display());
+            println!("key   {key}");
         }
+        Command::Identity {
+            command: IdentityCommand::Reset { yes },
+        } => reset_identity(&home, yes)?,
         Command::Discover { secs } => {
             let own = std::fs::read(home.join("identity.crt"))
                 .ok()
@@ -252,6 +292,39 @@ async fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
+/// The OS credential store for the identity key. `WSF_KEY_STORE=file` keeps
+/// the key in its file: the tests that start `wsf` set it, so that they never
+/// touch the keychain or the Secret Service of whoever runs them.
+fn key_store(home: &Path) -> Option<Box<dyn wsf_core::identity::KeyStore>> {
+    if std::env::var_os("WSF_KEY_STORE").is_some_and(|v| v == "file") {
+        return None;
+    }
+    wsf_platform::key_store(home)
+}
+
+/// `wsf identity reset`: refused while a node runs on the home.
+fn reset_identity(home: &Path, yes: bool) -> Result<()> {
+    let _lock = lock_home(home).map_err(|e| match e {
+        wsf_core::Error::AlreadyRunning(_) => {
+            anyhow::anyhow!("{e}; stop it first, for example with `wsf console shutdown`")
+        }
+        e => e.into(),
+    })?;
+    if !yes {
+        println!(
+            "this deletes this device's identity key (also from the OS credential store), \
+             identity.crt and peers.json in {}; the next start makes a new identity, and \
+             every paired device must be paired again. Run it with --yes to do it.",
+            home.display()
+        );
+        return Ok(());
+    }
+    let store = key_store(home);
+    Identity::reset(home, store.as_deref())?;
+    println!("deleted this device's identity and its pairings; the next start makes a new one");
+    Ok(())
+}
+
 /// Runs the node with the control channel until `shutdown`, Ctrl+C, or with
 /// `console` the console's `quit`.
 async fn serve(
@@ -299,6 +372,7 @@ async fn serve(
         audio_host,
         // Touches nothing until an action runs or `monitors` asks.
         desktop: Some(wsf_platform::desktop(&home)),
+        key_store: key_store(&home),
         ..NodeConfig::new(home.clone())
     };
     let node = Arc::new(Node::start(cfg).await?);

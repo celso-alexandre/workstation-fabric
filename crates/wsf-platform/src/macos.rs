@@ -21,6 +21,7 @@ mod decode;
 mod desktop;
 mod encode;
 mod host;
+mod keys;
 mod present;
 #[cfg(test)]
 mod video_tests;
@@ -71,6 +72,7 @@ pub use audio::audio_host;
 pub use clipboard::clipboard;
 pub use desktop::desktop;
 pub use host::display_host;
+pub use keys::key_store;
 pub use present::{show_test_pictures, with_app};
 pub use viewer::display_viewer;
 

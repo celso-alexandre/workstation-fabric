@@ -409,6 +409,7 @@ impl Service {
             desktop: node.desktop(),
             monitors,
             monitors_at,
+            key_storage: node.key_storage().to_string(),
         }
     }
 }

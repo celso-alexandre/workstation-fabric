@@ -69,6 +69,7 @@ mod duplicate;
 mod encode;
 mod gpu;
 mod host;
+mod keys;
 mod mf;
 mod present;
 #[cfg(test)]
@@ -82,6 +83,7 @@ pub use audio::audio_host;
 pub use clipboard::clipboard;
 pub use desktop::desktop;
 pub use host::display_host;
+pub use keys::key_store;
 pub use viewer::display_viewer;
 
 /// Makes the process per-monitor DPI aware (v2) once, so screens, hooks,

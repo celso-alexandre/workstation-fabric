@@ -19,6 +19,9 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_millis(100);
 /// How often snapshots are fetched while the window shows display counters.
 const POLL: Duration = Duration::from_secs(1);
+/// The exit code of `wsf service` when the identity key is lost or cannot be
+/// read.
+const EXIT_KEY: i32 = 3;
 
 /// From GPUI to the service.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +44,10 @@ pub enum ToService {
     /// Fetch a snapshot every second (`true`), or only after `changed`. The
     /// counters of running displays change without a `changed` event.
     Poll(bool),
+    /// While the service is stopped: delete this device's identity and every
+    /// pairing (`wsf identity reset --yes`), then start the service, which
+    /// makes a new identity.
+    NewIdentity,
 }
 
 /// The state of the connection, for the window and the tray.
@@ -53,6 +60,9 @@ pub enum ServiceState {
     /// The service speaks another control protocol version; the text names
     /// both.
     Mismatch(String),
+    /// The service stopped at its start because the identity key is lost or
+    /// cannot be read (exit code 3); the last line of service.log.
+    KeyProblem(String),
 }
 
 /// From the service to GPUI.
@@ -115,6 +125,8 @@ impl Bridge {
 enum ConnectError {
     Mismatch(String),
     Other(String),
+    /// The last line of service.log of a service that exited with code 3.
+    KeyProblem(String),
 }
 
 /// How a connection ended.
@@ -168,6 +180,9 @@ async fn run(
                     mismatch = Some(text.clone());
                     send(FromService::State(ServiceState::Mismatch(text)));
                 }
+                Err(ConnectError::KeyProblem(line)) => {
+                    send(FromService::State(ServiceState::KeyProblem(line)));
+                }
                 Err(ConnectError::Other(reason)) => {
                     send(FromService::State(ServiceState::Stopped(reason)));
                 }
@@ -208,6 +223,12 @@ async fn run(
             }),
             ToService::Answer { .. } => {}
             ToService::Poll(on) => poll = on,
+            ToService::NewIdentity => match new_identity(&home).await {
+                Ok(()) => connect = true,
+                Err(e) => send(FromService::State(ServiceState::Stopped(format!(
+                    "cannot make a new identity: {e}"
+                )))),
+            },
         }
     }
 }
@@ -270,7 +291,7 @@ async fn serve(
                         Err(e) => return lost(e),
                     }
                 }
-                Ok(ToService::Reconnect) => {}
+                Ok(ToService::Reconnect | ToService::NewIdentity) => {}
                 Ok(ToService::Poll(on)) => {
                     if on && !*poll {
                         ticker.reset();
@@ -340,6 +361,14 @@ async fn connect_or_start(
                     .then(|| child.as_mut()?.try_wait().ok().flatten())
                     .flatten();
                 if let Some(status) = exited {
+                    if status.code() == Some(EXIT_KEY) {
+                        let text = fs::read_to_string(&log).unwrap_or_default();
+                        return Err(ConnectError::KeyProblem(
+                            crate::model::last_line(&text)
+                                .unwrap_or_default()
+                                .to_string(),
+                        ));
+                    }
                     return Err(ConnectError::Other(format!(
                         "the background service stopped at its start ({status}); see {}",
                         log.display()
@@ -389,27 +418,28 @@ async fn stopped(home: &Path) -> Result<(), String> {
     }
 }
 
-/// Starts `wsf service` from the app's directory, detached, without a
-/// console window; its stderr goes to `<home>/service.log`.
-fn start_service(home: &Path) -> io::Result<Child> {
+/// `wsf --home <home>` from the app's directory, without a console window.
+fn wsf(home: &Path) -> io::Result<(Command, PathBuf)> {
     let name = if cfg!(windows) { "wsf.exe" } else { "wsf" };
     let exe = std::env::current_exe()?.with_file_name(name);
-    fs::create_dir_all(home)?;
-    let log = File::create(home.join("service.log"))?;
     let mut command = Command::new(&exe);
-    command
-        .arg("--home")
-        .arg(home)
-        .arg("service")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(log);
+    command.arg("--home").arg(home).stdin(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    Ok((command, exe))
+}
+
+/// Starts `wsf service` from the app's directory, detached, without a
+/// console window; its stderr goes to `<home>/service.log`.
+fn start_service(home: &Path) -> io::Result<Child> {
+    let (mut command, exe) = wsf(home)?;
+    fs::create_dir_all(home)?;
+    let log = File::create(home.join("service.log"))?;
+    command.arg("service").stdout(Stdio::null()).stderr(log);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -418,6 +448,22 @@ fn start_service(home: &Path) -> io::Result<Child> {
     command
         .spawn()
         .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", exe.display())))
+}
+
+/// Runs `wsf identity reset --yes` from the app's directory: deletes this
+/// device's identity and every pairing. Fails while a node holds the home.
+async fn new_identity(home: &Path) -> Result<(), String> {
+    let (mut command, exe) = wsf(home).map_err(|e| e.to_string())?;
+    command.args(["identity", "reset", "--yes"]);
+    let out = tokio::task::spawn_blocking(move || command.output())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{}: {e}", exe.display()))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    Err(crate::model::last_line(&err).map_or_else(|| out.status.to_string(), str::to_string))
 }
 
 /// Stops a service that speaks another protocol version: says hello in its

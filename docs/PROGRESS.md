@@ -69,6 +69,11 @@ Windows PC, key maps, locking, pairing and reconnection.
   monitor's input over DDC/CI (Windows, Linux, macOS on Apple silicon), and
   holding notifications while controlled (KDE Plasma and GNOME, with GNOME's
   restore file after a crash).
+- Identity keys in the OS stores (D64): the macOS login keychain and its
+  prompts, a Secret Service on a real Linux desktop (gnome-keyring, KWallet,
+  a locked keyring's unlock prompt), DPAPI under a real install's home, the
+  move of a real install's key across two starts, and the app's card for a
+  lost key with its buttons clicked.
 
 ## Phase 7 status (2026-12-21)
 
@@ -77,7 +82,22 @@ D64 to D70 ([DECISIONS.md](DECISIONS.md)), research in
 
 ### Key storage
 
-Not built yet.
+D64. The identity key moves from `identity.key` into the OS credential
+store over two node starts and keeps the device ID; a lost or unreadable key
+stops the service with exit code 3, and the app offers "Try again" and "Make
+a new identity…" (`wsf identity reset --yes`). Details in
+[SECURITY.md](SECURITY.md#key-storage). The tests below ran on Windows and
+in WSL (Ubuntu 26.04) on 2026-12-21, in temporary homes; no real home was
+moved and nothing was written to this PC's Credential Manager.
+
+| Item | Status | Evidence |
+|---|---|---|
+| The move over two starts, the marker, the fallback, lost and unreadable keys, the leftover file, `wsf id` and reset | Unit-tested | Unit tests with a store in memory: a new identity goes pending then moved across starts with one device ID; a store that accepts items without keeping them keeps the file pending and gets the key at each start; an unusable store leaves the file; a lost item and an unreadable store give their own errors and no new identity; a leftover file goes once it matches and is given again when the store lost the key; loading without migrating moves and deletes nothing; reset removes the identity, the marker and `peers.json`; an unknown store word is refused |
+| `wsf service` exit code 3, `wsf identity reset` | Done in simulation | CLI test: a home whose marker names a store the process does not use stops `wsf service` with code 3 and the one line; reset without `--yes` deletes nothing, with it the next `wsf id` has a new ID |
+| Windows data protection (DPAPI) | Unit-tested | On the Windows PC in a temporary home: a round trip through `identity.key.dpapi`, which holds no plain key bytes; a changed blob and other entropy do not decrypt |
+| Linux Secret Service | Done in simulation | `scripts/linux-secret-service-test.sh` in WSL with gnome-keyring 50 on a private bus: no provider and no default keyring are unavailable; put, replace, get and delete in a keyring started by bus activation; the item read back after a restart of the daemon; a locked keyring with no prompter fails at once (gnome-keyring dismisses the prompt). A unit test: a call that never answers gives up at its limit |
+| macOS login keychain | Type-checked | `scripts/macos-typecheck/run.sh`; the gated keychain test never ran |
+| App: the Identity key row on Diagnostics, the card for a lost or unreadable key | Unit-tested | Model tests of the row's text and state, an older service without the field, the card's title from the log's last line. Never rendered or clicked |
 
 ### File transfer
 

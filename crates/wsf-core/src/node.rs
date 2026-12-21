@@ -37,6 +37,7 @@ use crate::audio::{AudioConfig, AudioHost, AudioSource};
 use crate::context::{ContextAction, ContextId, ContextReport, ContextStore, ItemReport};
 use crate::desktop::{Desktop, DesktopAbilities, Monitor};
 use crate::discovery::{self, DiscoveredPeer, Discovery};
+use crate::identity::KeyStore;
 use crate::kvm::{InputInjector, Layout, Lease, Ownership, Side};
 use crate::pairing::{self, Exchange, Local, PendingPairing, format_code};
 use crate::protocol::{
@@ -167,6 +168,9 @@ pub struct NodeConfig {
     /// Runs the local actions of contexts and holds notifications. Without
     /// one, every action fails with what this device cannot do.
     pub desktop: Option<Box<dyn Desktop>>,
+    /// The OS credential store the identity key moves into. Without one it
+    /// stays in `identity.key`.
+    pub key_store: Option<Box<dyn KeyStore>>,
 }
 
 impl NodeConfig {
@@ -184,6 +188,7 @@ impl NodeConfig {
             clipboard: None,
             audio_host: None,
             desktop: None,
+            key_store: None,
         }
     }
 }
@@ -423,6 +428,8 @@ struct Inner {
     /// Runtime the node was started on; all node tasks run there.
     rt: tokio::runtime::Handle,
     identity: Identity,
+    /// Where the identity key is, for people.
+    key_storage: String,
     name: String,
     platform: PlatformInfo,
     timeouts: Timeouts,
@@ -489,7 +496,7 @@ impl Node {
     /// and starts the accept loop, dial supervisors and discovery.
     pub async fn start(cfg: NodeConfig) -> Result<Node> {
         let home_lock = lock_home(&cfg.home)?;
-        let identity = Identity::load_or_create(&cfg.home)?;
+        let (identity, key_storage) = Identity::load(&cfg.home, cfg.key_store.as_deref(), true)?;
         let name = device_name(&cfg.home, cfg.device_name.as_deref())?;
         let trust = TrustStore::load(&cfg.home)?;
         let layout = Layout::load(&cfg.home)?;
@@ -525,6 +532,7 @@ impl Node {
         let inner = Arc::new(Inner {
             rt: tokio::runtime::Handle::current(),
             identity,
+            key_storage,
             name,
             platform: PlatformInfo::detect(),
             timeouts: t,
@@ -628,6 +636,12 @@ impl Node {
 
     pub fn id(&self) -> DeviceId {
         self.inner.identity.id()
+    }
+
+    /// Where the identity key is, for people: "macOS keychain", "a file in
+    /// the home, moving to Secret Service".
+    pub fn key_storage(&self) -> &str {
+        &self.inner.key_storage
     }
 
     pub fn name(&self) -> &str {

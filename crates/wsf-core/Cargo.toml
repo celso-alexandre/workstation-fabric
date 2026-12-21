@@ -26,3 +26,6 @@ socket2 = "0.6.7"
 thiserror = "2.0.21"
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
 tracing.workspace = true
+# Wipes identity key bytes read from a file or an OS store; already in the
+# tree through rustls.
+zeroize = "1.9.2"

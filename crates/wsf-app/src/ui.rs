@@ -621,6 +621,8 @@ pub struct MainWindow {
     /// The device of the Devices and Key maps pages.
     selected: Option<DeviceId>,
     confirm_unpair: bool,
+    /// The key card asks whether to make a new identity.
+    confirm_new_identity: bool,
     chooser: Option<Chooser>,
     events: LineFilter,
     /// Whether the bridge was asked to poll for display counters.
@@ -698,6 +700,7 @@ impl MainWindow {
             page: Page::Devices,
             selected: None,
             confirm_unpair: false,
+            confirm_new_identity: false,
             chooser: None,
             events: LineFilter::All,
             polling: false,
@@ -1559,8 +1562,11 @@ impl MainWindow {
         let store = self.store.read(cx);
         let bridge = store.bridge.clone();
         let mut banners = Vec::new();
+        let mut key_problem = None;
         match &store.state {
             ServiceState::Connected => {}
+            // Built last: its buttons need the context the store borrows.
+            ServiceState::KeyProblem(line) => key_problem = Some(line.clone()),
             ServiceState::Connecting => banners.push(
                 ui.banner(
                     "connecting",
@@ -1639,7 +1645,51 @@ impl MainWindow {
                     .into_any_element(),
             );
         }
+        if let Some(line) = key_problem {
+            banners.insert(0, self.key_card(ui, line, cx));
+        }
         banners
+    }
+
+    /// The service stopped over its identity key: the last line of its log,
+    /// "Try again", and "Make a new identity…", which asks in place first.
+    fn key_card(&self, ui: &Ui, line: String, cx: &mut Context<Self>) -> AnyElement {
+        let card = ui.banner("key", model::key_problem_title(&line), Some(line), true);
+        let actions = div().flex().items_center().gap(px(10.));
+        let actions = if self.confirm_new_identity {
+            actions
+                .child(ui.text("new-identity-question", model::NEW_IDENTITY_QUESTION))
+                .child(
+                    ui.button("new-identity-confirm", "Make a new identity", Kind::Danger)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirm_new_identity = false;
+                            this.bridge.send(ToService::NewIdentity);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    ui.button("new-identity-cancel", "Cancel", Kind::Normal)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirm_new_identity = false;
+                            cx.notify();
+                        })),
+                )
+        } else {
+            let bridge = self.bridge.clone();
+            actions
+                .child(
+                    ui.button("key-retry", "Try again", Kind::Primary)
+                        .on_click(move |_, _, _| bridge.send(ToService::Reconnect)),
+                )
+                .child(
+                    ui.button("new-identity", "Make a new identity…", Kind::Normal)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirm_new_identity = true;
+                            cx.notify();
+                        })),
+                )
+        };
+        card.child(actions).into_any_element()
     }
 
     fn devices(&mut self, ui: &Ui, cx: &mut Context<Self>) -> impl IntoElement {

@@ -24,6 +24,7 @@ mod audio;
 mod cuda;
 mod desktop;
 mod host;
+mod keys;
 mod library;
 mod nvdec;
 mod nvenc;
@@ -38,6 +39,7 @@ mod wayland;
 pub use audio::audio_host;
 pub use desktop::desktop;
 pub use host::display_host;
+pub use keys::key_store;
 pub use viewer::display_viewer;
 
 use std::os::unix::net::UnixStream;

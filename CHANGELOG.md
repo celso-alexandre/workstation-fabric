@@ -108,8 +108,22 @@ publish a version without a section in this file.
   example a Shortcut run through `/usr/bin/shortcuts`), and "Switch a
   monitor's input…" also offers the standard inputs a monitor does not list,
   USB-C among them. Never clicked: unit tests and offscreen renders only.
+- `wsf identity reset --yes` deletes this device's identity and every
+  pairing while no node runs; the next start makes a new identity, and
+  paired devices must be paired again. Without `--yes` it only says what it
+  would delete.
+- When the identity key is lost or cannot be read, `wsf service` and `wsf
+  run` stop with exit code 3 and one line, and the app shows that line with
+  "Try again" and "Make a new identity…". The Diagnostics page and `wsf id`
+  say where the key is. Never clicked: unit tests only.
 
 ### Changed
+
+- The identity key moves into the OS credential store at the next starts,
+  keeping the device ID and every pairing: Windows data protection (DPAPI),
+  the macOS login keychain, or the Secret Service of a Linux desktop. Where
+  none can be used, it stays in `identity.key`. Tested on Windows and
+  against gnome-keyring on a private bus; the keychain never ran on a Mac.
 
 - The Windows display driver and a Windows virtual microphone are out of
   scope for now: both need Microsoft's driver signing, and the app works
