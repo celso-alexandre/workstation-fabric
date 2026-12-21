@@ -3255,18 +3255,45 @@ const SHORT_NAME: usize = 40;
 /// with an ellipsis, so its end, the extensions, stays. A name padded to push
 /// `.exe` out of view keeps it.
 pub fn short_name(name: &str, max: usize) -> String {
-    let chars: Vec<char> = name.chars().collect();
-    if chars.len() <= max {
+    fit(name, max, |_| 1)
+}
+
+/// `name` in at most `max` units, each character counting `width` units,
+/// cut in the middle with an ellipsis (one unit) so the end stays.
+fn fit(name: &str, max: usize, width: impl Fn(char) -> usize) -> String {
+    let total: usize = name.chars().map(&width).sum();
+    if total <= max {
         return name.to_string();
     }
-    let tail = max / 2;
-    let head = max - tail - 1;
-    let (start, end) = (&chars[..head], &chars[chars.len() - tail..]);
-    format!(
-        "{}…{}",
-        start.iter().collect::<String>(),
-        end.iter().collect::<String>()
-    )
+    if max == 0 {
+        return String::new();
+    }
+    // The end gets half of what is left after the ellipsis, the start the
+    // rest; a character that does not fit whole is left out.
+    let room = max - 1;
+    let mut tail_room = room / 2;
+    let mut end = Vec::new();
+    for c in name.chars().rev() {
+        let w = width(c);
+        if w > tail_room {
+            break;
+        }
+        tail_room -= w;
+        end.push(c);
+    }
+    let mut head_room = room - (room / 2 - tail_room);
+    let mut start = String::new();
+    for c in name.chars() {
+        let w = width(c);
+        if w > head_room {
+            break;
+        }
+        head_room -= w;
+        start.push(c);
+    }
+    start.push('…');
+    start.extend(end.into_iter().rev());
+    start
 }
 
 /// The tray's line of each running or waiting transfer, with Cancel. The
@@ -3314,10 +3341,13 @@ pub fn tray_status(service: ServiceView<'_>) -> (String, bool) {
                 Direction::Incoming => "receiving",
             };
             let percent = (t.done.min(t.size) * 100).checked_div(t.size).unwrap_or(0);
-            format!(
-                "{TITLE} · {verb} {} · {percent}%",
-                short_name(&t.name, SHORT_NAME)
-            )
+            let (before, after) = (format!("{TITLE} · {verb} "), format!(" · {percent}%"));
+            // The name gets what the rest leaves of Windows' limit, counted
+            // as Windows counts it: in UTF-16 units.
+            let units = |text: &str| text.encode_utf16().count();
+            let room = TOOLTIP_UNITS.saturating_sub(units(&before) + units(&after));
+            let name = fit(&t.name, room.min(SHORT_NAME), char::len_utf16);
+            format!("{before}{name}{after}")
         }
         many => {
             let (done, size) = many
@@ -3327,12 +3357,11 @@ pub fn tray_status(service: ServiceView<'_>) -> (String, bool) {
             format!("{TITLE} · {} files · {percent}%", many.len())
         }
     };
-    let mut end = text.len().min(127);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (text[..end].to_string(), true)
+    (text, true)
 }
+
+/// The most UTF-16 units of a tray tooltip Windows shows.
+const TOOLTIP_UNITS: usize = 127;
 
 /// "Save received files in" of the Settings page.
 pub fn folder_detail(snapshot: &Snapshot) -> String {
@@ -5711,7 +5740,7 @@ mod tests {
         s.transfers.truncate(1);
         s.transfers[0].name = "ü".repeat(200);
         let (tip, _) = tray_status(ServiceView::Connected(&s));
-        assert!(tip.len() <= 127, "{}", tip.len());
+        assert!(tip.encode_utf16().count() <= 127, "{tip}");
         assert!(!tray_status(ServiceView::Stopped).1);
     }
     /// The review's cases: a name made to hide its real extension keeps it
@@ -5725,6 +5754,23 @@ mod tests {
         let spaces = format!("invoice{}.exe", " ".repeat(50));
         assert!(short_name(&spaces, 40).ends_with(".exe"));
         assert_eq!(short_name("notes.txt", 40), "notes.txt");
+        // Tiny budgets do not panic.
+        assert_eq!(short_name(&padded, 0), "");
+        assert_eq!(short_name(&padded, 1), "…");
+        assert_eq!(short_name(&padded, 2), "a…");
+        // The tooltip counts UTF-16 units against Windows' 127 and keeps the
+        // extension of a name in characters outside ASCII.
+        let cjk = format!("{}.pdf.exe", "報告書📄".repeat(30));
+        let mut wide = snapshot(vec![peer(MAC, "Mac", true)]);
+        wide.transfers = vec![transfer(
+            1,
+            Direction::Incoming,
+            &cjk,
+            TransferState::Running,
+        )];
+        let (tip, _) = tray_status(ServiceView::Connected(&wide));
+        assert!(tip.encode_utf16().count() <= 127, "{tip}");
+        assert!(tip.ends_with(".pdf.exe · 35%"), "{tip}");
         let mut s = snapshot(vec![peer(MAC, "Mac", true)]);
         s.transfers = vec![transfer(
             1,

@@ -1040,8 +1040,11 @@ Each end reports who cancelled. On the receiver, `deny <peer> files`, unpairing
 and the end of the session abort a running incoming transfer from that peer
 and delete its partial file, and so does a new session with that peer for a
 transfer still arriving on an older connection (which is gone even if this
-end has not noticed yet), so the peer can send again at once; a transfer that
-is stopping no longer counts as running. Unpairing and the end of the session
+end has not noticed yet), so the peer can send again at once, and so does an offer on the peer's
+active session for transfers on its other connections (after two dials at
+once the receiver may see the winner first). A transfer that is stopping, or
+whose connection closed, no longer counts for its peer but still counts
+toward the 4 in all until it ended. Unpairing and the end of the session
 also end outgoing ones, and a stopping service ends all of them. A cancel on the sender
 after its last byte went out comes too late and is ignored: the receiver's
 answer decides.
@@ -1052,7 +1055,9 @@ A node sends one file at a time to each peer. Further files wait in a queue,
 at most 32 for all peers together; more are refused locally. A file in the
 queue can be cancelled without anything reaching the peer. A file's size is
 read again when its turn comes. While the peer has no session the files wait;
-the next one starts when a session with that peer comes up. No resume and no
+the next one starts when a session with that peer comes up; one whose session
+went before its stream opened waits again. A file whose session lost to
+another one goes again, whole, on the session that won. No resume and no
 folders.
 
 ### Limits

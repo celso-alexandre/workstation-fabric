@@ -97,9 +97,7 @@ impl Pair {
     /// A file of `size` bytes in the source folder, its bytes a pattern of
     /// `seed`.
     fn file(&self, name: &str, size: usize, seed: u8) -> (PathBuf, Vec<u8>) {
-        let bytes: Vec<u8> = (0..size)
-            .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed))
-            .collect();
+        let bytes = pattern(size, seed);
         let path = self.source.join(name);
         std::fs::write(&path, &bytes).unwrap();
         (path, bytes)
@@ -124,6 +122,21 @@ async fn ready_session(node: &Node, peer: DeviceId) {
 fn transfer(node: &Node, id: u32) -> TransferInfo {
     let list = node.files().transfers;
     list.into_iter().find(|t| t.id == id).expect("transfer")
+}
+
+/// `size` bytes repeating a block of 256 made from `seed`, built with copies:
+/// a byte at a time takes long in a debug build on a loaded machine, on the
+/// thread both nodes run on.
+fn pattern(size: usize, seed: u8) -> Vec<u8> {
+    let block: Vec<u8> = (0..=255u8)
+        .map(|i| i.wrapping_mul(31).wrapping_add(seed))
+        .collect();
+    let mut bytes = Vec::with_capacity(size);
+    while bytes.len() < size {
+        let take = (size - bytes.len()).min(block.len());
+        bytes.extend_from_slice(&block[..take]);
+    }
+    bytes
 }
 
 /// The only transfer `node` knows from `peer` in `direction`, once it is in
@@ -298,17 +311,16 @@ async fn the_sender_checks_its_file_and_the_peer() {
 /// A transfer that runs slowly enough to be stopped midway: the proxy holds
 /// `a`'s packets back.
 async fn running(pair: &Pair, size: usize) -> (u32, Vec<u8>) {
-    pair.sim
-        .as_ref()
-        .unwrap()
-        .set_pace(Duration::from_millis(1));
+    // The file's data waits in the proxy: the transfer is accepted and stays
+    // running until the test lets it go, whatever the machine's speed.
+    pair.sim.as_ref().unwrap().hold(true);
     let (path, bytes) = pair.file("movie.mkv", size, 3);
     let id = pair.a.send_file(pair.b.id(), &path).unwrap();
     let mut rx = pair.b.subscribe();
-    until(&mut rx, "bytes arriving", || {
+    until(&mut rx, "the file accepted", || {
         let list = pair.b.files().transfers;
         list.iter()
-            .any(|t| t.state == TransferState::Running && t.done > 0)
+            .any(|t| t.state == TransferState::Running && t.file.is_some())
     })
     .await;
     (id, bytes)
@@ -426,26 +438,49 @@ async fn control_holds_while_a_file_runs_under_loss() {
     })
     .await;
     sim.set_loss(2);
-    let bytes: Vec<u8> = (0..(8u32 << 20)).map(|i| (i % 251) as u8).collect();
+    // A paced link: about 1.2 MB/s for the file's packets, so 2 MB run for
+    // a second or more however fast the machine is.
+    sim.set_pace(Duration::from_millis(1));
+    let bytes = pattern(2 << 20, 9);
     let path = source.join("dataset.bin");
     std::fs::write(&path, &bytes).unwrap();
     let id = a.send_file(b_id, &path).unwrap();
-    // The pointer moves while the transfer runs, and at least once after it
-    // started, however fast the file goes: the test does not depend on how
-    // long 8 MB takes.
+    let incoming_running = || {
+        let list = b.files().transfers;
+        list.iter()
+            .any(|t| t.state == TransferState::Running && t.done > 0)
+    };
+    let moves_landed = || {
+        let events = recorder.events();
+        let moves = events
+            .iter()
+            .filter(|e| matches!(e, InjectEvent::MoveTo { .. }));
+        moves.count()
+    };
+    // Motions while the file runs: one must land at the receiver while its
+    // transfer is still running there, between two checks of its state.
+    let mut landed_while_running = false;
     let mut moves = 0;
-    loop {
+    while !transfer(&a, id).state.is_finished() {
         let step = if moves % 2 == 0 { 5 } else { -5 };
-        capture.motion(1920 + 160 + step, 100);
+        let before = moves_landed();
+        let running_before = incoming_running();
+        // An offset from the parking point, back and forth: each motion moves
+        // the peer's pointer, so each lands as a move there.
+        capture.motion(960 + step, 540);
         moves += 1;
-        if transfer(&a, id).state.is_finished() {
-            break;
-        }
         tokio::time::sleep(Duration::from_millis(20)).await;
+        if running_before && moves_landed() > before && incoming_running() {
+            landed_while_running = true;
+        }
         assert!(moves < 3000, "the transfer did not end");
     }
     assert_eq!(transfer(&a, id).state, TransferState::Sent);
     assert_eq!(std::fs::read(folder.join("dataset.bin")).unwrap(), bytes);
+    assert!(
+        landed_while_running,
+        "no pointer move landed while the file ran ({moves} motions)"
+    );
     assert!(matches!(a.ownership(), Ownership::Controlling { peer, .. } if peer == b_id));
     assert!(matches!(b.ownership(), Ownership::ControlledBy { peer, .. } if peer == a_id));
     for rx in [&mut ea, &mut eb] {
@@ -456,20 +491,6 @@ async fn control_holds_while_a_file_runs_under_loss() {
                 Err(_) => break,
             }
         }
-    }
-    // Pointer moves still reach the peer: datagrams may be lost at 2 %, so
-    // the controller keeps moving until one lands, within a bound.
-    let moved = |r: &Recorder| {
-        r.events()
-            .iter()
-            .any(|e| matches!(e, InjectEvent::MoveTo { .. }))
-    };
-    let mut more = 0;
-    while !moved(&recorder) {
-        capture.motion(1920 + 160 + if more % 2 == 0 { 5 } else { -5 }, 100);
-        more += 1;
-        assert!(more < 250, "no pointer move reached the peer");
-        tokio::time::sleep(Duration::from_millis(20)).await;
     }
     sim.set_loss(0);
     a.shutdown().await;
@@ -812,11 +833,11 @@ async fn the_next_start_removes_what_a_crash_left() {
 #[tokio::test]
 async fn a_file_put_in_the_reserved_place_is_never_replaced() {
     let pair = Pair::start(true, true).await;
-    let (_, bytes) = running(&pair, 4 << 20).await;
+    let (_, bytes) = running(&pair, 1 << 20).await;
     let reserved = pair.folder.join("movie.mkv");
     std::fs::remove_file(&reserved).unwrap();
     std::fs::write(&reserved, b"the user's own").unwrap();
-    pair.sim.as_ref().unwrap().set_pace(Duration::ZERO);
+    pair.sim.as_ref().unwrap().hold(false);
     let got = wait_transfer(&pair.b, Direction::Incoming, "saved", finished).await;
     assert_eq!(got.state, TransferState::Saved);
     let saved = pair.folder.join("movie (1).mkv");
@@ -860,7 +881,7 @@ async fn queued_files_wait_for_the_connection() {
             pair.a.files().transfers
         );
     }
-    sim.set_pace(Duration::ZERO);
+    sim.hold(false);
     sim.set_blackhole(false);
     until(&mut rx, "queued files sent", || {
         queued

@@ -1,6 +1,7 @@
 //! Shared helpers for the loopback integration tests.
 #![allow(dead_code)]
 
+use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -9,6 +10,7 @@ use std::time::Duration;
 
 use tokio::net::UdpSocket;
 use tokio::sync::{Notify, broadcast, mpsc};
+use tokio::time::Instant;
 use wsf_core::kvm::{CaptureFilter, Captured, InjectEvent, InputInjector, Lease, Verdict};
 use wsf_core::protocol::{ALPN_SESSION, Button, Hello, ScreenInfo, read_frame, write_frame};
 use wsf_core::{
@@ -39,7 +41,7 @@ pub fn timeouts() -> Timeouts {
         window_wait: Duration::from_millis(600),
         window_retry: Duration::from_millis(20),
         desktop_call: Duration::from_secs(5),
-        file_stall: Duration::from_secs(5),
+        file_stall: Duration::from_secs(10),
     }
 }
 
@@ -407,6 +409,13 @@ pub async fn raw_session_minor(
     Ok((conn, send, recv, reply))
 }
 
+/// Packets up to this size pass a paced proxy at once.
+pub const SMALL_PACKET: usize = 300;
+/// Large packets a paced proxy holds; more are dropped.
+pub const PACE_QUEUE: usize = 128;
+/// How far a paced proxy makes up for a late timer.
+const CATCH_UP: Duration = Duration::from_millis(20);
+
 /// UDP impairment proxy for one client. The client sends to
 /// [`addr`](NetSim::addr); the proxy forwards from its own upstream socket to
 /// the target and relays replies back. Drops packets with a per-direction
@@ -420,9 +429,11 @@ pub struct NetSim {
     pub blackhole: Arc<AtomicBool>,
     /// Packets dropped so far, both directions.
     pub dropped: Arc<AtomicU32>,
-    /// Microseconds the proxy waits after each packet it forwards client ->
-    /// target, which caps that direction's rate; 0: no wait.
+    /// Microseconds between two large packets client -> target (see
+    /// [`NetSim::set_pace`]); 0: no pacing.
     pub pace_us: Arc<AtomicU64>,
+    /// While set, large packets client -> target wait and none leaves.
+    pub held: Arc<AtomicBool>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -437,6 +448,8 @@ impl NetSim {
         let dropped = Arc::new(AtomicU32::new(0));
         let pace_us = Arc::new(AtomicU64::new(0));
         let pace = pace_us.clone();
+        let held = Arc::new(AtomicBool::new(false));
+        let hold = held.clone();
         let (up, down, hole) = (loss_up.clone(), loss_down.clone(), blackhole.clone());
         let count = dropped.clone();
         let task = tokio::spawn(async move {
@@ -457,17 +470,37 @@ impl NetSim {
             };
             let mut client: Option<SocketAddr> = None;
             let (mut a, mut b) = (vec![0u8; 65536], vec![0u8; 65536]);
+            // Large packets waiting while paced, and when the next may go.
+            let mut queue: VecDeque<Vec<u8>> = VecDeque::new();
+            let mut next = Instant::now();
             loop {
+                let paced = Duration::from_micros(pace.load(Ordering::Relaxed));
+                let waiting = !queue.is_empty() && !hold.load(Ordering::Relaxed);
                 tokio::select! {
                     Ok((n, from)) = front.recv_from(&mut a) => {
                         client = Some(from);
-                        if !drop_packet(&up) {
+                        if drop_packet(&up) {
+                            continue;
+                        }
+                        let holding = hold.load(Ordering::Relaxed);
+                        if n <= SMALL_PACKET || (paced.is_zero() && !holding && queue.is_empty()) {
                             let _ = upstream.send_to(&a[..n], target).await;
+                        } else if queue.len() < PACE_QUEUE {
+                            queue.push_back(a[..n].to_vec());
+                        } else {
+                            count.fetch_add(1, Ordering::Relaxed);
                         }
-                        let wait = pace.load(Ordering::Relaxed);
-                        if wait > 0 {
-                            tokio::time::sleep(Duration::from_micros(wait)).await;
+                    }
+                    () = tokio::time::sleep_until(next), if waiting => {
+                        let now = Instant::now();
+                        if let Some(packet) = queue.pop_front()
+                            && !hole.load(Ordering::Relaxed)
+                        {
+                            let _ = upstream.send_to(&packet, target).await;
                         }
+                        // One packet per `paced` on average: a late timer is
+                        // made up, a pause is not.
+                        next = (next + paced).max(now.checked_sub(CATCH_UP).unwrap_or(now));
                     }
                     Ok((n, _)) = upstream.recv_from(&mut b) => {
                         if let Some(client) = client && !drop_packet(&down) {
@@ -484,6 +517,7 @@ impl NetSim {
             blackhole,
             dropped,
             pace_us,
+            held,
             task,
         }
     }
@@ -501,7 +535,22 @@ impl NetSim {
         self.blackhole.store(on, Ordering::Relaxed);
     }
 
-    /// Slows client -> target down to about one packet per `pace`.
+    /// Holds large packets client -> target (`true`): they wait in the queue
+    /// and none leaves, so a file stops moving at once and stays running,
+    /// however fast the machine is; small ones still pass, so the session
+    /// lives. `false` lets them go at the pace set.
+    pub fn hold(&self, on: bool) {
+        self.held.store(on, Ordering::Relaxed);
+        // The proxy's loop sees the change at its next packet; keepalives
+        // come every quarter of a second.
+    }
+
+    /// Slows client -> target down: packets over [`SMALL_PACKET`] bytes (a
+    /// file's data) leave one per `pace` on average, through a queue of
+    /// [`PACE_QUEUE`] (more are dropped, as a router would); smaller ones
+    /// (acknowledgements, keepalives, input alone) pass at once. The proxy
+    /// never sleeps, so the other direction and the timing do not depend on
+    /// the timer's resolution or the machine's load.
     pub fn set_pace(&self, pace: Duration) {
         let micros = u64::try_from(pace.as_micros()).unwrap_or(u64::MAX);
         self.pace_us.store(micros, Ordering::Relaxed);

@@ -99,8 +99,8 @@ struct Entry {
     stop: watch::Sender<Option<Stop>>,
     /// Outgoing: the file to send.
     source: Option<PathBuf>,
-    /// Incoming: the connection it arrives on (`stable_id`).
-    conn: Option<usize>,
+    /// Incoming: the connection it arrives on.
+    conn: Option<quinn::Connection>,
 }
 
 impl Files {
@@ -179,14 +179,18 @@ impl Files {
             .fold(0, u64::saturating_add)
     }
 
-    /// Incoming transfers running and not asked to stop, from `peer` or
-    /// from all: one that is stopping no longer holds its place.
+    /// Incoming transfers running, from `peer` or from all. One that is
+    /// stopping, or whose connection closed, still counts toward the total
+    /// until it ended, but not for its peer: a peer that reconnects can send
+    /// again while its old transfer winds down.
     fn incoming_running(&self, peer: Option<DeviceId>) -> usize {
+        let live = |e: &Entry| {
+            e.stop.borrow().is_none() && e.conn.as_ref().is_none_or(|c| c.close_reason().is_none())
+        };
         let runs = |e: &&Entry| {
             e.info.direction == Direction::Incoming
                 && e.info.state == TransferState::Running
-                && e.stop.borrow().is_none()
-                && peer.is_none_or(|p| p == e.info.peer)
+                && peer.is_none_or(|p| p == e.info.peer && live(e))
         };
         self.list.iter().filter(runs).count()
     }
@@ -389,13 +393,16 @@ impl Inner {
 
     /// A session with `peer` on connection `conn` became the active one:
     /// incoming transfers from it on another connection stop, so that the
-    /// peer can send again at once.
+    /// peer can send again at once. Also those on the losing connection of a
+    /// simultaneous dial that is still open: that connection closes as a
+    /// duplicate within moments, ending them anyway, and waiting for its close
+    /// would leave the peer refused as busy until then.
     pub(super) fn session_replaced(&self, st: &mut State, peer: DeviceId, conn: usize) {
         let stale = |e: &&mut Entry| {
             e.info.peer == peer
                 && e.info.direction == Direction::Incoming
                 && e.info.state == TransferState::Running
-                && e.conn.is_some_and(|c| c != conn)
+                && e.conn.as_ref().is_some_and(|c| c.stable_id() != conn)
         };
         for entry in st.files.list.iter_mut().filter(stale) {
             entry.stop.send_replace(Some(Stop::Replaced));
@@ -442,8 +449,29 @@ impl Inner {
         let inner = self.clone();
         self.rt.spawn(async move {
             let (state, detail) = inner.send_stream(id, peer, &path, stop, &done).await;
-            inner.finish(id, state, detail);
+            match state {
+                TransferState::Failed(Problem::NotConnected) => inner.requeue(id),
+                state => inner.finish(id, state, detail),
+            }
         });
+    }
+
+    /// The session went between starting transfer `id` and opening its
+    /// stream: it waits again for the next session, unless a stop came.
+    fn requeue(self: &Arc<Self>, id: u32) {
+        let mut st = self.lock();
+        let Some(entry) = st.files.get_mut(id) else {
+            return;
+        };
+        let stopped = *entry.stop.borrow();
+        if let Some(stop) = stopped {
+            drop(st);
+            return self.finish(id, stop.state(), None);
+        }
+        entry.info.state = TransferState::Waiting;
+        let (info, peer) = (entry.info.clone(), entry.info.peer);
+        self.emit(NodeEvent::Transfer(info));
+        self.start_next(&mut st, peer);
     }
 
     /// Ends transfer `id` in `state`; `detail` is this device's own text.
@@ -483,15 +511,44 @@ impl Inner {
         id: u32,
         peer: DeviceId,
         path: &Path,
+        stop: watch::Receiver<Option<Stop>>,
+        done: &AtomicU64,
+    ) -> (TransferState, Option<String>) {
+        let session = self.lock().sessions.get(&peer).cloned();
+        let session = session.filter(|s| s.conn.close_reason().is_none());
+        let Some(session) = session else {
+            // The caller puts it back in the queue.
+            return (TransferState::Failed(Problem::NotConnected), None);
+        };
+        let sent = self.send_on(&session, id, path, stop, done).await;
+        // Another session with the peer took over (both devices dialed at
+        // once and this one lost, closed by either end): the file goes again,
+        // whole, on the session that won.
+        let current = self.lock().sessions.get(&peer).map(|s| s.sid);
+        let superseded = current.is_some_and(|sid| sid != session.sid)
+            || matches!(
+                session.conn.close_reason(),
+                Some(quinn::ConnectionError::ApplicationClosed(c)) if c.error_code == close::DUPLICATE
+            );
+        match sent.0 {
+            TransferState::Failed(Problem::Disconnected | Problem::Stalled) if superseded => {
+                (TransferState::Failed(Problem::NotConnected), None)
+            }
+            _ => sent,
+        }
+    }
+
+    /// [`Inner::send_stream`] on `session`.
+    async fn send_on(
+        &self,
+        session: &Session,
+        id: u32,
+        path: &Path,
         mut stop: watch::Receiver<Option<Stop>>,
         done: &AtomicU64,
     ) -> (TransferState, Option<String>) {
         use TransferState::{Cancelled, Failed, Refused};
         let lost = |e: Error| (Failed(Problem::Disconnected), Some(e.to_string()));
-        let session = self.lock().sessions.get(&peer).cloned();
-        let Some(session) = session else {
-            return (Failed(Problem::NotConnected), None);
-        };
         if !files_supported(session.hello.protocol_minor) {
             return (Failed(Problem::OlderVersion), None);
         }
@@ -663,8 +720,14 @@ struct Partial {
     /// The number of the reserved name.
     number: u32,
     leftovers: Arc<Leftovers>,
+    /// This transfer's entry in the record.
+    token: u64,
+    reserved_made: bool,
     part_made: bool,
     keep: bool,
+    /// The part could not be removed after the file got its name: the
+    /// record keeps its entry so that the next start removes it.
+    part_left: bool,
 }
 
 impl Drop for Partial {
@@ -673,9 +736,13 @@ impl Drop for Partial {
             if self.part_made {
                 let _ = std::fs::remove_file(&self.part);
             }
-            remove_if_empty(&self.reserved);
+            if self.reserved_made {
+                remove_if_empty(&self.reserved);
+            }
         }
-        self.leftovers.remove(&self.reserved);
+        if !self.part_left {
+            self.leftovers.remove(self.token);
+        }
     }
 }
 
@@ -693,9 +760,22 @@ const MAX_LEFTOVERS: usize = 64;
 /// The record of running incoming transfers' files in the node home.
 pub(super) const LEFTOVERS_FILE: &str = "files-partial.json";
 
+/// Writes `value` as JSON to a temporary file beside `path` and renames it
+/// over `path`, without a sync.
+fn write_unsynced<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
+    let data = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, data)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 /// A reserved file and its part file.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Leftover {
+    /// Which transfer added it, in this run (0 in a file of an older run).
+    #[serde(default)]
+    token: u64,
     reserved: PathBuf,
     part: PathBuf,
 }
@@ -706,11 +786,15 @@ struct LeftoverFile {
 }
 
 /// The reserved and part files of the running incoming transfers, kept in
-/// [`LEFTOVERS_FILE`] (written atomically) so that the next start removes
-/// what a crash or a kill left behind.
+/// [`LEFTOVERS_FILE`] so that the next start removes what a crash or a kill
+/// left behind. Written to a temporary file and renamed, without a sync: it
+/// is updated on the async runtime when a transfer ends, where a sync could
+/// stall every session for as long as the disk takes. A kill or a crash of
+/// the process keeps it; a power loss may lose its last change.
 pub(super) struct Leftovers {
     path: PathBuf,
     list: Mutex<Vec<Leftover>>,
+    next: AtomicU64,
 }
 
 impl Leftovers {
@@ -744,6 +828,7 @@ impl Leftovers {
         let leftovers = Leftovers {
             path,
             list: Mutex::default(),
+            next: AtomicU64::new(1),
         };
         leftovers.save(&[]);
         leftovers
@@ -753,24 +838,28 @@ impl Leftovers {
         let file = LeftoverFile {
             partial: list.to_vec(),
         };
-        if let Err(e) = write_json(&self.path, &file) {
+        if let Err(e) = write_unsynced(&self.path, &file) {
             warn!("cannot save {LEFTOVERS_FILE}: {e}");
         }
     }
 
-    fn add(&self, reserved: &Path, part: &Path) {
+    /// Records a pair; the token removes exactly this entry later.
+    fn add(&self, reserved: &Path, part: &Path) -> u64 {
+        let token = self.next.fetch_add(1, Ordering::Relaxed);
         let mut list = lock(&self.list);
         list.push(Leftover {
+            token,
             reserved: reserved.to_path_buf(),
             part: part.to_path_buf(),
         });
         self.save(&list);
+        token
     }
 
-    fn remove(&self, reserved: &Path) {
+    fn remove(&self, token: u64) {
         let mut list = lock(&self.list);
         let before = list.len();
-        list.retain(|l| l.reserved != reserved);
+        list.retain(|l| l.token != token);
         if list.len() != before {
             self.save(&list);
         }
@@ -835,15 +924,12 @@ fn prepare(
         if reserved.parent() != Some(folder) || reserved.file_name() != Some(OsStr::new(&name)) {
             return Err((FileRefusal::Failed, Some("unsafe name".into())));
         }
-        match create_new(&reserved) {
-            Ok(_) => {}
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(failed(e)),
-        }
-        // Recorded before the part exists, so a crash from here on leaves
-        // nothing after the next start.
+        // Recorded before the placeholder exists, so a crash from here on
+        // leaves nothing after the next start. (A crash before the create
+        // returns leaves an entry for a name this transfer may not hold;
+        // the start removes that name only while it is an empty file.)
         let part = folder.join(format!("{name}{PART_SUFFIX}"));
-        leftovers.add(&reserved, &part);
+        let token = leftovers.add(&reserved, &part);
         let mut partial = Partial {
             part,
             reserved,
@@ -851,9 +937,17 @@ fn prepare(
             leaf: leaf.to_string(),
             number,
             leftovers: leftovers.clone(),
+            token,
+            reserved_made: false,
             part_made: false,
             keep: false,
+            part_left: false,
         };
+        match create_new(&partial.reserved) {
+            Ok(_) => partial.reserved_made = true,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(failed(e)),
+        }
         match create_new(&partial.part) {
             Ok(file) => {
                 partial.part_made = true;
@@ -878,27 +972,28 @@ fn prepare(
 /// link fails when the name exists) and the part removed. On a volume
 /// without hard links (FAT, exFAT) it is renamed, only after checking that
 /// the name is free: another program could take the name between the check
-/// and the rename. Blocking. Returns the file's path.
+/// and the rename. Blocking. Returns the file's path, and whether the part
+/// could not be removed after the link.
 fn place(
     folder: &Path,
     leaf: &str,
     first: u32,
     reserved: &Path,
     part: &Path,
-) -> std::io::Result<PathBuf> {
+) -> std::io::Result<(PathBuf, bool)> {
     remove_if_empty(reserved);
     for number in first..=MAX_NUMBER {
         let target = folder.join(numbered(leaf, number));
         match std::fs::hard_link(part, &target) {
             Ok(()) => {
-                let _ = std::fs::remove_file(part);
-                return Ok(target);
+                let left = std::fs::remove_file(part).is_err();
+                return Ok((target, left));
             }
             Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
             Err(_) => match std::fs::symlink_metadata(&target) {
                 Err(e) if e.kind() == ErrorKind::NotFound => {
                     std::fs::rename(part, &target)?;
-                    return Ok(target);
+                    return Ok((target, false));
                 }
                 _ => continue,
             },
@@ -956,7 +1051,7 @@ impl Inner {
     fn admit_file(
         &self,
         peer: DeviceId,
-        conn: usize,
+        conn: &quinn::Connection,
         offer: &FileOffer,
     ) -> Result<Slot, FileRefusal> {
         let mut st = self.lock();
@@ -966,6 +1061,13 @@ impl Inner {
         }
         if st.closing {
             return Err(FileRefusal::Busy);
+        }
+        // An offer on the peer's active session ends what still arrives on
+        // another of its connections, as a new session does: after two
+        // dials at once the receiver may have seen the winner first.
+        let active = st.sessions.get(&peer).map(|s| s.conn.stable_id());
+        if active == Some(conn.stable_id()) {
+            self.session_replaced(&mut st, peer, conn.stable_id());
         }
         let files = &st.files;
         let folder = files.folder();
@@ -993,7 +1095,7 @@ impl Inner {
         let entry = st
             .files
             .insert(peer, Direction::Incoming, name, offer.size, state, None);
-        entry.conn = Some(conn);
+        entry.conn = Some(conn.clone());
         let slot = (entry.info.id, entry.stop.subscribe(), entry.done.clone());
         match (refusal, folder) {
             (None, Some(folder)) => Ok((slot.0, slot.1, slot.2, folder, owed)),
@@ -1077,8 +1179,13 @@ impl Inner {
             .spawn_blocking(move || place(&folder, &leaf, number, &reserved, &part))
             .await;
         match placed {
-            Ok(Ok(path)) => {
+            Ok(Ok((path, part_left))) => {
                 partial.keep = true;
+                if part_left {
+                    // A scanner may hold it; the next start removes it.
+                    warn!(peer = %peer.short(), "cannot remove a received file's part file; the next start removes it");
+                    partial.part_left = true;
+                }
                 Ok(path)
             }
             Ok(Err(e)) => Err(Take::Write(e)),
@@ -1123,13 +1230,13 @@ async fn reject(
 pub(super) async fn receive(
     inner: Arc<Inner>,
     peer: DeviceId,
-    conn: usize,
+    conn: quinn::Connection,
     offer: FileOffer,
     mut send: quinn::SendStream,
     mut recv: quinn::RecvStream,
 ) {
     let wait = inner.timeouts.handshake;
-    let (id, mut stop, done, folder, owed) = match inner.admit_file(peer, conn, &offer) {
+    let (id, mut stop, done, folder, owed) = match inner.admit_file(peer, &conn, &offer) {
         Ok(slot) => slot,
         Err(why) => return reject(wait, send, recv, why).await,
     };

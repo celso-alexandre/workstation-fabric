@@ -704,23 +704,31 @@ pub fn sanitize(name: &str) -> String {
 }
 
 /// Characters that show as nothing, or as a blank, and can hide or pad text:
-/// soft hyphen, combining grapheme joiner, Hangul fillers, Mongolian vowel
-/// separator, line and paragraph separators, interlinear annotations and
-/// tags. Both [`clean`] and file names (`files::leaf_name`) drop them.
+/// every `Default_Ignorable_Code_Point` of Unicode 16 (soft hyphen, joiners,
+/// bidi controls, Hangul fillers, variation selectors, tags and the
+/// unassigned ones of those ranges), and the line and paragraph separators and
+/// interlinear annotations. Both [`clean`] and file names
+/// (`files::leaf_name`) drop them.
 pub fn invisible(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
             | '\u{034F}'
-            | '\u{115F}'
-            | '\u{1160}'
-            | '\u{180E}'
-            | '\u{2028}'
-            | '\u{2029}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
             | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
             | '\u{FFA0}'
-            | '\u{FFF9}'..='\u{FFFB}'
-            | '\u{E0000}'..='\u{E007F}'
+            | '\u{FFF0}'..='\u{FFFB}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
     )
 }
 
@@ -1058,6 +1066,45 @@ mod tests {
             "abcdefghij"
         );
         assert_eq!(sanitize("\u{3164}\u{3164}"), "unnamed");
+        // Every Default_Ignorable_Code_Point range, at both ends.
+        for c in [
+            '\u{ad}',
+            '\u{34f}',
+            '\u{61c}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{17b4}',
+            '\u{17b5}',
+            '\u{180b}',
+            '\u{180f}',
+            '\u{200b}',
+            '\u{200f}',
+            '\u{202a}',
+            '\u{202e}',
+            '\u{2060}',
+            '\u{206f}',
+            '\u{3164}',
+            '\u{fe00}',
+            '\u{fe0f}',
+            '\u{feff}',
+            '\u{ffa0}',
+            '\u{fff0}',
+            '\u{fff8}',
+            '\u{1bca0}',
+            '\u{1bca3}',
+            '\u{1d173}',
+            '\u{1d17a}',
+            '\u{e0000}',
+            '\u{e0100}',
+            '\u{e0fff}',
+        ] {
+            assert!(invisible(c), "{:x}", c as u32);
+            assert_eq!(sanitize(&format!("a{c}b")), "ab", "{:x}", c as u32);
+            assert_eq!(crate::files::leaf_name(&format!("a{c}b")), "ab");
+        }
+        for c in ['a', '\u{17b3}', '\u{1bca4}', '\u{e1000}', '\u{fe10}'] {
+            assert!(!invisible(c), "{:x}", c as u32);
+        }
         assert_eq!(sanitize("\u{0085}\t\n"), "unnamed");
         assert_eq!(sanitize(""), "unnamed");
         let long = "é".repeat(100);

@@ -1715,7 +1715,7 @@ async fn serve_streams(inner: Arc<Inner>, peer: DeviceId, conn: quinn::Connectio
                     context::serve(inner, peer, request, send).await;
                 }
                 Ok(Ok(StreamOpen::File(offer))) => {
-                    files::receive(inner, peer, conn.stable_id(), offer, send, recv).await;
+                    files::receive(inner, peer, conn, offer, send, recv).await;
                 }
                 Ok(Err(Error::Protocol(e))) => {
                     warn!(peer = %peer.short(), "invalid first frame of a stream: {e}");

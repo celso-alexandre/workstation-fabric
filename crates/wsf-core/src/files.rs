@@ -56,17 +56,28 @@ pub fn leaf_name(name: &str) -> String {
             c => c,
         })
         .collect();
-    let mut leaf = trim_dots(&cleaned).to_string();
-    if is_reserved(&leaf) {
-        leaf.insert(0, '_');
-    }
-    if explorer_reads(&leaf) {
-        leaf.push_str(".txt");
-    }
+    let leaf = trim_dots(&cleaned);
     if leaf.is_empty() {
         return "file".into();
     }
-    cap(&leaf)
+    // The rules apply to the name as it is after the cut, which can end a
+    // name in `.url` or leave a device name as its stem; each fix keeps
+    // within the cap and may need the other, so they run until neither
+    // changes it.
+    let mut leaf = cap(leaf);
+    for _ in 0..4 {
+        let before = leaf.clone();
+        if explorer_reads(&leaf) {
+            leaf = cap(&format!("{leaf}.txt"));
+        }
+        if is_reserved(&leaf) {
+            leaf = cap(&format!("_{leaf}"));
+        }
+        if leaf == before {
+            break;
+        }
+    }
+    leaf
 }
 
 /// A file Windows Explorer parses when it only shows the folder: a shortcut or
@@ -457,6 +468,35 @@ mod tests {
         // A cut that ends on a dot does not leave it.
         let dots = format!("{}.{}", "a".repeat(199), "b".repeat(20));
         assert_eq!(leaf_name(&dots), "a".repeat(199));
+    }
+
+    /// A cut can end a name in an extension Explorer reads, or leave a device
+    /// name as its stem: the rules apply to the cut name, within the cap.
+    #[test]
+    fn the_rules_hold_after_the_cut() {
+        for ext in ["url", "lnk", "scf", "library-ms"] {
+            for xs in [196, 195, 190] {
+                let name = format!("{}.{ext}.{}", "x".repeat(xs), "y".repeat(20));
+                let leaf = leaf_name(&name);
+                assert!(leaf.len() <= MAX_LEAF, "{name}");
+                assert!(!explorer_reads(&leaf), "{name} -> {leaf}");
+                // Otherwise the cut keeps part of the extensions: nothing to fix.
+                if xs >= 195 && ext.len() == 3 {
+                    assert!(leaf.ends_with(".txt"), "{name} -> {leaf}");
+                }
+            }
+        }
+        // No dot in the first 200 bytes: the cut leaves `NUL` as the stem.
+        let padded = format!("NUL{}z", " ".repeat(300));
+        assert_eq!(leaf_name(&padded), "_NUL");
+        let stem = format!("CON{}.{}", " ".repeat(250), "e".repeat(40));
+        let leaf = leaf_name(&stem);
+        assert!(leaf.starts_with("_CON") && !is_reserved(&leaf), "{leaf:?}");
+        // A device name and an Explorer extension together.
+        let both = format!("AUX{}.lnk.{}", " ".repeat(193), "q".repeat(30));
+        let leaf = leaf_name(&both);
+        assert!(!is_reserved(&leaf) && !explorer_reads(&leaf), "{leaf:?}");
+        assert!(leaf.len() <= MAX_LEAF);
     }
 
     #[test]

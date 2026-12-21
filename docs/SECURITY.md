@@ -869,10 +869,11 @@ file; "Show in folder" in the app shows it in the file manager.
 The receiver uses only a leaf name it makes itself from the peer's name
 (`files::leaf_name`), the same on every OS: control characters (C0, C1, DEL)
 and bidi and other invisible format characters (U+200B to U+200F, U+202A to
-U+202E, U+2060 to U+206F, U+061C, U+FEFF) are dropped, and so are other
-characters that show as nothing or a blank (U+00AD, U+034F, U+115F, U+1160,
-U+180E, U+2028, U+2029, U+3164, U+FFA0, U+FFF9 to U+FFFB, U+E0000 to
-U+E007F; device and context names lose them too), so a right-to-left
+U+202E, U+2060 to U+206F, U+061C, U+FEFF) are dropped, and so are every
+`Default_Ignorable_Code_Point` of Unicode (soft hyphen, joiners, Hangul
+fillers, variation selectors, tags and the rest of their ranges) and the
+line and paragraph separators and interlinear annotations; device and context
+names lose them too, so a right-to-left
 override or padding cannot disguise an extension; `/ \ : * ? " < > |` become `_`, so no
 separator, drive, UNC prefix or NTFS stream name survives; leading and
 trailing dots and spaces are stripped, so no hidden dot file and no name
@@ -885,7 +886,10 @@ every OS: an extension `url`, `scf`, `lnk`, `library-ms` or
 `autorun.inf`. Such a file can carry an icon path to a share on the peer, and
 showing the folder (as "Show in folder" does) would make Windows send the
 user's sign-in hash there. An empty result becomes `file`; the name is cut to 200 bytes on a character
-boundary, keeping an extension of up to 16 bytes. Offers with a name over
+boundary, keeping an extension of up to 16 bytes. The device-name and
+Explorer rules apply again to the cut name, since a cut can end a name in
+`.url` or leave a device name as its stem; `.txt` and the `_` stay within
+the 200 bytes. Offers with a name over
 1024 bytes are refused. Before writing, the receiver checks that the joined
 path is one component inside the folder. Names are not NFC-normalized (no
 crate for it in the tree): two names that look alike may both be saved.
@@ -913,8 +917,17 @@ the transfer.
 ### Leftovers after a crash
 
 While a file arrives, the node home lists its reserved and part files in
-`files-partial.json` (written atomically; an entry goes when the transfer
-ends). At its next start the node removes what that file lists: the part
+`files-partial.json`, from before the placeholder is created until the
+transfer ends; each transfer removes only its own entry. The file is written
+to a temporary name and renamed, without a sync: it changes on the async
+runtime when a transfer ends, where a sync could stall every session for as
+long as a busy disk takes. A killed or crashed process keeps it; a power loss
+may lose its last change. When the part cannot be removed after the file got
+its name (a scanner holding it), the entry stays and the next start removes
+the part. An entry that outlives a received file of 0 bytes (a crash between
+its name and the end of the transfer, or a part left behind) makes the next
+start remove that empty file too: it is an empty regular file under the
+reserved name, the same as a placeholder. At its next start the node removes what that file lists: the part
 always, the reserved file only while it is an empty regular file, and only
 pairs whose part is the reserved file's name with `.wsf-part` in the same
 folder. A killed or crashed node therefore leaves nothing after it runs
@@ -939,12 +952,17 @@ The receiver takes files up to its largest file setting (1, 4, 16 or 64 GB,
 10^9 bytes each; 4 by default) and refuses one that would leave less than
 2 GB free on the folder's volume, counting the bytes the files still
 arriving will write. One file at a time from each peer and 4 in
-all; more are refused as busy. A transfer that moves no byte for 30 s fails.
+all; more are refused as busy. A transfer that is stopping, or whose
+connection closed, still counts toward the 4 until it ended, but not for its
+peer, so a peer that reconnects can send again at once; an offer on the
+peer's active session (or a new session) ends what still arrives on its
+older connections. A transfer that moves no byte for 30 s fails.
 A sender that sends more or fewer bytes than it offered fails and its partial
 file is deleted: the receiver reads at most the offered size and one byte
 more. The sender sends one file at a time to each peer and queues at most 32
 for all peers together; queued files wait while the peer is offline and go
-when its session is back. Finished transfers are kept for the window, the last
+when its session is back, and a file whose session lost to another one (both
+devices dialed at once) goes again, whole, on the session that won. Finished transfers are kept for the window, the last
 20, until cleared.
 
 ### What the sender learns

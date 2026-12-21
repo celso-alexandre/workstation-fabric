@@ -2447,7 +2447,10 @@ no trace on the receiver (no entry, no event, a debug log line), so it
 cannot fill the list; queued files wait while the peer is not connected and
 go when its session comes back, and a new session ends the incoming
 transfers that still ran on the old one; the receiver shows the name a file
-gets (its leaf name), never a shortened form of the peer's.
+gets (its leaf name), never a shortened form of the peer's. After a second
+review: a file whose session lost to a simultaneous dial is sent again,
+whole, on the session that won; a transfer counts as busy only on its own
+connection, so a dead one never keeps a peer refused.
 
 Would change: input delayed by transfers in use; requests for folders.
 
@@ -2490,7 +2493,10 @@ Amended on 2026-12-21 after a review:
 - The part file is marked as downloaded when it is created, not at the end,
   so a crash never leaves unmarked bytes; the paths of running transfers are
   kept in `files-partial.json` in the home, and the next start removes what
-  a crash left (the placeholder only while it is still empty).
+  a crash left (the placeholder only while it is still empty). The record
+  is written to a temporary file and renamed, without a sync, so the node
+  never waits on the disk for it; a power loss may lose its last change.
+  The rules on names apply again after the length cut.
 - A complete file gets its name by a hard link that fails if the name is
   taken (then the next numbered name), never by a rename that replaces; on a
   volume without hard links (FAT, exFAT) a rename follows a check that the
