@@ -318,6 +318,7 @@ Mechanisms per OS:
 - **Windows:** use process loopback in **exclude mode with our own PID** [S1][S2]. Our own playback is never captured. On Windows 10 (no process loopback), refuse to render network audio on an endpoint we are loopback-capturing (match by device ID), or skip capture on that machine.
 - **macOS:** use `init(stereoGlobalTapButExcludeProcesses:)` with our own process object [S9]. For ScreenCaptureKit, set `excludesCurrentProcessAudio = true` [S17].
 - **PipeWire:** link only to chosen app stream nodes, or capture a monitor while filtering out our own nodes (by `application.process.id` or a custom property, inference). Set explicit targets so WirePlumber never auto-links our capture stream to our own virtual source.
+  - Found while building it (D54, 2026-12-20): `application.process.id` and node names are set by the client, so they prove nothing; the client's `pipewire.sec.pid`, which the server sets from the socket, does. The registry's node globals do not carry `node.link-group`; it takes binding the node and reading its info.
 - **PulseAudio:** monitor capture includes every sink-input, ours included. Play our received audio on a different sink than the one we capture, or skip system capture on the headset machine (inference).
 
 Virtual-device hygiene (inference):

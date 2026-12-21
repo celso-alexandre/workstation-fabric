@@ -268,6 +268,8 @@ against a private PipeWire daemon without devices. The tests below ran on
 Windows and in WSL2 (Ubuntu 26.04) on 2026-12-20; macOS is type-checked only.
 The rows of D51 to D53 ran on Windows; in WSL2 that code was compiled and the
 Sound page rendered offscreen, and the Linux gate runs the rest.
+Linux system sound (D54) and the Linux virtual microphone (D55) ran against
+private PipeWire daemons in WSL2 on 2026-12-20, never on a desktop.
 Part 6 of the batched hardware session above is the first test on real
 machines.
 
@@ -287,14 +289,16 @@ machines.
 | A capture that gives nothing turns into silence (`audio::Gaps`, the capture thread of Linux and macOS) | Done in simulation | Unit tests: silence at the device's rate once it gives nothing for longer than 20 ms or two of its packets, then at every check; a minute of 20 ms steps is exactly a minute of frames, also at 44.1 kHz; frames a device reports as skipped filled once, less what was made up; none made up for packets every 21.3 ms with 5 ms of jitter (a first version made up 3.8 s a minute there); the watch thread passes samples through and fills a quiet device |
 | Windows adapter: process loopback without `wsf`'s own sound, microphone, output (WASAPI) | Compiled | Unit tests of the build rule (20348), the wave format and samples from unaligned bytes. The test that plays and records (`live_audio_endpoints`, `WSF_LIVE_AUDIO_TESTS=1`) has not run |
 | macOS adapter: process tap without `wsf`'s process, microphone, output (Core Audio); the bundle's usage texts | Type-checked | Unit tests of the version rule (14.2) and of interleaving buffer lists, on every OS; xtask tests that the bundle's `Info.plist` and the `.dmg`'s extra plist carry `NSAudioCaptureUsageDescription` and `NSMicrophoneUsageDescription` |
-| Linux adapter: output and microphone through PipeWire; no system audio | Done in simulation | WSL2, a private PipeWire 1.6.2 daemon with only a dummy driver and a null sink, no route to a device or to WSLg's sound (`scripts/linux-pipewire-test.sh`): a 1 kHz tone played into the sink came back from its monitor at amplitude 0.25 with the right channel order; a microphone stream without a source delivered silence at 48 kHz; 20 outputs opened and closed left no file or thread behind. Unit tests of the format's POD words (pinned against gcc) and of which bytes of a buffer are read |
+| Linux adapter: output and microphone through PipeWire | Done in simulation | WSL2, a private PipeWire 1.6.2 daemon with only a dummy driver and a null sink, no route to a device or to WSLg's sound (`scripts/linux-pipewire-test.sh`): a 1 kHz tone played into the sink came back from its monitor at amplitude 0.25 with the right channel order; a microphone stream without a source delivered silence at 48 kHz; 20 outputs opened and closed left no file or thread behind. Unit tests of the format's POD words (pinned against gcc) and of which bytes of a buffer are read |
+| Linux system sound through links to each application's stream (D54) | Done in simulation | Unit tests of the rule over a snapshot of the graph: an application with its channels in place, mono and front center to both, LFE left out; `wsf`'s own streams (two connections); another process with `wsf`'s names captured; an application into a filter; a chain downstream of `wsf` without link groups; an application that records the virtual microphone and plays it on through its link group; a cycle; a node before its properties arrive. Private daemon: another process's 440 Hz (0.3 left, −0.15 right) came back at 0.3000 and 0.1500 with right −0.5 times left, while this process's 1 kHz, 0.25 in the sink's monitor, stayed below 0.00001; the same with that 1 kHz through a `pw-loopback` filter. The registry's structs pinned against gcc |
+| Linux virtual microphone and the microphone loop check (D55) | Done in simulation | Private daemon: the node `wsf-virtual-microphone` appears as `Audio/Source` with `priority.session` −1; no frame filled in 1 s while nobody recorded, then a separate client that recorded it got its 1 kHz at 0.2000 (0.2 fed); 20 opened and closed left no file or thread behind; with the default source set to it, the microphone capture ended with "the default microphone is this device's virtual microphone" |
 | Sound page in the app, tray volume and microphone entries (D51) | Unit-tested | Model tests of the rows (online first, sound and microphone), their states in plain words, volume steps of 10, mute, "Play on" shown and locked by the virtual microphone's status, who hears this device, what it can do, the tray's checks and volume submenu, and the console lines each sends. Rendered offscreen in WSL2, light and dark, with a sound playing, a microphone held by the echo guard, a stream heard by a peer and a ready virtual microphone (`render_pages`); the window was not opened |
 | Playback thread and ring (D52) | Done in simulation | Unit tests in virtual time: through the ring the tone starts after the jitter buffer's delay as when the callback mixed itself, within 5 ms (rendering for the refill's time put it 20 ms later); no gap at the start or while the thread keeps up, 7 or 8 gaps for ten calls while it stalls; after a change of format 30 ms of silence, then the tone at the new rate at over 30 dB. Every loopback test plays through it |
 | Capture hand-offs by polling, the Windows passthrough (D52) | Unit-tested | The hand-off thread's tests (every sample through, silence for a quiet device, a panic is a failure) and a passthrough that makes up nothing. The Windows capture path is compiled, never run |
 | macOS device listeners as blocks on a serial queue, drained at teardown (D50 point 3 as amended) | Type-checked | `scripts/macos-typecheck/run.sh` |
 | Destinations and the virtual microphone in the core (D51) | Done in simulation | Loopback tests with the synthetic host: a sound on the virtual microphone and none on the speakers; moved to the speakers with its volume and mute; the virtual microphone kept open while its listen is refused, closed with the unlisten; asking for it where it is not ready fails with the reason and stores nothing. A `layout.json` without destinations loads as speakers |
 | Echo guard (D53) | Done in simulation | Unit test of the rule; loopback tests: a listen of a peer's microphone waits ("would make a loop") while that peer hears this microphone, the peer captures nothing for it, and it plays once the other listen ends; listens of each other's microphone stored before connecting are both refused; a sound and a microphone in opposite directions both play |
-| Virtual microphone on a real OS | Not started | Windows: unsupported, it needs a signed audio driver. Linux (a PipeWire source node) and macOS (a HAL plug-in) in later passes |
+| Virtual microphone on a real OS | Linux done in simulation (D55); others not started | Windows: unsupported, it needs a signed audio driver. Linux: a PipeWire source node (row above). macOS (a HAL plug-in) in a later pass |
 | Two real machines | Not tried | Part 6 of the batched hardware session |
 
 Each test above except the console test was seen to fail with its logic
@@ -319,6 +323,15 @@ not on unlisten, a new destination that does not restart the stream,
 `virtual-mic` accepted when not ready, `layout.json` without a default
 destination, a passthrough that makes up silence, volume steps off the grid
 and the loop state not in plain words.
+The tests of D54 and D55 were seen to fail on 2026-12-20 with each rule
+broken once: each of the three exclusions removed, the pid check inverted,
+the channel map swapped, mono to one side only, no crossing to link-group
+siblings, cycles not ended, a node captured before its properties, the loop
+rule reading links the wrong way, the loop check not acted on, link groups
+never read from the node's info, the system capture autoconnecting and the
+virtual microphone without its class. Removing the downstream rule alone,
+crossing to siblings and mono fail only the unit tests: in the private
+daemon every filter has a link group.
 
 ### Limits and open problems (Phase 4)
 
@@ -340,8 +353,20 @@ and the loop state not in plain words.
   nor one through a default input that is a loopback device. Two devices
   that ask for each other's microphone at once are both refused until one
   listen ends.
-- Virtual microphone: none on a real OS yet. Windows needs a signed audio
-  driver; Linux and macOS come in later passes.
+- Virtual microphone: Windows needs a signed audio driver; macOS comes in a
+  later pass. On Linux (D55) it has run only against a private daemon: which
+  applications list it, and how they react when it appears and goes, is
+  untested. It is the default source only where there is no other source or
+  sink; the microphone then ends with a clear error. A filter between the
+  virtual microphone and the microphone capture is not detected.
+- Linux system sound (D54): only front left, front right, mono and front
+  center are linked, so a surround stream loses its other channels. Not left
+  out: an application that records `wsf`'s sound (a monitor, the virtual
+  microphone) and plays it back itself without a link group, and a chain
+  linked by hand through clients without one. A stream that becomes
+  downstream of `wsf` keeps its links for one turn of PipeWire's loop; a
+  link that fails after it was made is not retried. Sandboxed packages, and
+  desktop session managers other than WirePlumber 0.5, are untested.
 - Asked by the review of the adapters, open until Part 6 or later: which
   program macOS names in its prompts when the app starts `wsf service`
   through launchd; whether an aggregate device that holds only the tap runs

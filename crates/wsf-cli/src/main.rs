@@ -503,7 +503,7 @@ const NO_SYSTEM_AUDIO: &str = if cfg!(windows) {
 } else if cfg!(target_os = "macos") {
     "it needs macOS 14.2 or later"
 } else {
-    "a monitor of the output would also capture what wsf plays"
+    "this OS's audio adapter does not capture it"
 };
 
 /// The audio host, with a line for what it cannot do. Nothing is opened yet:

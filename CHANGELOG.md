@@ -29,7 +29,7 @@ publish a version without a section in this file.
 - Windows, macOS and Linux capture and play real sound: Windows sends what
   it plays except `wsf`'s own sound (Windows 11), macOS the same from 14.2
   on, and both their microphones; Linux plays sound and sends its
-  microphone, but not what it plays. The macOS app explains why it asks for
+  microphone (and, see below, its system sound). The macOS app explains why it asks for
   the microphone and for recording system audio. Not yet tried on a real
   machine; Linux ran against a private PipeWire without devices.
 - The app has a Sound page: for each paired device its sound and its
@@ -38,11 +38,20 @@ publish a version without a section in this file.
   with sound. The tray can play a device's microphone and set the volume and
   mute of what plays.
 - Sounds can play on a virtual microphone that other apps pick as an input:
-  `listen <device> microphone virtual-mic`. No OS offers one yet (Windows
-  would need a signed audio driver); the app shows why.
+  `listen <device> microphone virtual-mic`. Linux offers one (below);
+  Windows does not (it would need a signed audio driver), and the app shows
+  why.
 - An echo guard: a device does not play a peer's microphone while that peer
   hears its own microphone, and refuses to send its microphone to a peer
   whose microphone it plays. Whichever came first wins.
+- Linux sends its system sound: what each application plays, without
+  `wsf`'s own sound, loopbacks, filters, or anything `wsf`'s sound reaches.
+  Only the front left, front right, mono and center channels.
+- Linux has the virtual microphone, "Workstation Fabric microphone", which
+  other applications can pick without installing anything. A microphone
+  capture stops with an explanation when the default microphone is that
+  virtual microphone. Both ran only against a private PipeWire without
+  devices.
 
 ### Changed
 

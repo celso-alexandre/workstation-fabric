@@ -494,8 +494,8 @@ first sound played here and closes with the last. Sounds played here go to a
 destination (D51): the speakers, or a virtual microphone that other apps of
 this device can pick as an input. The virtual microphone stays open while a
 listen plays on it, also between streams, so an app that picked it keeps it;
-it closes with the listen. No OS has one yet: Windows would need a signed
-audio driver, and Linux and macOS come later. A peer cannot choose the
+it closes with the listen. Windows would need a signed audio driver for
+one; Linux has one (below); macOS comes later. A peer cannot choose the
 destination; only this device's user does, and a peer's sound on the virtual
 microphone reaches whatever app records from it, such as a call.
 
@@ -527,10 +527,29 @@ the echo guard below prevents that between two devices.
   `wsf` does not read the microphone's status (D50). The peer then hears
   silence while the stream runs. Which indicator macOS shows for a tap has
   not been observed; the microphone gets its orange dot.
-- **Linux.** No system audio: a monitor of the output would also capture
-  what `wsf` plays. The microphone is the default source through PipeWire,
-  which asks nothing of a program running as the user outside a sandbox;
-  desktops such as GNOME may show their own microphone indicator.
+- **Linux.** System audio is a capture that `wsf` links to each
+  application's playback stream (D54). Left out: the streams of `wsf`'s own
+  process, known by the `pipewire.sec.pid` that the PipeWire server sets
+  from the socket (names and `application.process.id` are the client's own
+  words and decide nothing); the streams of loopbacks, filters and echo
+  cancellers (a link group), which carry other streams and could carry
+  `wsf`'s; and every stream that `wsf`'s sound reaches through links or link
+  groups, such as one that plays back the virtual microphone. Not left out:
+  an application that records `wsf`'s sound and plays it back itself
+  without a link group, since nothing in the graph shows that. The links
+  only fan the sound out: what the user hears does not change, and they go
+  with the stream or with `wsf`'s connection. The microphone is the default
+  source. PipeWire asks nothing of a program running as the user outside a
+  sandbox and shows nothing for system audio, so `allow_audio` is the only
+  gate there; desktops such as GNOME may show their own microphone
+  indicator. The virtual microphone is a PipeWire source node,
+  `wsf-virtual-microphone` ("Workstation Fabric microphone"), visible to
+  every application of the user while it is open: any of them can record
+  what plays on it (D55). Its session priority is the lowest, so the
+  session manager makes it the default source only when there is no other;
+  a microphone capture that records it ends with "the default microphone is
+  this device's virtual microphone" instead of sending a peer its own sound
+  back.
 
 ### Decoding audio from peers
 
@@ -569,8 +588,10 @@ is pure Rust and runs in the `wsf` process.
 Received audio goes only to the mixer and the output; it is never captured
 from inside `wsf` and never sent on. The adapter for system audio must leave
 out what `wsf` itself plays (process loopback excluding its own process on
-Windows, a process tap excluding it on macOS). Where it cannot, as with a
-PipeWire sink monitor on Linux today, the adapter does not offer system audio.
+Windows, a process tap excluding it on macOS, links that leave out its own
+streams and everything they reach on Linux). Where it cannot, as on Windows
+before build 20348 or macOS before 14.2, the adapter does not offer system
+audio.
 
 The echo guard (D53) covers the microphone, which can hear a speaker or be a
 loopback input: a device never both plays a peer's microphone, on any

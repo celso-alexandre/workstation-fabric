@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # Runs the PipeWire tests of wsf-platform against private daemons: pictures
 # from a generated source, then sound played into a null sink and read back
-# from its monitor. The daemon of the user, if there is one, is not touched,
-# no screen is captured, and the daemon of the sound test reaches no device:
-# its configuration (below) loads neither ALSA, Bluetooth, PulseAudio nor
-# JACK, WirePlumber runs without its device monitors, PULSE_SERVER is unset,
-# and the script stops if the daemon lists a device.
+# from its monitor, the system sound (another process's tone, a loopback
+# filter), the virtual microphone and the microphone loop check, each sound
+# test in a fresh daemon. The daemon of the user, if there is one, is not
+# touched, no screen is captured, and the daemons of the sound tests reach no
+# device: their configuration (below) loads neither ALSA, Bluetooth,
+# PulseAudio nor JACK, WirePlumber runs without its device monitors,
+# PULSE_SERVER is unset, and the script stops if a daemon lists a device or
+# a node it did not expect, before and after each test. The system sound
+# test also checks the nodes while its loopback and second process run.
 # Uses the installed PipeWire and WirePlumber, or those of packages unpacked
 # with `dpkg-deb -x` into the folder that WSF_PIPEWIRE_PREFIX names.
 set -euo pipefail
@@ -114,36 +118,46 @@ context.objects = [
     }
 ]
 CONF
-start "$audio"
-sleep 1
-pw-dump >"$home/objects.json"
-if grep -q '"PipeWire:Interface:Device"' "$home/objects.json"; then
-  echo "the private daemon lists a device; not running the sound test"
-  grep -o '"node.name": "[^"]*"\|"device.name": "[^"]*"' "$home/objects.json"
-  exit 1
-fi
-# A device is not the only route out: a tunnel, a network sink or a node of
-# WirePlumber's would be one too. So the test runs only with exactly the
-# config's two nodes and no module that reaches beyond the daemon. What makes
-# no object in the daemon stays unseen; the variables unset above keep WSLg's
-# PulseAudio out.
-nodes=$(grep -o '"node.name": "[^"]*"' "$home/objects.json" | sort -u)
-echo "nodes of the private daemon:"
-echo "$nodes"
-expected='"node.name": "Dummy-Driver"
+# Only the config's two nodes, no device and no module that reaches beyond
+# the daemon. A device is not the only route out: a tunnel, a network sink or
+# a node of WirePlumber's would be one too. What makes no object in the
+# daemon stays unseen; the variables unset above keep WSLg's PulseAudio out.
+check_daemon() {
+  pw-dump >"$home/objects.json"
+  if grep -q '"PipeWire:Interface:Device"' "$home/objects.json"; then
+    echo "the private daemon lists a device; stopping"
+    grep -o '"node.name": "[^"]*"\|"device.name": "[^"]*"' "$home/objects.json"
+    exit 1
+  fi
+  nodes=$(grep -o '"node.name": "[^"]*"' "$home/objects.json" | sort -u)
+  echo "nodes of the private daemon:"
+  echo "$nodes"
+  expected='"node.name": "Dummy-Driver"
 "node.name": "wsf-test-sink"'
-if [ "$nodes" != "$expected" ]; then
-  echo "the private daemon has other nodes than the test's; not running the sound test"
-  exit 1
-fi
-if grep -Eq 'libpipewire-module-[a-z-]*(tunnel|pulse|zeroconf|raop|roc|rtp|avb|jack|snapcast|netjack)' \
-  "$home/objects.json"; then
-  echo "the private daemon loaded a module that reaches beyond it; not running the sound test"
-  exit 1
-fi
-run linux::audio::tests::sound_through_the_null_sink_of_a_private_daemon
-if pw-dump | grep -q '"PipeWire:Interface:Device"'; then
-  echo "a device appeared in the private daemon"
-  exit 1
-fi
-echo "no device in the private daemon after the test either"
+  if [ "$nodes" != "$expected" ]; then
+    echo "the private daemon has other nodes than the test's; stopping"
+    exit 1
+  fi
+  if grep -Eq 'libpipewire-module-[a-z-]*(tunnel|pulse|zeroconf|raop|roc|rtp|avb|jack|snapcast|netjack)' \
+    "$home/objects.json"; then
+    echo "the private daemon loaded a module that reaches beyond it; stopping"
+    exit 1
+  fi
+}
+
+# Each sound test in a fresh daemon, checked before and after; the logs of
+# the daemons stay in $WSF_PIPEWIRE_LOGS if it names a folder.
+for name in sound_through_the_null_sink_of_a_private_daemon system_sound_of_a_private_daemon \
+  virtual_microphone_of_a_private_daemon microphone_loop_of_a_private_daemon; do
+  start "$audio"
+  sleep 1
+  check_daemon
+  run "linux::audio::tests::$name"
+  sleep 0.5
+  check_daemon
+  echo "no device and no other node in the private daemon after $name either"
+  if [ -n "${WSF_PIPEWIRE_LOGS:-}" ]; then
+    for log in pipewire wireplumber; do cp "$home/$log.log" "$WSF_PIPEWIRE_LOGS/$name-$log.log"; done
+  fi
+  stop
+done

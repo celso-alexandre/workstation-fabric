@@ -1479,6 +1479,10 @@ the synthetic host.
    capture what `wsf` plays, and leaving it out would need `wsf`'s own sink
    and links of every other stream. The structs and the format's POD words
    are pinned against what gcc printed for PipeWire 1.6.2's headers.
+   Amended 2026-12-20 (D54, D55): system audio is offered, as a capture that
+   `wsf` links to each application's playback stream, leaving out its own
+   and what they feed; the microphone ends when it records `wsf`'s own
+   virtual microphone, which is a source node of the process.
 
 Checked: the pure parts (the build rule, the wave format, samples from
 unaligned bytes, the version rule of macOS, the arithmetic of point 1, the
@@ -1655,3 +1659,161 @@ directions (breaks the main setup); a graph of all devices' streams
 
 Would change: use on real machines that hears an echo through a path the
 guard allows.
+
+## D54. Linux system sound through links to each application's stream (2026-12-20)
+
+Decided without review on 2026-12-20. Tested against a private PipeWire
+1.6.2 daemon with WirePlumber 0.5 in WSL2, never on a desktop.
+
+1. **A capture that `wsf` links itself.** The system sound is a capture
+   stream of 48 kHz stereo float named `wsf-system`, connected without
+   autoconnect, so the session manager links nothing to it. On the same
+   connection `wsf` watches PipeWire's registry (globals and their removal)
+   and links the output ports of each captured application stream to the
+   capture's input ports through the link factory, with
+   `object.linger = false`: the links go when `wsf` destroys their proxies,
+   when a port goes, or with the connection. Applications keep playing where
+   they did; the links only fan their sound out. After every change of the
+   registry the wanted links are computed again: missing ones are made, the
+   others destroyed. The capture never pauses: the hand-off thread fills
+   silence while nothing plays (D50, point 1).
+2. **Channels.** Front left to front left, front right to front right, mono
+   and front center to both. Other channels (LFE, rear, side) are not linked,
+   so a surround stream loses them. PipeWire mixes several links into one
+   input port.
+3. **Which streams.** A pure function over a snapshot of the graph
+   (`linux/audio/graph.rs`, unit-tested): nodes of class
+   `Stream/Output/Audio`, except
+   - (a) nodes of clients whose `pipewire.sec.pid` is `wsf`'s process id.
+     The server sets that property from the socket's credentials; a client
+     cannot forge it. `application.process.id` and node names are the
+     client's own words and decide nothing: another process's stream named
+     `wsf-output` is captured;
+   - (b) nodes with `node.link-group`: loopbacks, filter chains and echo
+     cancellers, whose playback streams carry other streams, so capturing
+     them would double those and could carry `wsf`'s own sound;
+   - (c) nodes downstream of a node of this process: reachable from it
+     through links and from a node to the others of its link group. A sink's
+     monitor ports are ports of the sink, so whatever records a monitor of a
+     sink that `wsf` plays into, or `wsf`'s virtual microphone (D55), is
+     downstream too. Every node is visited once, so cycles end.
+   A node is captured only once its own properties have arrived, since its
+   global does not say whether it has a link group (point 4).
+4. **What the registry carries.** Printed from the private daemon
+   (`pw-cli ls`, which shows the registry's globals): nodes carry
+   `object.serial`, `factory.id`, `client.id`, `node.name`,
+   `node.description`, `media.class` and `priority.session` or
+   `priority.driver` when set, but not `node.link-group` (`pw-dump`, which
+   binds each object, shows it). So `wsf` binds every node
+   (`pw_registry_bind`) and reads `node.link-group` from the node's info.
+   Ports carry `node.id`, `port.direction` (`in`, `out`), `audio.channel`,
+   `port.monitor = true` on monitor ports, `port.name`, `port.alias` and
+   `port.group`. Links carry `link.output.node`, `link.output.port`,
+   `link.input.node`, `link.input.port`, `client.id` and `factory.id`.
+   Clients carry `pipewire.sec.pid`, `.uid`, `.gid`, `.label`, `.socket`,
+   `application.name` and `pipewire.access`. `pw-loopback` put both nodes of
+   a loopback in one client.
+5. **Calls through the method tables.** `pw_core_get_registry`,
+   `pw_core_create_object`, `pw_registry_add_listener`, `pw_registry_bind`
+   and `pw_node_add_listener` are `static inline` in the headers of PipeWire
+   1.0 and older (Ubuntu 24.04 ships 1.0), so no library exports them there;
+   1.6.2 exports them, but `wsf` does not depend on that. They are called as
+   the inline functions do: through `struct spa_interface` at the start of
+   the proxy, its callbacks' method table and their data as the first
+   argument. Checked against the headers of the 0.3.0 and 1.0.0 tags (in
+   1.0.0 these calls are still inline functions or macros): the members and
+   order of `pw_core_methods`, `pw_registry_methods`, `pw_registry_events`,
+   `pw_node_methods`, `pw_node_events` and `pw_node_info` are those of
+   1.6.2, and the tables' version fields are 0 in all three;
+   `spa_interface`, `spa_callbacks` and `spa_hook` were compared for 0.3.0.
+   Sizes and offsets are pinned against what gcc 15.2 printed for the 1.6.2
+   headers.
+   `pw_proxy_destroy` and `pw_stream_get_node_id` are exported in every
+   version.
+
+Checked: unit tests of the rule (a plain application with its channels,
+mono and front center to both and LFE left out; `wsf`'s own streams, also of
+a second connection; another process with `wsf`'s names; an application
+into a filter; a chain downstream of `wsf` without link groups; an
+application that records the virtual microphone and plays it on through its
+link group; a cycle; a node before its properties arrive). In the private
+daemon, another process played 440 Hz (0.3 left, −0.15 right) while this
+process played 1 kHz at 0.25 into the null sink, which the sink's monitor
+showed at 0.25: the system sound held 440 Hz at 0.3000 and 0.1500 with right
+−0.5 times left, and 1 kHz below 0.00001. Then this process played its
+1 kHz into a `pw-loopback` filter whose stream carried it into the sink: the
+same.
+
+Not covered: an application that records a monitor of `wsf`'s sound or its
+virtual microphone and plays it back itself, without a link group (nothing
+in the graph says that its playback carries what it recorded); a chain made
+by hand with `pw-link` through a client without a link group; the moment
+between a new link that puts a stream downstream of `wsf` and the removal of
+its links (one turn of the loop); a link that the factory accepts and then
+fails, which is not retried; sandboxed packages whose PipeWire permissions
+hide other clients or forbid links (not tested).
+
+Rejected: the monitor of the default sink (holds `wsf`'s own sound); a sink
+of `wsf`'s own with every other stream moved there and looped back to the
+speakers (reroutes the user's sound and fights the session manager); the
+portal's per-application capture (not released); telling streams apart by
+`application.process.id` or names (set by the client).
+
+Would change: use on a desktop that shows streams missing or doubled, a
+filter that carries `wsf`'s sound without a link group, or a sandboxed
+package.
+
+## D55. Linux virtual microphone: a PipeWire source node (2026-12-20)
+
+Decided without review on 2026-12-20. Tested against the private daemon of
+D54, never on a desktop.
+
+1. **The node.** An output stream of 48 kHz mono float with
+   `media.class = Audio/Source`, `node.name = wsf-virtual-microphone` and
+   `node.description = "Workstation Fabric microphone"`, connected without
+   autoconnect, its callback on PipeWire's real-time thread. Other
+   applications pick it as a microphone; nothing is installed. It exists
+   while the core holds it (D51, point 2) and goes with the process.
+   `virtual_microphone()` reports `Ready` whenever libpipewire loads. This
+   replaces "Linux says unsupported for now" of D51, point 3.
+2. **`priority.session = -1`.** WirePlumber 0.5 makes the source with the
+   highest `priority.session` the default (falling back to
+   `priority.driver`, else 0), counts sinks (their monitors) as candidates,
+   and keeps the earlier node on a tie. In the private daemon a source at −1
+   lost to the null sink and to a source without a priority, beat one at −2
+   that came later, and became the default when it was alone; a source at 1
+   beat the null sink. So the virtual microphone becomes the default only
+   when there is no other source or sink, and then the microphone check
+   below applies. Rejected: no priority (ties with other virtual sources and
+   sink monitors, decided by their order) and any positive value (beats sink
+   monitors and virtual sources, and so becomes the default without a
+   microphone).
+3. **No `node.want-driver` or `node.always-process` set.** PipeWire's streams
+   set `node.want-driver = true` themselves (seen in `pw-dump`). In the
+   private daemon the node ran as soon as a recorder linked to it and not
+   while nobody recorded (no frame filled in 1 s); the core's ring then
+   stays full and nothing grows (D52). `node.always-process` would run the
+   playback thread for nobody.
+4. **The microphone loop.** A default source that is the virtual microphone
+   would send a peer its own sound back. The microphone capture watches the
+   registry on its connection, and when a link from a node of this process
+   (by `pipewire.sec.pid`) reaches it, it ends with "the default microphone
+   is this device's virtual microphone"; the listener's retries meet the
+   same error until the default changes. Only a direct link counts: a
+   filter between them (a virtual source fed by the virtual microphone) is
+   not detected, and the few milliseconds before the link shows in the
+   registry may be sent.
+
+Visible to every application of the user, as any PipeWire source:
+whatever plays on it reaches any application that records it (D51).
+
+Checked in the private daemon: the node appears as `Audio/Source` with its
+description, `priority.session` −1 and `node.want-driver` true; a separate
+client that records `wsf-virtual-microphone` got its 1 kHz at 0.2000 (0.2
+fed); 20 opened and closed left no file or thread behind; with the default
+source set to it (`pw-metadata`), the microphone capture ended with the
+error above.
+
+Would change: an application that does not list it, or treats it badly
+because of the negative priority; a session manager other than WirePlumber
+that picks it as the default.

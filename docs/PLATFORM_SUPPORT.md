@@ -114,8 +114,8 @@ played or recorded a sound on a real machine. D48 to D53 in
 the audio threads, destinations and the echo guard ran on Windows; in WSL2
 they were only compiled (the Sound page also rendered offscreen) until the
 Linux gate runs them. System audio needs Windows build 20348 or later
-(Windows 11) or macOS 14.2 or later; a Linux device plays sound and sends its
-microphone, not its system audio.
+(Windows 11) or macOS 14.2 or later; on Linux it is linked to each
+application's stream through PipeWire (D54).
 
 | Capability | Windows | macOS | Linux | Evidence and notes |
 |---|---|---|---|---|
@@ -127,11 +127,11 @@ microphone, not its system audio.
 | Capture hand-offs by polling (D52): no wake from the device's thread; the Windows capture thread hands on through a passthrough | 4 | 3 | 4 | Unit tests of the ring and the hand-off thread on Windows (a passthrough makes up nothing). The Windows capture path is compiled, never run |
 | Destinations and the echo guard (D51, D53) | 5 | 3 | 4 | Loopback tests with the synthetic host on Windows: a sound on the virtual microphone and not the speakers, a move that keeps volume and mute, the virtual microphone kept while its listen waits and closed with it, a listen of a peer's microphone held back while that peer hears this microphone and played once it stops, two stored listens both refused, a sound and a microphone in opposite directions both playing; the console test moves a sound to the virtual microphone. Loops through three or more devices are not detected |
 | macOS device listener teardown (blocks on a serial queue, drained) | - | 3 | - | D50 point 3 as amended. Type-checked only |
-| System audio capture | 4 | 3 | 2 | D50. Windows: WASAPI process loopback of everything except `wsf`'s own process tree, build 20348 or later (Windows 11, Windows Server 2022), converted by Windows to 48 kHz stereo float. Compiled, never run; a gated test (`live_audio_endpoints`, needs `WSF_LIVE_AUDIO_TESTS=1`) is written and has not run. macOS: a Core Audio process tap (14.2 or later) that leaves out `wsf`'s process, in a private aggregate device; type-checked only. Linux: not offered, as a monitor of the output would also capture what `wsf` plays |
+| System audio capture | 4 | 3 | 5 | D50. Windows: WASAPI process loopback of everything except `wsf`'s own process tree, build 20348 or later (Windows 11, Windows Server 2022), converted by Windows to 48 kHz stereo float. Compiled, never run; a gated test (`live_audio_endpoints`, needs `WSF_LIVE_AUDIO_TESTS=1`) is written and has not run. macOS: a Core Audio process tap (14.2 or later) that leaves out `wsf`'s process, in a private aggregate device; type-checked only. Linux (D54): a PipeWire capture that `wsf` links to each application's playback stream, leaving out its own streams, loopbacks and filters, and whatever `wsf`'s sound reaches; front left, front right, mono and front center only. In WSL2 on 2026-12-20, against a private PipeWire 1.6.2 daemon: another process's 440 Hz came back at its level with its channels in place and this process's 1 kHz below 0.00001, also through a `pw-loopback` filter. Never on a desktop |
 | Microphone capture | 4 | 3 | 5 | D50. Windows: the default capture endpoint, shared and event driven, converted by Windows to 48 kHz mono float; compiled, never run (the same gated test). macOS: the default input device through a HAL IOProc, in the device's own format; type-checked only. Linux: the default source through a PipeWire stream, 48 kHz mono float. In WSL2 on 2026-12-20, against a private PipeWire 1.6.2 daemon with no devices (`scripts/linux-pipewire-test.sh`): the same capture code read a 1 kHz tone back from a null sink's monitor, and a microphone stream with no source to connect to delivered silence at 48 kHz. No microphone was recorded |
 | Output | 4 | 3 | 5 | D50. Windows: the default render endpoint, 48 kHz stereo float converted by Windows; compiled, never run (the same gated test). macOS: the default output device through a HAL IOProc, in the device's format; type-checked only. Linux: a PipeWire stream, 48 kHz stereo float. In the private daemon a tone played into the null sink came back at its amplitude, frequency and channel order, and 20 outputs opened and closed left no file or thread behind. Nothing was heard |
 | Silence while a capture gives nothing | 5 | 3 | 5 | D50. The arithmetic (`audio::Gaps`) and the capture thread of Linux and macOS, fed through a lock-free ring, are unit-tested on Windows and in WSL2: silence at the device's rate for the time that passed, nothing lost or added over a minute, skipped frames filled once, none made up for a device whose packets come every 21.3 ms with 5 ms of jitter. On Linux the microphone stream above got its silence from the watch. Never seen with a real device that stops |
-| Virtual microphone | 2 | 2 | 2 | D51: the core plays a listen on it, tested with the synthetic host only. No adapter has one: Windows says unsupported (it needs a signed audio driver); a PipeWire source node on Linux and a HAL plug-in on macOS come later |
+| Virtual microphone | 2 | 2 | 5 | D51: the core plays a listen on it, tested with the synthetic host. Windows says unsupported (it needs a signed audio driver); a HAL plug-in on macOS comes later. Linux (D55): a PipeWire source node, `wsf-virtual-microphone`; in the private daemon a separate client recorded its tone at the level fed, and a default source set to it ended the microphone capture with a clear error. Never on a desktop |
 
 ## Phase 5: background service and interface
 
@@ -159,7 +159,7 @@ All at level 2 (researched). Details and sources in
 | Hardware encode | NVENC, AMF, oneVPL, D3D12 | VideoToolbox | VA-API, NVENC |
 | Hardware decode | D3D12 video, NVDEC | VideoToolbox | VA-API, NVDEC |
 | 4:4:4 text-clear encode | NVIDIA only | Undocumented profiles | NVIDIA only |
-| System audio capture | Phase 4 above | Phase 4 above | Not offered: a PipeWire monitor would include what `wsf` plays (D50) |
+| System audio capture | Phase 4 above | Phase 4 above | Phase 4 above: links to each application's stream (D54) |
 | Virtual microphone | Kernel driver, signing risk | HAL plug-in (libASPL), admin install | PipeWire source node, no install |
 | DDC/CI monitor switching | Monitor Configuration API | IOAVService (private) | i2c-dev |
 

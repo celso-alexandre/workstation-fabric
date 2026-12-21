@@ -1,13 +1,16 @@
 //! Audio through PipeWire, the library opened at run time (D50): an output to
-//! the default sink and a capture of the default source (the microphone), both
-//! 32-bit float at 48 kHz, which PipeWire converts to and from the devices. No
-//! system audio: a monitor of the output would capture what `wsf` plays
-//! itself, and leaving that out needs links to each application's stream.
+//! the default sink, a capture of the default source (the microphone), the
+//! system sound and the virtual microphone, all 32-bit float at 48 kHz, which
+//! PipeWire converts to and from the devices. The system sound is a capture
+//! that `wsf` links to each application's playback stream itself, leaving out
+//! its own and what they feed (D54, `graph.rs`); the virtual microphone is a
+//! source node of this process (D55).
 //!
 //! Verification: the declarations are pinned against the C headers of
-//! PipeWire 1.6.2; the test of a private daemon plays a tone into a null sink
-//! and reads it back from its monitor (`scripts/linux-pipewire-test.sh`).
+//! PipeWire 1.6.2; the tests of a private daemon play tones into a null sink
+//! and read them back (`scripts/linux-pipewire-test.sh`).
 
+use std::collections::BTreeMap;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -28,6 +31,8 @@ use super::pipewire::{
 };
 use crate::spa::{self, Chunk};
 use crate::steady::{Delivery, Failure, Steady};
+use graph::{Graph, Wanted};
+use registry::{NodeEvents, NodeInfo, Proxy, Registry, RegistryEvents};
 
 library! {
     Api = c"libpipewire-0.3.so.0" {
@@ -48,8 +53,13 @@ library! {
         fn pw_stream_dequeue_buffer(*mut PwStream) -> *mut PwBuffer;
         fn pw_stream_queue_buffer(*mut PwStream, *mut PwBuffer) -> c_int;
         fn pw_stream_destroy(*mut PwStream);
+        fn pw_stream_get_node_id(*mut PwStream) -> u32;
+        fn pw_proxy_destroy(*mut Proxy);
     }
 }
+
+mod graph;
+mod registry;
 
 const RATE: u32 = 48_000;
 const DIRECTION_OUTPUT: c_int = 1;
@@ -63,13 +73,28 @@ const OUTPUT: &CStr = c"media.type = Audio, media.category = Playback, media.rol
     node.name = wsf-output, node.description = \"Workstation Fabric\", node.latency = 480/48000";
 const MICROPHONE: &CStr = c"media.type = Audio, media.category = Capture, \
     media.role = Communication, node.name = wsf-microphone, node.latency = 480/48000";
+/// Linked by `wsf` alone: the session manager links nothing to a stream
+/// that does not ask to be connected.
+const SYSTEM: &CStr = c"media.type = Audio, media.category = Capture, media.role = Music, \
+    node.name = wsf-system, node.description = \"Workstation Fabric system sound\", \
+    node.latency = 480/48000";
+/// A source that other applications pick as a microphone (D55). Its session
+/// priority is below every other source's and sink's (none, which counts as
+/// 0, or more), so WirePlumber makes it the default source only when there
+/// is nothing else. It runs once something records it: PipeWire's streams
+/// ask for a driver by themselves (`node.want-driver`).
+const VIRTUAL_MICROPHONE: &CStr = c"media.type = Audio, media.class = Audio/Source, \
+    node.name = wsf-virtual-microphone, node.description = \"Workstation Fabric microphone\", \
+    node.latency = 480/48000, priority.session = -1";
+/// Why a microphone capture ends that records `wsf`'s own virtual microphone.
+const LOOP: &str = "the default microphone is this device's virtual microphone";
 
 fn pw_error(what: &str) -> Error {
     let why = std::io::Error::last_os_error();
     Error::Audio(format!("PipeWire: {what} failed ({why})"))
 }
 
-/// PipeWire, if its library loads. Only the microphone and the output.
+/// PipeWire, if its library loads.
 pub fn audio_host() -> Result<Box<dyn AudioHost>> {
     Api::get()?;
     Ok(Box::new(Host))
@@ -79,11 +104,21 @@ struct Host;
 
 impl AudioHost for Host {
     fn virtual_microphone(&self) -> VirtualMicrophone {
-        VirtualMicrophone::Unsupported("not available on Linux yet".into())
+        VirtualMicrophone::Ready
+    }
+
+    fn open_virtual_microphone(&self, fill: OutputFn, failed: FailedFn) -> Result<AudioStream> {
+        let format = AudioFormat {
+            rate: RATE,
+            channels: 1,
+        };
+        let (work, failure) = (Work::Output(fill), Failure::new(failed));
+        let stream = Stream::open(VIRTUAL_MICROPHONE, format, work, failure, Role::Source)?;
+        Ok(Box::new(stream))
     }
 
     fn sources(&self) -> Vec<AudioSource> {
-        vec![AudioSource::Microphone]
+        vec![AudioSource::System, AudioSource::Microphone]
     }
 
     fn capture(
@@ -92,14 +127,10 @@ impl AudioHost for Host {
         chunk: CaptureFn,
         failed: FailedFn,
     ) -> Result<AudioStream> {
-        match source {
-            AudioSource::System => Err(Error::Unsupported(
-                "system audio on Linux: a monitor of the output would also capture what wsf \
-                 plays"
-                    .into(),
-            )),
-            AudioSource::Microphone => Ok(Box::new(capture(MICROPHONE, 1, chunk, failed)?)),
-        }
+        Ok(Box::new(match source {
+            AudioSource::System => capture(SYSTEM, 2, Role::System, chunk, failed)?,
+            AudioSource::Microphone => capture(MICROPHONE, 1, Role::Microphone, chunk, failed)?,
+        }))
     }
 
     fn output(&self, fill: OutputFn, failed: FailedFn) -> Result<AudioStream> {
@@ -107,17 +138,33 @@ impl AudioHost for Host {
             rate: RATE,
             channels: 2,
         };
-        let work = Work::Output(fill);
-        let failure = Failure::new(failed);
-        Ok(Box::new(Stream::open(OUTPUT, format, work, failure)?))
+        let (work, failure) = (Work::Output(fill), Failure::new(failed));
+        let stream = Stream::open(OUTPUT, format, work, failure, Role::Plain)?;
+        Ok(Box::new(stream))
     }
 }
 
+/// What a stream is to the graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Role {
+    /// Linked by the session manager.
+    Plain,
+    /// Linked by the session manager, and ended when it records this
+    /// process's virtual microphone.
+    Microphone,
+    /// Linked by `wsf` to each application's playback stream.
+    System,
+    /// A source node that nothing links by itself.
+    Source,
+}
+
 /// A capture with the properties `wishes` of `channels` at 48 kHz. Also what
-/// the test of a private daemon reads a sink's monitor with.
+/// the tests of a private daemon read a sink's monitor and the virtual
+/// microphone with.
 pub(super) fn capture(
     wishes: &CStr,
     channels: u16,
+    role: Role,
     chunk: CaptureFn,
     failed: FailedFn,
 ) -> Result<Capture> {
@@ -127,7 +174,7 @@ pub(super) fn capture(
     };
     let failure = Failure::new(failed);
     let (steady, delivery) = Steady::start(format, chunk, failure.clone())?;
-    let stream = Stream::open(wishes, format, Work::Capture(delivery), failure)?;
+    let stream = Stream::open(wishes, format, Work::Capture(delivery), failure, role)?;
     Ok(Capture {
         stream: Some(stream),
         _steady: steady,
@@ -157,6 +204,25 @@ struct Process {
     samples: Vec<f32>,
 }
 
+/// The graph as the registry describes it, and the links made into it.
+struct Watched {
+    core: *mut Core,
+    registry: *mut Registry,
+    graph: Graph,
+    links: BTreeMap<Wanted, *mut Proxy>,
+    /// The nodes bound for their link groups (system sound only).
+    nodes: BTreeMap<u32, Box<Bound>>,
+}
+
+/// A node bound for its properties. Boxed: PipeWire holds the hook. Its
+/// proxy goes before it, or with the core.
+struct Bound {
+    client: *const Client,
+    id: u32,
+    proxy: *mut Proxy,
+    hook: std::cell::UnsafeCell<Hook>,
+}
+
 /// What the callbacks work with: `state_changed` on the loop's thread,
 /// `process` on the loop's or on PipeWire's real-time thread.
 struct Client {
@@ -168,11 +234,17 @@ struct Client {
     failure: Failure,
     /// Set before the stream goes: its last states are no failure.
     closing: AtomicBool,
+    role: Role,
+    /// The registry's listener, PipeWire's like `hook`.
+    registry_hook: std::cell::UnsafeCell<Hook>,
+    /// Only on the loop's thread.
+    watched: Mutex<Watched>,
 }
 
-// SAFETY: the hook belongs to PipeWire, which writes it only inside
-// `pw_stream_add_listener`, before any callback runs; everything else is
-// atomic or behind a mutex.
+// SAFETY: the hooks belong to PipeWire, which writes them only inside
+// `pw_stream_add_listener` and the registry's `add_listener`, before any
+// callback runs; everything else is atomic or behind a mutex, and the
+// pointers in `watched` are used on the loop's thread only.
 unsafe impl Sync for Client {}
 
 impl Client {
@@ -193,6 +265,142 @@ impl Client {
             self.fail("a panic in a callback");
         }
     }
+
+    fn watched(&self) -> MutexGuard<'_, Watched> {
+        self.watched.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Acts on the graph as it is now: the system sound makes the links it
+    /// wants and destroys the others, the microphone ends if it records this
+    /// process's virtual microphone. On the loop's thread.
+    fn update(&self) {
+        let stream = self.stream.load(Ordering::SeqCst);
+        if stream.is_null() || self.closing.load(Ordering::SeqCst) {
+            return;
+        }
+        // SAFETY: the stream of this client, on its loop's thread.
+        let node = unsafe { (self.api.pw_stream_get_node_id)(stream) };
+        if node == ID_ANY {
+            return;
+        }
+        let pid = std::process::id();
+        let mut watched = self.watched();
+        let watched = &mut *watched;
+        match self.role {
+            Role::System => {
+                let wanted = watched.graph.wanted(pid, node);
+                watched.links.retain(|link, proxy| {
+                    let keep = wanted.contains(link);
+                    if !keep {
+                        // SAFETY: a proxy of this core, destroyed once.
+                        unsafe { (self.api.pw_proxy_destroy)(*proxy) };
+                    }
+                    keep
+                });
+                for link in wanted {
+                    if !watched.links.contains_key(&link) {
+                        // SAFETY: the connected core, on its loop's thread.
+                        let proxy = unsafe { registry::create_link(watched.core, &link) };
+                        if !proxy.is_null() {
+                            watched.links.insert(link, proxy);
+                        }
+                    }
+                }
+            }
+            Role::Microphone if watched.graph.records_ours(pid, node) => self.fail(LOOP),
+            _ => {}
+        }
+    }
+}
+
+static REGISTRY_EVENTS: RegistryEvents = RegistryEvents {
+    version: 0,
+    global: Some(global),
+    global_remove: Some(global_remove),
+};
+
+unsafe extern "C" fn global(
+    client: *mut c_void,
+    id: u32,
+    _permissions: u32,
+    kind: *const c_char,
+    _version: u32,
+    props: *const registry::Dict,
+) {
+    // SAFETY: as in `state_changed`; the registry goes with the core, before
+    // the client.
+    let client = unsafe { &*client.cast::<Client>() };
+    client.guard(|| {
+        if kind.is_null() {
+            return;
+        }
+        // SAFETY: the type and the properties are valid during this call.
+        let kind = unsafe { CStr::from_ptr(kind) }.to_string_lossy();
+        // SAFETY: as above.
+        let property = |key: &str| unsafe { registry::lookup(props, key) };
+        let mut watched = client.watched();
+        watched.graph.add(id, &kind, property);
+        if client.role == Role::System && kind == "PipeWire:Interface:Node" {
+            // SAFETY: the registry of this core, on its loop's thread.
+            let proxy = unsafe { registry::bind_node(watched.registry, id) };
+            if !proxy.is_null() {
+                let bound = Box::new(Bound {
+                    client,
+                    id,
+                    proxy,
+                    hook: std::cell::UnsafeCell::new(Hook([ptr::null_mut(); 6])),
+                });
+                let (hook, data) = (bound.hook.get(), (&raw const *bound).cast_mut().cast());
+                // SAFETY: a node just bound; the box outlives its proxy.
+                unsafe { registry::add_node_listener(proxy, hook, &NODE_EVENTS, data) };
+                watched.nodes.insert(id, bound);
+            }
+        }
+        drop(watched);
+        client.update();
+    });
+}
+
+unsafe extern "C" fn global_remove(client: *mut c_void, id: u32) {
+    // SAFETY: as in `global`.
+    let client = unsafe { &*client.cast::<Client>() };
+    client.guard(|| {
+        let mut watched = client.watched();
+        watched.graph.remove(id);
+        if let Some(bound) = watched.nodes.remove(&id) {
+            // SAFETY: the node's proxy, destroyed once, before its hook goes.
+            unsafe { (client.api.pw_proxy_destroy)(bound.proxy) };
+        }
+        drop(watched);
+        client.update();
+    });
+}
+
+static NODE_EVENTS: NodeEvents = NodeEvents {
+    version: 0,
+    info: Some(node_info),
+    param: None,
+};
+
+unsafe extern "C" fn node_info(bound: *mut c_void, info: *const NodeInfo) {
+    // SAFETY: the box of `global`, which outlives the node's proxy, and the
+    // client, which outlives the core.
+    let bound = unsafe { &*bound.cast::<Bound>() };
+    // SAFETY: as above.
+    let client = unsafe { &*bound.client };
+    client.guard(|| {
+        // SAFETY: null or the node's info, valid during this call.
+        let Some(info) = (unsafe { info.as_ref() }) else {
+            return;
+        };
+        if info.change_mask & registry::NODE_PROPS_CHANGED == 0 {
+            return;
+        }
+        // SAFETY: the info's properties, valid during this call.
+        let group = unsafe { registry::lookup(info.props, "node.link-group") };
+        client.watched().graph.describe(bound.id, group);
+        client.update();
+    });
 }
 
 static EVENTS: StreamEvents = StreamEvents {
@@ -223,7 +431,11 @@ unsafe extern "C" fn state_changed(
         // SAFETY: null or a string that is valid during this call.
         STATE_ERROR => client.fail(&unsafe { text(error) }),
         STATE_UNCONNECTED => client.fail("the connection is gone"),
-        state => tracing::debug!("PipeWire audio stream in state {state}"),
+        state => {
+            tracing::debug!("PipeWire audio stream in state {state}");
+            // The node's number is known from here on.
+            client.update();
+        }
     });
 }
 
@@ -348,7 +560,13 @@ struct Stream {
 unsafe impl Send for Stream {}
 
 impl Stream {
-    fn open(wishes: &CStr, format: AudioFormat, work: Work, failure: Failure) -> Result<Stream> {
+    fn open(
+        wishes: &CStr,
+        format: AudioFormat,
+        work: Work,
+        failure: Failure,
+        role: Role,
+    ) -> Result<Stream> {
         static INIT: Once = Once::new();
         let api = Api::get()?;
         // SAFETY: both arguments may be null.
@@ -365,6 +583,15 @@ impl Stream {
             }),
             failure,
             closing: AtomicBool::new(false),
+            role,
+            registry_hook: std::cell::UnsafeCell::new(Hook([ptr::null_mut(); 6])),
+            watched: Mutex::new(Watched {
+                core: ptr::null_mut(),
+                registry: ptr::null_mut(),
+                graph: Graph::default(),
+                links: BTreeMap::new(),
+                nodes: BTreeMap::new(),
+            }),
         };
         let mut stream = Stream {
             api,
@@ -382,8 +609,8 @@ impl Stream {
         // SAFETY: every object comes from the call before, is checked, and is
         // destroyed by `drop`, in reverse. The loop does not run yet, so
         // nothing else uses them. PipeWire takes over the properties, and
-        // copies the strings and the offer. The events are a static, and the
-        // client with the hook lives until `drop`.
+        // copies the strings and the offer. The events are statics, and the
+        // client with the hooks lives until `drop`, after the registry.
         unsafe {
             stream.main_loop = (api.pw_thread_loop_new)(c"wsf-audio".as_ptr(), ptr::null());
             if stream.main_loop.is_null() {
@@ -408,7 +635,24 @@ impl Stream {
             client.stream.store(stream.stream, Ordering::SeqCst);
             let data = stream.client.cast();
             (api.pw_stream_add_listener)(stream.stream, client.hook.get(), &EVENTS, data);
-            let flags = FLAG_AUTOCONNECT | FLAG_MAP_BUFFERS | flags;
+            if matches!(role, Role::Microphone | Role::System) {
+                let registry = registry::get_registry(stream.core);
+                if registry.is_null() {
+                    return Err(pw_error("getting the registry"));
+                }
+                let mut watched = client.watched();
+                (watched.core, watched.registry) = (stream.core, registry);
+                drop(watched);
+                let hook = client.registry_hook.get();
+                if registry::add_listener(registry, hook, &REGISTRY_EVENTS, data) < 0 {
+                    return Err(pw_error("listening to the registry"));
+                }
+            }
+            let connect = match role {
+                Role::Plain | Role::Microphone => FLAG_AUTOCONNECT,
+                Role::System | Role::Source => 0,
+            };
+            let flags = connect | FLAG_MAP_BUFFERS | flags;
             let mut offers = [offer.as_ptr()];
             let offers = offers.as_mut_ptr();
             if (api.pw_stream_connect)(stream.stream, direction, ID_ANY, flags, offers, 1) < 0 {
@@ -427,7 +671,8 @@ impl Drop for Stream {
         let api = self.api;
         // SAFETY: each object is null or ours, and is used for the last time.
         // Once the loop has stopped and the stream is gone, no callback runs,
-        // and what they use goes last.
+        // and what they use goes last. Disconnecting destroys the registry and
+        // the links' proxies, and the links go with the connection.
         unsafe {
             (*self.client).closing.store(true, Ordering::SeqCst);
             if !self.main_loop.is_null() {
