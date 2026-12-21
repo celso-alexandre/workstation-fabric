@@ -27,7 +27,7 @@ use wsf_core::desktop::{Area, Placed};
 use wsf_core::kvm::InjectEvent;
 use wsf_core::protocol::{Button, ScreenInfo};
 
-use crate::linux_place::{GET_TREE, sway_windows};
+use crate::linux_place::{GET_TREE, RUN_COMMAND, sway_success, sway_windows};
 
 /// What the window saw.
 #[derive(Debug, Clone, PartialEq)]
@@ -476,8 +476,35 @@ fn wlroots_sway_injects_and_places() {
         }
     }
 
-    // sway stops answering (SIGSTOP): nothing waits longer than its bound.
+    // The only output goes and comes back: pointer motion resumes with no
+    // other input in between.
     let mut injector = super::injector(&home).unwrap();
+    let sway = |command: &str| {
+        let reply = super::desktop::sway_request(&socket, RUN_COMMAND, command).unwrap();
+        sway_success(&reply).unwrap();
+    };
+    sway("output HEADLESS-1 disable");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while injector.inject(&InjectEvent::MoveTo { x: 5, y: 5 }).is_ok() {
+        assert!(Instant::now() < deadline, "motion without an output");
+        window.pump();
+    }
+    sway("output HEADLESS-1 enable");
+    // The injector sends motion again once it has read the new output,
+    // with no other event in between. Whether sway then shows it to the
+    // window could not be tested: after the output's return the headless
+    // sway delivers no pointer events to any client, a new injector's
+    // included.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while let Err(e) = injector.inject(&InjectEvent::MoveTo { x: 310, y: 210 }) {
+        assert!(
+            Instant::now() < deadline,
+            "no motion after the output came back: {e}"
+        );
+        window.pump();
+    }
+
+    // sway stops answering (SIGSTOP): nothing waits longer than its bound.
     let pid = std::env::var("WSF_SWAY_PID").expect("WSF_SWAY_PID");
     let frozen = Frozen::stop(&pid);
     let start = Instant::now();
@@ -493,6 +520,9 @@ fn wlroots_sway_injects_and_places() {
     assert!(refused.is_err(), "{refused:?}");
     assert!(start.elapsed() < Duration::from_secs(4), "connect waited");
     assert!(!super::wlroots::available());
+    let start = Instant::now();
+    assert!(super::screens().is_err(), "screens of a stopped compositor");
+    assert!(start.elapsed() < Duration::from_secs(4), "screens waited");
     let start = Instant::now();
     drop(injector);
     assert!(start.elapsed() < Duration::from_secs(4), "drop waited");

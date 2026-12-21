@@ -55,9 +55,11 @@ pub fn pick(outputs: &[Output], monitor: &ScreenInfo) -> Option<usize> {
     same.or_else(|| outputs.iter().position(contains))
 }
 
-/// The outputs of the compositor.
+/// The outputs of the compositor, read on a connection of its own with
+/// every wait bounded (the wlroots injector's reader), so a compositor
+/// that stops answering makes it fail instead of hang.
 pub fn outputs() -> Result<Vec<Output>> {
-    Ok(Display::connect()?.outputs())
+    super::wlroots::outputs()
 }
 
 fn wayland_error(what: &str, e: impl std::fmt::Display) -> Error {
@@ -70,6 +72,8 @@ pub(super) struct OutputState {
     /// Its global's name, which `global_remove` names.
     pub(super) name: u32,
     pub(super) proxy: Option<WlOutput>,
+    /// Its `zxdg_output_v1`, if the compositor has the manager.
+    pub(super) xdg: Option<ZxdgOutputV1>,
     position: (i32, i32),
     mode: (i32, i32),
     /// Turned by 90 or 270 degrees: the mode's sides swap.
@@ -81,12 +85,23 @@ pub(super) struct OutputState {
 
 impl OutputState {
     /// An output bound as global `name`, of which nothing is known yet.
-    pub(super) fn new(name: u32, proxy: WlOutput) -> OutputState {
+    pub(super) fn new(name: u32, proxy: WlOutput, xdg: Option<ZxdgOutputV1>) -> OutputState {
         OutputState {
             name,
             proxy: Some(proxy),
+            xdg,
             scale: 1,
             ..OutputState::default()
+        }
+    }
+
+    /// Lets go of a removed output's objects.
+    pub(super) fn release(&self) {
+        if let Some(xdg) = &self.xdg {
+            xdg.destroy();
+        }
+        if let Some(proxy) = self.proxy.as_ref().filter(|p| p.version() >= 3) {
+            proxy.release();
         }
     }
 
@@ -346,10 +361,10 @@ impl Display {
             let proxy: WlOutput = globals
                 .registry()
                 .bind(global.name, version, &handle, index);
-            if let Some(manager) = &manager {
-                manager.get_xdg_output(&proxy, &handle, index);
-            }
-            state.outputs.push(OutputState::new(global.name, proxy));
+            let xdg = (manager.as_ref()).map(|m| m.get_xdg_output(&proxy, &handle, index));
+            state
+                .outputs
+                .push(OutputState::new(global.name, proxy, xdg));
         }
         queue
             .roundtrip(&mut state)
@@ -360,11 +375,6 @@ impl Display {
             queue,
             state,
         })
-    }
-
-    fn outputs(&self) -> Vec<Output> {
-        let outputs = self.state.outputs.iter();
-        outputs.filter_map(OutputState::output).collect()
     }
 }
 

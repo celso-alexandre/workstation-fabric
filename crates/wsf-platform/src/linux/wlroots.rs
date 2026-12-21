@@ -39,7 +39,7 @@ use wsf_core::{Error, Result};
 
 use self::protocol::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1;
 use self::protocol::zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1;
-use super::wayland::OutputState;
+use super::wayland::{self, OutputState};
 use crate::linux_state::{
     FALLBACK_KEYMAP, VirtualKeys, absolute_in, bounding_box, evdev_button, evdev_key,
     ralt_is_level3, wheel_steps,
@@ -83,7 +83,8 @@ struct State {
     registry: Option<WlRegistry>,
     globals: Vec<(u32, String, u32)>,
     outputs: Vec<OutputState>,
-    xdg_outputs: Option<ZxdgOutputManagerV1>,
+    /// The xdg-output manager and its global's name.
+    xdg_outputs: Option<(u32, ZxdgOutputManagerV1)>,
     keyboard_capable: bool,
     keymap: Option<Vec<u8>>,
     /// The seat keyboard's locked modifiers, if it said.
@@ -126,24 +127,30 @@ impl Dispatch<WlRegistry, ()> for State {
             } => match interface.as_str() {
                 "wl_output" => {
                     let output: WlOutput = registry.bind(name, version.min(4), handle, name);
-                    if let Some(manager) = &state.xdg_outputs {
-                        manager.get_xdg_output(&output, handle, name);
-                    }
-                    state.outputs.push(OutputState::new(name, output));
+                    let xdg = (state.xdg_outputs.as_ref())
+                        .map(|(_, m)| m.get_xdg_output(&output, handle, name));
+                    state.outputs.push(OutputState::new(name, output, xdg));
                 }
                 "zxdg_output_manager_v1" => {
                     let manager: ZxdgOutputManagerV1 =
                         registry.bind(name, version.min(3), handle, ());
-                    for output in state.outputs.iter().filter_map(|o| o.proxy.as_ref()) {
-                        let name = output.data::<u32>().copied().unwrap_or_default();
-                        manager.get_xdg_output(output, handle, name);
+                    for output in state.outputs.iter_mut().filter(|o| o.xdg.is_none()) {
+                        let proxy = output.proxy.as_ref();
+                        output.xdg = proxy.map(|p| manager.get_xdg_output(p, handle, output.name));
                     }
-                    state.xdg_outputs = Some(manager);
+                    state.xdg_outputs = Some((name, manager));
                 }
                 _ => state.globals.push((name, interface, version)),
             },
             wl_registry::Event::GlobalRemove { name } => {
+                for output in state.outputs.iter().filter(|o| o.name == name) {
+                    output.release();
+                }
                 state.outputs.retain(|o| o.name != name);
+                if let Some((_, manager)) = state.xdg_outputs.take_if(|(global, _)| *global == name)
+                {
+                    manager.destroy();
+                }
                 state.globals.retain(|g| g.0 != name);
             }
             _ => {}
@@ -342,6 +349,16 @@ where
     Some(registry.bind(global, version, &queue.handle(), ()))
 }
 
+/// The outputs, read with every wait bounded.
+pub(super) fn outputs() -> Result<Vec<wayland::Output>> {
+    let (_, _, state) = open()?;
+    Ok(state
+        .outputs
+        .iter()
+        .filter_map(OutputState::output)
+        .collect())
+}
+
 /// Whether the compositor offers both protocols.
 pub fn available() -> bool {
     open().is_ok_and(|(_, _, state)| {
@@ -512,7 +529,9 @@ impl InputInjector for Wlroots {
                 }
             }
             InjectEvent::MoveTo { x, y } => {
-                // Outputs that changed arrived with the last pump.
+                // Outputs that came or went since the last event first, so
+                // that motion resumes once one is back.
+                pump(&self.connection, &mut self.queue, &mut self.state)?;
                 let Some(bounds) = self.state.bounds() else {
                     return Err(Error::Injection(
                         "the Wayland compositor has no output now".into(),
