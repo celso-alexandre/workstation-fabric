@@ -63,6 +63,10 @@ publish a version without a section in this file.
 - The Windows display driver and a Windows virtual microphone are out of
   scope for now: both need Microsoft's driver signing, and the app works
   without them (D57).
+- A new app icon: two screens leaning toward each other, joined by one
+  ribbon that turns over between them, on a dark rounded square. The tray,
+  the macOS menu bar, the installers and the Linux packages all use it; the
+  tray's icon now has smoothed edges.
 - Sound is mixed on a thread of `wsf` and the sound device only copies it,
   so a slow decode can no longer hold up the device; `audio` shows the gaps
   of each output. Captures hand their samples off without waking a thread

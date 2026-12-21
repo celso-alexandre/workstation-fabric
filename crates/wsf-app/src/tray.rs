@@ -34,10 +34,10 @@ impl Tray {
 
 const SIZE: usize = 32;
 
-/// The icon, 32x32 RGBA with hard edges ([`wsf_app::icon`]), or for a
-/// template image (macOS) the monitors in black on transparent.
+/// The icon, 32x32 RGBA with smoothed edges ([`wsf_app::icon`]), or for a
+/// template image (macOS) its frames and ribbon in black on transparent.
 fn icon_rgba(template: bool) -> Vec<u8> {
-    wsf_app::icon::rgba(SIZE, 0, 1, template)
+    wsf_app::icon::rgba(SIZE, 0, 4, template)
 }
 
 #[cfg(any(windows, target_os = "macos"))]
