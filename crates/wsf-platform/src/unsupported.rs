@@ -76,3 +76,41 @@ pub struct KeepAwake {
 pub fn keep_awake(_reason: &str) -> Result<KeepAwake> {
     Err(unsupported("keeping the display awake"))
 }
+
+/// Local actions of contexts: nothing on this OS.
+pub fn desktop(_home: &Path) -> Box<dyn wsf_core::desktop::Desktop> {
+    Box::new(NoDesktop)
+}
+
+struct NoDesktop;
+
+impl wsf_core::desktop::Desktop for NoDesktop {
+    fn abilities(&self) -> wsf_core::desktop::DesktopAbilities {
+        Default::default()
+    }
+
+    fn launch(&mut self, _: &Path, _: &[String]) -> Result<wsf_core::desktop::Launched> {
+        Err(unsupported("opening programs"))
+    }
+
+    fn place(
+        &mut self,
+        _: &Path,
+        _: &ScreenInfo,
+        _: wsf_core::desktop::Area,
+    ) -> Result<wsf_core::desktop::Placed> {
+        Err(unsupported("placing windows"))
+    }
+
+    fn monitors(&mut self) -> Result<Vec<wsf_core::desktop::Monitor>> {
+        Err(unsupported("switching monitor inputs"))
+    }
+
+    fn set_input(&mut self, _: &str, _: u16) -> Result<Option<u16>> {
+        Err(unsupported("switching monitor inputs"))
+    }
+
+    fn set_quiet(&mut self, _: bool) -> Result<()> {
+        Err(unsupported("holding notifications"))
+    }
+}

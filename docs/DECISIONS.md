@@ -2094,6 +2094,30 @@ Decided without review on 2026-12-21.
    `clipboard` permission (D35): this device announces that it does not share,
    stops sending and stops writing, and `peers.json` is unchanged. A context
    cannot turn sharing on for a peer that the permission does not allow.
+2. **Notifications: quiet while another device controls this one.** A
+   context may hold this device's notifications while it is active and a peer
+   controls this device. Only the changes call the OS; a failure is logged and
+   shown once as an event line, and is never fatal. Where each OS allows it
+   ([research/contexts.md](research/contexts.md), section 3.3):
+   - Linux, KDE Plasma: `Inhibit` on `org.freedesktop.Notifications`, held on
+     `wsf`'s own session-bus connection and released with `UnInhibit`, or by
+     Plasma when `wsf` leaves the bus.
+   - Linux, GNOME: `show-banners` of `org.gnome.desktop.notifications` set to
+     false through `gsettings`, and back to true when control ends. It is a
+     stored setting: a file in the home (`notifications-off`) says that `wsf`
+     turned it off, and the next start turns it back on, so a crash does not
+     leave notifications off for good. A setting that was already off is left
+     alone.
+   - Windows: no public API (focus sessions are a Limited Access Feature that
+     needs a token from Microsoft). Reported as unsupported.
+   - macOS: no public API. A user's own Shortcut that sets a Focus can run as
+     a launch action of the context (`/usr/bin/shortcuts run <name>`), but only
+     when the context switches, not while control lasts. Reported as
+     unsupported, with that hint.
+   - Other Linux desktops: unsupported.
+   Rejected: undocumented Windows interfaces (WNF) and private macOS ones for
+   Focus (no public contract, and they change between releases).
+   Would change: a public API on Windows or macOS.
 
 ## D61. Contexts in the app: a page, a typed name, a tray submenu (2026-12-21)
 
@@ -2144,3 +2168,108 @@ active, so the active card shows them; the console sets the others).
 Would change: names that need editing in the middle; a snapshot that says
 which operation waits; users who set clipboard pauses of inactive contexts
 from the app.
+
+## D62. Local actions of a context: launch, place, switch a monitor's input (2026-12-21)
+
+Decided without review on 2026-12-21. Research in
+[research/contexts.md](research/contexts.md), section 3. The implementation
+changed points 3 and 4 for macOS (the running check, the area of "the whole
+screen") and added the full path and the activation of a maximized window on
+Windows; the text below says what was built.
+
+1. **Three typed actions, stored only on the device that runs them.** Launch a
+   program (its full path and arguments), place a program's windows on a
+   local screen (the whole screen, its left half or its right half), switch a
+   monitor's input (D63). At most 16 per context. They are created only on
+   this device, from its console or its app, and a peer's save never touches
+   them (D59); a peer's delete keeps a part that holds some. No shell: the
+   program and its arguments go to the OS as they are, and nothing about them
+   crosses the network.
+2. **When they run.** After the setup items of a switch, in order, each
+   reported like an item. A switch from a peer runs them only if this device
+   allows that peer `contexts` (D59), which says so.
+3. **Launch.** Skipped when a process of that program already runs, by the
+   path of running processes (on macOS, for an app, any executable inside its
+   bundle). On macOS an app that does not run is opened with
+   `/usr/bin/open -a`.
+4. **Place.** After a launch of the same program in the same switch it waits
+   for a window until 10 s after the first program the switch started
+   (PowerToys Workspaces waits as long; one deadline for all, so a switch
+   stays within the 20 s a peer's request waits), otherwise it tries once.
+   - Windows: the visible top-level windows of processes whose image is the
+     program, without tool windows and captionless popups (the filter of
+     PowerToys Workspaces), restored if maximized or minimized, then moved with
+     `SetWindowPos` on a per-monitor DPI aware thread, without activating them;
+     "the whole screen" maximizes on that monitor, which activates the window
+     (Windows has no maximize that does not). A window of an elevated process
+     cannot be moved from a normal one (UIPI); the item says so.
+   - macOS: the Accessibility API on the app's standard windows (position,
+     then size), with the Accessibility permission `wsf` already asks for to
+     inject input. "The whole screen" is the display's bounds: macOS keeps the
+     window below the menu bar, and the Dock may cover a part of it.
+   - Linux: not built. Wayland lets no client place another's windows; sway,
+     Hyprland and KWin have their own interfaces and GNOME none without an
+     extension; X11 sessions are gone from GNOME 50, Ubuntu 26.04's session and
+     Plasma 6.8. The item is refused with that reason and the app shows the
+     action locked.
+5. **Never at start, never in tests.** Nothing of this touches the OS until an
+   action runs or the user asks for the list of monitors; the tests use a
+   stand-in. The one exception is GNOME's restore file of D60 point 2.
+
+Rejected: commands with a shell (arbitrary command lines); actions sent by a
+peer (SECURITY.md: no arbitrary remote command execution); finding windows
+by title (titles change with the document); Linux placement through each
+compositor's interface (four code paths, none of them on a desktop that has
+been tested).
+
+Would change: users on sway, Hyprland or KWin; requests for exact rectangles
+or several windows per program.
+
+## D63. DDC/CI: own packets, the OS's channel, the monitor's own values (2026-12-21)
+
+Decided without review on 2026-12-21. Research in
+[research/contexts.md](research/contexts.md), section 4.
+
+1. **Own code instead of the `ddc` crates** that
+   [FEASIBILITY.md](FEASIBILITY.md) named. The packets are a few dozen lines,
+   tested as pure functions in `wsf-core` (`ddc`) on every OS: requests,
+   replies with their checksum (the specification's test vectors), capability
+   fragments and the capabilities string with the quirks real monitors show,
+   input names, and the EDID. The crates would bring older bindings beside the
+   ones in the tree (`ddc-winapi` 0.2.2 on `winapi` 0.3, `ddc-i2c` on
+   `i2c-linux` from 2018, `ddc-macos` on `core-foundation`, `io-kit-sys` and
+   `mach2`) and nothing for identifying monitors.
+2. **The channel per OS.** Windows: the Monitor Configuration API in
+   `dxva2`. Linux: `/dev/i2c-N` of buses that belong to a display adapter,
+   found through sysfs. macOS on Apple silicon: the private `IOAVService`
+   functions, looked up at run time with `dlsym`, so a macOS without them only
+   loses monitor switching; this is the same kind of risk as
+   `CGVirtualDisplay`, accepted for the same reason (no public API exists).
+   Intel Macs: not built.
+3. **Which monitor.** Linux and macOS: from the EDID (manufacturer, product
+   code and serial), read over the bus at address 0x50 (on Linux kept only if
+   a connected DRM connector has the same EDID, where the driver lists them),
+   so the key survives another port or a restart. Windows: the device path of
+   the display target (`DisplayConfigGetDeviceInfo`), which stays the same per
+   monitor and port. Two identical monitors without a serial share a key; the
+   first found is used.
+4. **Which values.** The inputs a monitor offers come from its capabilities
+   string (VCP 0x60), named as MCCS names them (DisplayPort 1, HDMI 2, ...);
+   USB-C has no standard value. A raw value from 1 to 255 can be given from
+   the console. Read back, only the low byte counts (some monitors repeat it
+   in the high byte).
+5. **Switching and checking.** Set VCP 0x60, wait, read it back once; a reply
+   that differs or none is reported as such, not as a failure: monitors answer
+   with the old input until the new one has a picture.
+6. **Access.** Linux needs read and write on `/dev/i2c-N` and the `i2c-dev`
+   module; `wsf` installs no udev rule (that needs an administrator) and says
+   what is missing. Nothing probes monitors at start or for the snapshot:
+   only the user's "find monitors" (`monitors`) and an action that runs.
+7. **Known limits.** A monitor switched away may leave this device
+   (DisplayPort), so switching back is the other device's part of a context.
+   Docks, DisplayLink and the built-in HDMI port of M1 Macs often carry no
+   DDC/CI. Monitors that use vendor codes (LG's alternate inputs) are not
+   handled.
+
+Would change: monitors that need the vendor codes; Intel Macs; a public API
+on macOS.

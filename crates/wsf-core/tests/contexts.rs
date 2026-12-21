@@ -1,24 +1,28 @@
 //! Loopback integration tests for workstation contexts: saving, switching,
 //! renaming and deleting across two nodes, partial failures, requests from a
-//! device the context does not name, the clipboard pause and unpairing. Only
-//! placements, key maps, synthetic displays and fake clipboards are used;
-//! everything binds 127.0.0.1.
+//! device the context does not name, the clipboard pause, unpairing, local
+//! actions and the notification policy. Only placements, key maps, synthetic
+//! displays, fake clipboards and a fake desktop that records its calls are
+//! used; everything binds 127.0.0.1.
 
 mod support;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use support::*;
 use wsf_core::context::{
-    Context, ContextAction, ContextId, ContextReport, ContextStore, DeviceOutcome, ItemReport,
+    Action, Context, ContextAction, ContextId, ContextReport, ContextStore, DeviceOutcome,
+    ItemReport,
 };
+use wsf_core::desktop::{Area, Desktop, DesktopAbilities, Launched, Monitor, Placed};
 use wsf_core::keymap::KeyMap;
 use wsf_core::kvm::{Placement, Setup, Side, ViewAssignment};
 use wsf_core::protocol::{
-    ContextOp, ContextReject, ContextReply, ContextRequest, StreamOpen, read_frame, write_frame,
+    ContextOp, ContextReject, ContextReply, ContextRequest, ScreenInfo, StreamOpen, read_frame,
+    write_frame,
 };
 use wsf_core::video::{DisplayTarget, SyntheticHost, SyntheticViewer};
 use wsf_core::{Capability, Clipboard, DeviceId, Identity, Node, NodeConfig, NodeEvent};
@@ -144,6 +148,8 @@ fn context(id: ContextId, name: &str, devices: &[DeviceId], setup: Setup) -> Con
         setup,
         clipboard_off: Vec::new(),
         saved_at: 1,
+        actions: Vec::new(),
+        quiet: false,
     }
 }
 
@@ -553,4 +559,341 @@ async fn unpairing_removes_the_device_from_every_context() {
     assert!(on_b.devices.is_empty() && on_b.clipboard_off.is_empty());
     a.shutdown().await;
     b.shutdown().await;
+}
+
+/// A desktop that records its calls instead of touching the OS. `place`
+/// answers `NoWindow` as often as `no_window` says, then moves one window.
+#[derive(Clone, Default)]
+struct FakeDesktop(Arc<(Mutex<Fake>, tokio::sync::Notify)>);
+
+#[derive(Default)]
+struct Fake {
+    calls: Vec<String>,
+    no_window: usize,
+}
+
+impl FakeDesktop {
+    fn no_window(&self, times: usize) {
+        self.0.0.lock().unwrap().no_window = times;
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.0.0.lock().unwrap().calls.clone()
+    }
+
+    fn call(&self, call: String) {
+        self.0.0.lock().unwrap().calls.push(call);
+        self.0.1.notify_waiters();
+    }
+
+    async fn wait_for(&self, calls: &[&str]) {
+        let waited = tokio::time::timeout(WAIT, async {
+            loop {
+                let changed = self.0.1.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if self.calls() == calls {
+                    return;
+                }
+                changed.await;
+            }
+        });
+        let calls_now = self.calls();
+        waited
+            .await
+            .unwrap_or_else(|_| panic!("waited for {calls:?}, got {calls_now:?}"));
+    }
+}
+
+fn name_of(program: &std::path::Path) -> String {
+    program.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+impl Desktop for FakeDesktop {
+    fn abilities(&self) -> DesktopAbilities {
+        DesktopAbilities {
+            launch: None,
+            place: None,
+            monitors: None,
+            quiet: None,
+        }
+    }
+
+    fn launch(&mut self, program: &std::path::Path, args: &[String]) -> wsf_core::Result<Launched> {
+        self.call(format!("launch {} {}", name_of(program), args.join(" ")));
+        Ok(Launched::Started)
+    }
+
+    fn place(
+        &mut self,
+        program: &std::path::Path,
+        screen: &ScreenInfo,
+        area: Area,
+    ) -> wsf_core::Result<Placed> {
+        let call = format!(
+            "place {} {}x{} {area}",
+            name_of(program),
+            screen.width,
+            screen.height
+        );
+        self.call(call);
+        let mut fake = self.0.0.lock().unwrap();
+        let left = fake.no_window;
+        fake.no_window = left.saturating_sub(1);
+        Ok(if left == 0 {
+            Placed::Moved(1)
+        } else {
+            Placed::NoWindow
+        })
+    }
+
+    fn monitors(&mut self) -> wsf_core::Result<Vec<Monitor>> {
+        self.call("monitors".into());
+        Ok(Vec::new())
+    }
+
+    fn set_input(&mut self, key: &str, value: u16) -> wsf_core::Result<Option<u16>> {
+        self.call(format!("input {key} {value}"));
+        Ok(Some(value))
+    }
+
+    fn set_quiet(&mut self, on: bool) -> wsf_core::Result<()> {
+        self.call(format!("quiet {on}"));
+        Ok(())
+    }
+}
+
+/// A full path on every OS; nothing runs it.
+fn program(name: &str) -> String {
+    std::env::temp_dir()
+        .join(name)
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn launch(name: &str) -> Action {
+    Action::Launch {
+        program: program(name),
+        args: vec!["--new".into()],
+    }
+}
+
+fn place(name: &str, area: Area) -> Action {
+    Action::Place {
+        program: program(name),
+        monitor: screen(),
+        area,
+    }
+}
+
+fn input(value: u16) -> Action {
+    Action::MonitorInput {
+        monitor: "DEL-a0b1-CN0ABC123".into(),
+        name: "DELL U2720Q".into(),
+        input: value,
+    }
+}
+
+fn with_actions(context: Context, actions: Vec<Action>, quiet: bool) -> Context {
+    Context {
+        actions,
+        quiet,
+        ..context
+    }
+}
+
+fn desktop(fake: &FakeDesktop) -> impl FnOnce(&mut NodeConfig) {
+    let fake = fake.clone();
+    move |cfg| cfg.desktop = Some(Box::new(fake))
+}
+
+#[tokio::test]
+async fn a_switch_runs_the_actions_after_the_setup_in_order() {
+    let ((a_home, a_id), (b_home, b_id)) = homes("ctx-actions");
+    let id = ContextId([6; 16]);
+    let actions = vec![launch("editor"), place("editor", Area::Left), input(0x11)];
+    let desk = context(id, "Desk", &[], placed(b_id, Side::Left));
+    write_contexts(&a_home, &[with_actions(desk, actions, false)], None);
+    let fake = FakeDesktop::default();
+    // The window appears on the fourth try.
+    fake.no_window(3);
+    let (a, b) = connect(&a_home, &b_home, desktop(&fake), |_| {}).await;
+    assert!(fake.calls().is_empty(), "nothing at start");
+
+    let report = a.switch_context(id).await.unwrap();
+    let on_a = outcome(&report, a_id);
+    no_errors(on_a);
+    let editor = program("editor");
+    assert_eq!(
+        texts(on_a),
+        [
+            format!("{} placed on the left", b.name()),
+            format!("open {editor} --new"),
+            format!("place {editor} on screen 1920x1080 at 0,0, left half"),
+            "switch DELL U2720Q to HDMI 1".to_string(),
+        ]
+    );
+    let place = "place editor 1920x1080 left half";
+    assert_eq!(
+        fake.calls(),
+        [
+            "launch editor --new",
+            place,
+            place,
+            place,
+            place,
+            "input DEL-a0b1-CN0ABC123 17"
+        ]
+    );
+    assert_eq!(placement(&a, b_id), Some(Side::Left));
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_placement_without_a_window_is_reported() {
+    let ((a_home, _), (b_home, _)) = homes("ctx-no-window");
+    let id = ContextId([7; 16]);
+    let actions = vec![
+        // No launch of it before: one try.
+        place("viewer", Area::Full),
+        launch("editor"),
+        launch("notes"),
+        place("editor", Area::Right),
+        // Started in the same switch, but the one deadline has passed: one
+        // try, so the switch ends within a peer's reply time.
+        place("notes", Area::Left),
+    ];
+    let desk = context(id, "Desk", &[], Setup::default());
+    write_contexts(&a_home, &[with_actions(desk, actions, false)], None);
+    let fake = FakeDesktop::default();
+    fake.no_window(usize::MAX);
+    let (a, b) = connect(&a_home, &b_home, desktop(&fake), |_| {}).await;
+
+    let started = Instant::now();
+    let report = a.switch_context(id).await.unwrap();
+    let wait = timeouts().window_wait;
+    assert!(started.elapsed() >= wait, "it waited for the window");
+    let on_a = items(outcome(&report, a.id()));
+    assert_eq!(on_a.len(), 5);
+    assert_eq!(on_a[0].error.as_deref(), Some("it has no window to place"));
+    assert_eq!(
+        (on_a[1].error.as_ref(), on_a[2].error.as_ref()),
+        (None, None)
+    );
+    for item in &on_a[3..] {
+        let error = item.error.as_deref().unwrap();
+        assert!(
+            error.starts_with("no window of it appeared within"),
+            "{error}"
+        );
+    }
+    let calls = fake.calls();
+    assert_eq!(calls[0], "place viewer 1920x1080 whole screen");
+    assert_eq!(calls[1..3], ["launch editor --new", "launch notes --new"]);
+    let (notes, editor) = (calls.last().unwrap(), &calls[3..calls.len() - 1]);
+    assert_eq!(notes, "place notes 1920x1080 left half", "{calls:?}");
+    assert!(editor.len() > 1, "it tried again: {calls:?}");
+    assert!(
+        editor
+            .iter()
+            .all(|c| c == "place editor 1920x1080 right half")
+    );
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_peer_runs_only_this_devices_actions_and_cannot_change_them() {
+    let ((a_home, a_id), (b_home, b_id)) = homes("ctx-peer-actions");
+    let id = ContextId([8; 16]);
+    let a_part = context(id, "Desk", &[b_id], Setup::default());
+    write_contexts(
+        &a_home,
+        &[with_actions(a_part, vec![launch("on-a")], false)],
+        None,
+    );
+    let b_part = context(id, "Desk", &[a_id], Setup::default());
+    let b_part = with_actions(b_part, vec![launch("on-b"), input(0x0F)], true);
+    write_contexts(&b_home, std::slice::from_ref(&b_part), None);
+    let (fa, fb) = (FakeDesktop::default(), FakeDesktop::default());
+    let (a, b) = connect(&a_home, &b_home, desktop(&fa), desktop(&fb)).await;
+
+    // Not allowed `contexts`: nothing runs on b.
+    let report = a.switch_context(id).await.unwrap();
+    assert_eq!(outcome(&report, b_id), &DeviceOutcome::NotAllowed);
+    assert_eq!(fa.calls(), ["launch on-a --new"]);
+    assert!(fb.calls().is_empty());
+
+    allow_contexts(&b, a_id);
+    let report = a.switch_context(id).await.unwrap();
+    let on_b = outcome(&report, b_id);
+    no_errors(on_b);
+    assert_eq!(
+        texts(on_b),
+        [
+            format!("open {} --new", program("on-b")),
+            "switch DELL U2720Q to DisplayPort 1".to_string()
+        ]
+    );
+    // b ran its own actions, a its own again; neither ran the other's.
+    assert_eq!(
+        fb.calls(),
+        ["launch on-b --new", "input DEL-a0b1-CN0ABC123 15"]
+    );
+    assert_eq!(fa.calls(), ["launch on-a --new", "launch on-a --new"]);
+
+    // A save from a keeps b's actions and quiet; a delete keeps b's part.
+    no_errors(outcome(&a.update_context(id).await.unwrap(), b_id));
+    let kept = part(&b, id).unwrap();
+    assert_eq!((kept.actions, kept.quiet), (b_part.actions.clone(), true));
+    let report = a.delete_context(id).await.unwrap();
+    assert_eq!(items(outcome(&report, b_id))[0].item, "kept on this device");
+    assert_eq!(part(&b, id).unwrap().actions, b_part.actions);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn notifications_are_held_only_while_a_peer_controls_this_device() {
+    let ((a_home, a_id), (b_home, b_id)) = homes("ctx-quiet");
+    let id = ContextId([9; 16]);
+    let focus = context(id, "Focus", &[a_id], Setup::default());
+    write_contexts(&b_home, &[with_actions(focus, vec![], true)], Some(id));
+    let fake = FakeDesktop::default();
+    let recorder = Arc::new(Recorder::default());
+    let b_setup = |cfg: &mut NodeConfig| {
+        cfg.injector = Some(Box::new(RecordingInjector(recorder)));
+        cfg.desktop = Some(Box::new(fake.clone()));
+    };
+    let (a, b) = connect(&a_home, &b_home, |_| {}, b_setup).await;
+    b.set_allow(a_id, Capability::Control, true).unwrap();
+    let mut ea = a.subscribe();
+    b.set_local_screens(vec![screen()]);
+    until(&mut ea, "b's screens on a", || {
+        let peers = a.screens().1;
+        peers.iter().any(|(p, s)| *p == b_id && !s.is_empty())
+    })
+    .await;
+    assert!(fake.calls().is_empty(), "not controlled: no call");
+
+    let mut eb = b.subscribe();
+    a.control(b_id).unwrap();
+    wait_for(&mut eb, "b controlled", is_control_started(a_id)).await;
+    fake.wait_for(&["quiet true"]).await;
+    a.stop_control().unwrap();
+    fake.wait_for(&["quiet true", "quiet false"]).await;
+
+    // Turning the policy off while controlled lets them show at once.
+    a.control(b_id).unwrap();
+    fake.wait_for(&["quiet true", "quiet false", "quiet true"])
+        .await;
+    b.set_context_quiet(id, false).unwrap();
+    let all = ["quiet true", "quiet false", "quiet true", "quiet false"];
+    fake.wait_for(&all).await;
+    a.stop_control().unwrap();
+    wait_for(&mut eb, "control ended", is_control_ended(a_id)).await;
+    a.shutdown().await;
+    b.shutdown().await;
+    assert_eq!(fake.calls(), all, "only changes call the adapter");
 }

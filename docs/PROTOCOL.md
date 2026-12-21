@@ -1086,10 +1086,14 @@ configuration text, volume, muted, the counters as text lines),
 `lines` (the last 200 event lines), `contexts` (this device's parts: ID, name,
 the other devices, `active`, `matches` (the setup is what switching sets),
 `items` (text, and for the active context the live state of each display and
-sound), `clipboard_off`, `saved_at`), `context_report` (the last operation
-started here that ended: per device what it did) and `context_busy` (an
-operation started here waits for devices). Fields are only added within a
-version.
+sound), `clipboard_off`, `saved_at`, `actions` (the texts of its local
+actions as `context show` numbers them), `quiet`), `context_report` (the last
+operation started here that ended: per device what it did), `context_busy`
+(an operation started here waits for devices), `desktop` (for `launch`,
+`place`, `monitors` and `quiet`: null where this device can, otherwise why
+not), `monitors` (what the last `monitors` command found: key, name, the
+input values offered, the current one) and `monitors_at` (when it ran, null
+before). Fields are only added within a version.
 
 ## Untrusted strings
 

@@ -147,14 +147,24 @@ application's stream through PipeWire (D54).
 
 ## Phase 6: workstation contexts
 
-D58 to D61. Pass 1: the core, the protocol and the console. Pass 2: the
-app's Contexts page and tray menu. The code is the same on every OS.
+D58 to D63. Pass 1: the core, the protocol and the console. Pass 2: the
+app's Contexts page and tray menu. The code of both is the same on every OS.
+Pass 3 (D60 point 2, D62, D63): the local actions and the notification policy
+in the core, the platform adapters and the console; their OS code differs per
+OS.
 
 | Capability | Windows | macOS | Linux | Evidence and notes |
 |---|---|---|---|---|
 | Contexts: save, switch, rename and delete across devices, the `contexts` permission, unpairing | 5 | 3 | 5 | Unit tests of the file, its bounds, the difference between setups and a peer's reply made safe; loopback integration tests between two nodes on 127.0.0.1 with placements, key maps and synthetic displays (`tests/contexts.rs`), a raw peer the context does not name, crossed switches; a console test with two `wsf run` processes. Run on Windows and in WSL (Ubuntu 26.04) on 2026-12-21. macOS: type-checked only. Never between two machines |
 | Clipboard pause per context (D60) | 5 | 3 | 5 | Loopback test with fake clipboards: sharing stops on both nodes while the context is active and resumes with another, `peers.json` unchanged, the pause held after a restart. Run on Windows and in WSL (Ubuntu 26.04) on 2026-12-21. macOS: type-checked only. No real clipboard |
 | App: the Contexts page with its name field, the contexts permission switch and the tray's Contexts submenu (D61) | 5 | 3 | 4 | Model unit tests on Windows of the cards, the items' live states, the clipboard switches, the report rows, the waiting line, the name checks, the tray entries and the console lines they send; text field tests of input methods' UTF-16 offsets and the 40-character cut. Rendered offscreen in WSL (lavapipe, no window) light and dark on 2026-12-21; the window was not opened and nothing was typed |
+| Local actions in the node: run after the setup in order, on a peer's switch only with `contexts`, kept from a peer's save and delete, a placement waiting for a launched program's window (D62) | 5 | 3 | 5 | Pass 3. Loopback tests with a fake desktop adapter that records its calls (`tests/contexts.rs`): the order and the report's items, the retries until a window appears and the error after the (short) wait, one try without a launch, a peer not allowed runs nothing, each device runs only its own actions, a peer's save and delete keep them. Unit tests of the checks and of a file with kinds from a later version. Run on Windows and in WSL (Ubuntu 26.04) on 2026-12-21. macOS: type-checked only |
+| Notifications held while a peer controls this device: the node's policy (D60 point 2) | 5 | 3 | 5 | Loopback test with a fake desktop adapter and a recording injector: no call while not controlled, held when control starts, shown again when it ends and when the policy is turned off during control, only changes call the adapter. Run on Windows and in WSL on 2026-12-21. macOS: type-checked only |
+| Notifications held: the OS side (D60 point 2) | n/a | n/a | 4 | Windows and macOS have no public interface; they report it. Linux: KDE Plasma `Inhibit` on the session bus and GNOME `show-banners` through `gsettings` with the restore file; compiled and linted in WSL, the restore rule unit-tested. Never run on a desktop |
+| Open a program (D62) | 4 | 3 | 4 | No shell; skipped while a process of it runs. Windows: `DETACHED_PROCESS`, the running check by process image path; Linux: a process group of its own, the check through `/proc/<pid>/exe`. The running check is tested on Windows and in WSL (the test's own executable runs, a missing path does not); nothing was started. macOS: `open -a` for apps, `proc_pidpath` for the check; type-checked only |
+| Place a program's windows on a local screen (D62) | 4 | 3 | n/a | Windows: `EnumWindows` with PowerToys' filter, `SetWindowPos` on a per-monitor aware thread without activation, maximized for the whole screen, a window that did not move reported (UIPI); compiled only. macOS: the Accessibility API on standard windows; type-checked only. Linux: not built (Wayland has no way; D62). No window was moved |
+| DDC/CI packets, capabilities string, input names, EDID (D63) | 5 | 3 | 5 | `wsf_core::ddc`, unit tests: the specification's checksum vectors byte for byte, the requests, VCP replies with the low byte, capability fragments, capabilities strings with the quirks real monitors show, the EDID base block and the monitor key, and 5000 random and every truncated input without a panic. Run on Windows and in WSL on 2026-12-21. macOS: type-checked only |
+| Switch a monitor's input over DDC/CI (D63) | 4 | 3 | 4 | Windows: `QueryDisplayConfig` for the key and name, the Monitor Configuration API, one physical monitor per display monitor (clone mode skipped); compiled only. Linux: display adapters' buses and connectors' EDIDs from sysfs (tested on a folder tree in WSL: a GPU's bus found, an SMBus and a virtual bus skipped, a connector's EDID read), `/dev/i2c-N` with `I2C_SLAVE`; the bus I/O compiled only. macOS on Apple silicon: `IOAVService` through `dlsym`; type-checked only; Intel Macs not built. No monitor was asked or switched |
 
 ## Later phases
 
@@ -173,7 +183,6 @@ All at level 2 (researched). Details and sources in
 | 4:4:4 text-clear encode | NVIDIA only | Undocumented profiles | NVIDIA only |
 | System audio capture | Phase 4 above | Phase 4 above | Phase 4 above: links to each application's stream (D54) |
 | Virtual microphone | Kernel driver, signing risk | HAL plug-in (a Rust loopback device, D56), installed from the app as administrator | PipeWire source node, no install (D55) |
-| DDC/CI monitor switching | Monitor Configuration API | IOAVService (private) | i2c-dev |
 
 ## Known platform limits (by design, documented, not worked around)
 

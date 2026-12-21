@@ -64,6 +64,7 @@ mod audio;
 mod clipboard;
 mod convert;
 mod decode;
+mod desktop;
 mod duplicate;
 mod encode;
 mod gpu;
@@ -79,6 +80,7 @@ mod virtual_display;
 
 pub use audio::audio_host;
 pub use clipboard::clipboard;
+pub use desktop::desktop;
 pub use host::display_host;
 pub use viewer::display_viewer;
 

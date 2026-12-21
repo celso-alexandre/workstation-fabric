@@ -272,6 +272,8 @@ mod linux {
                 ],
                 clipboard_off: vec![linux],
                 saved_at: 1_797_400_000,
+                actions: Vec::new(),
+                quiet: false,
             },
             ContextInfo {
                 id: "a41c6e0b93f25d7880e1c4b2f6d93a05".into(),
@@ -285,6 +287,8 @@ mod linux {
                 )],
                 clipboard_off: Vec::new(),
                 saved_at: 1_797_300_000,
+                actions: Vec::new(),
+                quiet: false,
             },
         ]
     }

@@ -80,6 +80,21 @@ publish a version without a section in this file.
   page has the "May switch contexts here" switch, and the tray a Contexts
   submenu that switches and opens the name field. Never clicked: unit tests
   and offscreen renders only.
+- Local actions of a context, run on this device after its setup: `context
+  <ctx> launch <program> [args]` opens a program (no shell; skipped while it
+  runs), `context <ctx> place <program> on <n> [full|left|right]` moves its
+  windows to a local screen (Windows and macOS; after a launch it waits for a
+  window up to 10 s after the switch's first launch), and `context <ctx> input
+  <monitor> <input>` switches a
+  monitor to another input over DDC/CI, from the monitors `monitors` finds
+  (Windows, Linux, Apple silicon Macs). `context <ctx> quiet on` holds this
+  device's notifications while the context is active and a peer controls it
+  (GNOME and KDE Plasma; Windows and macOS have no public way). A switch from
+  a peer runs them only with its `contexts` permission, and nothing about
+  them crosses the network. The console now takes "double quotes" around
+  paths with spaces. Never run against a real program, window, monitor or
+  notification service: the OS code is compiled (Windows, Linux) or
+  type-checked (macOS).
 
 ### Changed
 

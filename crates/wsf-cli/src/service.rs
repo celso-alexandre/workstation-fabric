@@ -280,6 +280,7 @@ impl Service {
             })
             .collect();
         let contexts = node.contexts();
+        let (monitors, monitors_at) = node.monitors();
         let st = self.state();
         let native_modes = (local_screens.iter())
             .map(|screen| native_mode(&st.native_modes, screen))
@@ -392,10 +393,15 @@ impl Service {
                     items: c.items,
                     clipboard_off: c.context.clipboard_off,
                     saved_at: c.context.saved_at,
+                    actions: c.context.actions.iter().map(ToString::to_string).collect(),
+                    quiet: c.context.quiet,
                 })
                 .collect(),
             context_report: contexts.report,
             context_busy: contexts.busy,
+            desktop: node.desktop(),
+            monitors,
+            monitors_at,
         }
     }
 }

@@ -297,6 +297,8 @@ async fn serve(
         display_viewer,
         clipboard,
         audio_host,
+        // Touches nothing until an action runs or `monitors` asks.
+        desktop: Some(wsf_platform::desktop(&home)),
         ..NodeConfig::new(home.clone())
     };
     let node = Arc::new(Node::start(cfg).await?);

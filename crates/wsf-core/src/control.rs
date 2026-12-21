@@ -21,6 +21,7 @@ use tracing::{debug, warn};
 
 use crate::audio::{AudioSource, Destination, VirtualMicrophone};
 use crate::context::{ContextItem, ContextReport};
+use crate::desktop::{DesktopAbilities, Monitor};
 use crate::kvm::Side;
 use crate::protocol::ScreenInfo;
 use crate::video::{DisplayMode, DisplayTarget};
@@ -216,6 +217,16 @@ pub struct Snapshot {
     /// A context operation started here waits for peers.
     #[serde(default)]
     pub context_busy: bool,
+    /// What this device can do for the local actions and policies of
+    /// contexts.
+    #[serde(default)]
+    pub desktop: DesktopAbilities,
+    /// The monitors found by the last `monitors` command; empty until then.
+    #[serde(default)]
+    pub monitors: Vec<Monitor>,
+    /// When that ran, in seconds since the Unix epoch.
+    #[serde(default)]
+    pub monitors_at: Option<u64>,
 }
 
 /// This device's part of a workstation context.
@@ -236,6 +247,13 @@ pub struct ContextInfo {
     pub clipboard_off: Vec<DeviceId>,
     /// Seconds since the Unix epoch.
     pub saved_at: u64,
+    /// What switching runs here after the setup, as `context show` lists it.
+    #[serde(default)]
+    pub actions: Vec<String>,
+    /// Notifications are held while it is active and a peer controls this
+    /// device.
+    #[serde(default)]
+    pub quiet: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

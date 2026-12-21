@@ -12,6 +12,7 @@
 mod audio;
 mod clipboard;
 mod context;
+mod desktop;
 mod display;
 mod input;
 
@@ -34,6 +35,7 @@ use tracing::{debug, info, warn};
 
 use crate::audio::{AudioConfig, AudioHost, AudioSource};
 use crate::context::{ContextAction, ContextId, ContextReport, ContextStore};
+use crate::desktop::{Desktop, DesktopAbilities, Monitor};
 use crate::discovery::{self, DiscoveredPeer, Discovery};
 use crate::kvm::{InputInjector, Layout, Lease, Ownership, Side};
 use crate::pairing::{self, Exchange, Local, PendingPairing, format_code};
@@ -102,6 +104,10 @@ pub struct Timeouts {
     /// Bounds a request to a peer about a workstation context, from opening
     /// the stream to its reply.
     pub context_reply: Duration,
+    /// How long a placement after a launch in the same switch waits for a
+    /// window of the program, trying every `window_retry`.
+    pub window_wait: Duration,
+    pub window_retry: Duration,
 }
 
 impl Default for Timeouts {
@@ -122,6 +128,8 @@ impl Default for Timeouts {
             display_retry: Duration::from_secs(1),
             clipboard_poll: Duration::from_millis(250),
             context_reply: Duration::from_secs(20),
+            window_wait: Duration::from_secs(10),
+            window_retry: Duration::from_millis(250),
         }
     }
 }
@@ -152,6 +160,9 @@ pub struct NodeConfig {
     /// Captures sounds for peers and plays theirs. Without one, audio
     /// requests are answered `Unsupported` and nothing is played.
     pub audio_host: Option<Box<dyn AudioHost>>,
+    /// Runs the local actions of contexts and holds notifications. Without
+    /// one, every action fails with what this device cannot do.
+    pub desktop: Option<Box<dyn Desktop>>,
 }
 
 impl NodeConfig {
@@ -168,6 +179,7 @@ impl NodeConfig {
             display_viewer: None,
             clipboard: None,
             audio_host: None,
+            desktop: None,
         }
     }
 }
@@ -267,6 +279,12 @@ pub enum NodeEvent {
         op: ContextAction,
         changed: usize,
         failed: usize,
+    },
+    /// Holding this device's notifications (`on`) or letting them show again
+    /// failed. Once per change.
+    QuietFailed {
+        on: bool,
+        reason: String,
     },
 }
 
@@ -369,6 +387,12 @@ struct State {
     context_report: Option<ContextReport>,
     /// Operations started here that wait for peers.
     context_busy: usize,
+    /// Notifications should be held now: the active context is quiet and a
+    /// peer controls this device.
+    quiet_wanted: bool,
+    /// The last list of monitors asked for, and when (seconds since the Unix
+    /// epoch).
+    monitors: Option<(Vec<Monitor>, u64)>,
 }
 
 impl State {
@@ -428,6 +452,9 @@ struct Inner {
     /// Taken while this device saves or applies its own part of a context;
     /// never while waiting for a peer.
     context_lock: tokio::sync::Mutex<()>,
+    /// Locked only on blocking threads: the adapter calls into the OS.
+    desktop: Mutex<desktop::Local>,
+    desktop_abilities: DesktopAbilities,
 }
 
 /// A running node. Call [`shutdown`](Node::shutdown) to stop it gracefully;
@@ -515,6 +542,8 @@ impl Node {
                 contexts,
                 context_report: None,
                 context_busy: 0,
+                quiet_wanted: false,
+                monitors: None,
             }),
             unauthenticated: Arc::new(Semaphore::new(MAX_UNAUTHENTICATED)),
             next_id: AtomicU64::new(1),
@@ -535,6 +564,11 @@ impl Node {
             clipboard: Mutex::new(cfg.clipboard.map(clipboard::Local::new)),
             audio: audio::Audio::new(cfg.audio_host),
             context_lock: tokio::sync::Mutex::new(()),
+            desktop_abilities: cfg
+                .desktop
+                .as_ref()
+                .map_or_else(Default::default, |d| d.abilities()),
+            desktop: Mutex::new(desktop::Local::new(cfg.desktop)),
         });
         info!(id = %inner.identity.id(), name = %inner.name, %local_addr, "node started");
         {
@@ -792,11 +826,19 @@ impl Node {
                 .end_episode(&mut st, None, "shutdown", RevokeReason::Shutdown);
             st.end_displays(None, "shutdown", DisplayEnd::Shutdown);
             st.end_audio(None, "shutdown", AudioEnd::Shutdown);
+            self.inner.refresh_quiet(&mut st);
             st.episode.as_mut().and_then(|e| e.done.take())
         };
         if let Some(done) = episode_done {
             let _ = timeout(self.inner.timeouts.handshake, done).await;
         }
+        // Notifications show again before the node is gone.
+        let inner = self.inner.clone();
+        let _ = self
+            .inner
+            .rt
+            .spawn_blocking(move || inner.sync_quiet())
+            .await;
         let _ = timeout(self.inner.timeouts.handshake, self.inner.close_displays()).await;
         let sessions: Vec<Session> = {
             let mut st = self.inner.lock();

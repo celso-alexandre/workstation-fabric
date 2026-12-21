@@ -2876,6 +2876,9 @@ mod tests {
             contexts: Vec::new(),
             context_report: None,
             context_busy: false,
+            desktop: Default::default(),
+            monitors: Vec::new(),
+            monitors_at: None,
         }
     }
 
@@ -3063,6 +3066,8 @@ mod tests {
             items: Vec::new(),
             clipboard_off: Vec::new(),
             saved_at: 0,
+            actions: Vec::new(),
+            quiet: false,
         }
     }
 

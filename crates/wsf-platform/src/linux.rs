@@ -22,6 +22,7 @@
 
 mod audio;
 mod cuda;
+mod desktop;
 mod host;
 mod library;
 mod nvdec;
@@ -35,6 +36,7 @@ mod viewer;
 mod wayland;
 
 pub use audio::audio_host;
+pub use desktop::desktop;
 pub use host::display_host;
 pub use viewer::display_viewer;
 

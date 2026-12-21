@@ -51,16 +51,16 @@ pub mod microphone_names;
 mod windows;
 #[cfg(windows)]
 pub use windows::{
-    Capture, KeepAwake, audio_host, clipboard, display_host, display_viewer, injector, keep_awake,
-    screens, warp_cursor,
+    Capture, KeepAwake, audio_host, clipboard, desktop, display_host, display_viewer, injector,
+    keep_awake, screens, warp_cursor,
 };
 
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{
-    Capture, KeepAwake, audio_host, clipboard, display_host, display_viewer, injector, keep_awake,
-    permissions, screens, warp_cursor, with_app,
+    Capture, KeepAwake, audio_host, clipboard, desktop, display_host, display_viewer, injector,
+    keep_awake, permissions, screens, warp_cursor, with_app,
 };
 // For `tests/macos_window.rs`, which needs the main thread.
 #[cfg(target_os = "macos")]
@@ -71,7 +71,8 @@ pub use macos::show_test_pictures;
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{
-    KeepAwake, audio_host, display_host, display_viewer, injector, keep_awake, permissions, screens,
+    KeepAwake, audio_host, desktop, display_host, display_viewer, injector, keep_awake,
+    permissions, screens,
 };
 
 mod unsupported;
@@ -79,6 +80,8 @@ mod unsupported;
 pub use unsupported::audio_host;
 #[cfg(not(any(windows, target_os = "macos")))]
 pub use unsupported::clipboard;
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub use unsupported::desktop;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::display_host;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]

@@ -728,6 +728,53 @@ context (`context Work: MacBook: 2 changes, 1 failed: ...`). A device that a
 peer switched, saved, renamed or deleted prints a line too (`MacBook switched
 this device to context Work: 3 changes`). Refused requests are logged.
 
+### Local actions
+
+A context's part may hold actions that switching runs on this device after
+its setup (D62): open a program, place a program's windows on a local
+screen, switch a monitor's input (D63). They are typed, made only on this
+device (its console or its app) and stored only in its `contexts.json`; at
+most 16 per context, each checked when it is added and when the file loads
+(a full program path, texts of at most 1024 characters without control
+characters, at most 32 arguments, a valid screen, an input from 1 to 255).
+
+- No shell: the program and its arguments go to the OS as they are, with
+  standard input and output closed. There is no command line to inject into,
+  and a launch is skipped while the program runs.
+- Nothing about them crosses the network. A peer's request names a context,
+  never an action; a peer's save never changes them, and a peer's delete
+  keeps a part that holds some. A switch from a peer runs them only if this
+  device allows that peer `contexts`, which the permission's text says; the
+  report lists them like the setup's items.
+- Placing windows moves only windows of processes whose image is the
+  program, and cannot move windows of an elevated process on Windows (UIPI);
+  on macOS it uses the Accessibility permission `wsf` already holds for
+  input.
+
+### Monitor inputs (DDC/CI)
+
+DDC/CI writes go only to a monitor the user picked: an action holds the key
+of a monitor from the user's own `monitors` list (or typed by hand), and
+only VCP 0x60 (the input source) is written. Nothing probes monitors at
+start or for a snapshot; only `monitors` and a running action open the
+channel. Everything a monitor sends (EDID, replies, the capabilities string)
+is parsed as untrusted: checksums are checked, lengths bounded (35 data
+bytes, 32 per capability fragment, 8 KiB of capabilities, 256 fragments) and
+malformed input is an error. On Linux `wsf` installs no udev rule; access to
+`/dev/i2c-N` is whatever the administrator granted.
+
+### Notifications
+
+A context may hold this device's notifications while it is active and a peer
+controls this device (D60 point 2): KDE Plasma through `Inhibit`, which
+Plasma lifts when `wsf` leaves the bus, and GNOME through its `show-banners`
+setting. GNOME's setting outlives `wsf`, so `wsf` writes `notifications-off`
+in its home before turning the banners off and removes it after turning them
+on; a `wsf` that starts and finds the file turns them on again, so a crash
+does not leave notifications off for good. A setting the user had turned off
+is left alone. Windows and macOS have no public interface; nothing
+undocumented is used.
+
 ## Decoding video from peers (Phase 3c)
 
 A viewer decodes whatever the source sends. The source is paired and the user

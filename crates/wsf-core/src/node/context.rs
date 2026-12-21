@@ -170,6 +170,8 @@ impl Node {
                 setup: st.layout.setup().clone(),
                 clipboard_off: Vec::new(),
                 saved_at: unix_now(),
+                actions: Vec::new(),
+                quiet: false,
             };
             st.contexts.edit(|list, _| list.push(context.clone()))?;
             let item = saved_item(&context.setup);
@@ -210,7 +212,8 @@ impl Node {
             let _one = inner.context_lock.lock().await;
             let context = inner.lock().contexts.get(id).cloned();
             let context = context.ok_or_else(|| unknown(id))?;
-            let items = inner.apply_setup(&context.setup);
+            let mut items = inner.apply_setup(&context.setup);
+            items.extend(inner.run_actions(&context.actions).await);
             inner.activate(id);
             (context, items)
         };
@@ -261,7 +264,7 @@ impl Node {
                 Some(list.remove(i))
             })?;
             let context = context.ok_or_else(|| unknown(id))?;
-            inner.refresh_pause(&mut st);
+            inner.refresh_policies(&mut st);
             context
         };
         let item = ItemReport {
@@ -298,7 +301,7 @@ impl Node {
         if !found {
             return Err(unknown(id));
         }
-        self.inner.refresh_pause(&mut st);
+        self.inner.refresh_policies(&mut st);
         Ok(())
     }
 
@@ -324,8 +327,10 @@ impl Node {
 }
 
 impl Inner {
-    /// The pause of the active context, or none.
-    pub(super) fn refresh_pause(self: &Arc<Self>, st: &mut State) {
+    /// The policies of the active context, or none: its clipboard pause and
+    /// whether notifications are held.
+    pub(super) fn refresh_policies(self: &Arc<Self>, st: &mut State) {
+        self.refresh_quiet(st);
         let paused: BTreeSet<DeviceId> = st
             .contexts
             .active()
@@ -340,7 +345,7 @@ impl Inner {
         if let Err(e) = st.contexts.edit(|_, active| *active = Some(id)) {
             warn!("cannot save contexts.json: {e}");
         }
-        self.refresh_pause(&mut st);
+        self.refresh_policies(&mut st);
     }
 
     /// `Save` with every device of the context, this one included.
@@ -490,7 +495,7 @@ impl Inner {
         let (id, name) = (request.id, peer_name(&request.name));
         let one = self.context_lock.lock().await;
         let done = match request.op {
-            ContextOp::Switch => self.switched_by(peer, id),
+            ContextOp::Switch => self.switched_by(peer, id).await,
             ContextOp::Save { devices } => self.saved_by(peer, id, name, devices),
             ContextOp::Rename => self.renamed_by(peer, id, name),
             ContextOp::Delete => self.deleted_by(peer, id),
@@ -524,9 +529,11 @@ impl Inner {
         context.cloned().ok_or(ContextReject::Unknown)
     }
 
-    fn switched_by(self: &Arc<Self>, peer: DeviceId, id: ContextId) -> Applied {
+    /// Applies this device's part and runs its actions: allowed by `contexts`.
+    async fn switched_by(self: &Arc<Self>, peer: DeviceId, id: ContextId) -> Applied {
         let context = self.part_for(peer, id)?;
-        let items = self.apply_setup(&context.setup);
+        let mut items = self.apply_setup(&context.setup);
+        items.extend(self.run_actions(&context.actions).await);
         self.activate(id);
         Ok((ContextAction::Switch, context.name, items))
     }
@@ -566,6 +573,8 @@ impl Inner {
                     setup,
                     clipboard_off: Vec::new(),
                     saved_at: now,
+                    actions: Vec::new(),
+                    quiet: false,
                 }),
             }
             Ok(())
@@ -612,7 +621,7 @@ impl Inner {
             warn!("cannot save contexts.json: {e}");
             ContextReject::Failed
         })?;
-        self.refresh_pause(&mut st);
+        self.refresh_policies(&mut st);
         let items = match keep {
             true => vec![ItemReport {
                 item: "kept on this device".into(),

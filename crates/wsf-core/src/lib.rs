@@ -7,6 +7,8 @@
 pub mod audio;
 pub mod context;
 pub mod control;
+pub mod ddc;
+pub mod desktop;
 pub mod discovery;
 pub mod identity;
 pub mod keymap;
@@ -109,6 +111,9 @@ pub enum Error {
     /// The local service refused a request, or a reply carried its error.
     #[error("{0}")]
     Service(String),
+    /// A desktop adapter's call failed; the text says why in plain words.
+    #[error("{0}")]
+    Desktop(String),
 }
 
 impl From<quinn::ConnectionError> for Error {

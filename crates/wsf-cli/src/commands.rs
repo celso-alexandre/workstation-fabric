@@ -9,8 +9,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use wsf_core::audio::{AudioConfig, AudioSource, Destination};
-use wsf_core::context::{ContextAction, ContextId, ContextReport, DeviceOutcome, counts};
+use wsf_core::context::{Action, ContextAction, ContextId, ContextReport, DeviceOutcome, counts};
 use wsf_core::control::{LineKind, PairingPrompt, ServiceSettings};
+use wsf_core::ddc;
+use wsf_core::desktop::Area;
 use wsf_core::keymap::{FKeys, KeyMap, PRESETS, key_name, parse_key};
 use wsf_core::kvm::{Ownership, Side};
 use wsf_core::protocol::ScreenInfo;
@@ -257,6 +259,14 @@ pub fn describe_event(node: &Node, event: &NodeEvent) -> (LineKind, String) {
         }
         // One line per device.
         NodeEvent::ContextDone { report } => (Contexts, describe_report(report).join("\n")),
+        NodeEvent::QuietFailed { on: true, reason } => (
+            Contexts,
+            format!("cannot hold this device's notifications: {reason}"),
+        ),
+        NodeEvent::QuietFailed { on: false, reason } => (
+            Contexts,
+            format!("cannot let this device's notifications show again: {reason}"),
+        ),
         NodeEvent::ContextApplied {
             by,
             name,
@@ -414,6 +424,12 @@ fn print_context(out: &mut String, node: &Node, id: ContextId) {
             None => say!(out, "  {}", item.text),
         }
     }
+    if !c.context.actions.is_empty() {
+        say!(out, "then it runs here:");
+    }
+    for (i, action) in c.context.actions.iter().enumerate() {
+        say!(out, "  {}. {action}", i + 1);
+    }
     let paused: Vec<String> = (c.context.clipboard_off.iter())
         .map(|d| describe_peer(node, *d))
         .collect();
@@ -424,6 +440,13 @@ fn print_context(out: &mut String, node: &Node, id: ContextId) {
             "clipboard: not shared with {} while active",
             paused.join(", ")
         ),
+    }
+    match c.context.quiet {
+        true => say!(
+            out,
+            "notifications: held while active and a peer controls this device"
+        ),
+        false => say!(out, "notifications: as usual"),
     }
 }
 
@@ -448,7 +471,7 @@ fn context_name(node: &Node, id: ContextId) -> String {
     found.map_or_else(|| id.short(), |c| c.context.name)
 }
 
-const CONTEXT_USAGE: &str = "usage: context save <name> | update <ctx> | switch <ctx> | rename <ctx> <name> | delete <ctx> | show <ctx> | <ctx> clipboard <id-prefix> on|off | <ctx> forget <id-prefix>";
+const CONTEXT_USAGE: &str = "usage: context save <name> | update <ctx> | switch <ctx> | rename <ctx> <name> | delete <ctx> | show <ctx> | <ctx> clipboard <id-prefix> on|off | <ctx> forget <id-prefix> | <ctx> launch <program> [args...] | <ctx> place <program> on <n> [full|left|right] | <ctx> input <monitor> <input> | <ctx> quiet on|off | <ctx> remove <n>";
 
 /// `context ...`
 fn context(out: &mut String, svc: &Service, args: &[&str]) -> Result<()> {
@@ -512,9 +535,158 @@ fn context(out: &mut String, svc: &Service, args: &[&str]) -> Result<()> {
             let (id, peer) = (resolve(ctx)?, node.resolve(prefix)?);
             node.forget_context_device(id, peer)?;
         }
-        _ => bail!(CONTEXT_USAGE),
+        _ => {
+            // `<ctx> <word> ...`: the context is what comes before the first
+            // action word.
+            let found = args.iter().position(|w| ACTION_WORDS.contains(w));
+            let Some(at) = found.filter(|at| *at > 0) else {
+                bail!(CONTEXT_USAGE)
+            };
+            let id = resolve(&args[..at])?;
+            context_action(out, svc, id, args[at], &args[at + 1..])?;
+        }
     }
     Ok(())
+}
+
+const ACTION_WORDS: [&str; 5] = ["launch", "place", "input", "quiet", "remove"];
+
+/// `context <ctx> launch|place|input|quiet|remove ...`: this device's actions
+/// and notification policy in the context.
+fn context_action(
+    out: &mut String,
+    svc: &Service,
+    id: ContextId,
+    word: &str,
+    rest: &[&str],
+) -> Result<()> {
+    let node = &svc.node;
+    let can = node.desktop();
+    let name = context_name(node, id);
+    let action = match (word, rest) {
+        ("launch", [program, args @ ..]) => {
+            if let Some(reason) = can.launch {
+                bail!(reason);
+            }
+            Action::Launch {
+                program: program.to_string(),
+                args: args.iter().map(ToString::to_string).collect(),
+            }
+        }
+        ("place", [program, "on", number, area @ ..]) if area.len() <= 1 => {
+            if let Some(reason) = can.place {
+                bail!(reason);
+            }
+            Action::Place {
+                program: program.to_string(),
+                monitor: screen_number(&node.screens().0, number)?,
+                area: area.first().map_or(Ok(Area::Full), |a| a.parse())?,
+            }
+        }
+        ("input", [monitor, input]) => {
+            if let Some(reason) = can.monitors {
+                bail!(reason);
+            }
+            let (monitors, _) = node.monitors();
+            let index = monitor.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+            let found = match index {
+                Some(i) => monitors.get(i).cloned(),
+                None => monitors.iter().find(|m| m.key == *monitor).cloned(),
+            };
+            let value = ddc::parse_input(input).filter(|v| (1..=0xFF).contains(v));
+            let input = value.with_context(|| {
+                format!("unknown input {input:?}; use a name such as hdmi1 or dp2, or a number from 1 to 255")
+            })?;
+            let (key, monitor_name) = match found {
+                Some(m) => {
+                    if !m.inputs.is_empty() && !m.inputs.iter().any(|v| ddc::same_input(*v, input))
+                    {
+                        say!(
+                            out,
+                            "{} does not list {}; added anyway",
+                            m.name,
+                            ddc::input_name(input)
+                        );
+                    }
+                    (m.key, m.name)
+                }
+                None if index.is_some() => bail!("no monitor {monitor}; see `monitors`"),
+                // A key typed by hand.
+                None => (monitor.to_string(), monitor.to_string()),
+            };
+            Action::MonitorInput {
+                monitor: key,
+                name: monitor_name,
+                input,
+            }
+        }
+        ("quiet", [on @ ("on" | "off")]) => {
+            node.set_context_quiet(id, *on == "on")?;
+            match *on {
+                "on" => {
+                    say!(
+                        out,
+                        "context {name} holds this device's notifications while a peer controls it"
+                    );
+                    if let Some(reason) = can.quiet {
+                        say!(out, "but {reason}");
+                    }
+                }
+                _ => say!(
+                    out,
+                    "context {name} leaves this device's notifications alone"
+                ),
+            }
+            return Ok(());
+        }
+        ("remove", [number]) => {
+            let number = number.parse().context("usage: context <ctx> remove <n>")?;
+            let removed = node.remove_context_action(id, number)?;
+            say!(out, "context {name}: removed {removed}");
+            return Ok(());
+        }
+        _ => bail!(CONTEXT_USAGE),
+    };
+    let text = action.to_string();
+    node.add_context_action(id, action)?;
+    say!(out, "context {name}: added {text}");
+    Ok(())
+}
+
+/// What `monitors` found, numbered as `context <ctx> input` takes them.
+fn print_monitors(out: &mut String, monitors: &[wsf_core::desktop::Monitor]) {
+    if monitors.is_empty() {
+        say!(out, "no monitor answered over DDC/CI");
+    }
+    for (i, m) in monitors.iter().enumerate() {
+        let current = m.current.map_or_else(|| "unknown".into(), ddc::input_name);
+        let offered: Vec<String> = m.inputs.iter().map(|v| ddc::input_name(*v)).collect();
+        let offered = match offered.is_empty() {
+            true => "not listed".to_string(),
+            false => offered.join(", "),
+        };
+        say!(out, "{}: {}, key {}", i + 1, m.name, m.key);
+        say!(out, "   input now: {current}; inputs: {offered}");
+    }
+}
+
+/// The words of a command line. A part in double quotes is one word without
+/// its quotes, for paths with spaces; there are no escapes, and an unclosed
+/// quote runs to the end of the line.
+pub fn words(line: &str) -> Vec<String> {
+    let (mut words, mut word, mut quoted) = (Vec::new(), None::<String>, false);
+    for c in line.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                word.get_or_insert_with(String::new);
+            }
+            c if c.is_whitespace() && !quoted => words.extend(word.take()),
+            c => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    words.extend(word);
+    words
 }
 
 /// `WxH`, then optionally `@Hz`, then optionally `x2` for a HiDPI display.
@@ -854,6 +1026,24 @@ pub const HELP: &str = "commands:
                             with the device while the context is active (the
                             permission stays)
   context <ctx> forget <id-prefix>  stop asking that device about the context
+  context <ctx> launch <program> [args...]  when switching to it here, open the
+                            program (its full path; \"quotes\" for spaces) with
+                            these arguments, unless it runs already. No shell
+  context <ctx> place <program> on <n> [full|left|right]  then move the
+                            program's windows to local screen n: the whole
+                            screen (default) or a half; after a launch of it
+                            in the same switch it waits up to 10 s for a window
+  monitors                  ask the monitors that answer DDC/CI now (takes a
+                            few seconds): name, key, input now, inputs offered
+  context <ctx> input <monitor> <input>  then switch a monitor (its number from
+                            `monitors`, or its key) to an input: hdmi1, hdmi2,
+                            dp1, dp2, ... or a number such as 27 or 0x1b
+  context <ctx> quiet on|off  on: hold this device's notifications while the
+                            context is active and a peer controls this device
+  context <ctx> remove <n>  remove action n as `context show` numbers them
+                            Actions run only here, after the setup, also on a
+                            switch from a device allowed `contexts`; nothing
+                            about them crosses the network
   settings                  what `wsf service` starts with (service.json) and
                             what is in effect now
   settings kvm|inject|discovery on|off  change service.json; applies at the
@@ -867,11 +1057,12 @@ emergency release while controlling: Ctrl+Alt+Shift+F12";
 pub async fn command(svc: &Service, line: &str) -> Result<String> {
     let mut out = String::new();
     let node = &svc.node;
-    let mut words = line.split_whitespace();
-    let Some(cmd) = words.next() else {
+    let words = words(line);
+    let Some((cmd, args)) = words.split_first() else {
         return Ok(out);
     };
-    let args: Vec<&str> = words.collect();
+    let cmd = cmd.as_str();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match (cmd, args.as_slice()) {
         ("help", _) => {
             say!(out, "{HELP}");
@@ -1023,6 +1214,7 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
         ("settings", args) => settings(&mut out, svc, args)?,
         ("contexts", []) => print_contexts(&mut out, node),
         ("context", args) => context(&mut out, svc, args)?,
+        ("monitors", []) => print_monitors(&mut out, &node.find_monitors().await?),
         _ => bail!("unknown command or arguments; type `help`"),
     }
     Ok(out)
@@ -1077,6 +1269,28 @@ async fn pair_addr(node: &Node, target: &str) -> Result<(SocketAddr, Option<Devi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quoted_parts_are_one_word() {
+        let split = |line| words(line);
+        assert_eq!(split("  view ab12  on 2 "), ["view", "ab12", "on", "2"]);
+        assert_eq!(split(""), Vec::<String>::new());
+        assert_eq!(
+            split(r#"context Work launch "C:\Program Files\App\app.exe" --new "a b""#),
+            [
+                "context",
+                "Work",
+                "launch",
+                r"C:\Program Files\App\app.exe",
+                "--new",
+                "a b"
+            ]
+        );
+        // Quotes inside a word join it; an empty pair is an empty word; an
+        // unclosed quote runs to the end.
+        assert_eq!(split(r#"a"b c"d "" e"#), ["ab cd", "", "e"]);
+        assert_eq!(split(r#"save "My Work"#), ["save", "My Work"]);
+    }
 
     #[test]
     fn display_modes() {

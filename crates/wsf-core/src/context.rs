@@ -14,6 +14,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::audio::AudioSource;
+use crate::desktop::Area;
 use crate::keymap::KeyMap;
 use crate::kvm::{AudioListen, Placement, Setup, ViewAssignment};
 use crate::protocol::{ScreenInfo, clean};
@@ -104,18 +105,143 @@ pub struct Context {
     /// Seconds since the Unix epoch.
     #[serde(default)]
     pub saved_at: u64,
+    /// What switching runs here after the setup, in order. Set only on this
+    /// device; kinds that a later version adds are dropped when read.
+    #[serde(default, deserialize_with = "known_actions")]
+    pub actions: Vec<Action>,
+    /// Hold this device's notifications while it is active and a peer
+    /// controls this device. Set only on this device.
+    #[serde(default)]
+    pub quiet: bool,
 }
 
 impl Context {
     /// Whether it holds settings that only this device sets, which a peer's
     /// delete must not remove.
     pub fn has_own_settings(&self) -> bool {
-        !self.clipboard_off.is_empty()
+        !self.clipboard_off.is_empty() || !self.actions.is_empty() || self.quiet
     }
 
     pub fn names(&self, device: DeviceId) -> bool {
         self.devices.contains(&device)
     }
+}
+
+/// Actions per context.
+pub const MAX_ACTIONS: usize = 16;
+/// Longest program path or argument, in characters.
+pub const MAX_ACTION_TEXT: usize = 1024;
+/// Arguments per launch.
+pub const MAX_ARGS: usize = 32;
+
+/// A local action of a context: typed, run only on this device, never with a
+/// shell (D62).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Action {
+    /// Starts a program unless it runs already.
+    Launch { program: String, args: Vec<String> },
+    /// Moves a program's windows to an area of a local screen.
+    Place {
+        program: String,
+        monitor: ScreenInfo,
+        area: Area,
+    },
+    /// Switches a monitor's input over DDC/CI (D63). `monitor` is its key,
+    /// `name` how it was shown when the action was made.
+    MonitorInput {
+        monitor: String,
+        name: String,
+        input: u16,
+    },
+}
+
+impl Action {
+    /// An absolute program path and short texts without control characters,
+    /// a valid screen, an input value from 1 to 255.
+    pub fn validate(&self) -> Result<()> {
+        let bad = |what: String| Err(Error::Config(what));
+        let text_ok =
+            |t: &str| t.chars().count() <= MAX_ACTION_TEXT && !t.chars().any(char::is_control);
+        let program_ok = |p: &str| text_ok(p) && Path::new(p).is_absolute();
+        match self {
+            Action::Launch { program, .. } | Action::Place { program, .. }
+                if !program_ok(program) =>
+            {
+                bad(format!("{program:?} is not the full path of a program"))
+            }
+            Action::Launch { args, .. } if args.len() > MAX_ARGS => {
+                bad(format!("at most {MAX_ARGS} arguments"))
+            }
+            Action::Launch { args, .. } if !args.iter().all(|a| text_ok(a)) => {
+                bad("an argument is too long or holds a control character".into())
+            }
+            Action::Place { monitor, .. } if !monitor.is_valid() => {
+                bad("not a valid screen".into())
+            }
+            Action::MonitorInput { monitor, name, .. }
+                if monitor.is_empty() || !text_ok(monitor) || !text_ok(name) =>
+            {
+                bad("not a valid monitor".into())
+            }
+            Action::MonitorInput { input, .. } if !(1..=0xFF).contains(input) => {
+                bad(format!("input {input} is not between 1 and 255"))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// `"C:\Program Files\App\app.exe"` in double quotes when it holds a space.
+fn quoted(text: &str) -> String {
+    match text.contains(char::is_whitespace) || text.is_empty() {
+        true => format!("\"{text}\""),
+        false => text.to_string(),
+    }
+}
+
+/// As the console's commands take it, so it reads the same.
+impl fmt::Display for Action {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Action::Launch { program, args } => {
+                write!(f, "open {}", quoted(program))?;
+                args.iter().try_for_each(|a| write!(f, " {}", quoted(a)))
+            }
+            Action::Place {
+                program,
+                monitor,
+                area,
+            } => write!(
+                f,
+                "place {} on {}, {area}",
+                quoted(program),
+                describe_monitor(monitor)
+            ),
+            Action::MonitorInput { name, input, .. } => {
+                write!(f, "switch {name} to {}", crate::ddc::input_name(*input))
+            }
+        }
+    }
+}
+
+/// Reads the actions of a file, dropping those of kinds this version does
+/// not know.
+fn known_actions<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<Action>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Read {
+        Known(Action),
+        Other(serde::de::IgnoredAny),
+    }
+    let read = Vec::<Read>::deserialize(d)?;
+    let known = read.into_iter().filter_map(|r| match r {
+        Read::Known(action) => Some(action),
+        Read::Other(_) => None,
+    });
+    Ok(known.collect())
 }
 
 /// What an operation on a context did, for reports and events.
@@ -254,6 +380,8 @@ impl ContextStore {
             c.devices.truncate(MAX_CONTEXT_DEVICES);
             dedup(&mut c.clipboard_off);
             c.setup.normalize();
+            c.actions.retain(|a| a.validate().is_ok());
+            c.actions.truncate(MAX_ACTIONS);
             contexts.push(c);
         }
         let active = file.active.filter(|a| contexts.iter().any(|c| c.id == *a));
@@ -704,6 +832,8 @@ mod tests {
                         setup: Setup::default(),
                         clipboard_off: vec![],
                         saved_at: 0,
+                        actions: vec![],
+                        quiet: false,
                     });
                 }
             })
@@ -878,6 +1008,101 @@ mod tests {
             "screen 2560x1440 at 0,0 shows screen 1920x1080 at 0,0 of MacBook \
              (that screen is not connected now)"
         );
+    }
+
+    fn program() -> String {
+        if cfg!(windows) {
+            r"C:\Program Files\Editor\editor.exe".into()
+        } else {
+            "/opt/Editor App/editor".into()
+        }
+    }
+
+    #[test]
+    fn actions_are_checked_and_read_from_later_versions() {
+        let launch = Action::Launch {
+            program: program(),
+            args: vec!["--new-window".into(), "my file.txt".into()],
+        };
+        launch.validate().unwrap();
+        assert_eq!(
+            launch.to_string(),
+            format!("open \"{}\" --new-window \"my file.txt\"", program())
+        );
+        let place = Action::Place {
+            program: program(),
+            monitor: monitor(2560, 1000),
+            area: Area::Left,
+        };
+        place.validate().unwrap();
+        assert!(
+            place
+                .to_string()
+                .ends_with("on screen 2560x1440 at 2560,0, left half")
+        );
+        let input = |input| Action::MonitorInput {
+            monitor: "DEL-a0b1-CN0ABC123".into(),
+            name: "DELL U2720Q".into(),
+            input,
+        };
+        assert_eq!(input(0x11).to_string(), "switch DELL U2720Q to HDMI 1");
+        for bad in [
+            Action::Launch {
+                program: "editor".into(),
+                args: vec![],
+            },
+            Action::Launch {
+                program: String::new(),
+                args: vec![],
+            },
+            Action::Launch {
+                program: program(),
+                args: vec!["a\nb".into()],
+            },
+            Action::Launch {
+                program: program(),
+                args: vec!["a".into(); MAX_ARGS + 1],
+            },
+            Action::Place {
+                program: program(),
+                monitor: ScreenInfo {
+                    width: 0,
+                    ..monitor(0, 1000)
+                },
+                area: Area::Full,
+            },
+            input(0),
+            input(0x100),
+            Action::MonitorInput {
+                monitor: String::new(),
+                name: "x".into(),
+                input: 0x11,
+            },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+
+        // A file with a kind from a later version, an invalid action and too
+        // many: the known valid ones stay, at most MAX_ACTIONS.
+        let mut actions = vec![
+            serde_json::json!({"kind": "teleport", "where": "mars"}),
+            serde_json::to_value(&launch).unwrap(),
+            serde_json::to_value(input(0)).unwrap(),
+            serde_json::json!({"kind": "place", "program": program(), "monitor": monitor(0, 1000), "area": "top"}),
+        ];
+        actions.extend((0..20).map(|_| serde_json::to_value(input(0x0F)).unwrap()));
+        let file = serde_json::json!({"contexts": [{
+            "id": ContextId([1; 16]), "name": "Work", "setup": Setup::default(),
+            "actions": actions, "quiet": true,
+        }]});
+        let home = crate::temp_dir("contexts-actions");
+        std::fs::write(home.join("contexts.json"), file.to_string()).unwrap();
+        let store = ContextStore::load(&home, ME).unwrap();
+        let c = &store.list()[0];
+        assert_eq!(c.actions.len(), MAX_ACTIONS);
+        assert_eq!(c.actions[0], launch);
+        assert_eq!(c.actions[1], input(0x0F));
+        assert!(c.quiet && c.has_own_settings());
     }
 
     #[test]

@@ -36,6 +36,8 @@ pub fn timeouts() -> Timeouts {
         display_retry: Duration::from_millis(100),
         clipboard_poll: Duration::from_millis(10),
         context_reply: Duration::from_secs(5),
+        window_wait: Duration::from_millis(600),
+        window_retry: Duration::from_millis(20),
     }
 }
 

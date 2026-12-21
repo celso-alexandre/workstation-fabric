@@ -207,6 +207,13 @@ pauses the clipboard with that device while the context is active. The app's
 Contexts page and the tray's Contexts menu do the same, and the Devices page
 has the "May switch contexts here" switch.
 
+A context can also run local actions on each device after its setup, set
+up on that device: `context Work launch "C:\Program Files\App\app.exe"`,
+`context Work place "C:\Program Files\App\app.exe" on 2 left`, and after
+`monitors`, `context Work input 1 hdmi1`; `context show Work` numbers them
+and `context Work remove 2` removes one. `context Work quiet on` holds the
+notifications while a peer controls the device (GNOME and KDE Plasma only).
+
 ## Documentation
 
 [Roadmap](docs/ROADMAP.md), [progress](docs/PROGRESS.md),

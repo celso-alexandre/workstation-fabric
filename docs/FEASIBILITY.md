@@ -49,11 +49,14 @@ and compositor caveats.
 | Linux Sway, Hyprland | `swaymsg create_output`, `hyprctl output create headless` | Compositor IPC | None | EVDI |
 | Linux X11 | Disconnected connector or NVIDIA `ConnectedMonitor` and `CustomEDID` | Partly | Session restart | EVDI |
 
-DDC/CI monitor switching is possible through the MIT crates `ddc-winapi`,
-`ddc-macos` and `ddc-i2c`, verifying each switch by reading VCP 0x60 back.
-Docks and DisplayLink often block DDC, and a DisplayPort monitor switched
-away can vanish from the source computer. `ddcutil` is GPL-2.0 and cannot be
-linked.
+DDC/CI monitor switching uses the project's own packets and parsers in
+`wsf-core` (`ddc`, D63) over each OS's channel: the Monitor Configuration
+API on Windows, `/dev/i2c-N` on Linux and the private `IOAVService`
+functions on Apple silicon, verifying each switch by reading VCP 0x60 back.
+The MIT crates `ddc-winapi`, `ddc-macos` and `ddc-i2c` were not used: they
+bring older bindings and nothing for identifying monitors. Docks and
+DisplayLink often block DDC, and a DisplayPort monitor switched away can
+vanish from the source computer. `ddcutil` is GPL-2.0 and cannot be linked.
 
 ## Input
 

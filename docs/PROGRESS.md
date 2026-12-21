@@ -58,6 +58,11 @@ Windows PC, key maps, locking, pairing and reconnection.
   delete across devices, the clipboard pause.
 - The app's Contexts page and the tray's Contexts menu (D61) on any OS,
   including typing a name with dead keys or an input method.
+- The local actions of contexts (D62, D63) on every OS: opening a program
+  (Windows, Linux, macOS), placing its windows (Windows, macOS), switching a
+  monitor's input over DDC/CI (Windows, Linux, macOS on Apple silicon), and
+  holding notifications while controlled (KDE Plasma and GNOME, with GNOME's
+  restore file after a crash).
 
 ## Phase 6 status (2026-12-21)
 
@@ -86,6 +91,43 @@ Windows and rendered offscreen in WSL, and nothing of them was clicked.
 | Unpairing | Done in simulation | `tests/contexts.rs`: the device leaves the contexts and every item about it, on both nodes |
 | Console (`contexts`, `context save`, `show`) | Done in simulation | The console test with two `wsf run` processes saves a context with a device that does not allow it and shows it before and after unpairing |
 | App: Contexts page, its name field, the contexts permission switch, the tray's Contexts submenu (D61) | Unit-tested | Model tests on Windows: the active context first, "Active, changed since", devices connected or offline, each item's live state in words, clipboard switches locked without the permission, the report rows per device with failed items and how to allow a device, the line while an operation waits, the typed name's checks, the tray's checks and its save item, and the console line of each. Text field tests: UTF-16 offsets past characters outside the basic plane, composing and committing, the 40-character cut, control characters dropped. Rendered offscreen in WSL (lavapipe, no window) light and dark, with the name field open. Never clicked; typing with an input method never tried |
+
+### Pass 3: local actions
+
+D60 point 2, D62 and D63. A context's part holds local actions (open a
+program, place its windows, switch a monitor's input over DDC/CI) and a
+notification policy (hold notifications while a peer controls this device),
+run by the node through a desktop adapter per OS, with console commands and
+snapshot fields. The app's part of it is pass 3b. The OS code never ran: on
+Windows it is compiled, in WSL (Ubuntu 26.04) compiled and linted, on macOS
+type-checked. The tests below ran on Windows and in WSL on 2026-12-21; no
+program was started, no window moved, no monitor asked and no notification
+setting changed.
+
+| Item | Status | Evidence |
+|---|---|---|
+| Actions in a context's part, their checks, kinds from a later version | Unit-tested | Unit test: a full path, control characters, too many arguments, an invalid screen, inputs 0 and 256 refused; a file with an unknown kind, an invalid action and 23 actions keeps the 16 valid known ones |
+| Running them in a switch | Done in simulation | `tests/contexts.rs` with a fake desktop adapter: after the setup, in order, each an item; a placement after a launch tries again until the fake gives a window, and reports an error after the short wait when it never does; one try without a launch |
+| From a peer | Done in simulation | `tests/contexts.rs`: a peer not allowed `contexts` runs nothing; allowed, each device runs only its own actions; a peer's save keeps them and `quiet`, its delete keeps the part |
+| Notifications held while controlled (the node's policy) | Done in simulation | `tests/contexts.rs` with a recording injector: no call while not controlled, held when control starts, shown again when it ends and when the policy is turned off during control; only changes call the adapter |
+| DDC/CI and EDID parsing | Unit-tested | The specification's checksum vectors byte for byte, requests, replies, capability fragments, capabilities strings with real quirks, input names, the EDID and the key, 5000 random and every truncated input |
+| Running-process check | Tested on the OS (read only) | Windows and WSL: the test's own executable counts as running, a missing path does not |
+| Linux sysfs discovery | Unit-tested | A folder tree in WSL: a GPU's bus found, an SMBus and a virtual bus skipped, a connected connector's EDID read |
+| GNOME restore rule | Unit-tested | Turned off only when shown, left alone when already off, turned on only with the restore file |
+| Console | Unit-tested | Double quotes make one word for paths with spaces; existing commands unchanged |
+
+Limits of pass 3:
+
+- Placements wait for windows until 10 s after the first program a switch
+  started, all of them together, so a switch stays within the 20 s a peer's
+  request waits; a program whose window comes later is reported as having
+  none.
+- Windows: "the whole screen" maximizes, which activates the window.
+- macOS: "the whole screen" is the display's bounds, not its visible frame.
+- Linux places no windows (D62). Where the DRM driver lists connectors, a
+  monitor found on a bus counts only if a connected connector has its EDID.
+- Windows skips a display monitor with several physical monitors (clone
+  mode).
 
 ### Limits (Phase 6, passes 1 and 2)
 

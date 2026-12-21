@@ -18,6 +18,7 @@ mod audio;
 mod capture;
 mod clipboard;
 mod decode;
+mod desktop;
 mod encode;
 mod host;
 mod present;
@@ -68,6 +69,7 @@ use crate::{CAPTURE_QUEUE, Permission};
 
 pub use audio::audio_host;
 pub use clipboard::clipboard;
+pub use desktop::desktop;
 pub use host::display_host;
 pub use present::{show_test_pictures, with_app};
 pub use viewer::display_viewer;

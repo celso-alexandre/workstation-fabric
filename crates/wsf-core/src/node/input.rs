@@ -739,6 +739,7 @@ pub(super) async fn serve_input(
                 done: Some(done_rx),
                 last_seq: None,
             });
+            inner.refresh_quiet(&mut st);
         }
         verdict
     };
@@ -851,6 +852,7 @@ pub(super) async fn serve_input(
     {
         let mut st = inner.lock();
         st.ownership.end_controlled(peer, episode);
+        inner.refresh_quiet(&mut st);
         if st
             .episode
             .as_ref()
