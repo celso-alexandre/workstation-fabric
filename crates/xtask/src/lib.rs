@@ -7,6 +7,12 @@ use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// The names the macOS virtual microphone's plug-in (`crates/wsf-microphone`) and its bundle
+/// share; the plug-in's own file, so this crate still compiles nothing but its own code.
+#[path = "../../wsf-microphone/src/names.rs"]
+pub mod microphone_names;
+use microphone_names as mic;
+
 pub type Result<T> = std::result::Result<T, String>;
 
 const BUMP: &str = "Bump the version with `cargo run -p xtask -- version patch`.";
@@ -630,6 +636,10 @@ const MAC_APP: &[&str] = &[
     "Workstation Fabric.app/Contents/Resources/THIRD_PARTY_LICENSES.md",
     "Workstation Fabric.app/Contents/Resources/THIRD_PARTY_NOTICES.md",
     "Workstation Fabric.app/Contents/_CodeSignature/CodeResources",
+    // The virtual microphone's plug-in, signed (D56).
+    "Workstation Fabric.app/Contents/Resources/WorkstationFabricMicrophone.driver/Contents/Info.plist",
+    "Workstation Fabric.app/Contents/Resources/WorkstationFabricMicrophone.driver/Contents/MacOS/WorkstationFabricMicrophone",
+    "Workstation Fabric.app/Contents/Resources/WorkstationFabricMicrophone.driver/Contents/_CodeSignature/CodeResources",
     "Workstation Fabric.app/Contents/Resources/install-kind",
 ];
 
@@ -835,14 +845,20 @@ pub fn mac_assets(version: &str) -> Result<[String; 3]> {
     ])
 }
 
-/// What `mac-sign` signs in a folder holding the app bundle, inside out: the CLI in the bundle
-/// (identifier `wsf`), then the bundle, whose identifier comes from its `Info.plist`; with
-/// `cli_beside` (the archive) also the CLI beside the bundle. Each with its identifier, if
-/// it needs one.
+/// What `mac-sign` signs in a folder holding the app bundle, inside out: the virtual
+/// microphone's plug-in bundle in the app's `Resources` (its own identifier, D56) and the CLI
+/// in the bundle (identifier `wsf`), then the app bundle, whose identifier comes from its
+/// `Info.plist`; with `cli_beside` (the archive) also the CLI beside the bundle. Each with its
+/// identifier, if it needs one.
 pub fn mac_sign_targets(dir: &Path, cli_beside: bool) -> Vec<(PathBuf, Option<&'static str>)> {
     let app = dir.join(APP_BUNDLE);
+    let contents = app.join("Contents");
     let mut targets = vec![
-        (app.join("Contents").join("MacOS").join("wsf"), Some("wsf")),
+        (
+            contents.join("Resources").join(mic::BUNDLE),
+            Some(mic::BUNDLE_ID),
+        ),
+        (contents.join("MacOS").join("wsf"), Some("wsf")),
         (app, None),
     ];
     if cli_beside {
@@ -1328,8 +1344,10 @@ pub const DEB_RECOMMENDS: &str =
 /// with the CLI beside it, from `binaries` (the release folder), into `out`, with the icons in
 /// `icons` (`crates/wsf-app/icons`), the licenses from `root`, and the file `marker` as the
 /// package's `install-kind` resource. On macOS the app bundle's `Info.plist` gets the keys of
-/// the file `usage` (`usage_plist`). The setup stops the user's service before it replaces or
-/// deletes files, and adds the install folder to the user's `PATH` (`NSIS_PREINSTALL`).
+/// the file `usage` (`usage_plist`), and `microphone`, the virtual microphone's signed plug-in
+/// bundle, goes into its `Resources` (D56). The setup stops the user's service before it
+/// replaces or deletes files, and adds the install folder to the user's `PATH`
+/// (`NSIS_PREINSTALL`).
 #[allow(clippy::too_many_arguments)]
 pub fn packager_config(
     target: &Target,
@@ -1341,6 +1359,7 @@ pub fn packager_config(
     icons: &Path,
     marker: &Path,
     usage: &Path,
+    microphone: Option<&Path>,
 ) -> String {
     let path = |p: &Path| json(&p.to_string_lossy());
     let mut pngs: Vec<String> = [32, 64, 128, 256, 512]
@@ -1353,6 +1372,8 @@ pub fn packager_config(
         .iter()
         .map(|name| (root.join(name), *name))
         .chain([(marker.to_path_buf(), MARKER)])
+        // A folder: cargo-packager copies every file under it.
+        .chain(microphone.map(|bundle| (bundle.to_path_buf(), mic::BUNDLE)))
         .map(|(src, name)| format!("{{ \"src\": {}, \"target\": {} }}", path(&src), json(name)))
         .collect();
     format!(
@@ -1487,9 +1508,90 @@ pub fn info_plist(version: &str) -> String {
     )
 }
 
+/// The file Cargo builds the virtual microphone's plug-in (`crates/wsf-microphone`) into, in
+/// `target/aarch64-apple-darwin/release/`.
+pub const MICROPHONE_LIBRARY: &str = "libwsf_microphone.dylib";
+
+/// `Info.plist` of the virtual microphone's plug-in bundle (D56): a CFPlugIn whose factory
+/// makes the AudioServerPlugIn type, which `coreaudiod` loads from `/Library/Audio/Plug-Ins/HAL`.
+/// The app compares its `CFBundleVersion` with the installed one's.
+pub fn microphone_plist(version: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleExecutable</key>
+	<string>{executable}</string>
+	<key>CFBundleIdentifier</key>
+	<string>{identifier}</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>{name}</string>
+	<key>CFBundlePackageType</key>
+	<string>BNDL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>{version}</string>
+	<key>CFBundleVersion</key>
+	<string>{version}</string>
+	<key>CFPlugInFactories</key>
+	<dict>
+		<key>{factory}</key>
+		<string>{function}</string>
+	</dict>
+	<key>CFPlugInTypes</key>
+	<dict>
+		<key>{plugin_type}</key>
+		<array>
+			<string>{factory}</string>
+		</array>
+	</dict>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+</dict>
+</plist>
+"#,
+        executable = mic::EXECUTABLE,
+        identifier = mic::BUNDLE_ID,
+        name = mic::DEVICE_NAME,
+        factory = mic::FACTORY_UUID,
+        function = mic::FACTORY_FUNCTION,
+        plugin_type = mic::PLUGIN_TYPE_UUID,
+    )
+}
+
+/// The files of the plug-in bundle as `microphone_bundle` writes them, relative to its folder;
+/// signing adds `Contents/_CodeSignature/CodeResources`.
+pub fn microphone_files() -> [String; 2] {
+    [
+        "Contents/Info.plist".to_string(),
+        format!("Contents/MacOS/{}", mic::EXECUTABLE),
+    ]
+}
+
+/// Writes the plug-in bundle into `parent` from the library in `release`, replacing one that is
+/// there, and returns its folder.
+pub fn microphone_bundle(release: &Path, parent: &Path, version: &str) -> Result<PathBuf> {
+    let fail = |what: &Path, error: std::io::Error| format!("{}: {error}", what.display());
+    let bundle = parent.join(mic::BUNDLE);
+    if bundle.exists() {
+        fs::remove_dir_all(&bundle).map_err(|error| fail(&bundle, error))?;
+    }
+    let [plist, executable] = microphone_files().map(|file| bundle.join(file));
+    let folder = executable.parent().unwrap_or(&bundle);
+    fs::create_dir_all(folder).map_err(|error| fail(folder, error))?;
+    let library = release.join(MICROPHONE_LIBRARY);
+    fs::copy(&library, &executable).map_err(|error| fail(&library, error))?;
+    fs::write(&plist, microphone_plist(version)).map_err(|error| fail(&plist, error))?;
+    Ok(bundle)
+}
+
 /// The archive's marker for the app in its bundle.
 const APP_MARKER: &str = "Workstation Fabric.app/Contents/Resources/install-kind";
 const APP_PLIST: &str = "Workstation Fabric.app/Contents/Info.plist";
+/// Where the archive's app bundle holds the plug-in.
+const APP_RESOURCES: &str = "Workstation Fabric.app/Contents/Resources";
 
 /// The documents every archive carries from the repository root.
 const DOCUMENTS: [&str; 6] = [
@@ -1514,6 +1616,11 @@ pub fn archive_files(version: &str, target: &Target) -> Vec<String> {
         .chain(target.app.then_some(APP_MARKER))
         .map(|path| format!("{top}/{path}"))
         .collect();
+    if target.app {
+        files.extend(
+            microphone_files().map(|file| format!("{top}/{APP_RESOURCES}/{}/{file}", mic::BUNDLE)),
+        );
+    }
     files.sort();
     files
 }
@@ -1545,8 +1652,9 @@ pub fn list_files(dir: &Path) -> Result<Vec<String>> {
 /// Copies the release binaries of `target` from `root/target/{triple}/release` and the
 /// documents (README.md, CHANGELOG.md, the licenses and the third-party notices) into a fresh
 /// `out/workstation-fabric-{version}-{triple}/`, with the app bundle on macOS, and writes the
-/// `install-kind` marker `archive` beside the CLI and in the app's `Resources`, before
-/// `package` signs the app.
+/// `install-kind` marker `archive` beside the CLI and in the app's `Resources`, with the
+/// virtual microphone's plug-in bundle there too (`microphone_bundle`), before `package` signs
+/// the app.
 pub fn stage(root: &Path, out: &Path, target: &Target, version: &str) -> Result<PathBuf> {
     let dir = out.join(package_name(version, target));
     let fail = |what: &Path, error: std::io::Error| format!("{}: {error}", what.display());
@@ -1579,6 +1687,9 @@ pub fn stage(root: &Path, out: &Path, target: &Target, version: &str) -> Result<
             fs::create_dir_all(parent).map_err(|error| fail(parent, error))?;
         }
         fs::write(&path, text).map_err(|error| fail(&path, error))?;
+    }
+    if target.app {
+        microphone_bundle(&release, &dir.join(APP_RESOURCES), version)?;
     }
     Ok(dir)
 }

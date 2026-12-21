@@ -38,9 +38,14 @@ publish a version without a section in this file.
   with sound. The tray can play a device's microphone and set the volume and
   mute of what plays.
 - Sounds can play on a virtual microphone that other apps pick as an input:
-  `listen <device> microphone virtual-mic`. Linux offers one (below);
-  Windows does not (it would need a signed audio driver), and the app shows
-  why.
+  `listen <device> microphone virtual-mic`. Linux and macOS offer one
+  (below); Windows does not (it would need a signed audio driver), and the
+  app shows why.
+- macOS: the virtual microphone is a plug-in, "Workstation Fabric Microphone",
+  that the app carries and installs, updates or removes from its Sound page
+  after macOS asks for an administrator. `wsf`'s microphone refuses to record
+  it. Never loaded on a Mac yet: whether macOS accepts the project's own
+  signature on it is not known.
 - An echo guard: a device does not play a peer's microphone while that peer
   hears its own microphone, and refuses to send its microphone to a peer
   whose microphone it plays. Whichever came first wins.
@@ -55,6 +60,9 @@ publish a version without a section in this file.
 
 ### Changed
 
+- The Windows display driver and a Windows virtual microphone are out of
+  scope for now: both need Microsoft's driver signing, and the app works
+  without them (D57).
 - Sound is mixed on a thread of `wsf` and the sound device only copies it,
   so a slow decode can no longer hold up the device; `audio` shows the gaps
   of each output. Captures hand their samples off without waking a thread

@@ -10,6 +10,11 @@
 //! the stream, which then opens again as the device is now. Only the device's
 //! first stream is used; a stream of more than 32 channels is refused.
 //!
+//! The virtual microphone (D56) is the output of the loopback device that
+//! the plug-in `crates/wsf-microphone` publishes, found by its UID and played
+//! into like the default output. The microphone refuses to record while the
+//! default input is that device, so a peer never gets its own voice back.
+//!
 //! Verification: type-checked only, from Windows. Its pure parts
 //! (`macos_state`) are tested on every OS.
 
@@ -34,15 +39,16 @@ use objc2_core_audio::{
     kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyNominalSampleRate,
     kAudioDevicePropertyStreamFormat, kAudioHardwarePropertyDefaultInputDevice,
     kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyTranslatePIDToProcessObject,
-    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
-    kAudioObjectPropertyScopeInput, kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
-    kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey,
+    kAudioHardwarePropertyTranslateUIDToDevice, kAudioObjectPropertyElementMain,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput,
+    kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject, kAudioSubTapDriftCompensationKey,
+    kAudioSubTapUIDKey,
 };
 use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp,
     kAudioFormatFlagIsFloat, kAudioFormatLinearPCM,
 };
-use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFString, CFType};
+use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_foundation::{NSArray, NSNumber, NSProcessInfo};
 use wsf_core::audio::{
     AudioFormat, AudioHost, AudioSource, AudioStream, CaptureFn, FailedFn, OutputFn,
@@ -51,6 +57,7 @@ use wsf_core::audio::{
 use wsf_core::{Error, Result};
 
 use crate::macos_state::process_taps;
+use crate::microphone_names::DEVICE_UID;
 use crate::steady::{Delivery, Failure, Steady};
 
 type OSStatus = i32;
@@ -116,11 +123,49 @@ struct Host {
     taps: bool,
 }
 
+/// The device of the virtual microphone's plug-in (D56), found by its UID;
+/// `None` while the HAL has no such device (the plug-in is not installed,
+/// or `coreaudiod` did not load it).
+fn virtual_microphone_device() -> Option<AudioObjectID> {
+    let uid = CFString::from_static_str(DEVICE_UID);
+    let pointer = CFRetained::as_ptr(&uid).as_ptr() as usize;
+    let address = address(
+        kAudioHardwarePropertyTranslateUIDToDevice,
+        kAudioObjectPropertyScopeGlobal,
+    );
+    // SAFETY: the property is an `AudioObjectID`, qualified by a
+    // `CFStringRef`, which `uid` keeps alive during the call.
+    let device: Result<AudioObjectID> = unsafe {
+        property(
+            kAudioObjectSystemObject as u32,
+            address,
+            Some(&pointer.to_ne_bytes()),
+        )
+    };
+    device.ok().filter(|device| *device != 0)
+}
+
+/// The default input or output device.
+fn default_device(selector: u32) -> Result<AudioObjectID> {
+    let address = address(selector, kAudioObjectPropertyScopeGlobal);
+    // SAFETY: the property is an `AudioObjectID`.
+    unsafe { property(kAudioObjectSystemObject as u32, address, None) }
+}
+
 impl AudioHost for Host {
     fn virtual_microphone(&self) -> VirtualMicrophone {
-        VirtualMicrophone::Unsupported(
-            "not available on macOS yet: it needs an audio plug-in".into(),
-        )
+        match virtual_microphone_device() {
+            Some(_) => VirtualMicrophone::Ready,
+            None => VirtualMicrophone::NotInstalled,
+        }
+    }
+
+    /// `wsf` plays into the plug-in's output like into any output; every
+    /// application that records the device's input hears it.
+    fn open_virtual_microphone(&self, fill: OutputFn, failed: FailedFn) -> Result<AudioStream> {
+        let device = virtual_microphone_device()
+            .ok_or_else(|| Error::Unsupported("the virtual microphone is not installed".into()))?;
+        play(device, fill, failed)
     }
 
     fn sources(&self) -> Vec<AudioSource> {
@@ -145,12 +190,13 @@ impl AudioHost for Host {
                 (tap.aggregate, Some(tap))
             }
             AudioSource::Microphone => {
-                let address = address(
-                    kAudioHardwarePropertyDefaultInputDevice,
-                    kAudioObjectPropertyScopeGlobal,
-                );
-                // SAFETY: the property is an `AudioObjectID`.
-                let device = unsafe { property(kAudioObjectSystemObject as u32, address, None)? };
+                let device = default_device(kAudioHardwarePropertyDefaultInputDevice)?;
+                // A peer would hear what it plays into it, its own voice too.
+                if virtual_microphone_device() == Some(device) {
+                    return Err(Error::Audio(
+                        "the default input is Workstation Fabric's virtual microphone".into(),
+                    ));
+                }
                 (device, None)
             }
         };
@@ -168,18 +214,18 @@ impl AudioHost for Host {
     }
 
     fn output(&self, fill: OutputFn, failed: FailedFn) -> Result<AudioStream> {
-        let address = address(
-            kAudioHardwarePropertyDefaultOutputDevice,
-            kAudioObjectPropertyScopeGlobal,
-        );
-        // SAFETY: the property is an `AudioObjectID`.
-        let device = unsafe { property(kAudioObjectSystemObject as u32, address, None)? };
-        let scope = kAudioObjectPropertyScopeOutput;
-        let format = stream_format(device, scope)?;
-        let work = Work::Output(Mutex::new(fill));
-        let running = Running::start(device, scope, format, work, Failure::new(failed))?;
-        Ok(Box::new(running))
+        let device = default_device(kAudioHardwarePropertyDefaultOutputDevice)?;
+        play(device, fill, failed)
     }
+}
+
+/// Plays what `fill` gives on `device`'s first output stream.
+fn play(device: AudioObjectID, fill: OutputFn, failed: FailedFn) -> Result<AudioStream> {
+    let scope = kAudioObjectPropertyScopeOutput;
+    let format = stream_format(device, scope)?;
+    let work = Work::Output(Mutex::new(fill));
+    let running = Running::start(device, scope, format, work, Failure::new(failed))?;
+    Ok(Box::new(running))
 }
 
 /// The rate and channels of the device's first stream in `scope`, which must

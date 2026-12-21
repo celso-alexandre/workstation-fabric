@@ -7595,6 +7595,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wsf-microphone"
+version = "0.1.1"
+dependencies = [
+ "objc2-core-audio",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+]
+
+[[package]]
 name = "wsf-platform"
 version = "0.1.1"
 dependencies = [

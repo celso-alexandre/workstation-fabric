@@ -244,6 +244,11 @@ Clippy's `undocumented_unsafe_blocks` denied), and every unsafe block has a
 filter, ownership, edge crossing) stays in `wsf-core`, where it is tested on
 every OS without unsafe code.
 
+Amended 2026-12-20 (D56): `unsafe` is also allowed in `crates/wsf-microphone`,
+the macOS virtual microphone's plug-in, which `coreaudiod` calls through C.
+It has the same lint table as `wsf-platform`, and what needs no OS lives in
+its `model` module, tested on every OS.
+
 ## D19. Keepalives in both directions on the input stream (2026-12-16)
 
 The plan had only the controller send keepalives. The receiver sends them
@@ -1530,8 +1535,8 @@ Decided without review on 2026-12-20.
    could install, or `Unsupported` with the reason in plain words) and
    `open_virtual_microphone`, both with defaults that say unsupported.
    Windows says unsupported: it needs a signed audio driver. Linux and macOS
-   say unsupported for now; a PipeWire source node and a HAL plug-in come in
-   later passes. The synthetic host has one that plays like its output but
+   said unsupported at first; since the same day Linux has a PipeWire source
+   node (D55) and macOS a HAL plug-in (D56). The synthetic host has one that plays like its output but
    counts on its own counters, for tests and `--test-audio`. Asking for
    `virtual-mic` where it is not ready fails with the reason and stores
    nothing. The service's snapshot carries the status, read from the host
@@ -1817,3 +1822,139 @@ error above.
 Would change: an application that does not list it, or treats it badly
 because of the negative priority; a session manager other than WirePlumber
 that picks it as the default.
+
+## D56. The macOS virtual microphone: a loopback AudioServerPlugIn in Rust (2026-12-20)
+
+Decided without review on 2026-12-20. Nothing here has run on a Mac: the
+plug-in, `wsf`'s side and the install are type-checked from Windows, their
+pure parts tested on every OS.
+
+1. **A loopback device, so Core Audio is the channel between `wsf` and the
+   plug-in.** The plug-in publishes one device, "Workstation Fabric
+   Microphone", with one output stream and one input stream, one channel of
+   32-bit float at 48 kHz only. `wsf` plays what goes to the virtual
+   microphone into the device's output with an ordinary output IOProc (the
+   output path of D50, opened on this device by its UID instead of on the
+   default output). The plug-in copies the mix of its output into a ring by
+   sample time, and every application that records the device reads it from
+   the input stream. No shared memory, Mach service, XPC or helper:
+   `coreaudiod`'s sandbox and its user (`_coreaudiod`) make those hard, and
+   the HAL already moves samples between processes. Rejected: a POSIX
+   shared-memory ring (readable or writable by other local users unless the
+   permissions fit both users; the sandbox's rules are undocumented); a Mach
+   service (a per-user agent is not visible from `coreaudiod`'s bootstrap
+   namespace, a LaunchDaemon needs root); C++ on libASPL (MIT and
+   production-ready, but nothing here can compile or check it, and it adds a
+   second toolchain to the release job); BlackHole (GPL).
+2. **A Rust `cdylib`**, the workspace crate `crates/wsf-microphone`, empty
+   but for its tests on other OS. The driver interface
+   (`AudioServerPlugInDriverInterface`), the IO cycle's info, the CFPlugIn
+   factory and `QueryInterface` are declared by hand from the macOS 11.3
+   SDK's `AudioServerPlugIn.h` and `CFPlugInCOM.h`; `objc2-core-audio` 0.3.2
+   has the selectors but not these. The plug-in links CoreFoundation only
+   (`objc2-core-foundation` for strings and UUIDs, `objc2-core-audio-types`
+   for the format structs, both already in the tree); its four-character
+   codes and hand-written structs are checked against `objc2-core-audio`
+   (a macOS dev-dependency) when its tests compile. Every exported function
+   and every entry of the interface catches panics and returns
+   `kAudioHardwareUnspecifiedError` (or an empty answer) instead of unwinding
+   into `coreaudiod`. The names the plug-in, `wsf`, the app and `xtask` share
+   (bundle, identifier, device UID, factory) are in one file of the plug-in
+   that the others include by path. D18 is amended: `unsafe` is allowed in
+   this crate under the lint table of `wsf-platform`.
+3. **The device.** Its input can be a default device (applications and
+   System Settings may pick it as their input); its output can never be the
+   default or the system output (`kAudioDevicePropertyDeviceCanBeDefaultDevice`
+   false for output, `...CanBeDefaultSystemDevice` false). Transport type
+   virtual. Its own clock from `mach_absolute_time` at 48 kHz, starting with
+   the first client's IO, with a fixed `ZeroTimeStampPeriod` equal to the
+   ring's length (16384 frames, 341 ms) and one seed per start. No volume or
+   mute controls: applications have their own input volume. Each frame of the
+   ring keeps the sample time it was written for, so reading a part that
+   `wsf` has not written since the ring last went round gives silence: a
+   stopped `wsf` leaves silence, not a stale loop. The ring is atomics,
+   without a lock or an allocation on the HAL's real-time thread. Nothing can
+   be set. Writes from any client are accepted (Core Audio mixes them); a
+   filter by client is a later choice. Known limit: any local application can
+   write into the device and read from it, as with any virtual cable.
+4. **`wsf`'s side.** `virtual_microphone()` is `Ready` while the HAL has a
+   device with the plug-in's UID (`kAudioHardwarePropertyTranslateUIDToDevice`)
+   and `NotInstalled` otherwise. The microphone capture refuses to record
+   while the default input is that device ("the default input is Workstation
+   Fabric's virtual microphone"), so a peer never gets its own voice back.
+5. **Installed from the app**, never by `wsf` or the service. The Sound page's
+   virtual microphone row offers Install, Update (the installed bundle's
+   `CFBundleVersion` differs from the one the app carries) and Remove. Each
+   runs one `osascript -e 'do shell script "..." with prompt "..." with
+   administrator privileges'`, so macOS shows its own administrator prompt.
+   The command copies the bundle from the app's `Contents/Resources` with
+   `/usr/bin/ditto` to `/Library/Audio/Plug-Ins/HAL/` after removing the old
+   one, or removes it, and restarts `coreaudiod` (`/usr/bin/killall
+   coreaudiod`; launchd starts it again). Every path is absolute and quoted
+   for both AppleScript and the shell; the app's own path is the only
+   variable part, and a path with a control character is refused. Nothing
+   from the network or a peer reaches the command. A copy without the bundle
+   (a development build) says so and can only remove one. A failed or
+   cancelled prompt shows its message. For 10 s after a change the Sound page
+   asks the service for its state every second, so the row follows
+   `coreaudiod`'s restart. The script, its quoting, the versions and the
+   offers are pure functions in `wsf_platform::mac_microphone`, tested on
+   every OS; the call is macOS-only.
+6. **Packaging and signing.** `xtask` builds `WorkstationFabricMicrophone.driver`:
+   `Contents/Info.plist` (`CFBundleIdentifier` `workstation-fabric.microphone`,
+   `CFBundleExecutable`, `CFBundleVersion` the workspace version,
+   `CFBundlePackageType` `BNDL`, `CFPlugInFactories` mapping the fixed factory
+   UUID 81DD8F12-E682-4E6E-8D3D-9E0AD3A82257 to the exported function
+   `wsf_microphone_create`, `CFPlugInTypes` mapping the AudioServerPlugIn
+   type 443ABAB8-E7B3-491A-B985-BEB9187030DB to that factory) and
+   `Contents/MacOS/WorkstationFabricMicrophone`, the `cdylib`. It goes into
+   the app bundle's `Contents/Resources` in the `.dmg`, the `.app.tar.gz` and
+   the archive's bundle. Inside out: `package` and `installers` sign it ad hoc
+   as a bundle before the app; `mac-sign` signs it first with the project's
+   certificate under its own identifier, and `mac-check` checks its
+   designated requirement like the others'. The release workflow needed no
+   change: `cargo build --workspace` builds the `cdylib`.
+7. **Unverified until it runs on a Mac:** whether `coreaudiod` loads a
+   plug-in signed with a certificate it does not trust (a report says that
+   `amfid` rejects ad hoc signed HAL bundles on macOS 15, before any of its
+   code runs); whether it loads a `cdylib` (a Mach-O dylib, where Xcode makes
+   a bundle); whether a meeting app lists and records the device; whether the
+   clock and the ring work; the administrator prompt, `with prompt` and the
+   restart of `coreaudiod`; `kAudioHardwarePropertyTranslateUIDToDevice` on
+   macOS 11. Apple's guidance puts code in a bundle outside `Contents/Resources`;
+   whether the app's seal and Gatekeeper accept the plug-in there has not
+   been seen.
+
+Would change: `coreaudiod` refusing the plug-in under the project's
+certificate (Developer ID signing and a notarized installer would then be
+needed); a meeting app that refuses a mono or 48 kHz-only device; drift or
+gaps between `wsf`'s output and the device's clock that the ring cannot
+absorb.
+
+## D57. The Windows display driver and a Windows virtual microphone are out of scope for now (2026-12-20)
+
+Decided without review on 2026-12-20.
+
+Both need a driver that Windows loads only with Microsoft's signature: the
+virtual display driver (3g, IddCx) and a virtual microphone, for which
+Windows has no user-mode API (an audio endpoint needs a kernel driver; see
+[research/audio.md](research/audio.md), section 4.1). The routes are an EV
+certificate with attestation signing through Partner Center, or test
+signing with Secure Boot off, which is no route for users.
+
+The app works without them. Windows shows the displays of peers and streams
+its own screens; a Mac adds virtual displays itself (`CGVirtualDisplay`).
+The virtual microphone sits on the device where a call runs, and the main
+setup has the headset on the PC and the call on the Mac, whose plug-in
+(D56) the app installs. Windows reports its virtual microphone as
+unsupported, with the reason, in the Sound page and the console.
+
+Kept: the driver's code and its README in `drivers/windows-display`, not
+built by the release. Rejected for now: buying an EV certificate and
+registering with Partner Center (cost, an organisation account, and a
+signing process outside the release pipeline); bundling a third-party
+virtual cable (another product's license and brand, and a render endpoint
+that invites loops).
+
+Would change: a signing route the project can use, or a setup that needs a
+call on Windows with the microphone of another device.

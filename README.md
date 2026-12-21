@@ -48,7 +48,8 @@ sound on a real machine yet. The app has a Sound page (what plays here, who
 hears this device, volume, mute, where it plays). A device never plays a
 peer's microphone while that peer hears its own, so two microphones cannot
 make an echo loop. Sounds can also play on a virtual microphone for other
-apps, which only the Linux adapter offers so far.
+apps: a PipeWire source on Linux (tested against a private daemon), and on
+macOS a plug-in that the app installs (type-checked, never loaded on a Mac).
 
 Phase 5a (background service): `wsf service` runs the node without a console,
 and `wsf console` talks to it over a local control channel that only the same
@@ -187,8 +188,8 @@ permissions the first time it records). On the one to be heard
 on the other `listen <id-prefix>` or `listen <id-prefix> microphone`, then
 `audio` for what arrives, `volume <id-prefix> 50`, `mute <id-prefix>` and
 `unlisten <id-prefix>`. `listen <id-prefix> microphone virtual-mic` plays it
-on a virtual microphone where this device has one. Devices on 0.1.1 are
-never asked.
+on a virtual microphone where this device has one (on a Mac, install it
+first from the app's Sound page). Devices on 0.1.1 are never asked.
 
 ## Documentation
 

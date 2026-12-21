@@ -34,11 +34,18 @@
 //!   peers (Windows and macOS). Content an app marked as private reads as
 //!   no text.
 //! - [`autostart`]: the per-user entry that starts the app at sign-in.
+//! - [`mac_microphone`]: installs, updates and removes the macOS virtual
+//!   microphone's plug-in through the administrator prompt (the app does).
 //! - [`ipc`]: the transport of the local control channel, open only to the
 //!   same OS user.
 
 pub mod autostart;
 pub mod ipc;
+pub mod mac_microphone;
+/// The names the macOS virtual microphone's plug-in (`crates/wsf-microphone`)
+/// and `wsf` share; the plug-in's own file.
+#[path = "../../wsf-microphone/src/names.rs"]
+pub mod microphone_names;
 
 #[cfg(windows)]
 mod windows;

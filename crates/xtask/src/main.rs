@@ -35,9 +35,9 @@ use xtask::{
     check_assets, check_marker, check_no_apple_double, check_owners, check_requirement,
     check_same_contents, codesign_args, current_version, dmg_attach_args, dmg_create_args,
     downloads, feed_json, find_file, find_marker, icns, ico, installer_name, list_files,
-    mac_assets, mac_sign_targets, mac_tar_args, missing_files, package_name, packager_config,
-    parse_releases, plan_notes, png_size, release_notes, release_plan, remote_tag, sign_args,
-    stage, target, usage_plist, utc_day, utc_time, version_line,
+    mac_assets, mac_sign_targets, mac_tar_args, microphone_bundle, missing_files, package_name,
+    packager_config, parse_releases, plan_notes, png_size, release_notes, release_plan, remote_tag,
+    sign_args, stage, target, usage_plist, utc_day, utc_time, version_line,
 };
 
 fn main() -> ExitCode {
@@ -432,6 +432,20 @@ fn installers(root: &Path, triple: &str, out: &Path) -> Result<()> {
     // What the app bundle's Info.plist gets on macOS (microphone, system audio).
     let usage = work.join("usage.plist");
     fs::write(&usage, usage_plist()).map_err(|error| format!("{}: {error}", usage.display()))?;
+    // The virtual microphone's plug-in for the app's Resources, signed ad hoc as a bundle first,
+    // so that its signature's files are there before mac-sign signs it again (D56).
+    let microphone = match target.app {
+        true => {
+            let bundle = microphone_bundle(&binaries, &work, &version)?;
+            output(
+                Path::new("codesign"),
+                &["--force", "--sign", "-", &bundle.to_string_lossy()],
+                &work,
+            )?;
+            Some(bundle)
+        }
+        false => None,
+    };
     // One run per format, each with its own install-kind marker.
     for installer in target.installers {
         let format = installer.format;
@@ -444,7 +458,16 @@ fn installers(root: &Path, triple: &str, out: &Path) -> Result<()> {
         fs::write(
             &config,
             packager_config(
-                target, installer, &version, root, &binaries, &made, &icons, &marker, &usage,
+                target,
+                installer,
+                &version,
+                root,
+                &binaries,
+                &made,
+                &icons,
+                &marker,
+                &usage,
+                microphone.as_deref(),
             ),
         )
         .map_err(|error| format!("{}: {error}", config.display()))?;
@@ -657,9 +680,9 @@ fn package(root: &Path, triple: &str, out: &Path) -> Result<()> {
     let staged = stage(root, out, target, &version)?;
     let name = package_name(&version, target);
     if target.app {
-        // Inside out: the CLI in the bundle first, then the bundle, which seals its files.
-        let app = staged.join(xtask::APP_BUNDLE);
-        for path in [app.join("Contents").join("MacOS").join("wsf"), app.clone()] {
+        // Inside out, as mac-sign does: the plug-in bundle and the CLI in the app first, then
+        // the app, which seals its files.
+        for (path, _) in mac_sign_targets(&staged, false) {
             output(
                 Path::new("codesign"),
                 &["--force", "--sign", "-", &path.to_string_lossy()],
@@ -700,9 +723,12 @@ fn check_archive(target: &Target, archive: &Path, check: &Path, version: &str) -
     let name = package_name(version, target);
     let mut expected = archive_files(version, target);
     if target.app {
+        // The signatures of the app and of the plug-in bundle in it.
+        let app = format!("{name}/{}/Contents", xtask::APP_BUNDLE);
+        expected.push(format!("{app}/_CodeSignature/CodeResources"));
         expected.push(format!(
-            "{name}/{}/Contents/_CodeSignature/CodeResources",
-            xtask::APP_BUNDLE
+            "{app}/Resources/{}/Contents/_CodeSignature/CodeResources",
+            xtask::microphone_names::BUNDLE
         ));
         expected.sort();
     }

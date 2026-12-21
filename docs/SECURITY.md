@@ -452,7 +452,7 @@ The core, the node, the console, the app and an adapter per OS exist. The
 adapters have not played or recorded a sound on a real machine: Windows is
 compiled, macOS type-checked, Linux ran against a private PipeWire daemon
 without devices. `--test-audio` makes tones and opens no device. Decisions
-D48 to D53 in [DECISIONS.md](DECISIONS.md).
+D48 to D56 in [DECISIONS.md](DECISIONS.md).
 
 ### Permissions and consent
 
@@ -495,7 +495,7 @@ destination (D51): the speakers, or a virtual microphone that other apps of
 this device can pick as an input. The virtual microphone stays open while a
 listen plays on it, also between streams, so an app that picked it keeps it;
 it closes with the listen. Windows would need a signed audio driver for
-one; Linux has one (below); macOS comes later. A peer cannot choose the
+one; Linux has one (below), and macOS a plug-in (below). A peer cannot choose the
 destination; only this device's user does, and a peer's sound on the virtual
 microphone reaches whatever app records from it, such as a call.
 
@@ -550,6 +550,47 @@ the echo guard below prevents that between two devices.
   a microphone capture that records it ends with "the default microphone is
   this device's virtual microphone" instead of sending a peer its own sound
   back.
+
+### The macOS virtual microphone (D56)
+
+A HAL plug-in, `WorkstationFabricMicrophone.driver` (`crates/wsf-microphone`),
+publishes one loopback device: `wsf` plays a peer's sound into its output,
+and applications that record its input hear it. Type-checked only; it has
+never been loaded.
+
+- **What it can do.** It runs inside `coreaudiod`, as every HAL plug-in, under
+  that daemon's user and sandbox. It moves samples from its output to its
+  input and answers the HAL's questions; it opens no file, network connection
+  or channel to another process. Each entry catches panics, so a bug there
+  returns an error instead of ending `coreaudiod`; a fault it cannot catch,
+  or a hang, would stop all sound on the Mac until the plug-in is removed.
+- **Installing it needs an administrator, through macOS's own prompt.** Only
+  the app does it, when the user clicks Install, Update or Remove on the
+  Sound page: it runs `osascript` with `do shell script ... with
+  administrator privileges`. The command that runs as root is fixed:
+  `mkdir -p` of `/Library/Audio/Plug-Ins/HAL`, `rm -rf` of the installed
+  bundle, `ditto` of the bundle from the app's own `Contents/Resources`, and
+  `killall coreaudiod`, which launchd starts again. Its only variable part is
+  the app's own path, quoted for AppleScript and for the shell; a path with a
+  control character is refused. Nothing from a peer or the network reaches
+  it. `wsf` and the service never install it and never ask for elevation.
+  The command copies whatever the app bundle holds without checking its
+  signature: whoever can change the app's files can already change the app.
+  Restarting `coreaudiod` interrupts all sound on the Mac for a moment.
+- **Who can use the device.** Any local application can record its input,
+  which is what peers' sounds played there carry, and write into its output,
+  as with any virtual cable; a filter by client is not built. Applications
+  that record it need macOS's microphone permission, as for any input;
+  `wsf` writes into an output, which needs none. Its output can never be the
+  default output, so nothing plays into it by accident.
+- **No loop through it.** `wsf`'s microphone capture refuses to record while
+  the default input is this device, so a peer that listens to this Mac's
+  microphone never hears its own voice back.
+- **Signing.** In a release the bundle is signed with the project's own
+  certificate (D41, decision 8) under the identifier
+  `workstation-fabric.microphone`. Whether `coreaudiod` loads a plug-in signed
+  with a certificate it does not trust is not known: a report says that
+  `amfid` rejects ad hoc signed HAL plug-ins on macOS 15.
 
 ### Decoding audio from peers
 

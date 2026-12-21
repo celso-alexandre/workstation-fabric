@@ -20,258 +20,56 @@ from [ROADMAP.md](ROADMAP.md); levels from
 [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md). Where a status table further down
 says "simulation" or "type-checked", a hardware session may have gone further.
 
-## Batched hardware session (planned 2026-12-20)
+## Never run on real hardware (2026-12-20)
 
-Everything that only real machines can check, in one session. Each part stands
-alone; skip any. Build each machine from the same commit of `development`
-(`git switch development`, `git pull`), except where a part installs a release.
-Commands on the test PC are for PowerShell; on the Mac and on Linux, for a
-terminal in the repository. "Expect" is what should happen; write down what
-differs. The earlier plan further down ("Next hardware session (planned)",
-Parts B to D, and the Phase 5b parts) stays open and optional.
+Built and tested as the status sections below say, but never run on the
+machine it is for. Testing happens by using installed releases; this is a
+list, not a plan. What did run on real machines is in the two hardware
+sessions further down: a Mac as the source shown and controlled on the
+Windows PC, key maps, locking, pairing and reconnection.
 
-The test PC has 0.1.1 installed. Before any step that runs a program from
-`target\release` there, quit the installed app (tray icon, Quit), which also
-stops its service: both would use the same home, port and control channel.
-Part 5 uses the installed one again; it reads what a development build wrote
-and ignores the fields it does not know.
-
-If time is short, the parts that decide something are Part 1 steps 2 to 6
-(the Mac as a source still works after the change to `wsf run`, and the
-viewer on the PC) and Part 6 steps 1 to 4 (sound on Windows and macOS at
-all).
-
-### Part 1: the Mac (about 40 minutes)
-
-The MacBook, the hub unplugged from it, the test PC paired with it.
-
-1. Install 0.1.1: download `workstation-fabric_0.1.1_aarch64.dmg` from the
-   Releases page, open it, drag Workstation Fabric to Applications, open it
-   from there. macOS refuses the first time: System Settings, Privacy &
-   Security, "Open Anyway". Expect the menu bar icon, and in a terminal
-   `"/Applications/Workstation Fabric.app/Contents/MacOS/wsf" --version`
-   printing `wsf 0.1.1`. Allow Screen Recording, Accessibility and Input
-   Monitoring when asked; write down which prompts came. Quit the app before
-   step 2.
-2. The tests that need no other machine:
-   `cargo test -p wsf-platform` and `cargo test -p wsf-cli --test demo`. Expect
-   all to pass, and no Dock icon while the demo tests run `wsf run` and
-   `wsf service`.
-3. `WSF_LIVE_GPU_TESTS=1 cargo test -p wsf-platform -- --ignored --nocapture gpu_videotoolbox_round_trip`.
-   Expect "40 pictures, one per frame" per codec and size, worst luma above
-   32 dB. "VideoToolbox gave a picture of 1920x1088" means the decoder needs
-   cropping; "box ... in BGR" means wrong colors.
-4. `WSF_LIVE_GPU_TESTS=1 RUST_LOG=info cargo test -p wsf-platform -- --ignored --nocapture gpu_colors_follow_the_stream`.
-   Expect a pass; keep the logged "full range ..., matrix ..." lines.
-5. `WSF_LIVE_GPU_TESTS=1 cargo test -p wsf-platform --test macos_window`.
-   For 3 s a screen (the external one if connected) shows a white square at
-   the top left, an even gray checkerboard in the middle and an orange box
-   moving right; then the same smaller with black bars. The menu bar and the
-   Dock are covered on that screen, the frontmost app keeps the keyboard,
-   clicks go through. Write down an upside-down picture, a fade, and what the
-   cursor shows over it.
-6. The Mac as a source still works (the change to `wsf run` touches it).
-   Build both with `cargo build --release`. On the Mac
-   `RUST_LOG=info target/release/wsf run`, then `allow <PC>` and
-   `allow <PC> extend`; on the PC `.\target\release\wsf.exe run --kvm`, then
-   `keymap <Mac> use ctrl-is-command mac-functions` and `view <Mac> on 2`.
-   Expect the Mac's virtual display on the PC within a few seconds, as in the
-   first session.
-7. F keys, with Music playing, through the picture: F3 Mission Control, F4
-   Spotlight, F5 dictation, F6 Do Not Disturb, F7 to F9 previous, pause, next,
-   F10 mute, F11 and F12 volume. Write down which do nothing.
-8. Lock the Mac with Alt+Ctrl+Q through the picture, move the pointer back to
-   the PC's monitor, type the password on the Mac's own keyboard. Write down
-   whether it unlocks.
-9. The Mac as the viewer, once a source other than the test PC is there (the
-   Linux PC of Part 2 or the spare PC of Part 3; the test PC's own screen is
-   never captured): on that source `allow <Mac> extend` (Linux) or
-   `allow <Mac> view` (Windows), then on the Mac `view <source> on 1`
-   (Linux) or `view <source> on 1 screen 1` (Windows). Expect the picture full
-   screen on the Mac within a few seconds, sharp at the Mac's own pixel size,
-   the Mac's focus unchanged. With `allow <Mac>` on a Windows source, move the
-   pointer into the picture: it controls that PC; the Mac's arrow stays
-   visible in the middle of that screen (known, D45). `unview 1` closes the
-   panel.
-
-### Part 2: a Linux desktop with an NVIDIA GPU (about 30 minutes)
-
-NVIDIA's driver, Ubuntu 24.04 or later in a GNOME Wayland session, on the same
-network as the Mac. Build with `cargo build --release`.
-
-1. `RUST_LOG=info target/release/wsf run`. Expect `decoding with NVDEC on
-   <GPU>` and no line "this device cannot show displays of peers".
-2. Pair with the Mac. On the Mac `allow <linux> extend`.
-3. On Linux `view <Mac> on 1`. Expect within a few seconds a fullscreen
-   picture of a new display of the Mac. Write down whether the window took
-   the keyboard focus.
-4. Text is sharp. At a desktop scale of 125 % or 150 %, `displays` on Linux
-   shows the stream at the monitor's full pixel size.
-5. Move a window there, play a video: smooth, no tearing, colors as on the
-   Mac. `unview 1` closes the window; do `view` and `unview` five times.
-6. If an X11 session is offered: log in to it; `wsf run` says that showing
-   displays needs a Wayland session.
-7. Then this PC as the source, with the test PC as the viewer: "Manual tests
-   for Phase 3f" further down, at least steps 1, 2 (NVIDIA), 4, 5 and 18. In
-   step 15 (loss over Wi-Fi), `displays` on the viewer should show few
-   keyframes after losses (D44).
-8. The screen stays on (D46). In Settings, Power, set Screen Blank to 1
-   minute. With a picture shown (step 3), leave keyboard and mouse alone for
-   2 minutes. Expect the screen to stay on; after `unview 1` it blanks after a
-   minute as usual. Write down any blank during the stream and any line
-   starting with "cannot keep the display awake".
-9. Sound on Linux (D50), with the Mac paired: on the Mac
-   `allow <linux> audio`, on Linux `listen <Mac>`, play music on the Mac.
-   Expect it from the Linux PC within a few seconds. Then on Linux
-   `allow <Mac> microphone`, on the Mac `listen <linux> microphone`, and
-   speak at the Linux PC: expect the voice on the Mac. The line "peers cannot
-   hear this device's sound: ..." at the start of `wsf run` on Linux is
-   expected: Linux offers its microphone, not its system sound.
-
-### Part 3: a Windows PC as the source, on a machine nobody uses (about 20 minutes)
-
-The source records its whole screen, so use a spare Windows PC, with the test
-PC or the Mac as the viewer. Build there, `wsf run`, pair, `allow <viewer> view`.
-Then "Manual tests for Phase 3e" steps 1 to 5 further down: the desktop within
-about a second, sharp text, the pointer in the picture. With an AMD or Intel
-GPU there, also its step 13.
-
-### Part 4: the display driver in a test-signed virtual machine (setup only, about 30 minutes)
-
-A Windows 11 virtual machine with Secure Boot off, never the test PC.
-
-1. In the VM, in an elevated prompt: `bcdedit /set testsigning on`, then
-   restart.
-2. On the test PC: `drivers\windows-display\build.cmd`; copy
-   `target\windows-display\package` into the VM.
-3. In the VM, steps 2 to 4 of
-   [drivers/windows-display/README.md](../drivers/windows-display/README.md):
-   sign the catalog with a test certificate, `devcon install`. Expect
-   "Workstation Fabric Virtual Display" under Display adapters, no warning
-   sign, no new monitor.
-4. Stop there; the tests of "Phase 3g status" are for a later session.
-
-### Part 5: updating the test PC from 0.1.1 (about 5 minutes, after the next release)
-
-Needs a release newer than 0.1.1, which needs an explicit approval of that
-release. 0.1.1 is installed on the test PC.
-
-1. Open Workstation Fabric, Settings, Check for updates. Expect the new
-   version with its notes.
-2. Install. Expect the app to close, the setup to run without questions and
-   the app to open again by itself.
-3. Settings shows the new version, and
-   `& "$env:LOCALAPPDATA\Workstation Fabric\wsf.exe" --version` prints it.
-4. The paired devices and their permissions are unchanged.
-5. If something failed: `& "$env:LOCALAPPDATA\Workstation Fabric\wsf.exe" update --check --json`.
-
-### Part 6: sound between the Mac and the test PC (about 30 minutes)
-
-Phase 4 (D50). The Mac (macOS 14.2 or later for its sound; any version for
-its microphone) and the test PC (Windows 11), paired, both built with
-`cargo build --release` from the same commit. Nothing of it has played a
-sound before. Keep the volume low for the first sound; wear headphones on
-the PC if the Mac's speakers are close.
-
-1. On the test PC, with whoever uses it present (it plays a quiet 440 Hz
-   tone for one second and records a second of each source):
-   `$env:WSF_LIVE_AUDIO_TESTS = '1'; cargo test -p wsf-platform --lib -- --ignored --nocapture live_audio_endpoints; Remove-Item Env:WSF_LIVE_AUDIO_TESTS`.
-   Expect the tone, then `System: ... frames in about 1 s` and
-   `Microphone: ... frames in about 1 s`, each about 48000, and a pass.
-   Write down whether the System line came while nothing else played.
-2. On the PC `.\target\release\wsf.exe run`; on the Mac
-   `RUST_LOG=info target/release/wsf run` from Terminal. Expect neither to
-   print a line starting with "peers cannot hear".
-3. The Mac's sound on the PC. On the Mac `allow <PC> audio`; on the PC
-   `listen <Mac>`. Play music on the Mac. Expect within a few seconds
-   "playing the sound of <Mac>" on the PC and "<PC> is listening to the
-   sound of this device" on the Mac. The first time, macOS should ask
-   whether Terminal may record system audio: write down the prompt's
-   title and text and the Privacy & Security section it names, then allow.
-   Expect the music on the PC within half a second of the Mac, left and
-   right in their places, without clicks or dropouts for a minute. `audio`
-   on the PC: write down the counters.
-4. Silence and resume: pause the music for 30 s, then play again. Expect
-   the music back on the PC at once and no later than before the pause:
-   `audio` on the PC shows "late" and "dropped" about as before the pause,
-   and the buffer near its target.
-5. Volume and mute, on the PC: `volume <Mac> 50` (clearly quieter, about a
-   quarter of the power), `mute <Mac>` (silent, `audio` says muted),
-   `unmute <Mac>` (back at volume 50), `volume <Mac> 100`.
-6. The PC's sound on the Mac. On the PC `allow <Mac> audio`; on the Mac
-   `listen <PC>`. Play a video on the PC. Expect it on the Mac as in step 3;
-   Windows asks nothing.
-7. The loop check, with both listens of steps 3 and 6 running: play a
-   short, distinct sound on the Mac (a system alert in Sound settings), then
-   one on the PC. Expect each heard once on the other machine and no echo
-   coming back a moment later, no howl that grows. Write down any repeat.
-8. The PC's microphone on the Mac. On the PC `allow <Mac> microphone`; on
-   the Mac `listen <PC> microphone`. Speak into the PC's microphone. Expect
-   the voice on the Mac in both ears, after a short delay. Windows shows
-   its microphone icon in the taskbar; write down what it names. Then
-   Windows Settings, Privacy & security, Microphone, turn off "Let desktop
-   apps access your microphone" for 10 s and back on: write down whether
-   the Mac hears silence, whether the stream ends (`audio` on the Mac) and
-   whether it returns by itself.
-9. Permission withdrawn in `wsf`, mid-stream: on the Mac `deny <PC> audio`.
-   Expect the PC to print "not playing the sound of <Mac>: ..." within a
-   second and to stop playing; `allow <PC> audio` brings it back within
-   about 15 s.
-10. Permission withdrawn in macOS, mid-stream: with the Mac's sound playing
-    on the PC, System Settings, Privacy & Security, Screen & System Audio
-    Recording, turn Terminal off under system audio recording. Write down
-    whether macOS asks to quit Terminal, whether the PC hears silence or the
-    stream ends, and what the Mac's `wsf run` prints. Turn it on again.
-11. The Mac's microphone on the PC: on the Mac `allow <PC> microphone`; on
-    the PC `listen <Mac> microphone`. Write down the macOS prompt (title,
-    text), the orange dot in the menu bar, and whether the voice comes.
-12. With the Mac's sound playing on the PC (step 3), unplug the PC's
-    headphones or disable its output device. Expect the PC to print that the
-    stream ended, and to play again on the new default device within about
-    15 s.
-13. The app: close `wsf run` on the PC and start `.\target\release\wsf-app.exe`
-    (it starts its own service). Devices, the Mac: the switch "Play its sound
-    here" starts the Mac's sound as `listen` did, and off stops it. In the
-    Mac's app (`target/release/wsf-app`), the PC's page: the rows "Hear this
-    Mac's sound" and "Hear this Mac's microphone" set the same permissions as
-    `allow`. Write down a switch that does nothing or does not stay.
-
-### Part 7: a Linux PC with an AMD or Intel GPU (optional, about 15 minutes)
-
-VA-API decoding (D47) has never run on a GPU. Ubuntu 24.04 or later in a GNOME
-Wayland session, the user in the `render` group (`groups` lists it), built
-with `cargo build --release`.
-
-1. `WSF_LIVE_GPU_TESTS=1 cargo test -p wsf-platform --lib -- --ignored --nocapture gpu_vaapi_decodes`.
-   Expect "1278x722: worst luma ... dB" above 32 and a pass. A line
-   "skipped: ..." says why VA-API is not there; write it down.
-2. `RUST_LOG=info target/release/wsf run` without the variable. Expect
-   "showing displays of peers: ...; set WSF_VAAPI_DECODE=1 to try it". `quit`.
-3. `WSF_VAAPI_DECODE=1 RUST_LOG=info target/release/wsf run`. Expect a log
-   line "decoding with <driver name>" and no line "this device cannot show
-   displays of peers".
-4. Pair with the Mac (or the PC of Part 3). On the Mac `allow <linux> extend`;
-   on Linux `view <Mac> on 1`. Expect a picture of a new display of the Mac
-   within a few seconds (H.264: VA-API decodes nothing else here).
-5. Move a window there and play a video for a minute: smooth, sharp, colors
-   as on the Mac. Write down green or gray blocks, smearing that stays until
-   the next big change, or a frozen picture, and the counters of `displays`.
-6. `unview 1`, then `view` and `unview` five times. Expect each picture back
-   within a few seconds.
+- Windows as a source: Desktop Duplication, Media Foundation and NVENC
+  encoding (3e).
+- The Windows display driver (3g): out of scope for now ([ROADMAP.md](ROADMAP.md)).
+- Linux, any desktop: the viewer with NVDEC and its Wayland window (D43),
+  VA-API decoding on AMD and Intel (D47, behind `WSF_VAAPI_DECODE=1`), Linux
+  as a source (3f), input injection (2c), keeping the display awake (D46),
+  the tray and the app.
+- The Mac as a viewer: VideoToolbox decoding and the panel per monitor (D45).
+- The app on macOS and Linux (menu bar, tray, window); on Windows it ran
+  with simulated peers only, never with a second machine.
+- The shared clipboard on any OS (D35).
+- Installing 0.1.1 on the Mac, and any update from one release to the next
+  (the setup, the AppImage, the app bundle swap), with the macOS grants kept.
+- Sound on every OS (D50): WASAPI process loopback, microphone and output on
+  Windows; the process tap, microphone and output on macOS; PipeWire output,
+  microphone and per-application system sound on Linux (D54). The playback
+  thread and the capture hand-offs (D52) with real devices.
+- Sound between two machines over the network: delay, jitter, drift,
+  dropouts, the echo guard (D53) in practice, the permission prompts macOS
+  shows.
+- The virtual microphones: the PipeWire source on a desktop with call apps
+  (D55); the macOS plug-in (D56), which `coreaudiod` has never loaded, with
+  the project's own signature, its administrator prompt and its device in a
+  meeting app.
+- The Sound page and the tray's sound entries: never clicked.
 
 ## Phase 4 status (2026-12-20)
 
-D48 to D53. The core, the node, the console, the app with its Sound page,
-the audio threads, destinations, the echo guard and an adapter per OS. Nothing has played or recorded a sound on a real machine: the Windows
+D48 to D56. The core, the node, the console, the app with its Sound page,
+the audio threads, destinations, the echo guard, an adapter per OS and the
+virtual microphones of Linux and macOS. Nothing has played or recorded a
+sound on a real machine: the Windows
 adapter is compiled, the macOS one type-checked, and the Linux one ran
 against a private PipeWire daemon without devices. The tests below ran on
 Windows and in WSL2 (Ubuntu 26.04) on 2026-12-20; macOS is type-checked only.
 The rows of D51 to D53 ran on Windows; in WSL2 that code was compiled and the
 Sound page rendered offscreen, and the Linux gate runs the rest.
 Linux system sound (D54) and the Linux virtual microphone (D55) ran against
-private PipeWire daemons in WSL2 on 2026-12-20, never on a desktop.
-Part 6 of the batched hardware session above is the first test on real
-machines.
+private PipeWire daemons in WSL2 on 2026-12-20, never on a desktop. The
+macOS virtual microphone (D56) is type-checked, its pure parts tested on
+every OS. "Never run on real hardware" above lists what real use has to
+show.
 
 | Item | Status | Evidence |
 |---|---|---|
@@ -298,8 +96,11 @@ machines.
 | macOS device listeners as blocks on a serial queue, drained at teardown (D50 point 3 as amended) | Type-checked | `scripts/macos-typecheck/run.sh` |
 | Destinations and the virtual microphone in the core (D51) | Done in simulation | Loopback tests with the synthetic host: a sound on the virtual microphone and none on the speakers; moved to the speakers with its volume and mute; the virtual microphone kept open while its listen is refused, closed with the unlisten; asking for it where it is not ready fails with the reason and stores nothing. A `layout.json` without destinations loads as speakers |
 | Echo guard (D53) | Done in simulation | Unit test of the rule; loopback tests: a listen of a peer's microphone waits ("would make a loop") while that peer hears this microphone, the peer captures nothing for it, and it plays once the other listen ends; listens of each other's microphone stored before connecting are both refused; a sound and a microphone in opposite directions both play |
-| Virtual microphone on a real OS | Linux done in simulation (D55); others not started | Windows: unsupported, it needs a signed audio driver. Linux: a PipeWire source node (row above). macOS (a HAL plug-in) in a later pass |
-| Two real machines | Not tried | Part 6 of the batched hardware session |
+| macOS virtual microphone: the plug-in `crates/wsf-microphone`, a loopback device (D56) | Type-checked | Unit tests on every OS of its `model`: the ring by sample time (reads back across its end and before 0, silence for unwritten frames, frames of another lap and after a clear, writes far ahead and behind, more frames than it holds refused), the clock (500 host ticks per frame on Apple silicon's timebase, one zero time stamp per ring, a day later still on whole rings), the factory's type and the interfaces it answers, the IO operations it does, and the property table (which object answers which selector in each scope, the object tree, owned objects by class, input a default device and output never, 48 kHz only, sizes, lists cut to whole items, short buffers refused, nothing settable). Its codes and hand-written structs are checked at compile time against `objc2-core-audio` (macOS type-check). `coreaudiod` has never loaded it |
+| macOS virtual microphone: `wsf`'s side (D56) | Type-checked | `virtual_microphone()` is ready while the HAL has the device's UID; the virtual microphone plays into the device's output through the output path; the microphone refuses a default input that is the device. Never run |
+| macOS virtual microphone: Install, Update and Remove on the Sound page; packaging and signing (D56) | Unit-tested | Tests on every OS of the command and its quoting for AppleScript and the shell (a path with quotes, a backslash, `$` and backticks), relative paths and control characters refused, the offers by version, the prompt's messages, where the bundles are, and the Sound page's row. xtask tests of the bundle's `Info.plist`, its files in the archive and both installers, the plug-in signed first with its own identifier. The administrator prompt, `coreaudiod`'s restart, `xtask package`, `installers`, `mac-sign` and `mac-check` with the plug-in, and the release workflow have not run |
+| Virtual microphone on a real OS | Linux done in simulation (D55), macOS type-checked (D56), Windows not offered | Windows: unsupported, it needs a signed audio driver. Linux: a PipeWire source node, macOS: a plug-in (rows above) |
+| Two real machines | Not tried | Real use of installed releases ("Never run on real hardware" above) |
 
 Each test above except the console test was seen to fail with its logic
 broken (a check removed, a sign flipped, a gain or a bound changed) on
@@ -332,6 +133,16 @@ never read from the node's info, the system capture autoconnecting and the
 virtual microphone without its class. Removing the downstream rule alone,
 crossing to siblings and mono fail only the unit tests: in the private
 daemon every filter has a link group.
+The tests of D56 (the macOS virtual microphone) were seen to fail on
+2026-12-20 with each rule broken once, 45 in all: the ring's stamps, bounds,
+slot arithmetic and clear, the clock's floor and timebase, the device as a
+default output, streams by scope, owned objects by class, short buffers,
+the interfaces and IO operations, a property that can be set, the quoting
+for AppleScript and the shell, refused paths, the offers by version, the
+prompt's Cancel, the Sound page's row, and in xtask the signing order, the
+plug-in's identifier, its plist, its place in the archive and the installers.
+Four codes or sizes changed by hand failed the macOS type-check against
+`objc2-core-audio`.
 
 ### Limits and open problems (Phase 4)
 
@@ -339,7 +150,7 @@ daemon every filter has a link group.
   requests and two polls, at least 20 ms: 30 ms for a device that asks 10 ms
   at once, 53 ms for PipeWire's default quantum of 1024 frames. Volume and
   mute apply after it. Whether 5 ms polls keep up on a loaded machine, and
-  what the gap counters say, is for Part 6.
+  what the gap counters say, is for real use.
 - A change of the output's format (rate or channels) plays as much silence
   as the ring held, then the new format. No adapter changes format while it
   runs today (macOS ends the stream instead), so this path ran in unit tests
@@ -353,8 +164,7 @@ daemon every filter has a link group.
   nor one through a default input that is a loopback device. Two devices
   that ask for each other's microphone at once are both refused until one
   listen ends.
-- Virtual microphone: Windows needs a signed audio driver; macOS comes in a
-  later pass. On Linux (D55) it has run only against a private daemon: which
+- Virtual microphone: Windows needs a signed audio driver. On Linux (D55) it has run only against a private daemon: which
   applications list it, and how they react when it appears and goes, is
   untested. It is the default source only where there is no other source or
   sink; the microphone then ends with a clear error. A filter between the
@@ -367,7 +177,17 @@ daemon every filter has a link group.
   downstream of `wsf` keeps its links for one turn of PipeWire's loop; a
   link that fails after it was made is not retried. Sandboxed packages, and
   desktop session managers other than WirePlumber 0.5, are untested.
-- Asked by the review of the adapters, open until Part 6 or later: which
+- macOS virtual microphone (D56), unverified until it runs on a Mac: whether
+  `coreaudiod` loads a plug-in signed with the project's certificate, which it
+  does not trust (a report says `amfid` rejects ad hoc signed HAL plug-ins on
+  macOS 15), and a `cdylib` rather than a bundle Xcode makes; whether a
+  meeting app lists and records the device; whether its clock and ring work;
+  the administrator prompt and the restart of `coreaudiod`. Any local
+  application can read and write the device, as with any virtual cable.
+  The bundle sits in the app's `Contents/Resources`, where Apple's signing
+  guidance expects data rather than code; whether `codesign --verify
+  --strict` and Gatekeeper accept the signed app with it there is unseen.
+- Asked by the review of the adapters, open until real use shows it: which
   program macOS names in its prompts when the app starts `wsf service`
   through launchd; whether an aggregate device that holds only the tap runs
   its IOProc; the units of WASAPI's device position under process loopback;

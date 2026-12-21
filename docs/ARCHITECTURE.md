@@ -36,9 +36,10 @@ describes what exists today and the boundaries later phases build on.
 | Crate | Kind | Responsibility |
 |---|---|---|
 | `crates/wsf-core` | library | Identity, trust store, protocol, TLS, pairing, discovery, node and connection lifecycle, platform detection, KVM and display streaming logic (no I/O) |
-| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays, capturing and playing audio, the clipboard, the transport of the local control channel (`ipc`), the per-user sign-in entry of the app (`autostart`). The only crate with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb` on Linux; `libc` on macOS and Linux) |
+| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays, capturing and playing audio, the clipboard, the transport of the local control channel (`ipc`), the per-user sign-in entry of the app (`autostart`), the install of the macOS virtual microphone's plug-in through the administrator prompt (`mac_microphone`). With `wsf-microphone`, the only crates with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb` on Linux; `libc` on macOS and Linux) |
+| `crates/wsf-microphone` | `cdylib`, macOS only | The macOS virtual microphone (D56): an AudioServerPlugIn that `coreaudiod` loads, one loopback device whose output `wsf` plays into and whose input applications record. Its ring, clock and property table (`model`) are tested on every OS; elsewhere the library is empty. Links CoreFoundation only (`objc2-core-foundation`, `objc2-core-audio-types`); the app carries the bundle and installs it |
 | `crates/wsf-cli` | binary `wsf` | Command-line front end: the background service (`wsf service`), its client (`wsf console`), the console grammar both share, the interactive test console (`wsf run`) and the update check (`wsf update`) |
-| `crates/wsf-app` | binary `wsf-app` and a library | The app: a client of the service with a tray icon or menu bar item and a main window (GPUI, `tray-icon` on Windows and macOS, `ksni` on Linux). Uses `wsf-platform` only for the control channel |
+| `crates/wsf-app` | binary `wsf-app` and a library | The app: a client of the service with a tray icon or menu bar item and a main window (GPUI, `tray-icon` on Windows and macOS, `ksni` on Linux). Uses `wsf-platform` for the control channel, the sign-in entry and the install of the macOS virtual microphone's plug-in |
 | `crates/wsf-update` | library | The updater's trust core and its HTTPS client, the only HTTP client in the workspace (ureq with rustls and `ring`, the OS's root certificates through rustls-native-certs, `minisign-verify` for signatures): the feed, the version decision, the install kind from the package's marker, the release file for this copy, redirects limited to GitHub, size and time caps, signature checks and the download that returns only checked bytes ([SECURITY.md](SECURITY.md), "Updates"), and `install`: `prepare` (place, download, save, unpack) and `apply` (setup, AppImage file, bundle swap, archive swap with rollback) for the CLI and the app. Does not depend on `wsf-core` |
 | `crates/xtask` | binary `xtask` | The release tool: versions, release notes, the release plan, the archives and installers and their checks ([RELEASING.md](RELEASING.md)). No third-party dependencies, never shipped |
 
@@ -54,13 +55,14 @@ stays in `wsf-core`.
 
 ## Unsafe code
 
-The workspace forbids `unsafe` (`unsafe_code = "forbid"`). `wsf-platform` is
-the exception: it does not inherit the workspace lints (a crate cannot
-relax an inherited `forbid`) and sets its own, `unsafe_op_in_unsafe_fn =
+The workspace forbids `unsafe` (`unsafe_code = "forbid"`). `wsf-platform` and
+`wsf-microphone` (the macOS plug-in, D18 as amended by D56) are the
+exceptions: they do not inherit the workspace lints (a crate cannot
+relax an inherited `forbid`) and set their own, `unsafe_op_in_unsafe_fn =
 "deny"` and Clippy's `undocumented_unsafe_blocks = "deny"`. Every unsafe
 block states why it is sound in a `// SAFETY:` comment. Unsafe code stays a
 thin layer of OS calls; anything that can be decided without the OS lives in
-`wsf-core`.
+`wsf-core`, or for the plug-in in its `model` module.
 
 On Windows most of it is in the two ends of display streaming
 (`src/windows/`): COM calls to Direct3D 11, DXGI and Media Foundation in `gpu`,

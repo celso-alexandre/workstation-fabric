@@ -14,10 +14,11 @@ use xtask::{
     check_assets, check_marker, check_no_apple_double, check_owners, check_requirement,
     check_same_contents, codesign_args, current_version, dmg_attach_args, dmg_create_args,
     downloads, feed_json, find_file, find_marker, icns, ico, info_plist, list_files, mac_assets,
-    mac_sign_targets, mac_tar_args, marker_places, missing_files, next_version, packager_config,
-    parse_releases, parse_version, plan_notes, png_size, release_changelog, release_files,
-    release_notes, release_plan, release_version, remote_tag, set_version, sign_args, stage,
-    target, usage_plist, utc_day, utc_time, version_line,
+    mac_sign_targets, mac_tar_args, marker_places, microphone_files, microphone_plist,
+    missing_files, next_version, packager_config, parse_releases, parse_version, plan_notes,
+    png_size, release_changelog, release_files, release_notes, release_plan, release_version,
+    remote_tag, set_version, sign_args, stage, target, usage_plist, utc_day, utc_time,
+    version_line,
 };
 
 /// A fresh directory, removed when dropped.
@@ -879,7 +880,9 @@ fn each_installer_must_hold_the_app_the_cli_and_the_licenses() {
     image.extend(["squashfs-root/wsf-app.desktop", "squashfs-root/AppRun"].map(String::from));
     assert!(missing_files(appimage, &image).is_empty());
     // The macOS app: both programs (the app starts the service from its own folder), its
-    // Info.plist, its icon, the licenses, its ad-hoc signature and the marker.
+    // Info.plist, its icon, the licenses, its ad-hoc signature, the marker and the virtual
+    // microphone's signed plug-in bundle (D56).
+    let driver = "Workstation Fabric.app/Contents/Resources/WorkstationFabricMicrophone.driver";
     let app = [
         "Applications",
         "Workstation Fabric.app/Contents/Info.plist",
@@ -892,6 +895,9 @@ fn each_installer_must_hold_the_app_the_cli_and_the_licenses() {
         "Workstation Fabric.app/Contents/Resources/THIRD_PARTY_NOTICES.md",
         "Workstation Fabric.app/Contents/Resources/install-kind",
         "Workstation Fabric.app/Contents/_CodeSignature/CodeResources",
+        &format!("{driver}/Contents/Info.plist"),
+        &format!("{driver}/Contents/MacOS/WorkstationFabricMicrophone"),
+        &format!("{driver}/Contents/_CodeSignature/CodeResources"),
     ];
     for installer in mac.installers {
         assert!(missing_files(installer, &files(&app)).is_empty());
@@ -899,9 +905,14 @@ fn each_installer_must_hold_the_app_the_cli_and_the_licenses() {
             missing_files(installer, &files(&app[..9])),
             [
                 "Workstation Fabric.app/Contents/_CodeSignature/CodeResources",
+                app[11],
+                app[12],
+                app[13],
                 "Workstation Fabric.app/Contents/Resources/install-kind"
             ]
         );
+        // Without its signature the plug-in is missing.
+        assert_eq!(missing_files(installer, &files(&app[..13])), [app[13]]);
         // Another bundle whose name ends the same does not hold the CLI.
         let mut other = files(&app);
         other[2] = "Not Workstation Fabric.app/Contents/MacOS/wsf".to_string();
@@ -1071,6 +1082,7 @@ fn cargo_packager_gets_the_app_as_main_binary_the_cli_licenses_and_icons() {
         Path::new("/i"),
         Path::new("/m/install-kind"),
         Path::new("/u/usage.plist"),
+        Some(Path::new("/w/WorkstationFabricMicrophone.driver")),
     );
     let quoted = |path: &Path| format!("\"{}\"", path.to_string_lossy().replace('\\', "\\\\"));
     for expected in [
@@ -1096,6 +1108,8 @@ fn cargo_packager_gets_the_app_as_main_binary_the_cli_licenses_and_icons() {
         r#""minimumSystemVersion": "11.0""#,
         // The keys macOS needs to ask for the microphone and for system audio.
         r#""infoPlistPath": "/u/usage.plist""#,
+        // The virtual microphone's plug-in bundle, a folder, into the app's Resources (D56).
+        r#"{ "src": "/w/WorkstationFabricMicrophone.driver", "target": "WorkstationFabricMicrophone.driver" }"#,
     ] {
         assert!(config.contains(expected), "{expected} in {config}");
     }
@@ -1144,8 +1158,10 @@ fn cargo_packager_gets_the_app_as_main_binary_the_cli_licenses_and_icons() {
         icons,
         Path::new("m"),
         Path::new("u"),
+        None,
     );
     assert!(config.contains(r#""formats": ["nsis"]"#), "{config}");
+    assert!(!config.contains("WorkstationFabricMicrophone"), "{config}");
     for expected in [
         r#""preinstallSection": "#,
         // The service, in the installer and in the uninstaller, before the file sections.
@@ -1211,6 +1227,42 @@ fn the_mac_app_bundle_names_the_app_and_the_version() {
     assert!(plist.trim_end().ends_with("</plist>"));
 }
 
+/// The plug-in bundle as `coreaudiod` loads it (D56): a CFPlugIn bundle whose factory, the
+/// plug-in's exported function, makes the AudioServerPlugIn type.
+#[test]
+fn the_microphone_plug_in_bundle_names_its_factory_and_the_version() {
+    let plist = microphone_plist("1.2.3");
+    for (key, value) in [
+        ("CFBundleExecutable", "WorkstationFabricMicrophone"),
+        ("CFBundleIdentifier", "workstation-fabric.microphone"),
+        ("CFBundlePackageType", "BNDL"),
+        ("CFBundleShortVersionString", "1.2.3"),
+        ("CFBundleVersion", "1.2.3"),
+    ] {
+        let entry = format!("<key>{key}</key>\n\t<string>{value}</string>");
+        assert!(plist.contains(&entry), "{entry} in {plist}");
+    }
+    let factory = "81DD8F12-E682-4E6E-8D3D-9E0AD3A82257";
+    let factories = format!(
+        "<key>CFPlugInFactories</key>\n\t<dict>\n\t\t<key>{factory}</key>\n\t\t<string>wsf_microphone_create</string>\n\t</dict>"
+    );
+    assert!(plist.contains(&factories), "{plist}");
+    // kAudioServerPlugInTypeUUID, from AudioServerPlugIn.h.
+    let types = format!(
+        "<key>CFPlugInTypes</key>\n\t<dict>\n\t\t<key>443ABAB8-E7B3-491A-B985-BEB9187030DB</key>\n\t\t<array>\n\t\t\t<string>{factory}</string>\n\t\t</array>\n\t</dict>"
+    );
+    assert!(plist.contains(&types), "{plist}");
+    assert!(plist.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"));
+    assert!(plist.trim_end().ends_with("</dict>\n</plist>"));
+    assert_eq!(
+        microphone_files(),
+        [
+            "Contents/Info.plist",
+            "Contents/MacOS/WorkstationFabricMicrophone"
+        ]
+    );
+}
+
 #[test]
 fn each_archive_holds_its_programs_and_documents() {
     let documents = [
@@ -1233,6 +1285,9 @@ fn each_archive_holds_its_programs_and_documents() {
                 "Workstation Fabric.app/Contents/MacOS/wsf",
                 "Workstation Fabric.app/Contents/MacOS/wsf-app",
                 "Workstation Fabric.app/Contents/Resources/install-kind",
+                // The virtual microphone's plug-in bundle (D56).
+                "Workstation Fabric.app/Contents/Resources/WorkstationFabricMicrophone.driver/Contents/Info.plist",
+                "Workstation Fabric.app/Contents/Resources/WorkstationFabricMicrophone.driver/Contents/MacOS/WorkstationFabricMicrophone",
                 "wsf",
             ],
         ),
@@ -1244,7 +1299,14 @@ fn each_archive_holds_its_programs_and_documents() {
         let release = root.0.join("target").join(triple).join("release");
         fs::create_dir_all(&release).unwrap();
         // Every binary a build makes, including ones the archive leaves out.
-        for name in ["wsf", "wsf-app", "wsf.exe", "wsf-app.exe", "xtask"] {
+        for name in [
+            "wsf",
+            "wsf-app",
+            "wsf.exe",
+            "wsf-app.exe",
+            "xtask",
+            "libwsf_microphone.dylib",
+        ] {
             fs::write(release.join(name), name).unwrap();
         }
         for name in [
@@ -1280,6 +1342,17 @@ fn each_archive_holds_its_programs_and_documents() {
                     .join(name);
                 assert_eq!(fs::read_to_string(program).unwrap(), name);
             }
+            // The plug-in: the built library under the bundle's executable name, its plist.
+            let driver = staged
+                .join("Workstation Fabric.app/Contents/Resources/WorkstationFabricMicrophone.driver/Contents");
+            assert_eq!(
+                fs::read_to_string(driver.join("MacOS/WorkstationFabricMicrophone")).unwrap(),
+                "libwsf_microphone.dylib"
+            );
+            assert_eq!(
+                fs::read_to_string(driver.join("Info.plist")).unwrap(),
+                microphone_plist("1.2.3")
+            );
         }
         // Every program in the archive finds the marker `archive`.
         for (_, path) in target.binaries {
@@ -1412,14 +1485,25 @@ fn the_mac_release_files_are_signed_inside_out_with_the_project_certificate() {
     let dir = Path::new("work");
     let app = dir.join("Workstation Fabric.app");
     let cli = app.join("Contents").join("MacOS").join("wsf");
-    // The CLI in the bundle before the bundle, which seals it; the archive's CLI beside it too.
+    let driver = app
+        .join("Contents")
+        .join("Resources")
+        .join("WorkstationFabricMicrophone.driver");
+    let plug_in = (driver, Some("workstation-fabric.microphone"));
+    // The plug-in bundle with its own identifier (D56) and the CLI in the bundle before the
+    // bundle, which seals them; the archive's CLI beside it too.
     assert_eq!(
         mac_sign_targets(dir, false),
-        [(cli.clone(), Some("wsf")), (app.clone(), None)]
+        [
+            plug_in.clone(),
+            (cli.clone(), Some("wsf")),
+            (app.clone(), None)
+        ]
     );
     assert_eq!(
         mac_sign_targets(dir, true),
         [
+            plug_in,
             (cli.clone(), Some("wsf")),
             (app.clone(), None),
             (dir.join("wsf"), Some("wsf"))

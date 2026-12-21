@@ -14,6 +14,8 @@ use wsf_core::kvm::Side;
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{DisplayMode, DisplayTarget};
 use wsf_core::{AudioRole, Capability, DeviceId, DiscoveredPeer, DisplayRole};
+use wsf_platform::mac_microphone;
+pub use wsf_platform::mac_microphone::Change;
 
 /// The emergency hotkey as people press it on this OS (D16).
 pub fn hotkey(os: &str) -> &'static str {
@@ -652,7 +654,7 @@ pub fn sound_abilities(snapshot: &Snapshot, os: &str) -> Vec<(String, String)> {
             offers(AudioSource::Microphone),
         ),
         (
-            "Virtual microphone".into(),
+            VIRTUAL_MICROPHONE.into(),
             match &snapshot.virtual_microphone {
                 VirtualMicrophone::Ready => "Ready".into(),
                 VirtualMicrophone::NotInstalled => "Not installed".into(),
@@ -669,6 +671,86 @@ pub fn sound_abilities(snapshot: &Snapshot, os: &str) -> Vec<(String, String)> {
         rows.push((title, format!("Open, {gaps}")));
     }
     rows
+}
+
+/// The row of the virtual microphone in "This device" of the Sound page.
+pub const VIRTUAL_MICROPHONE: &str = "Virtual microphone";
+
+/// The macOS virtual microphone's plug-in as the app reads it from disk
+/// (D56). The service reports whether the HAL has its device.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MicrophonePlugIn {
+    /// The version of the bundle this app carries; `None`: it carries none,
+    /// as a development build.
+    pub bundled: Option<String>,
+    /// The version of the installed bundle, empty if unreadable; `None`: not
+    /// installed.
+    pub installed: Option<String>,
+    /// A change waits for the administrator prompt.
+    pub busy: bool,
+    /// Why the last change failed or was cancelled.
+    pub error: Option<String>,
+    /// Until when the Sound page asks for the service's state every second
+    /// after a change, while `coreaudiod` starts again.
+    pub settle_until: Option<std::time::Instant>,
+}
+
+/// What the virtual microphone's row adds on macOS: a sentence and the
+/// changes it offers, each with whether it can be clicked now.
+#[derive(Debug, PartialEq, Eq)]
+pub struct MicrophoneRow {
+    pub detail: String,
+    pub actions: Vec<(Change, bool)>,
+}
+
+/// The virtual microphone's row on macOS; `None` elsewhere.
+pub fn microphone_row(
+    plugin: &MicrophonePlugIn,
+    status: &VirtualMicrophone,
+    os: &str,
+) -> Option<MicrophoneRow> {
+    if os != "macos" {
+        return None;
+    }
+    let mut detail = match (&plugin.installed, &plugin.bundled) {
+        (None, Some(_)) => {
+            "Installs a plug-in in /Library/Audio/Plug-Ins/HAL; macOS asks for an administrator."
+                .to_string()
+        }
+        (None, None) => "This copy of the app carries no plug-in to install.".to_string(),
+        (Some(installed), bundled) => {
+            let version = match installed.as_str() {
+                "" => "of an unknown version".to_string(),
+                v => format!("version {v}"),
+            };
+            let mut text = match status {
+                VirtualMicrophone::Ready => format!("Installed, {version}."),
+                _ => format!("Installed, {version}, but macOS has not loaded it."),
+            };
+            if let Some(carried) = bundled.as_ref().filter(|b| *b != installed) {
+                text.push_str(&format!(" This app carries version {carried}."));
+            }
+            text
+        }
+    };
+    if plugin.busy {
+        detail.push_str(" Waiting for the administrator prompt.");
+    }
+    if let Some(error) = &plugin.error {
+        detail.push(' ');
+        detail.push_str(error);
+    }
+    let offers = mac_microphone::offers(plugin.bundled.as_deref(), plugin.installed.as_deref());
+    Some(MicrophoneRow {
+        detail,
+        actions: offers.into_iter().map(|c| (c, !plugin.busy)).collect(),
+    })
+}
+
+/// Whether the Sound page should ask for the service's state every second:
+/// for a while after a change of the plug-in.
+pub fn microphone_settling(plugin: &MicrophonePlugIn, now: std::time::Instant) -> bool {
+    plugin.settle_until.is_some_and(|until| now < until)
 }
 
 /// Whether a sound plays here or is heard, so its counters change.
@@ -2655,6 +2737,84 @@ mod tests {
         // Without an audio host nothing can be switched.
         s.running.audio = false;
         assert!(sound_rows(&s).iter().all(|r| r.locked));
+    }
+
+    /// The macOS plug-in's row: Install, Update when the versions differ,
+    /// Remove when installed (D56); a failed or cancelled prompt says why.
+    #[test]
+    fn the_virtual_microphone_row_offers_install_update_and_remove_on_macos() {
+        use Change::*;
+        let version = |v: &str| Some(v.to_string());
+        let ready = VirtualMicrophone::Ready;
+        let missing = VirtualMicrophone::NotInstalled;
+        let row =
+            |plugin: &MicrophonePlugIn, status| microphone_row(plugin, status, "macos").unwrap();
+        let mut plugin = MicrophonePlugIn {
+            bundled: version("1.2.3"),
+            ..MicrophonePlugIn::default()
+        };
+        assert_eq!(row(&plugin, &missing).actions, [(Install, true)]);
+        assert!(
+            row(&plugin, &missing)
+                .detail
+                .contains("macOS asks for an administrator")
+        );
+
+        plugin.installed = version("1.2.3");
+        let same = row(&plugin, &ready);
+        assert_eq!(same.actions, [(Remove, true)]);
+        assert_eq!(same.detail, "Installed, version 1.2.3.");
+        // On disk but without a device in the HAL: macOS did not load it.
+        assert_eq!(
+            row(&plugin, &missing).detail,
+            "Installed, version 1.2.3, but macOS has not loaded it."
+        );
+
+        plugin.installed = version("1.2.2");
+        let older = row(&plugin, &ready);
+        assert_eq!(older.actions, [(Update, true), (Remove, true)]);
+        assert_eq!(
+            older.detail,
+            "Installed, version 1.2.2. This app carries version 1.2.3."
+        );
+
+        // A development build carries none: it can only remove one.
+        plugin.bundled = None;
+        assert_eq!(row(&plugin, &ready).actions, [(Remove, true)]);
+        plugin.installed = None;
+        let none = row(&plugin, &missing);
+        assert!(none.actions.is_empty());
+        assert_eq!(
+            none.detail,
+            "This copy of the app carries no plug-in to install."
+        );
+
+        // While the prompt is open nothing can be clicked; its answer shows.
+        plugin.bundled = version("1.2.3");
+        plugin.busy = true;
+        let busy = row(&plugin, &missing);
+        assert_eq!(busy.actions, [(Install, false)]);
+        assert!(
+            busy.detail
+                .ends_with("Waiting for the administrator prompt.")
+        );
+        plugin.busy = false;
+        plugin.error = Some("Cancelled.".into());
+        assert!(row(&plugin, &missing).detail.ends_with(" Cancelled."));
+
+        // Only on macOS.
+        assert!(microphone_row(&plugin, &missing, "windows").is_none());
+        assert!(microphone_row(&plugin, &missing, "linux").is_none());
+
+        // The page asks for the service's state for a while after a change.
+        let now = std::time::Instant::now();
+        assert!(!microphone_settling(&plugin, now));
+        plugin.settle_until = Some(now + std::time::Duration::from_secs(10));
+        assert!(microphone_settling(&plugin, now));
+        assert!(!microphone_settling(
+            &plugin,
+            now + std::time::Duration::from_secs(10)
+        ));
     }
 
     /// The states the node gives, in the words of the Sound page.

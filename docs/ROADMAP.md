@@ -5,9 +5,12 @@ No operating system is deferred to a later phase: every phase lands on
 Windows, macOS and Linux, or documents why a platform cannot do it.
 Progress against these items lives in [PROGRESS.md](PROGRESS.md).
 
-## Current priorities (2026-12-17)
+## Current priorities (2026-12-20)
 
-The phases below keep their content, but the work goes in this order:
+The phases below keep their content, but the work goes in this order. Since
+2026-12-20, testing on real machines means using installed releases; what has
+never run on real hardware is listed in [PROGRESS.md](PROGRESS.md), and every
+feature is reachable from the app.
 
 1. **Interface (Phase 5):** the background service, the tray and menu bar, and
    the main window, as in the [mockups](mockups/interface.html). The toolkit
@@ -21,26 +24,39 @@ The phases below keep their content, but the work goes in this order:
    ([RELEASING.md](RELEASING.md)). This pulls the installers and secure
    updates forward from Phase 7; OS code signing and notarization stay there
    unless an app cannot run without them.
-3. **Phase 3, where it stopped:** the next hardware session in
-   [PROGRESS.md](PROGRESS.md), viewers on macOS and Linux, the PC and Linux as
-   sources, the display driver. Since 2026-12-20: viewers on Linux (NVIDIA,
-   Wayland; D43) and macOS (D45) built and untested on hardware, NVENC's
-   refresh from a kept frame (D44), and one batched hardware session planned
-   in [PROGRESS.md](PROGRESS.md). VA-API decoding for AMD and Intel viewers
-   on Linux is built and offered only with `WSF_VAAPI_DECODE=1` until it runs
-   on a GPU (D47). Next: that session.
-4. **Then Phases 4, 6 and 7** in order. Phase 4 started on 2026-12-20, while
-   Phase 3 waits for its hardware session: the audio core, streams between
-   nodes, the console and the app (D48, D49), tested in simulation, and the
-   adapters that capture and play on each OS (D50), none of them run on a real
-   machine yet. Then the Sound page, the audio threads, destinations with the
-   virtual microphone in the core, and the echo guard (D51 to D53). Next:
-   system audio and a virtual microphone on Linux, the macOS virtual
-   microphone, then their hardware session (Part 6 of the batched session in
-   [PROGRESS.md](PROGRESS.md)).
+3. **Phase 3, where it stopped:** viewers on macOS and Linux, the PC and Linux
+   as sources. Since 2026-12-20: viewers on Linux (NVIDIA, Wayland; D43) and
+   macOS (D45) built and untested on hardware, NVENC's refresh from a kept
+   frame (D44). VA-API decoding for AMD and Intel viewers on Linux is built
+   and offered only with `WSF_VAAPI_DECODE=1` until it runs on a GPU (D47).
+   What is left needs real machines, through use of a release. The display
+   driver is out of scope for now (below).
+4. **Phase 4** (unified audio), built on 2026-12-20 as far as it goes without
+   hardware (D48 to D56): the audio core, streams between nodes, adapters
+   per OS, the Sound page, the audio threads, the echo guard, Linux system
+   sound per application, and virtual microphones on Linux (a PipeWire
+   source) and macOS (a plug-in the app installs). Nothing of it has played
+   a sound on a real machine yet.
+5. **Then Phases 6 and 7** in order.
 
 This departs from the rule above that every phase lands on all three systems
 before the next: Phase 3 stays open meanwhile. See D36.
+
+### Out of scope for now (2026-12-20, D57)
+
+- **The Windows display driver** (3g, IddCx): Windows loads it only with a
+  signature from Microsoft (an EV certificate and attestation through
+  Partner Center, or test signing with Secure Boot off).
+- **A Windows virtual microphone:** Windows has no user-mode way to add an
+  audio input; it needs a kernel driver with the same signing.
+
+The app works without either: Windows shows the displays of peers and
+streams its own screens, and the virtual microphone sits on the Mac or the
+Linux device, where a call runs (the main setup: the headset on the PC, the
+call on the Mac). The driver's code stays in `drivers/windows-display` and is
+not built by the release. Would change: a signing route that the project
+can use, or a setup that needs a call on Windows with the microphone of
+another device.
 
 ## Release pipeline and updater (next, before Phase 3)
 
@@ -168,7 +184,7 @@ D34 in [DECISIONS.md](DECISIONS.md).
 | 3d | macOS source: ScreenCaptureKit, VideoToolbox, `CGVirtualDisplay` behind a runtime check |
 | 3e | Windows source: Desktop Duplication, Media Foundation encoders (NVENC directly later) |
 | 3f | Linux source: ScreenCast portal, PipeWire, VA-API |
-| 3g | Windows virtual display driver (IddCx), built and packaged separately |
+| 3g | Windows virtual display driver (IddCx), built and packaged separately; out of scope for now (D57) |
 
 Later in this phase: viewers on macOS and Linux, 4:4:4 through NVENC and
 NVDEC, the cursor drawn by the viewer, measurements on real hardware.
@@ -183,12 +199,15 @@ Started on 2026-12-20 (D48, D49): Opus through `opus-pure`, an adaptive jitter
 buffer, drift compensation by resampling, a mixer with volume and mute per
 sound, two permissions (`audio`, `microphone`), the console and the app's
 switches. Adapters per OS the same day (D50): WASAPI on Windows, Core Audio
-on macOS, PipeWire on Linux, where system audio is not offered yet; none has
-run on a real machine. Then (D51 to D53): a Sound page in the app, mixing on
-a thread of `wsf` with the devices only copying, destinations (the speakers
-or a virtual microphone) in the core, and an echo guard between two
-microphones. No OS has a virtual microphone yet; Windows would need a signed
-audio driver.
+on macOS, PipeWire on Linux; none has run on a real machine. Then (D51 to
+D53): a Sound page in the app, mixing on a thread of `wsf` with the devices
+only copying, destinations (the speakers or a virtual microphone) in the
+core, and an echo guard between two microphones. Then system sound on Linux
+through links to each application's stream (D54), and virtual microphones:
+a PipeWire source node on Linux (D55) and a loopback HAL plug-in on macOS
+that the app installs (D56). Windows has no virtual microphone: out of
+scope for now (D57). Built as far as it goes without hardware; what has
+never run is listed in [PROGRESS.md](PROGRESS.md).
 
 ## Phase 5: native interface
 

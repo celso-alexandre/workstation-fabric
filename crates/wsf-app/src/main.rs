@@ -103,6 +103,7 @@ fn main() -> ExitCode {
             let store = cx.new(|_| {
                 let mut store = Store::new(bridge, args.display, !args.no_focus);
                 store.check_start_at_sign_in();
+                store.read_microphone();
                 store.updater(home, app_lock);
                 store
             });

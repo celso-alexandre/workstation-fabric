@@ -109,7 +109,7 @@ it, as a picture only.
 
 Started 2026-12-20 with the core, the node, the console and the app, then the
 adapters that capture and play on each OS the same day. None of them has
-played or recorded a sound on a real machine. D48 to D53 in
+played or recorded a sound on a real machine. D48 to D56 in
 [DECISIONS.md](DECISIONS.md). The rows added on 2026-12-20 for the Sound page,
 the audio threads, destinations and the echo guard ran on Windows; in WSL2
 they were only compiled (the Sound page also rendered offscreen) until the
@@ -131,7 +131,8 @@ application's stream through PipeWire (D54).
 | Microphone capture | 4 | 3 | 5 | D50. Windows: the default capture endpoint, shared and event driven, converted by Windows to 48 kHz mono float; compiled, never run (the same gated test). macOS: the default input device through a HAL IOProc, in the device's own format; type-checked only. Linux: the default source through a PipeWire stream, 48 kHz mono float. In WSL2 on 2026-12-20, against a private PipeWire 1.6.2 daemon with no devices (`scripts/linux-pipewire-test.sh`): the same capture code read a 1 kHz tone back from a null sink's monitor, and a microphone stream with no source to connect to delivered silence at 48 kHz. No microphone was recorded |
 | Output | 4 | 3 | 5 | D50. Windows: the default render endpoint, 48 kHz stereo float converted by Windows; compiled, never run (the same gated test). macOS: the default output device through a HAL IOProc, in the device's format; type-checked only. Linux: a PipeWire stream, 48 kHz stereo float. In the private daemon a tone played into the null sink came back at its amplitude, frequency and channel order, and 20 outputs opened and closed left no file or thread behind. Nothing was heard |
 | Silence while a capture gives nothing | 5 | 3 | 5 | D50. The arithmetic (`audio::Gaps`) and the capture thread of Linux and macOS, fed through a lock-free ring, are unit-tested on Windows and in WSL2: silence at the device's rate for the time that passed, nothing lost or added over a minute, skipped frames filled once, none made up for a device whose packets come every 21.3 ms with 5 ms of jitter. On Linux the microphone stream above got its silence from the watch. Never seen with a real device that stops |
-| Virtual microphone | 2 | 2 | 5 | D51: the core plays a listen on it, tested with the synthetic host. Windows says unsupported (it needs a signed audio driver); a HAL plug-in on macOS comes later. Linux (D55): a PipeWire source node, `wsf-virtual-microphone`; in the private daemon a separate client recorded its tone at the level fed, and a default source set to it ended the microphone capture with a clear error. Never on a desktop |
+| Virtual microphone | 2 | 3 | 5 | D51: the core plays a listen on it, tested with the synthetic host. Windows says unsupported (it needs a signed audio driver). macOS: the row below. Linux (D55): a PipeWire source node, `wsf-virtual-microphone`; in the private daemon a separate client recorded its tone at the level fed, and a default source set to it ended the microphone capture with a clear error. Never on a desktop |
+| Virtual microphone, macOS plug-in (D56) | n/a | 3 | n/a | A loopback AudioServerPlugIn in Rust (`crates/wsf-microphone`): `wsf` plays into its output, applications record its input. Installed, updated and removed from the app's Sound page through the administrator prompt; carried in the app bundle, signed first. Its ring, clock and property table, the install command and its quoting, the version comparison, the bundle and the signing order are unit-tested on Windows; the plug-in, `wsf`'s side and the prompt are type-checked only. `coreaudiod` has never loaded it, and whether it loads a plug-in signed with the project's own certificate is the first question for a Mac |
 
 ## Phase 5: background service and interface
 
@@ -160,7 +161,7 @@ All at level 2 (researched). Details and sources in
 | Hardware decode | D3D12 video, NVDEC | VideoToolbox | VA-API, NVDEC |
 | 4:4:4 text-clear encode | NVIDIA only | Undocumented profiles | NVIDIA only |
 | System audio capture | Phase 4 above | Phase 4 above | Phase 4 above: links to each application's stream (D54) |
-| Virtual microphone | Kernel driver, signing risk | HAL plug-in (libASPL), admin install | PipeWire source node, no install |
+| Virtual microphone | Kernel driver, signing risk | HAL plug-in (a Rust loopback device, D56), installed from the app as administrator | PipeWire source node, no install (D55) |
 | DDC/CI monitor switching | Monitor Configuration API | IOAVService (private) | i2c-dev |
 
 ## Known platform limits (by design, documented, not worked around)

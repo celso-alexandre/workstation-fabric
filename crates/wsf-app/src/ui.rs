@@ -136,6 +136,8 @@ pub struct Store {
     autostart: Option<wsf_platform::autostart::Entry>,
     /// The Updates card.
     pub updates: model::Updates,
+    /// The macOS virtual microphone's plug-in (D56).
+    pub microphone: model::MicrophonePlugIn,
     /// The node home, for installing; `None` in views drawn without one.
     home: Option<PathBuf>,
     /// The app's single-instance lock, released just before the new version starts.
@@ -161,6 +163,7 @@ impl Store {
             start: StartAtSignIn::default(),
             autostart: None,
             updates: model::Updates::default(),
+            microphone: model::MicrophonePlugIn::default(),
             home: None,
             app_lock: None,
             app_args: Vec::new(),
@@ -211,6 +214,46 @@ impl Store {
         if failed.is_some() {
             self.start.error = failed;
         }
+    }
+
+    /// Reads which virtual microphone plug-in this app carries and which is
+    /// installed (macOS, at start and after each change).
+    pub fn read_microphone(&mut self) {
+        use wsf_platform::mac_microphone as plugin;
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let carried = std::env::current_exe()
+            .ok()
+            .and_then(|exe| plugin::bundled(&exe));
+        self.microphone.bundled = carried.and_then(|bundle| plugin::version(&bundle));
+        self.microphone.installed = plugin::version(&plugin::installed());
+    }
+
+    /// Installs, updates or removes the plug-in through macOS's administrator
+    /// prompt, on a thread of its own: the prompt waits for the user.
+    pub fn change_microphone(&mut self, change: model::Change, cx: &mut Context<Store>) {
+        use wsf_platform::mac_microphone as plugin;
+        if self.microphone.busy {
+            return;
+        }
+        self.microphone.busy = true;
+        self.microphone.error = None;
+        in_background(
+            cx,
+            move || {
+                let carried = std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| plugin::bundled(&exe));
+                plugin::run(change, carried.as_deref())
+            },
+            |s, result: Result<(), String>, _| {
+                s.microphone.busy = false;
+                s.microphone.error = result.err();
+                s.microphone.settle_until = Some(Instant::now() + Duration::from_secs(10));
+                s.read_microphone();
+            },
+        );
     }
 
     /// Keeps what installing needs: the node home and the app's lock. Reads how this copy was
@@ -639,12 +682,15 @@ impl MainWindow {
     }
 
     /// Asks the bridge for a snapshot every second while the Displays or the
-    /// Sound page shows counters of a running stream, and stops it otherwise.
+    /// Sound page shows counters of a running stream, or for a while after a
+    /// change of the virtual microphone's plug-in, and stops it otherwise.
     fn poll_if_needed(&mut self, cx: &mut Context<Self>) {
-        let live = self.store.read(cx).live();
+        let store = self.store.read(cx);
+        let live = store.live();
+        let settling = model::microphone_settling(&store.microphone, Instant::now());
         let wanted = match self.page {
             Page::Displays => live.is_some_and(model::displays_running),
-            Page::Sound => live.is_some_and(model::sound_running),
+            Page::Sound => live.is_some_and(|s| model::sound_running(s) || settling),
             _ => false,
         };
         if wanted != self.polling {
@@ -2507,8 +2553,37 @@ impl MainWindow {
             .collect();
 
         let abilities = model::sound_abilities(&s, os);
+        // On macOS the virtual microphone's row installs, updates and removes
+        // its plug-in (D56).
+        let microphone =
+            model::microphone_row(&self.store.read(cx).microphone, &s.virtual_microphone, os);
         let this = ui.card().children(abilities.into_iter().enumerate().map(
             |(i, (title, value))| {
+                let plugin = microphone
+                    .as_ref()
+                    .filter(|_| title == model::VIRTUAL_MICROPHONE);
+                let actions = plugin.map(|row| {
+                    div().flex().gap(px(8.)).children(row.actions.iter().map(
+                        |&(change, enabled)| {
+                            let kind = match change {
+                                model::Change::Install => Kind::Primary,
+                                model::Change::Update => Kind::Normal,
+                                model::Change::Remove => Kind::Danger,
+                            };
+                            let id = eid(format!("microphone-{}", change.label()));
+                            ui.button(id, change.label(), kind)
+                                .when(!enabled, |b| b.opacity(0.55))
+                                .when(enabled, |b| {
+                                    b.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.store.update(cx, |s, cx| {
+                                            s.change_microphone(change, cx);
+                                            cx.notify();
+                                        });
+                                    }))
+                                })
+                        },
+                    ))
+                });
                 div()
                     .flex()
                     .items_center()
@@ -2523,7 +2598,20 @@ impl MainWindow {
                             .text_color(t.muted)
                             .child(title),
                     )
-                    .child(ui.text(eid(format!("this-{i}")), value))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(ui.text(eid(format!("this-{i}")), value))
+                            .when_some(plugin, |d, row| {
+                                d.child(
+                                    ui.muted("microphone-detail", row.detail.clone())
+                                        .whitespace_normal(),
+                                )
+                            })
+                            .when_some(actions, |d, actions| d.child(actions)),
+                    )
             },
         ));
 
