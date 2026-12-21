@@ -85,15 +85,26 @@ Not built yet.
 
 ### Linux compositors
 
-Not built yet.
+Not built yet. Out of proportion for Phase 7 and not built: input capture on
+Linux (D67 point 5). Linux has no capture on any desktop; the InputCapture
+portal needs a second capture model in the core (barriers held by the
+compositor, then relative motion), and no compositor that offers it can run
+here (Ubuntu 26.04 has Hyprland 0.53.3; InputCapture needs 0.56). uinput
+stays deferred (D67 point 6).
 
 ### Media keys
 
-Not built yet.
+Not built yet. Out of scope, with the reasons in D69: virtual gamepads,
+pen and touch, webcams, USB over IP.
 
 ### Code signing
 
-Decided (D70); nothing in the release workflow changed.
+Decided (D70): Windows through SignPath Foundation once it accepts the
+project, which it is likely not to do before the project has public
+traction; macOS keeps the self-signed certificate. Nothing in the release
+workflow changed, since none of it can be rehearsed without a SignPath
+account; the steps are in [RELEASING.md](RELEASING.md), "Signing and
+notarization".
 
 ## Phase 6 status (2026-12-21)
 

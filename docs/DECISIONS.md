@@ -76,7 +76,7 @@ GitHub Actions runs only on pushes to `main`, which happen only for approved
 releases. Platform-specific regressions are found at release time; local
 validation on each machine covers the gap. See [RELEASING.md](RELEASING.md).
 
-## D10. Identity key in a file, not the OS credential store (2026-12-16)
+## D10. Identity key in a file, not the OS credential store (2026-12-16, superseded by D64)
 
 The private key is a 0600 file in the node home (user-profile ACL on
 Windows). OS credential store integration is deferred until the background
@@ -2336,3 +2336,291 @@ Decided without review on 2026-12-21. Research in
 
 Would change: monitors that need the vendor codes; Intel Macs; a public API
 on macOS.
+
+## D64. Identity keys in the OS credential stores (2026-12-21)
+
+Decided without review on 2026-12-21. Research in
+[research/production.md](research/production.md), section 2. Supersedes D10.
+
+1. **One store per OS, a file where none is usable.** Windows: DPAPI
+   (`CryptProtectData`, user scope, no UI, a fixed entropy), its blob in
+   `identity.key.dpapi` in the node home. macOS: a generic password in the
+   login keychain (service "Workstation Fabric", account the device ID).
+   Linux: the Secret Service (the `default` collection, attributes naming
+   the application and the device ID) through `oo7`, already in the tree
+   through GPUI. Where no Secret Service provider runs or none has a default
+   collection (headless Linux, a bare window manager), the key stays in
+   `identity.key` with mode 0600, as before, and the app says so.
+   `identity.crt` stays a file: it is public.
+2. **A marker says where the key is.** `identity.key.where` names the store,
+   so a key missing from a store is reported as lost instead of being
+   replaced by a new identity. Nothing ever makes a new identity silently.
+3. **Two-phase migration.** A start that finds `identity.key` and a usable
+   store copies the key into the store and marks it pending, and keeps using
+   the file. The next start, a new process, reads the key back from the
+   store, compares it with the file, and only then marks it done and deletes
+   the file. A provider that takes an item but does not keep it leaves the
+   file in place. The device ID never changes, so pairings survive the update.
+   Migration runs only in the node, which holds the home lock; `wsf id` reads
+   the same way and never migrates.
+4. **Locked, missing or reset.** A locked keychain or Secret Service
+   collection is unlocked through the OS's own prompt, waited for at most
+   60 s. A refusal, a timeout, a provider that is gone, DPAPI that cannot
+   decrypt (the account's password reset by an administrator), or an item
+   that is gone (a keychain reset) stops the start with exit code 3 and a
+   line that names the store. The app then shows that line with Try again and
+   "Make a new identity…", which runs `wsf identity reset --yes`: a new key,
+   and every pairing forgotten, since peers know only the old identity.
+5. **Inert by default.** `NodeConfig::new` keeps the file; only `wsf` wires
+   the OS stores, so tests in temporary homes never touch a real store.
+
+What this protects: a copy of the profile's files (a backup, another
+operating system, a stolen disk) no longer holds a usable key on Windows and
+macOS, and on Linux only where the keyring is encrypted. It does not protect
+against programs of the same user, which can ask the same stores.
+
+Rejected: Windows Credential Manager (one store per user, roaming by
+persistence type, and tests would write the real store; DPAPI under it is the
+same protection); the macOS data protection keychain (needs a team ID and
+entitlements this project's self-signed certificate cannot give); the `keyring`
+crate (new crates for one call per OS); deleting the file in the start that
+copied it (a store that drops items would lose every pairing).
+
+Would change: a Developer ID (D70), which would allow the data protection
+keychain; a need to move an identity between computers.
+
+## D65. File transfer: one file per stream, the `files` permission (2026-12-21)
+
+Decided without review on 2026-12-21. Research in
+[research/production.md](research/production.md), section 1.
+
+1. **On the session connection.** `StreamOpen::File` in protocol minor 3,
+   one file per stream: the offer (name and size), a reply (accepted or a
+   refusal reason), exactly the announced bytes, then a final reply (saved or
+   a failure reason). The stream's priority is below the input stream's, and
+   QUIC sends datagrams (the pointer) before stream data. Sent only to a peer
+   whose `Hello` says minor 3 or later.
+2. **A new permission, `files`,** per peer, off by default and never granted
+   by pairing, on the receiving device. With it, files are saved in the
+   receiving folder without a question, as clipboard text is written without
+   one (D35). Rejected: asking for each file (the window is usually closed,
+   and no other permission asks per use).
+3. **The sender learns little.** Replies carry no saved name, path or error
+   text, only fixed reasons (not allowed, too large, not enough space, busy,
+   no receiving folder, cancelled, stalled, wrong size, could not be
+   written), so a peer cannot probe which names the folder holds.
+4. **Caps.** The largest file a device takes is a setting (1, 4, 16 or 64 GB,
+   4 GB by default); a file that would leave less than 2 GiB free is
+   refused; one incoming transfer per peer and four in all; 30 s without data
+   fails. A sender sends one file at a time to each device and queues the
+   rest (at most 32). A sender that sends more or less than it announced
+   fails, and the partial file is deleted.
+5. **Cancel on both ends.** The sender resets the stream, the receiver stops
+   it; each end reports who cancelled. Turning the permission off, unpairing
+   or a disconnect ends a running incoming transfer and deletes its part.
+6. **Visible.** The app shows each transfer with its progress and Cancel on
+   the device's page; the tray icon carries a dot while one runs, its tooltip
+   names it, and its menu lists it. Event lines on both ends, never content.
+7. **Not built:** folders, resuming, sending to several devices at once.
+
+Rejected: a QUIC connection per transfer as for display streams (D24); kept
+in reserve if a transfer is shown to delay input (PROGRESS.md records the
+loopback test). Rejected: a hash of the content (QUIC already authenticates
+every byte).
+
+Would change: input delayed by transfers in use; requests for folders.
+
+## D66. Received files: names, no overwriting, marks (2026-12-21)
+
+Decided without review on 2026-12-21. Research in
+[research/production.md](research/production.md), section 1.
+
+1. **Only a leaf name the receiver makes.** From the peer's name: control,
+   direction and other format characters dropped; `/ \ : * ? " < > |`
+   replaced with `_`; leading dots and spaces and trailing dots and spaces
+   removed; a name Windows reserves (CON, PRN, AUX, NUL, COM0 to COM9, LPT0
+   to LPT9 and their superscript forms) prefixed with `_`; at most 200 bytes;
+   `file` if nothing is left. The same rule on every OS, so a name is the
+   same wherever it lands. Nothing else from the peer goes into a path.
+2. **Never overwrite.** The final name is reserved by creating it, failing if
+   it exists (" (1)" to " (999)" before the extension); the data goes to a
+   `.wsf-part` file created the same way and replaces the empty reservation
+   only when complete; a failure removes both. Creating a new file also
+   refuses a link that sits under that name.
+3. **Never executable, never opened.** Files are created with mode 0644 on
+   macOS and Linux. On Windows the file gets the Mark of the Web
+   (`Zone.Identifier`, zone 3) and on macOS the quarantine attribute, so
+   opening it asks as for a download; a drive that cannot hold the mark still
+   gets the file. Nothing opens a received file; the app offers "Show in
+   folder".
+4. **The receiving folder** is the OS's Downloads folder unless the user
+   picks another, kept in `files.json` in the home.
+
+Rejected: keeping the peer's name as it is where the receiving OS allows it
+(a name would change between OSes, and each OS would need its own checks);
+replacing an existing file of the same name (never wanted from a peer).
+
+Would change: requests to keep names exactly.
+
+## D67. Linux input on wlroots compositors; capture and uinput wait (2026-12-21)
+
+Decided without review on 2026-12-21. Research in
+[research/production.md](research/production.md), section 3. Completes the
+"later batch" of D22.
+
+1. **A third way to inject on Wayland.** When no RemoteDesktop portal
+   answers and the compositor offers both `zwlr_virtual_pointer_manager_v1`
+   and `zwp_virtual_keyboard_manager_v1` (sway, Hyprland, labwc, niri,
+   river, Wayfire), `wsf` injects through them. The portal comes first where
+   it exists, since it asks the user; the wlroots protocols ask nobody: sway
+   and Hyprland give them to every client that is not sandboxed, and only
+   Hyprland's optional permission system can gate the keyboard (by device
+   name). The `control` permission stays the gate on this device.
+2. **Keymap.** The seat's own keymap, taken once from `wl_keyboard.keymap`,
+   so keys produce what the user's layout produces; a seat without a
+   keyboard gets a keymap of includes (evdev keycodes, the complete types
+   and compat, `pc+us+inet(evdev)` symbols) that the compositor compiles.
+3. **Modifiers sent by `wsf`.** wlroots and Hyprland never derive modifier
+   state from a virtual keyboard's keys, so the injector tracks the keys it
+   holds and sends `modifiers` after each modifier or lock key, in the real
+   modifier masks (Shift, Lock, Control, Mod1 for Alt, Mod2 for Num Lock,
+   Mod4 for Super, Mod5 for a right Alt that the keymap makes
+   `ISO_Level3_Shift`). The layout group stays the keymap's first.
+4. **Pointer.** Absolute motion over the bounding box of the outputs, in
+   the same logical coordinates `wsf` reports as its screens; buttons as
+   evdev codes; scroll as `axis` and `axis_discrete`, 15 units per notch, as
+   wayvnc does; a `frame` after each event. Hyprland before 0.56 drops wheel
+   events from virtual pointers (fixed there, not worked around here).
+5. **Capture on Linux is not built in Phase 7.** Linux has no capture on any
+   desktop yet (D22). The InputCapture portal (GNOME 45, KDE Plasma 6.1,
+   Hyprland 0.56 with xdg-desktop-portal-hyprland 1.4) works the other way
+   round from the hooks on Windows and macOS: the compositor holds barriers
+   at the screen edges and then sends relative motion, so it needs a second
+   capture model in the core. None of it can run here (Ubuntu 26.04 ships
+   Hyprland 0.53.3), and sway has no InputCapture portal; the edge-window
+   trick of lan-mouse asks for no consent, has no compositor escape and
+   cannot stop shortcuts on labwc and river. It is the next Linux input item.
+6. **uinput stays deferred (D23).** Its consent model has not changed (a
+   process with `/dev/uinput` types into every session, including lock
+   screens; CVE-2026-50292 made a writable `/dev/uinput` a root escalation
+   until libinput 1.30.4 and 1.31.3), and with this decision it is needed
+   only where neither the portal nor the wlroots protocols exist (Weston,
+   COSMIC's pointer, login screens).
+
+Would change: InputCapture in xdg-desktop-portal-wlr (its pull request
+#359); a compositor that gates the wlroots protocols by consent; users on
+desktops without either way.
+
+## D68. Window placement on sway, Hyprland and KWin (2026-12-21)
+
+Decided without review on 2026-12-21. Research in
+[research/production.md](research/production.md), section 3. Amends D62
+point 4 for Linux.
+
+1. **sway:** its IPC socket (`$SWAYSOCK`): `GET_TREE` for the windows
+   whose process image is the program (the same check as the launch
+   action), then one `RUN_COMMAND` per window: `[con_id=N] floating enable,
+   resize set W H, move absolute position X Y`, in sway's logical layout
+   coordinates, which are the screens `wsf` reports. "The whole screen" is
+   the output's rectangle, floating, not fullscreen; a placed window leaves
+   the tiling.
+2. **Hyprland:** its request socket (`.socket.sock`): `j/clients` for the
+   windows by process ID, then the dispatchers by window address.
+   Hyprland 0.57 accepts only Lua in `dispatch` (`hl.dsp.window.float`,
+   `move`, `resize`), older versions only the classic `setfloating`,
+   `movewindowpixel exact` and `resizewindowpixel exact`; 0.55 and 0.56
+   take either, depending on the user's configuration. `wsf` asks
+   `j/version`, sends the form that version takes, and on a refusal tries
+   the other once.
+3. **KWin:** a script loaded over D-Bus (`loadScript`, `run`,
+   `unloadScript`), made by a pure function from numbers only (process IDs
+   and a rectangle), so nothing from a window title or a peer reaches it.
+   Built only if a headless KWin (`kwin_wayland --virtual`) runs here for a
+   test; otherwise it stays unbuilt, as D62 left it ([PROGRESS.md](PROGRESS.md)
+   says which).
+4. **GNOME:** unchanged, no way without a Shell extension (`Eval` works only
+   in unsafe mode).
+5. The app unlocks "Place an app's windows…" on these desktops and keeps it
+   locked, with the reason, elsewhere.
+
+Rejected: fullscreen for "the whole screen" (it hides panels and differs
+from the other OSes' maximized window); keeping only one Hyprland syntax
+(the version in Ubuntu 26.04 and the current release take different ones).
+
+Would change: Hyprland changing its IPC again; requests to keep tiled
+windows tiled.
+
+## D69. Extra peripherals: media keys; the rest out of scope (2026-12-21)
+
+Decided without review on 2026-12-21. Research in
+[research/production.md](research/production.md), section 4.
+
+1. **Media keys go to the controlled device when the key map says so.** A
+   new key map preset, "media-keys", per peer on the controlling device and
+   off by default (D21): with it, Play/Pause, Next, Previous, Stop, Mute,
+   Volume Up and Volume Down act on the device being controlled; without
+   it they keep acting on the controlling device, as today, which is right
+   when the sound plays there (the main setup's headset is on the PC). They
+   travel as HID consumer usages, as the Mac functions already do.
+2. **Capture:** Windows by the hook's virtual key code (`VK_MEDIA_*`,
+   `VK_VOLUME_*`); macOS from the event tap's system-defined events
+   (subtype 8, `NX_KEYTYPE_*`). Linux has no capture (D67).
+3. **Injection on every OS:** Windows `SendInput` with the virtual key;
+   macOS the system-defined events it already posts for the Mac functions;
+   Linux the evdev codes (`KEY_PLAYPAUSE` and the others) through EI, XTest
+   and the wlroots virtual keyboard.
+4. **Already there:** back and forward buttons and horizontal scroll.
+5. **Out of scope, with the reason:**
+   - Virtual gamepads: Windows has no user-mode way (ViGEmBus is retired;
+     the WinRT injector needs a packaged app's restricted capability and is
+     not known to reach XInput); macOS needs a restricted entitlement that
+     Apple grants on request; Linux needs uinput (D23, D67).
+   - Pen and touch: only Windows can inject them without a driver, and no
+     controller here captures them (a pen on the controlling PC arrives as
+     a mouse); Linux pen input needs libei 1.7, unreleased.
+   - Webcams: Windows needs a COM component registered machine-wide and
+     loaded by the camera service, macOS a Camera Extension, which needs a
+     Developer ID (D70); a Linux PipeWire camera node would need no driver,
+     but a camera stream is a new pipeline end to end for one OS.
+   - USB over IP: a kernel driver on every OS.
+
+Would change: a request for a camera of another device in calls; a
+user-mode virtual gamepad on Windows.
+
+## D70. Code signing: SignPath when accepted, macOS stays self-signed (2026-12-21)
+
+Decided without review on 2026-12-21. Research in
+[research/production.md](research/production.md), section 5. Keeps D40's
+rule that nothing in the release costs money.
+
+1. **Windows: SignPath Foundation, applied for when the project has public
+   traction.** It is free, signs with its own certificate (Windows shows
+   "SignPath Foundation" as the publisher), needs builds on GitHub-hosted
+   runners and one manual approval per release, which fits the release
+   workflow. It also asks for verifiable public reputation and declined two
+   small projects in 2026, so an application now would likely fail. Until
+   then Windows programs stay unsigned. No certificate removes the first
+   SmartScreen warning any more; signing adds a publisher name and lets
+   reputation carry across versions.
+2. **macOS: the self-signed certificate stays (D41, decision 8).** A
+   Developer ID with notarization costs 99 USD a year (the fee waiver
+   excludes individuals). It would replace Privacy & Security > Open Anyway
+   with the normal first-open dialog and allow the data protection keychain
+   (D64) and Camera Extensions (D69). Switching later costs every Mac one
+   new grant of Screen Recording, Accessibility and Input Monitoring.
+   Revisited after the first update between two releases shows whether
+   grants survive.
+3. **Nothing in the release workflow changes now.** SignPath's step needs
+   an account, a project and a signing policy, and cannot be rehearsed here.
+   [RELEASING.md](RELEASING.md) lists the steps in order, and the README
+   section SignPath requires, which names the people in each role: it is
+   added only when the application is made.
+
+Rejected: Certum's open-source certificate (49 EUR a year, and its cloud
+key asks for codes from a phone, which a release job cannot give); Azure
+Artifact Signing (about 10 USD a month, individuals only in the USA and
+Canada); the Microsoft Store (another package format and a store review).
+
+Would change: SignPath accepting the project; the first update showing
+that macOS drops grants of a self-signed app; a reason to pay for a
+Developer ID.

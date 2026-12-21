@@ -44,7 +44,8 @@ feature is reachable from the app.
    actions (open a program, place its windows on Windows and macOS, switch a
    monitor's input over DDC/CI) and a notification policy (Linux only); a
    fresh-context review and its fixes. Contexts ran between nodes on one PC;
-   no action has run on a real machine ([PROGRESS.md](PROGRESS.md)).
+   no action has run on a real machine ([PROGRESS.md](PROGRESS.md)). Phase 7
+   started on 2026-12-21 (D64 to D70, table below).
 
 This departs from the rule above that every phase lands on all three systems
 before the next: Phase 3 stays open meanwhile. See D36.
@@ -107,8 +108,9 @@ What differs from steward and is part of this work:
   first update between two releases shows whether Screen Recording,
   Accessibility and Input Monitoring survive.
 - **Windows signing.** SignPath Foundation signs Windows programs of
-  open-source projects for free, but only for a public repository. Decide
-  once the repository is public.
+  open-source projects for free. Decided on 2026-12-21 (D70): apply once
+  the project has public traction; the steps are in
+  [RELEASING.md](RELEASING.md).
 - **R2's network rule.** The updater is the first connection outside the
   local network: the privacy line of [SECURITY.md](SECURITY.md) changes in
   the same commit, and its HTTPS client uses `ring` like the rest (D12).
@@ -257,6 +259,6 @@ never run is listed in [PROGRESS.md](PROGRESS.md).
 |---|---|---|
 | Identity keys in the OS credential stores | D64 | Planned |
 | File transfer | D65, D66 | Planned |
-| Linux: wlroots input and window placement on sway, Hyprland and KWin | D67, D68 | Planned |
+| Linux: wlroots input and window placement on sway, Hyprland and KWin | D67, D68 | Planned. Linux input capture is not part of Phase 7 (D67) |
 | Extra peripherals: media keys | D69 | Planned |
-| Code signing and notarization | D70 | Planned |
+| Code signing and notarization | D70 | Decided: Windows through SignPath Foundation once it accepts the project, macOS keeps the self-signed certificate; nothing in the release workflow changed ([RELEASING.md](RELEASING.md)) |

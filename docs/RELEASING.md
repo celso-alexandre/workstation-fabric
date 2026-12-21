@@ -480,12 +480,79 @@ builds carry the project's self-signed certificate ("The macOS signing
 certificate"), which Gatekeeper does not trust, packages made locally are
 signed ad hoc, and Windows programs are not signed at all, so Windows
 SmartScreen and macOS Gatekeeper ask before the first start of a browser
-download. `Unblock-File` on Windows and
-`xattr -dr com.apple.quarantine "Workstation Fabric.app"` on macOS clear the
-mark. OS code signing and notarization are planned for Phase 7. SignPath
-Foundation signs Windows programs of open-source projects for free, but only
-for a public repository, which this one is since 2026-12-18; not decided yet
-([ROADMAP.md](ROADMAP.md)).
+download. On Windows, "More info" then "Run anyway", or `Unblock-File`
+before the start. On macOS 15 and later, System Settings > Privacy &
+Security > "Open Anyway" (offered for about an hour after the first try,
+with the login password), or `xattr -dr com.apple.quarantine "Workstation
+Fabric.app"`.
+
+Decided on 2026-12-21 (D70): Windows gets SignPath Foundation's free
+signing once the project is accepted, and macOS keeps the self-signed
+certificate. Nothing in the workflow changes until SignPath accepts the
+project; the research is in
+[research/production.md](research/production.md), section 5.
+
+### SignPath Foundation: what must be set up, in order
+
+SignPath asks for public reputation and declined small projects in 2026,
+so apply once the project has mentions outside its own repository (links
+from other projects, articles, downloads).
+
+1. Turn on two-factor authentication on the GitHub account that owns the
+   repository, and on every account that will hold a SignPath role.
+2. Decide who holds SignPath's three roles: authors (who may commit),
+   reviewers (who review changes by others) and approvers (who approve each
+   signing request, one per release).
+3. Add a section titled "Code signing policy" to `README.md` and link it
+   from the release notes, with the text below and the people in each role.
+   It names people, which the project's files otherwise avoid, so it is added
+   only when applying.
+
+   ```text
+   ## Code signing policy
+
+   Free code signing provided by SignPath.io, certificate by SignPath
+   Foundation.
+
+   - Authors: <GitHub accounts>
+   - Reviewers: <GitHub accounts>
+   - Approvers: <GitHub accounts>
+
+   Privacy: this program will not transfer any information to other
+   networked systems unless specifically requested by the user or the
+   person installing or operating it.
+   ```
+
+4. Apply for the open-source program at signpath.org with the repository's
+   address. Expect weeks and possibly a refusal.
+5. On acceptance, in SignPath: connect the repository as a GitHub trusted
+   build system, create the project `workstation-fabric`, a signing policy
+   for releases with manual approval, and an artifact configuration that
+   signs the PE files (`wsf.exe`, `wsf-app.exe` and the setup `.exe`) with
+   the product name "Workstation Fabric" and the release version.
+6. Create an API token for a CI user with the submitter role, and add it as
+   the secret `SIGNPATH_API_TOKEN` of the GitHub environment `release`, with
+   the organization ID and the project and policy slugs as variables of the
+   same environment.
+7. A session then adds the signing jobs to the release workflow and rehearses
+   what it can: the Windows programs are signed before the setup and the
+   archive are built from them, the setup is signed after, and only then do
+   the minisign signatures and `latest.json` (R2) cover the final files, so
+   the updater still checks every byte it installs.
+
+### Apple Developer ID, if ever wanted
+
+It costs 99 USD a year (no fee waiver for individuals), which D40's rule
+excludes for now. It would bring the normal first-open dialog, the data
+protection keychain for the identity key (D64) and Camera Extensions. The
+switch would cost every Mac one new grant of Screen Recording,
+Accessibility and Input Monitoring, because the designated requirement
+would name the team instead of the self-signed certificate. What it needs:
+the Developer Program membership, a Developer ID Application certificate in
+the `release` environment as the self-signed one is today, an App Store
+Connect API key for `notarytool`, the hardened runtime on every program,
+and notarizing and stapling the `.dmg` and the app before it is packed into
+`.app.tar.gz`.
 
 ## Cost and coverage
 
