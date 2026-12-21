@@ -248,3 +248,15 @@ never run is listed in [PROGRESS.md](PROGRESS.md).
 - File transfer, extra peripherals, installers, code signing and
   notarization, secure updates, OS credential storage for identity keys,
   broader Linux compositor coverage.
+- Started on 2026-12-21. Research in
+  [research/production.md](research/production.md), decisions D64 to D70.
+  Installers and signed updates were pulled forward and shipped as R1 and R2
+  (above).
+
+| Item | Decision | Status |
+|---|---|---|
+| Identity keys in the OS credential stores | D64 | Planned |
+| File transfer | D65, D66 | Planned |
+| Linux: wlroots input and window placement on sway, Hyprland and KWin | D67, D68 | Planned |
+| Extra peripherals: media keys | D69 | Planned |
+| Code signing and notarization | D70 | Planned |

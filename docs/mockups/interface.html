@@ -130,6 +130,10 @@ section.screen + section.screen { margin-top: 56px; }
 .toggle.on { background: var(--w-accent); border-color: var(--w-accent); }
 .toggle.on::after { background: #fff; left: 21px; }
 .toggle.locked { opacity: .55; }
+.bar { height: 6px; border-radius: 99px; background: var(--w-line); overflow: hidden; }
+.bar > i { display: block; height: 100%; background: var(--w-accent); border-radius: 99px; }
+.trayicon { position: relative; }
+.trayicon .badge { position: absolute; right: 2px; top: 2px; width: 9px; height: 9px; border-radius: 50%; background: var(--w-accent); border: 2px solid var(--w-bg); }
 .setting { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 11px 16px; }
 .setting + .setting { border-top: 1px solid var(--w-line); }
 .setting .k b { font-weight: 600; display: block; }
@@ -295,6 +299,7 @@ section.screen + section.screen { margin-top: 56px; }
     <a href="#control"><b>9. While in control</b><small>Indicator and safe exits</small></a>
     <a href="#diag"><b>10. Diagnostics</b><small>Checks, events, export</small></a>
     <a href="#settings"><b>11. Settings</b><small>Start, hotkey, network</small></a>
+    <a href="#files"><b>12. Files</b><small>Send a file, receive, cancel</small></a>
     <p class="legend"><span class="tagnew">new</span> marks a part that the program cannot do yet, even from the console.</p>
   </nav>
 
@@ -321,7 +326,12 @@ section.screen + section.screen { margin-top: 56px; }
                 <div class="row" style="margin-top:10px">
                   <span class="btn primary"><svg><use href="#i-mouse"/></svg>Control</span>
                   <span class="btn"><svg><use href="#i-display"/></svg>Stop showing</span>
+                  <span class="btn">Send a file…</span>
                   <span class="btn">More…</span>
+                </div>
+                <div style="margin-top:10px">
+                  <div class="row between small"><span>Receiving holiday.mov · 1.2 of 3.4 GB</span><span class="btn" style="padding:2px 9px">Cancel</span></div>
+                  <div class="bar" style="margin-top:5px"><i style="width:35%"></i></div>
                 </div>
                 <div class="row between small" style="margin-top:10px">
                   <span>Share the clipboard</span><span class="toggle"></span>
@@ -334,7 +344,7 @@ section.screen + section.screen { margin-top: 56px; }
             </div>
             <div class="ft"><span>Take input back: <span class="mono">Ctrl+Alt+Shift+F12</span></span><span class="btn">Open</span></div>
           </div>
-          <div class="taskbar"><span>ENG</span><span class="trayicon"><svg class="ico"><use href="#i-fabric"/></svg></span><span>16:25</span></div>
+          <div class="taskbar"><span>ENG</span><span class="trayicon" title="Workstation Fabric · receiving 1 file"><svg class="ico"><use href="#i-fabric"/></svg><span class="badge"></span></span><span>16:25</span></div>
         </div>
       </div>
       <div class="stage">
@@ -353,6 +363,7 @@ section.screen + section.screen { margin-top: 56px; }
             <div class="m"><span><span class="tick"></span>Share the clipboard</span></div>
             <div class="sep"></div>
             <div class="m"><span>Shown on Desktop PC: 2560×1440 at 60 Hz</span></div>
+            <div class="m"><span>Sending notes.pdf to Desktop PC · 60%</span><span class="s">›</span></div>
             <div class="m"><span>Stop all streams</span></div>
             <div class="sep"></div>
             <div class="m hl"><span>Contexts</span><span class="s">›</span></div>
@@ -373,6 +384,7 @@ section.screen + section.screen { margin-top: 56px; }
         <li>The flyout lists paired devices only. Pairing a new one opens the main window.</li>
         <li>The Contexts submenu, in the Windows tray menu too, ticks the active context; choosing one switches to it as Switch on the Contexts page does (<code>context switch</code>). "Save current setup…" opens the window on the Contexts page with the name field open. Without contexts it reads "No contexts yet".</li>
         <li>The emergency hotkey is printed in the footer, so it is never more than a glance away.</li>
+        <li>While a file is sent or received the tray icon carries a dot, its tooltip names the transfer, and the menu lists each transfer with its progress and a Cancel item. Each device's submenu has "Send a file…", which opens the system's file chooser (Files).</li>
         <li>On the Mac the permissions are what this Mac grants, the same as <code>allow</code> and <code>deny</code> there. A tick changes it at once, like <code>deny</code> does today.</li>
         <li>D11: GPUI has no tray API. The tray uses <code>tray-icon</code> on Windows and macOS and <code>ksni</code> on Linux, beside GPUI.</li>
       </ul></div>
@@ -418,7 +430,7 @@ section.screen + section.screen { margin-top: 56px; }
                     <div class="row between">
                       <div class="row"><div class="devicon"><svg><use href="#i-laptop"/></svg></div>
                         <div><h3 style="font-size:17px">MacBook Pro</h3><div class="small muted">macOS 27.2 · Apple silicon · <span class="mono">fmsl7b…</span></div></div></div>
-                      <div class="row"><span class="btn primary"><svg><use href="#i-mouse"/></svg>Control</span><span class="btn"><svg><use href="#i-display"/></svg>Show a display…</span></div>
+                      <div class="row"><span class="btn primary"><svg><use href="#i-mouse"/></svg>Control</span><span class="btn"><svg><use href="#i-display"/></svg>Show a display…</span><span class="btn">Send a file…</span></div>
                     </div>
                   </div>
                   <div class="label">What MacBook Pro may do on this PC</div>
@@ -427,6 +439,7 @@ section.screen + section.screen { margin-top: 56px; }
                     <div class="setting"><div class="k"><b>View this PC's screens</b><span>Show a monitor of this PC on one of its own</span></div><span class="toggle"></span></div>
                     <div class="setting"><div class="k"><b>Add virtual displays</b><span>Needs the display driver, which is not installed here</span></div><span class="toggle locked"></span></div>
                     <div class="setting"><div class="k"><b>Share the clipboard</b><span>Plain text, only while MacBook Pro allows it too. Copied passwords never leave.</span></div><span class="toggle"></span></div>
+                    <div class="setting"><div class="k"><b>Send files here</b><span>Saved in Downloads without asking, never opened. Up to 4 GB each</span></div><span class="toggle"></span></div>
                     <div class="setting"><div class="k"><b>May switch contexts here</b><span>Saves, switches, renames and deletes this PC's part of contexts that name MacBook Pro, and runs the actions this PC saved in them</span></div><span class="toggle on"></span></div>
                   </div>
                   <div class="label">Connection</div>
@@ -451,6 +464,7 @@ section.screen + section.screen { margin-top: 56px; }
       </div>
       <div class="notes"><h3>Notes</h3><ul>
         <li>Each switch is one permission of <code>allow</code>, off by default, kept in <code>peers.json</code>. The app also lists the two sound permissions (Sound).</li>
+        <li>"Send files here" is <code>allow … files</code>, off by default: without it this PC refuses every file from the device (Files).</li>
         <li>"May switch contexts here" is <code>allow … contexts</code>: without it this PC refuses every context request from the device, and the device's report says how to allow it.</li>
         <li>"Add virtual displays" is greyed out on a PC without the display driver, with the reason written under it.</li>
         <li>What the Mac allows this PC is not known here until a request is made. <span class="tagnew">new</span> A short announcement in the protocol would let this window show it too.</li>
@@ -996,6 +1010,11 @@ section.screen + section.screen { margin-top: 56px; }
                 <div class="setting"><div class="k"><b>End control on the security screen and lock screen</b><span>Always on</span></div><span class="toggle on locked"></span></div>
                 <div class="setting"><div class="k"><b>Keep copied passwords private</b><span>Content a password manager marks as private is never sent. Always on</span></div><span class="toggle on locked"></span></div>
               </div>
+              <div class="label">Files</div>
+              <div class="card">
+                <div class="setting"><div class="k"><b>Save received files in</b><span class="mono">C:\Users\User\Downloads</span></div><span class="btn">Change…</span></div>
+                <div class="setting"><div class="k"><b>Largest file a device may send</b><span>Files are also refused when they would leave less than 2 GB free</span></div><span class="seg"><span>1 GB</span><span class="on">4 GB</span><span>16 GB</span><span>64 GB</span></span></div>
+              </div>
               <div class="label">Network</div>
               <div class="card">
                 <div class="setting"><div class="k"><b>Find devices on this network</b><span>mDNS on the local network (<code>--no-discovery</code> turns it off)</span></div><span class="toggle on"></span></div>
@@ -1008,6 +1027,66 @@ section.screen + section.screen { margin-top: 56px; }
       <div class="notes"><h3>Notes</h3><ul>
         <li>Each setting is a flag of <code>wsf run</code> today. Phase 5 moves them into a background service that the window and the console both talk to (ROADMAP).</li>
         <li>The hotkey is shown, not editable: D16 fixed it so it works the same everywhere.</li>
+      </ul></div>
+    </section>
+    <!-- 12. Files -->
+    <section class="screen" id="files">
+      <h2>12. Files</h2>
+      <p class="lead">Phase 7 design. Send a file to a paired device from its card or from the tray. The device saves it in its receiving folder only while it allows this PC to send files there, never overwrites anything and never opens it. Both ends show the progress and can cancel.</p>
+      <div class="backing">Backed by <code>file send &lt;peer&gt; "&lt;path&gt;"</code> <code>file cancel &lt;n&gt;</code> <code>files</code> <code>file folder "&lt;path&gt;"</code> <code>file limit &lt;GB&gt;</code> <code>allow … files</code></div>
+      <div class="stage">
+        <div class="win">
+          <div class="titlebar"><div class="t"><svg class="ico" style="width:16px;height:16px;color:var(--w-accent)"><use href="#i-fabric"/></svg>Workstation Fabric</div><div class="caps"><span>─</span><span>▢</span><span>✕</span></div></div>
+          <div class="app">
+            <div class="rail">
+              <div class="item on"><svg><use href="#i-devices"/></svg>Devices</div>
+              <div class="item"><svg><use href="#i-layout"/></svg>Arrangement</div>
+              <div class="item"><svg><use href="#i-display"/></svg>Displays</div>
+              <div class="item"><svg><use href="#i-sound"/></svg>Sound</div>
+              <div class="item"><svg><use href="#i-keyboard"/></svg>Key maps</div>
+              <div class="item"><svg><use href="#i-layers"/></svg>Contexts</div>
+              <div class="item"><svg><use href="#i-pulse"/></svg>Diagnostics</div>
+              <div class="spacer"></div>
+              <div class="item"><svg><use href="#i-gear"/></svg>Settings</div>
+              <div class="me"><b>Desktop PC</b>Windows 11 · uf266u…</div>
+            </div>
+            <div class="content">
+              <div class="card pad">
+                <div class="row between">
+                  <div class="row"><div class="devicon"><svg><use href="#i-laptop"/></svg></div>
+                    <div><h3 style="font-size:17px">MacBook Pro</h3><div class="small muted">macOS 27.2 · Apple silicon · <span class="mono">fmsl7b…</span></div></div></div>
+                  <div class="row"><span class="btn primary"><svg><use href="#i-mouse"/></svg>Control</span><span class="btn"><svg><use href="#i-display"/></svg>Show a display…</span><span class="btn">Send a file…</span></div>
+                </div>
+              </div>
+              <div class="row between"><div class="label">Files with MacBook Pro</div><span class="btn" style="padding:2px 9px">Clear finished</span></div>
+              <div class="card">
+                <div class="setting" style="display:block">
+                  <div class="row between"><div><b>Receiving holiday.mov</b><div class="small muted">1.2 of 3.4 GB · saved as holiday.mov in Downloads when complete</div></div><span class="btn">Cancel</span></div>
+                  <div class="bar" style="margin-top:8px"><i style="width:35%"></i></div>
+                </div>
+                <div class="setting" style="display:block">
+                  <div class="row between"><div><b>Sending slides.key</b><div class="small muted">Waiting: one file at a time to each device</div></div><span class="btn">Cancel</span></div>
+                </div>
+                <div class="setting"><div class="k"><b>Received report.pdf</b><span>Saved as report (1).pdf: a file named report.pdf was already there</span></div><span class="btn">Show in folder</span></div>
+                <div class="setting"><div class="k"><b>Sent notes.txt</b><span>Saved on MacBook Pro, in its receiving folder</span></div><span></span></div>
+                <div class="setting"><div class="k"><b>budget.xlsx was not sent</b><span style="color:var(--warn)">Not allowed: on MacBook Pro, allow Desktop PC to send files</span></div><span></span></div>
+                <div class="setting"><div class="k"><b>backup.zip was not received</b><span style="color:var(--warn)">Larger than the 4 GB this PC takes (Settings)</span></div><span></span></div>
+                <div class="setting"><div class="k"><b>movie.mkv was cancelled</b><span>Cancelled on MacBook Pro; the partial file was deleted</span></div><span></span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="notes"><h3>Notes</h3><ul>
+        <li>"Send a file…" opens the system's file chooser; choosing several files sends them one after another. It is off, with the reason, while the device is offline or runs a version that cannot receive files. Folders are not sent.</li>
+        <li>The receiving device decides alone: "Send files here" (<code>allow … files</code>) on its Devices page, off by default and never granted by pairing. With it, files are saved in its receiving folder without a question, as clipboard text is written without one. Without it the sender's row says how to allow it there.</li>
+        <li>The receiving folder is Downloads unless changed in Settings. A file never replaces another: a name that is taken gets " (1)", " (2)" before its extension. The file is written under a temporary name and gets its own only when complete; a cancelled or failed transfer deletes it.</li>
+        <li>Names from the other device are untrusted: no folders, no path, no control or direction characters, no names Windows reserves (CON, NUL, COM1…), no characters Windows forbids, no leading dots, at most 200 bytes. A received file is never made executable and never opened; on Windows and macOS it carries the system's "downloaded" mark, so opening it asks as for a browser download.</li>
+        <li>Caps: the largest file the device takes (Settings, 4 GB by default), never closer than 2 GB to a full disk, one file at a time from each device and four in all. A sender that sends more or less than it announced fails, and the partial file is deleted.</li>
+        <li>Either end cancels with Cancel, in the window or the tray; the other end shows who cancelled. A transfer that stalls for 30 s fails.</li>
+        <li>While a transfer runs the tray icon carries a dot and its tooltip names it (Tray and menu bar).</li>
+        <li>"Show in folder" shows the file in the system's file manager; nothing opens the file itself.</li>
+        <li>The sender learns only whether the file was saved, refused or failed, and a short reason: never the name it was saved under, a path or an error text of the other device.</li>
       </ul></div>
     </section>
   </main>

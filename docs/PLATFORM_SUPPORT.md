@@ -166,6 +166,33 @@ OS. Pass 3b: the app's part of the actions.
 | DDC/CI packets, capabilities string, input names, EDID (D63) | 5 | 3 | 5 | `wsf_core::ddc`, unit tests: the specification's checksum vectors as ddcutil quotes them, byte for byte, the requests, VCP replies with the low byte, capability fragments, capabilities strings with the quirks real monitors show, the EDID base block and the monitor key, and 5000 random and every truncated input without a panic. Run on Windows and in WSL on 2026-12-21. macOS: type-checked only |
 | Switch a monitor's input over DDC/CI (D63) | 4 | 3 | 4 | Windows: `QueryDisplayConfig` for the key and name, the Monitor Configuration API, one physical monitor per display monitor (clone mode skipped); compiled only. Linux: the buses of connected connectors (their `ddc` link and AUX buses) and NVIDIA's named buses, and connectors' EDIDs, from sysfs (tested on a folder tree in WSL: a connected connector's two buses and an NVIDIA bus found; a disconnected connector's bus, another bus of the GPU and an SMBus skipped; a connector's EDID read), `/dev/i2c-N` with `I2C_SLAVE`; the bus I/O compiled only. macOS on Apple silicon: `IOAVService` through `dlsym`; type-checked only; Intel Macs not built. No monitor was asked or switched |
 
+## Phase 7: production readiness
+
+### Key storage
+
+| Capability | Windows | macOS | Linux | Evidence |
+|---|---|---|---|---|
+| Identity key in the OS credential store (D64) | 2 | 2 | 2 | Researched |
+
+### File transfer
+
+| Capability | Windows | macOS | Linux | Evidence |
+|---|---|---|---|---|
+| Send and receive files (D65, D66) | 2 | 2 | 2 | Researched |
+
+### Linux compositors
+
+| Capability | Windows | macOS | Linux | Evidence |
+|---|---|---|---|---|
+| Input injection on wlroots compositors (D67) | n/a | n/a | 2 | Researched |
+| Window placement on sway, Hyprland, KWin (D68) | n/a | n/a | 2 | Researched |
+
+### Media keys
+
+| Capability | Windows | macOS | Linux | Evidence |
+|---|---|---|---|---|
+| Media keys to the controlled device (D69) | 2 | 2 | 2 | Researched |
+
 ## Later phases
 
 All at level 2 (researched). Details and sources in

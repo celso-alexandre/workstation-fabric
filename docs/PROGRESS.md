@@ -70,6 +70,31 @@ Windows PC, key maps, locking, pairing and reconnection.
   holding notifications while controlled (KDE Plasma and GNOME, with GNOME's
   restore file after a crash).
 
+## Phase 7 status (2026-12-21)
+
+D64 to D70 ([DECISIONS.md](DECISIONS.md)), research in
+[research/production.md](research/production.md).
+
+### Key storage
+
+Not built yet.
+
+### File transfer
+
+Not built yet.
+
+### Linux compositors
+
+Not built yet.
+
+### Media keys
+
+Not built yet.
+
+### Code signing
+
+Decided (D70); nothing in the release workflow changed.
+
 ## Phase 6 status (2026-12-21)
 
 D58 to D60. Pass 1 builds workstation contexts in the core, the protocol and
