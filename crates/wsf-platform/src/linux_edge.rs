@@ -21,8 +21,9 @@ const ASK: Duration = Duration::from_millis(150);
 /// that something else moved.
 const STEP: f64 = 100.0;
 /// When a held key starts to repeat, and how often it does then. The hooks of
-/// Windows and macOS see the system's repeats; Wayland leaves them to each
-/// program, and the computers that get our keys do not repeat them.
+/// Windows and macOS see the repeats of the system. X11 tells of a held key
+/// once in its raw events, Wayland leaves the repeats to each program, and the
+/// computers that get our keys do not repeat them.
 // ponytail: not the user's own setting, which `wl_keyboard.repeat_info` and XKB
 // would tell, should anybody miss it.
 const REPEAT_AFTER: Duration = Duration::from_millis(400);
@@ -73,11 +74,11 @@ pub fn outer_lines(screens: &[ScreenInfo], side: Side) -> Vec<(i32, i32, i32, i3
 
 /// Repeats the key pressed last while it is down.
 #[derive(Debug, Default)]
-struct Repeat(Option<(u16, Instant)>);
+pub struct Repeat(Option<(u16, Instant)>);
 
 impl Repeat {
     /// Takes note of a key event that goes to the peer.
-    fn note(&mut self, event: Option<Captured>) {
+    pub fn note(&mut self, event: Option<Captured>) {
         match event {
             Some(Captured::Key { usage, down: true }) if !is_modifier(usage) => {
                 self.0 = Some((usage, Instant::now() + REPEAT_AFTER));
@@ -93,7 +94,7 @@ impl Repeat {
     }
 
     /// The key again, if it is time.
-    fn next(&mut self, lease: &Lease) -> Option<Captured> {
+    pub fn next(&mut self, lease: &Lease) -> Option<Captured> {
         let (usage, at) = self.0.filter(|_| lease.active())?;
         let now = Instant::now();
         if now < at {

@@ -21,6 +21,7 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 
 use super::{Ask, Task, Tell};
+use crate::linux_edge::Repeat;
 use crate::linux_state::{X_WHEEL, button_of_x, usage_of};
 
 /// How often the lease is looked at while the input is grabbed.
@@ -50,6 +51,8 @@ struct X11 {
     /// Where the core parked the cursor, and where it was seen last since.
     parked: Option<(i32, i32)>,
     last: (i32, i32),
+    /// Raw events tell of a held key once.
+    repeat: Repeat,
 }
 
 pub fn start(task: Arc<Task>) -> Result<(Tell, JoinHandle<()>)> {
@@ -109,6 +112,7 @@ impl X11 {
             locked: false,
             parked: None,
             last: (0, 0),
+            repeat: Repeat::default(),
         })
     }
 
@@ -166,6 +170,7 @@ impl X11 {
             if self.grabbed && !task.lease.active() {
                 self.release()?;
             }
+            task.report(self.repeat.next(&task.lease));
             self.conn.flush().map_err(failed)?;
             // Its own events, those of the grab, are the ones already seen.
             while self.conn.poll_for_event().map_err(failed)?.is_some() {}
@@ -196,7 +201,11 @@ impl X11 {
     fn key(&mut self, code: u32, down: bool, task: &Task) {
         // X key codes are those of evdev and 8.
         if let Some(usage) = code.checked_sub(8).and_then(usage_of) {
-            task.report(self.filter.key(usage, down, &task.lease).report);
+            let event = self.filter.key(usage, down, &task.lease).report;
+            if self.grabbed {
+                self.repeat.note(event);
+            }
+            task.report(event);
         }
     }
 
@@ -301,6 +310,7 @@ impl X11 {
 
     fn release(&mut self) -> Result<()> {
         (self.grabbed, self.parked) = (false, None);
+        self.repeat = Repeat::default();
         let now = x11rb::CURRENT_TIME;
         self.conn.ungrab_keyboard(now).map_err(failed)?;
         self.conn.ungrab_pointer(now).map_err(failed)?;
