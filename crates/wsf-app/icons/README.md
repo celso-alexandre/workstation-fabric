@@ -14,8 +14,8 @@ installers.
 | `workstation-fabric.ico` | `png/` up to 256 pixels; used by the Windows setup |
 | `workstation-fabric.icns` | `png/macos/`; used by the macOS app |
 
-Sizes: 16, 24, 32, 48, 64, 128, 256 and 512 in `png/`; 16, 32, 64, 128, 256,
-512 and 1024 in `png/macos/`. Each pixel averages 4 by 4 points of the drawing,
+Sizes: 16, 24, 32, 48, 64, 128, 256 and 512 in `png/`; 32, 64, 128, 256, 512
+and 1024 in `png/macos/`. Each pixel averages 4 by 4 points of the drawing,
 which smooths the edges; the tray does the same. Made with:
 
 ```sh

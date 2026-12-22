@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         write(&png, side, 0)?;
     }
     // Apple's grid draws the icon's body at 824 of 1024 pixels.
-    for side in [16, 32, 64, 128, 256, 512, 1024] {
+    for side in [32, 64, 128, 256, 512, 1024] {
         write(&png.join("macos"), side, (side * 100 + 512) / 1024)?;
     }
     Ok(())

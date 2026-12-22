@@ -103,6 +103,16 @@ installed yet, and no window of them has been opened.
 | A generic icon on the taskbar and in the title bar | The program held no icon (`ExtractIconEx`: 0). `build.rs` now embeds the `.ico` as icon 1 | A test finds every image of the icon in the built program. Release build: `ExtractIconEx` returns 1, the DPI manifest is still there, and a window class made like GPUI's, on a window never shown, gets the 32 pixel image and, for the title bar, exactly the 16 pixel one |
 | A page opened scrolled down | The pages share one scrolling element. Opening a page now puts it back at the top | A test in a GPUI test window scrolls, refreshes the page and clicks another tab; it fails without the fix |
 
+## The installed 0.2.0 in use on a Mac (2026-12-21)
+
+On a MacBook (Apple M5, macOS 27.2.1), paired with the Windows PC. The PC
+connected, controlled the Mac and showed a virtual display of it at 60 Hz. The
+fixes are not in an installed release yet.
+
+| Bug | Cause and fix | Evidence |
+|---|---|---|
+| The app's icon was colored noise in System Settings | The `.icns` held PNGs as `icp4`, `icp5` and `icp6`, which macOS misreads in an app's icon. Now only the types it reads right | Drawn by macOS from a test bundle at 16 to 128 pixels: noise up to 32 before, right at every size after |
+
 ## Phase 7 status (2026-12-21)
 
 D64 to D70 ([DECISIONS.md](DECISIONS.md)), research in

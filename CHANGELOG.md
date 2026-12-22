@@ -32,6 +32,8 @@ publish a version without a section in this file.
   icon instead of a generic one.
 - Every page of the app opens at its top instead of where the last one was
   scrolled to.
+- macOS: the app's icon no longer shows as colored noise at small sizes, for
+  example in System Settings.
 
 ## [0.2.0] - 2026-12-22
 

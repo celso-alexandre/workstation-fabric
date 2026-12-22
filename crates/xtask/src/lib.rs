@@ -528,18 +528,18 @@ pub fn ico(pngs: &[Vec<u8>]) -> Result<Vec<u8>> {
 }
 
 /// Apple's `.icns` types that hold a PNG of each side: the plain size and the double-density
-/// size it also serves.
-const ICNS_TYPES: [(u32, &[&[u8; 4]]); 7] = [
-    (16, &[b"icp4"]),
-    (32, &[b"icp5", b"ic11"]),
-    (64, &[b"icp6", b"ic12"]),
+/// size it also serves. Not `icp4`, `icp5` and `icp6` (16, 32 and 64 pixels, plain): macOS draws
+/// a PNG in them as noise in an app's icon, and without them scales the double-density ones.
+const ICNS_TYPES: [(u32, &[&[u8; 4]]); 6] = [
+    (32, &[b"ic11"]),
+    (64, &[b"ic12"]),
     (128, &[b"ic07"]),
     (256, &[b"ic08", b"ic13"]),
     (512, &[b"ic09", b"ic14"]),
     (1024, &[b"ic10"]),
 ];
 
-/// A macOS `.icns` holding the square PNGs of 16 to 1024 pixels under Apple's types for them.
+/// A macOS `.icns` holding the square PNGs of 32 to 1024 pixels under Apple's types for them.
 pub fn icns(pngs: &[Vec<u8>]) -> Result<Vec<u8>> {
     let mut entries = Vec::new();
     for png in pngs {

@@ -1412,15 +1412,15 @@ fn the_windows_icon_holds_each_png_smallest_first() {
 
 #[test]
 fn the_mac_icon_holds_each_png_under_apples_types() {
-    let (p16, p32, p1024) = (png(16, 1), png(32, 2), png(1024, 3));
-    let file = icns(&[p1024.clone(), p16.clone(), p32.clone()]).unwrap();
+    let (p32, p64, p256) = (png(32, 1), png(64, 2), png(256, 3));
+    let file = icns(&[p256.clone(), p64.clone(), p32.clone()]).unwrap();
     let mut expected = Vec::new();
-    // 32 pixels serve both 32 (icp5) and 16 at double density (ic11); entries by type name.
+    // Entries by type name. Never icp4, icp5 or icp6: macOS draws a PNG in them as noise.
     for (kind, data) in [
-        (b"ic10", &p1024),
+        (b"ic08", &p256),
         (b"ic11", &p32),
-        (b"icp4", &p16),
-        (b"icp5", &p32),
+        (b"ic12", &p64),
+        (b"ic13", &p256),
     ] {
         expected.extend(kind);
         expected.extend(u32::try_from(data.len() + 8).unwrap().to_be_bytes());
@@ -1454,7 +1454,7 @@ fn the_committed_icons_are_the_ones_cargo_packager_gets() {
         fs::read(icons.join("workstation-fabric.ico")).unwrap(),
         ico(&windows).unwrap()
     );
-    let mac: Vec<Vec<u8>> = [16, 32, 64, 128, 256, 512, 1024]
+    let mac: Vec<Vec<u8>> = [32, 64, 128, 256, 512, 1024]
         .map(|size| read_png(icons.join(format!("png/macos/workstation-fabric-{size}.png"))))
         .to_vec();
     assert_eq!(
