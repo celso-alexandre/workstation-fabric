@@ -4,6 +4,12 @@
 //! works without a GPU).
 //!
 //! Usage: cargo run -p wsf-app --features render --example render_pages -- <dir>
+//!            [--size <width>x<height>] [--only <text>]
+//!
+//! `--size` is the window of every render that shows a page as it opens (1100x720
+//! if not given), `--only` keeps the files whose name contains the text.
+//! `WSF_RENDER_FONT` names the interface font and `WSF_RENDER_FONT_DIR` a folder
+//! with its files; without them it is DejaVu Sans.
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
@@ -696,6 +702,101 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
         store.apply(FromService::Snapshot(Box::new(snapshot)));
     }
 
+    /// What a render needs beside the page: the window's size and which files
+    /// to write.
+    struct Options {
+        width: f32,
+        height: f32,
+        only: String,
+    }
+
+    static OPTIONS: std::sync::OnceLock<Options> = std::sync::OnceLock::new();
+
+    fn options() -> Option<(PathBuf, Options)> {
+        let mut args = std::env::args().skip(1);
+        let dir = PathBuf::from(args.next()?);
+        let mut options = Options {
+            width: 1100.,
+            height: 720.,
+            only: String::new(),
+        };
+        while let Some(arg) = args.next() {
+            let value = args.next()?;
+            match arg.as_str() {
+                "--size" => {
+                    let (width, height) = value.split_once('x')?;
+                    options.width = width.parse().ok()?;
+                    options.height = height.parse().ok()?;
+                }
+                "--only" => options.only = value,
+                _ => return None,
+            }
+        }
+        Some((dir, options))
+    }
+
+    const LONG_NAME: &str =
+        "Studio\u{2013}B \u{2022} MacBook Pro de edição e pós-produção (andar superior).local";
+
+    /// States of the fixture that change what several pages show.
+    fn scenarios() -> Vec<(&'static str, Snapshot)> {
+        let mac = DeviceId([0xaa; 32]);
+        let mut long = fixture(false);
+        long.peers[0].peer.name = LONG_NAME.into();
+        long.device.name = "Desktop PC of the grading suite, second floor".into();
+
+        // Everything paired is away; nothing runs.
+        let mut offline = fixture(false);
+        for peer in &mut offline.peers {
+            peer.session = None;
+            peer.clipboard_shared = false;
+        }
+        offline.ownership = OwnershipInfo::Local;
+        offline.displays.clear();
+        offline.audio.clear();
+        offline.transfers.retain(|t| t.state.is_finished());
+
+        // Allowed to see, hear and share, but nothing runs: a permission must
+        // not read as a live session.
+        let mut idle = fixture(false);
+        idle.ownership = OwnershipInfo::Local;
+        idle.displays.clear();
+        idle.audio.clear();
+        idle.peers[0].clipboard_shared = false;
+        idle.transfers.retain(|t| t.state.is_finished());
+
+        // The Mac controls this PC.
+        let mut controlled = fixture(false);
+        controlled.ownership = OwnershipInfo::ControlledBy { peer: mac };
+
+        let mut many = fixture(false);
+        for i in 0..10u8 {
+            let mut peer = many.peers[1].clone();
+            peer.peer.id = DeviceId([0x10 + i; 32]);
+            peer.peer.name = format!("Render node {}", i + 1);
+            many.peers.push(peer);
+        }
+
+        let mut first = fixture(false);
+        first.peers.clear();
+        first.displays.clear();
+        first.audio.clear();
+        first.contexts.clear();
+        first.context_report = None;
+        first.transfers.clear();
+        first.keymaps.clear();
+        first.peer_screens.clear();
+        first.ownership = OwnershipInfo::Local;
+        vec![
+            ("long", long),
+            ("offline", offline),
+            ("idle", idle),
+            ("controlled", controlled),
+            ("many", many),
+            ("first", first),
+        ]
+    }
+
     fn render(
         cx: &mut HeadlessAppContext,
         snapshot: Snapshot,
@@ -720,6 +821,17 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
         height: f32,
         path: &Path,
     ) {
+        let options = OPTIONS.get().expect("set at start");
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        if !name.is_some_and(|n| n.contains(&options.only)) {
+            return;
+        }
+        // 720 is a window as it opens; a taller one shows a whole page.
+        let height = if height == 720. {
+            options.height
+        } else {
+            height
+        };
         let store = cx.update(|cx| {
             cx.new(|_| {
                 let mut store = Store::new(Bridge::detached(), None, false);
@@ -734,7 +846,7 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
             })
         });
         let window = cx
-            .open_window(size(px(1100.), px(height)), |window, cx| {
+            .open_window(size(px(options.width), px(height)), |window, cx| {
                 cx.new(|cx| {
                     let mut view = MainWindow::new(store, window, cx);
                     view.show(page, dark);
@@ -752,22 +864,52 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
     }
 
     pub fn main() {
-        let Some(dir) = std::env::args_os().nth(1).map(PathBuf::from) else {
-            eprintln!("usage: render_pages <dir>");
+        let Some((dir, options)) = options() else {
+            eprintln!("usage: render_pages <dir> [--size <width>x<height>] [--only <text>]");
             std::process::exit(2);
         };
+        let _ = OPTIONS.set(options);
         std::fs::create_dir_all(&dir).expect("create the output directory");
-        let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("DejaVu Sans"));
+        let font = std::env::var("WSF_RENDER_FONT").unwrap_or("DejaVu Sans".into());
+        let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new(&font));
         let mut cx = HeadlessAppContext::with_platform(
             text,
             Arc::new(()),
             gpui_platform::current_headless_renderer,
         );
+        if let Some(dir) = std::env::var_os("WSF_RENDER_FONT_DIR") {
+            let files = std::fs::read_dir(dir).expect("the font folder").flatten();
+            let fonts = files.filter_map(|f| Some(std::fs::read(f.path()).ok()?.into()));
+            cx.update(|cx| cx.text_system().add_fonts(fonts.collect()))
+                .expect("load the fonts");
+        }
         for dark in [false, true] {
             let theme = if dark { "dark" } else { "light" };
             for page in Page::ALL {
                 let path = dir.join(format!("{}-{theme}.png", page.slug()));
                 render(&mut cx, fixture(false), page, dark, |_| {}, 720., &path);
+            }
+            for (name, snapshot) in scenarios() {
+                for page in Page::ALL {
+                    let path = dir.join(format!("{}-{name}-{theme}.png", page.slug()));
+                    render(&mut cx, snapshot.clone(), page, dark, |_| {}, 720., &path);
+                }
+            }
+            for (name, state) in [
+                ("connecting", ServiceState::Connecting),
+                ("stopped", ServiceState::Stopped("exit code 1".into())),
+            ] {
+                let path = dir.join(format!("devices-{name}-{theme}.png"));
+                let edit = |s: &mut Store| s.apply(FromService::State(state));
+                render(
+                    &mut cx,
+                    fixture(false),
+                    Page::Devices,
+                    dark,
+                    edit,
+                    720.,
+                    &path,
+                );
             }
             // The Clipboard page with nothing on it, its list of files, and on
             // another page the
