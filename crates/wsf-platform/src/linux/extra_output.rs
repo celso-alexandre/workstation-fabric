@@ -20,6 +20,8 @@ use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_shm::{Format, WlShm};
 use wayland_client::protocol::wl_shm_pool::WlShmPool;
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
+use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1;
+use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_v1::{self, ZxdgOutputV1};
 use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_frame_v1::{
     self, Flags, ZwlrScreencopyFrameV1 as Frame,
 };
@@ -31,10 +33,12 @@ use wsf_core::{Error, Result};
 use super::desktop::{Placer, hyprland_request, placer, sway_request};
 use super::mapping::Mapping;
 use super::pipewire::{Picture, Pictures};
+use super::wayland::OutputState;
 use crate::convert::to_nv12;
 use crate::linux_place::{
     GET_OUTPUTS, RUN_COMMAND, Rect, dispatch_order, hyprland_monitor, hyprland_monitors,
-    hyprland_ok, hyprland_version, sway_output, sway_outputs, sway_success,
+    hyprland_ok, hyprland_version, sway_headless, sway_output, sway_outputs, sway_success,
+    valid_output,
 };
 
 /// The outputs made and not removed yet, for the next start after a crash:
@@ -69,12 +73,18 @@ impl Maker {
         }
         let left = home.join(LEFT_FILE);
         let maker = Maker { placer, left };
-        for name in maker.left_behind() {
-            tracing::info!("removing the output {name} of an earlier run");
-            maker.remove(&name);
-        }
-        let _ = std::fs::remove_file(&maker.left);
+        maker.clean();
         Some(maker)
+    }
+
+    /// Removes every output that is noted: those of an earlier run, and at the
+    /// end of this one those that nobody else would remove in time.
+    pub fn clean(&self) {
+        for name in self.left_behind() {
+            tracing::info!("removing the extra output {name}");
+            self.remove(&name);
+        }
+        let _ = std::fs::remove_file(&self.left);
     }
 
     fn socket(&self) -> &Path {
@@ -89,7 +99,8 @@ impl Maker {
         let text = std::fs::read_to_string(&self.left).unwrap_or_default();
         let socket = self.socket().to_string_lossy();
         let ours = |line: &str| Some(line.strip_prefix(&*socket)?.strip_prefix('\t')?.to_owned());
-        text.lines().filter_map(ours).collect()
+        let names = text.lines().filter_map(ours);
+        names.filter(|name| valid_output(name)).collect()
     }
 
     fn keep(&self, change: impl FnOnce(&mut Vec<String>)) {
@@ -133,36 +144,40 @@ impl Maker {
     /// Makes an output of this mode, right of the others. `key` names it where
     /// the compositor takes names, so that its settings can be kept there.
     pub fn make(&self, key: u64, mode: &DisplayMode) -> Result<ExtraOutput> {
-        let before: Vec<String> = self.outputs()?.into_iter().map(|(name, _)| name).collect();
-        let named = format!("wsf-{key:016x}");
-        match &self.placer {
-            Placer::Sway(_) => self.sway("create_output")?,
+        let name = match &self.placer {
+            Placer::Sway(socket) => {
+                let all = || sway_request(socket, GET_OUTPUTS, "").map(|o| sway_headless(&o));
+                let before = all()?;
+                self.sway("create_output")?;
+                let new = all()?.into_iter().find(|name| !before.contains(name));
+                new.ok_or_else(|| failed("sway", "it made none"))?
+            }
             _ => {
-                let made = format!("output create headless {named}");
+                let name = format!("wsf-{key:016x}");
+                let made = format!("output create headless {name}");
                 let reply = hyprland_request(self.socket(), &made)?;
                 if !hyprland_ok(&reply) {
                     let reply: String = reply.chars().take(200).collect();
                     return Err(failed("Hyprland", reply.trim()));
                 }
+                name
             }
-        }
-        let new = self.wait(|(name, _)| !before.contains(name))?;
-        // From here on it goes away with this value.
-        let mut output = ExtraOutput {
-            maker: self.clone(),
-            name: new.0,
-            screen: screen(new.1),
         };
-        self.keep(|names| names.push(output.name.clone()));
-        let name = output.name.clone();
+        // From here on it goes away with this value.
+        self.keep(|names| names.push(name.clone()));
+        let output = ExtraOutput {
+            maker: self.clone(),
+            name,
+        };
+        let name = &output.name;
         match &self.placer {
-            Placer::Sway(_) => self.sway(&sway_output(&name, mode))?,
+            Placer::Sway(_) => self.sway(&sway_output(name, mode))?,
             _ => {
                 let version = self.hyprland("j/version").ok();
                 let version = version.and_then(|v| hyprland_version(&v));
                 let set = dispatch_order(version).iter().any(|&form| {
                     let reply =
-                        hyprland_request(self.socket(), &hyprland_monitor(form, &name, mode));
+                        hyprland_request(self.socket(), &hyprland_monitor(form, name, mode));
                     reply.is_ok_and(|reply| hyprland_ok(&reply))
                 });
                 if !set {
@@ -174,23 +189,17 @@ impl Maker {
             |pixels: u32| (u64::from(pixels) * 1000 / u64::from(mode.scale_milli.max(1))) as u32;
         let (width, height) = (logical(mode.width), logical(mode.height));
         let near = |a: u32, b: u32| a.abs_diff(b) <= 1;
-        let (_, at) =
-            self.wait(|(found, at)| *found == name && near(at.2, width) && near(at.3, height))?;
-        output.screen = screen(at);
-        Ok(output)
-    }
-
-    fn wait(&self, wanted: impl Fn(&(String, Rect)) -> bool) -> Result<(String, Rect)> {
         let deadline = Instant::now() + APPEARS;
-        loop {
-            if let Some(found) = self.outputs()?.into_iter().find(&wanted) {
-                return Ok(found);
-            }
+        while !output
+            .screen()
+            .is_ok_and(|s| near(s.width, width) && near(s.height, height))
+        {
             if Instant::now() >= deadline {
                 return Err(failed("the compositor", "it did not appear"));
             }
             std::thread::sleep(POLL);
         }
+        Ok(output)
     }
 }
 
@@ -209,7 +218,6 @@ fn screen((x, y, width, height): Rect) -> ScreenInfo {
 pub struct ExtraOutput {
     maker: Maker,
     pub name: String,
-    screen: ScreenInfo,
 }
 
 impl VirtualDisplay for ExtraOutput {
@@ -224,9 +232,11 @@ impl VirtualDisplay for ExtraOutput {
 
 impl Drop for ExtraOutput {
     fn drop(&mut self) {
-        self.maker.remove(&self.name);
-        self.maker
-            .keep(|names| names.retain(|name| *name != self.name));
+        if self.maker.left_behind().contains(&self.name) {
+            self.maker.remove(&self.name);
+            self.maker
+                .keep(|names| names.retain(|name| *name != self.name));
+        }
     }
 }
 
@@ -254,12 +264,17 @@ impl Layout {
     }
 }
 
-/// What the compositor said about the picture that is asked for.
 #[derive(Debug, Default)]
 struct State {
-    /// Each output's global and name.
-    names: Vec<(WlOutput, u32, String)>,
+    /// Each output with its name.
+    outputs: Vec<(OutputState, String)>,
     removed: Vec<u32>,
+    shot: Shot,
+}
+
+/// What the compositor said about the picture that is asked for.
+#[derive(Debug, Default)]
+struct Shot {
     layout: Option<Layout>,
     /// All kinds of buffers were offered.
     offered: bool,
@@ -290,10 +305,11 @@ pub struct OutputCapture {
     state: State,
     manager: Manager,
     shm: WlShm,
-    output: (WlOutput, u32),
+    /// Its place in the state's list.
+    output: usize,
     size: (u32, u32),
-    /// The picture asked for, and whether it has its buffer.
-    frame: Option<(Frame, bool)>,
+    /// The picture asked for, when, and whether it has its buffer.
+    frame: Option<(Frame, Instant, bool)>,
     buffer: Option<Buffer>,
     /// Since when no picture comes.
     failing: Option<Instant>,
@@ -307,21 +323,25 @@ impl OutputCapture {
         let missing = |e| failed("Wayland", e);
         let manager = globals.bind(&handle, 3..=3, ()).map_err(missing)?;
         let shm = globals.bind(&handle, 1..=1, ()).map_err(missing)?;
+        let places: Option<ZxdgOutputManagerV1> = globals.bind(&handle, 1..=3, ()).ok();
         let mut state = State::default();
         let outputs = globals.contents().clone_list().into_iter();
         // Version 4 tells the name.
         for global in
             outputs.filter(|g| g.interface == WlOutput::interface().name && g.version >= 4)
         {
-            let output = globals.registry().bind(global.name, 4, &handle, ());
-            state.names.push((output, global.name, String::new()));
+            let index = state.outputs.len();
+            let output: WlOutput = globals.registry().bind(global.name, 4, &handle, index);
+            let place = places.as_ref();
+            let place = place.map(|places| places.get_xdg_output(&output, &handle, index));
+            let output = OutputState::new(global.name, output, place);
+            state.outputs.push((output, String::new()));
         }
         queue
             .roundtrip(&mut state)
             .map_err(|e| failed("Wayland", e))?;
-        let found = state.names.iter().find(|(.., found)| found == name);
-        let (output, global, _) = found.ok_or_else(|| failed(name, "no such output"))?;
-        let output = (output.clone(), *global);
+        let output = state.outputs.iter().position(|(_, found)| found == name);
+        let output = output.ok_or_else(|| failed(name, "no such output"))?;
         Ok(OutputCapture {
             queue,
             state,
@@ -351,7 +371,8 @@ impl OutputCapture {
         }
         let pending = self.queue.dispatch_pending(&mut self.state);
         pending.map_err(|e| lost(&e))?;
-        if self.state.removed.contains(&self.output.1) {
+        let global = self.state.outputs[self.output].0.name;
+        if self.state.removed.contains(&global) {
             return Err(lost(&"the output was removed"));
         }
         Ok(())
@@ -396,7 +417,7 @@ impl OutputCapture {
         let buffer = self.buffer.as_mut();
         let Buffer { layout, memory, .. } = buffer.ok_or_else(|| failed("a picture", "nowhere"))?;
         let (stride, pixels) = (layout.stride as usize, memory.bytes());
-        if self.state.upside_down {
+        if self.state.shot.upside_down {
             let (upper, lower) = pixels.split_at_mut(layout.height as usize / 2 * stride);
             let rows = upper.chunks_exact_mut(stride);
             for (upper, lower) in rows.zip(lower.rchunks_exact_mut(stride)) {
@@ -419,40 +440,43 @@ impl Capture for OutputCapture {
         loop {
             match &self.frame {
                 None => {
-                    self.state = State {
-                        names: std::mem::take(&mut self.state.names),
-                        removed: std::mem::take(&mut self.state.removed),
-                        ..State::default()
-                    };
+                    self.state.shot = Shot::default();
                     let handle = self.queue.handle();
+                    let output = self.state.outputs[self.output].0.proxy.as_ref();
+                    let output = output.ok_or_else(|| failed("a picture", "no output"))?;
                     let pointer = 1;
-                    let frame = self
-                        .manager
-                        .capture_output(pointer, &self.output.0, &handle, ());
-                    self.frame = Some((frame, false));
+                    let frame = self.manager.capture_output(pointer, output, &handle, ());
+                    self.frame = Some((frame, Instant::now(), false));
                 }
-                Some((frame, false)) if self.state.offered => {
-                    let frame = frame.clone();
-                    let layout = self.state.layout;
+                Some((frame, asked, false)) if self.state.shot.offered => {
+                    let (frame, asked) = (frame.clone(), *asked);
+                    let layout = self.state.shot.layout;
                     let layout = layout.ok_or_else(|| failed("a picture", "no buffer for it"))?;
                     frame.copy_with_damage(&self.draw_into(layout)?);
-                    self.frame = Some((frame, true));
+                    self.frame = Some((frame, asked, true));
                 }
                 _ => {}
             }
             self.wait(end)?;
-            if (self.state.ready || self.state.failed)
-                && let Some((frame, _)) = self.frame.take()
+            let Shot {
+                ready, failed: no, ..
+            } = self.state.shot;
+            if (ready || no)
+                && let Some((frame, asked, _)) = self.frame.take()
             {
                 frame.destroy();
+                // One that failed after a long wait for something to change is
+                // the first of its kind.
+                if ready || asked.elapsed() >= APPEARS / 2 {
+                    self.failing = None;
+                }
             }
-            if self.state.ready {
-                self.failing = None;
+            if ready {
                 let at = Instant::now();
                 let frame = self.picture()?;
                 return Ok(Some(Captured { frame, at }));
             }
-            if self.state.failed {
+            if no {
                 // While its mode changes, for one.
                 let since = *self.failing.get_or_insert_with(Instant::now);
                 if since.elapsed() >= APPEARS {
@@ -464,6 +488,12 @@ impl Capture for OutputCapture {
                 return Ok(None);
             }
         }
+    }
+
+    /// The user may move the output.
+    fn screen(&self) -> Option<ScreenInfo> {
+        let output = self.state.outputs[self.output].0.output()?;
+        Some(output.screen)
     }
 }
 
@@ -482,19 +512,35 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
     }
 }
 
-impl Dispatch<WlOutput, ()> for State {
+impl Dispatch<WlOutput, usize> for State {
     fn event(
         state: &mut Self,
-        output: &WlOutput,
+        _: &WlOutput,
         event: wl_output::Event,
-        _: &(),
+        index: &usize,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_output::Event::Name { name } = event
-            && let Some(known) = state.names.iter_mut().find(|(o, ..)| o == output)
-        {
-            known.2 = name;
+        if let Some((output, known)) = state.outputs.get_mut(*index) {
+            match event {
+                wl_output::Event::Name { name } => *known = name,
+                event => output.output_event(event),
+            }
+        }
+    }
+}
+
+impl Dispatch<ZxdgOutputV1, usize> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZxdgOutputV1,
+        event: zxdg_output_v1::Event,
+        index: &usize,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let Some((output, _)) = state.outputs.get_mut(*index) {
+            output.xdg_event(event);
         }
     }
 }
@@ -509,6 +555,7 @@ impl Dispatch<Frame, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         use zwlr_screencopy_frame_v1::Event;
+        let state = &mut state.shot;
         match event {
             Event::Buffer {
                 format: WEnum::Value(format),
@@ -538,3 +585,4 @@ delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: WlShmPool);
 delegate_noop!(State: ignore WlBuffer);
 delegate_noop!(State: Manager);
+delegate_noop!(State: ZxdgOutputManagerV1);

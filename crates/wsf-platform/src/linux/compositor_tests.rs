@@ -379,6 +379,7 @@ fn wlroots_sway_makes_an_output() {
     // Its pictures: what the desktop shows there, then a grey one over it.
     let size = (mode.width, mode.height);
     let mut capture = OutputCapture::open(&output.name, size).unwrap();
+    assert_eq!(capture.screen().map(|s| place(&s)), Some(place(&screen)));
     let frame = Duration::from_millis(16);
     let mut shows = |window: Option<&mut super::present::WindowPresenter>, luma: Option<u8>| {
         let mut window = window;
@@ -403,6 +404,18 @@ fn wlroots_sway_makes_an_output() {
     let mut window = super::present::WindowPresenter::open(&screen, "a picture").unwrap();
     shows(Some(&mut window), Some(128));
     drop(window);
+
+    // The user moves it. Only sway is asked: Hyprland takes another command.
+    if let Some(socket) = std::env::var_os("SWAYSOCK") {
+        let command = format!("output {} position 0 720", output.name);
+        let socket = PathBuf::from(socket);
+        super::desktop::sway_request(&socket, RUN_COMMAND, &command).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while capture.screen().map(|s| place(&s)) != Some((0, 720, 800, 450)) {
+            assert!(Instant::now() < deadline, "{:?}", capture.screen());
+            capture.next_frame(frame).unwrap();
+        }
+    }
 
     // It ends with its value, and one that was not dropped with the next start.
     drop(output);

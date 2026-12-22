@@ -116,7 +116,7 @@ fn number(value: &Value, key: &str) -> Option<i64> {
 }
 
 /// Whether an output's name may enter a request.
-fn valid_output(name: &str) -> bool {
+pub fn valid_output(name: &str) -> bool {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
     !name.is_empty() && name.len() <= 64 && name.bytes().all(plain)
 }
@@ -134,6 +134,14 @@ fn outputs(found: &Value, place: impl Fn(&Value) -> Option<Rect>) -> Vec<(String
 
 fn side(value: i64) -> Option<u32> {
     u32::try_from(value).ok().filter(|&v| v > 0)
+}
+
+/// The names in a GET_OUTPUTS reply of the outputs without a screen, also of
+/// those that are off.
+pub fn sway_headless(reply: &Value) -> Vec<String> {
+    let names = outputs(reply, |_| Some((0, 0, 0, 0)));
+    let names = names.into_iter().map(|(name, _)| name);
+    names.filter(|name| name.starts_with("HEADLESS-")).collect()
 }
 
 /// The outputs of a GET_OUTPUTS reply that are on.
@@ -168,7 +176,8 @@ fn mode_and_scale(mode: &DisplayMode) -> (String, f64) {
 /// only names from [`sway_outputs`].
 pub fn sway_output(name: &str, mode: &DisplayMode) -> String {
     let (size, scale) = mode_and_scale(mode);
-    format!("output {name} mode --custom {size}Hz scale {scale}")
+    // Off where the configuration turns off what it does not know.
+    format!("output {name} enable mode --custom {size}Hz scale {scale}")
 }
 
 /// The same for Hyprland, whose newer configuration is Lua.
@@ -387,12 +396,13 @@ mod tests {
         let sway = json!([
             {"name": "eDP-1", "rect": {"x": 0, "y": 0, "width": 1280, "height": 720}},
             {"name": "HEADLESS-2", "rect": {"x": 1280, "y": -10, "width": 960, "height": 540}},
-            {"name": "DP-1", "rect": {"x": 0, "y": 0, "width": 0, "height": 0}},
+            {"name": "HEADLESS-3", "rect": {"x": 0, "y": 0, "width": 0, "height": 0}},
             {"name": "x; exec sh", "rect": {"x": 0, "y": 0, "width": 1, "height": 1}},
         ]);
         let laptop = ("eDP-1".to_string(), (0, 0, 1280, 720));
         let extra = |name: &str| (name.to_string(), (1280, -10, 960, 540));
         assert_eq!(sway_outputs(&sway), [laptop.clone(), extra("HEADLESS-2")]);
+        assert_eq!(sway_headless(&sway), ["HEADLESS-2", "HEADLESS-3"]);
         let hyprland = json!([
             {"name": "eDP-1", "x": 0, "y": 0, "width": 1280, "height": 720, "scale": 1.0},
             {"name": "wsf-1", "x": 1280, "y": -10, "width": 1920, "height": 1080, "scale": 2.0},
@@ -406,7 +416,7 @@ mod tests {
         };
         assert_eq!(
             sway_output("HEADLESS-2", &mode),
-            "output HEADLESS-2 mode --custom 1920x1080@59.94Hz scale 1.5"
+            "output HEADLESS-2 enable mode --custom 1920x1080@59.94Hz scale 1.5"
         );
         assert_eq!(
             hyprland_monitor(Dispatch::Classic, "wsf-1", &mode),

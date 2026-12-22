@@ -88,7 +88,8 @@ impl Window {
             conn.change_property8(PropMode::REPLACE, window, name, AtomEnum::STRING, text)?;
         }
         // Without RandR the monitors stay as they are.
-        if conn.randr_query_version(1, 5)?.reply().is_ok() {
+        let version = conn.randr_query_version(1, 5);
+        if version.is_ok_and(|version| version.reply().is_ok()) {
             conn.randr_select_input(setup.root, NotifyMask::SCREEN_CHANGE)?;
         }
         conn.map_window(window)?.check()?;

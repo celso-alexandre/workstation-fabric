@@ -28,7 +28,7 @@ use wsf_core::protocol::ScreenInfo;
 use wsf_core::{Error, Result};
 
 use super::{Ask, Task, Tell};
-use crate::linux::{UNLOCKED, ask_portal, bus, runtime};
+use crate::linux::{LOCK_NEWS, UNLOCKED, ask_portal, bus, runtime};
 use crate::linux_edge::{Edge, outer_lines};
 use crate::linux_state::{
     button_of, mark_primary, read_token, usage_of, wheel_from_pixels, write_token,
@@ -93,7 +93,7 @@ struct Lock {
 impl Lock {
     fn note(&mut self, is: bool) {
         self.times += u32::from(is && !self.is);
-        self.unlocked = (!is).then(Instant::now);
+        self.unlocked = (self.is && !is).then(Instant::now);
         self.is = is;
     }
 
@@ -136,7 +136,7 @@ async fn run(home: PathBuf, task: Arc<Task>, mut asks: mpsc::UnboundedReceiver<A
         };
         // The news of a lock may come after what it does.
         let (locked, times) = (lock.is, lock.times);
-        if pause(AGAIN, &mut asks, &mut lock).await {
+        if pause(LOCK_NEWS, &mut asks, &mut lock).await {
             return;
         }
         refused = Vec::new();
@@ -152,6 +152,9 @@ async fn run(home: PathBuf, task: Arc<Task>, mut asks: mpsc::UnboundedReceiver<A
             if read_token(&home, TOKEN_FILE).is_none() {
                 refused = sides;
             }
+        }
+        if pause(AGAIN, &mut asks, &mut lock).await {
+            return;
         }
     }
 }
@@ -274,17 +277,22 @@ impl Capturing {
             Err(e) => return End::Failed(failed("no signals", e)),
         };
         let end = tokio::select! {
-            end = self.serve(&mut edge, task, asks, lock) => match end {
-                Ok(()) => End::Stopped,
-                Err(e) => match tokio::time::timeout(CLOSED, closed.next()).await {
-                    Ok(_) => End::Closed(e),
-                    Err(_) => End::Failed(e),
-                },
-            },
-            _ = closed.next() => End::Closed(failed("the session ended", "closed")),
+            end = self.serve(&mut edge, task, asks, lock) => end.map_err(|e| (e, false)),
+            _ = closed.next() => Err((failed("the session ended", "closed"), true)),
         };
         // Whatever ended it, a peer must not keep an input that is gone.
         task.report(edge.taken());
+        let end = match end {
+            Ok(()) => End::Stopped,
+            Err((e, true)) => End::Closed(e),
+            Err((e, false)) => tokio::select! {
+                _ = closed.next() => End::Closed(e),
+                stopped = pause(CLOSED, asks, lock) => match stopped {
+                    true => End::Stopped,
+                    false => End::Failed(e),
+                },
+            },
+        };
         // Without an answer the session ends with the connections, dropped here.
         let _ = tokio::time::timeout(ANSWER, self.session.close()).await;
         end

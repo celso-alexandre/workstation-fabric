@@ -98,8 +98,9 @@ const EI_READY: Duration = Duration::from_secs(10);
 const PORTAL_CHECK: Duration = Duration::from_secs(5);
 
 /// How long the news that the screen was locked may take after a session ended
-/// because of it.
-const LOCK_NEWS: Duration = Duration::from_secs(2);
+/// because of it (GNOME: 10 ms before). Not longer: a user may end a session
+/// and lock the screen a moment later.
+const LOCK_NEWS: Duration = Duration::from_millis(500);
 
 /// How long after the screen was unlocked a portal is asked again. GNOME
 /// refuses until then, and forgets the stored permission over the question.
@@ -550,41 +551,44 @@ async fn sessions(
     mut rx: mpsc::Receiver<InjectEvent>,
     ready: std::sync::mpsc::Sender<Result<()>>,
 ) {
-    let (tell, mut locked) = watch::channel(false);
+    // None: not known yet.
+    let (tell, mut locked) = watch::channel(None);
     let _watch = LockWatch::start(move |is| {
-        tell.send_replace(is);
+        tell.send_replace(Some(is));
     });
-    let first = remote_desktop(home, &mut rx, || drop(ready.send(Ok(())))).await;
-    let mut ended = match first {
-        Ok(ended) => ended,
-        Err(e) => {
-            let _ = ready.send(Err(e));
-            return;
-        }
-    };
-    while let Some(why) = ended {
-        let by_lock = tokio::time::timeout(LOCK_NEWS, locked.wait_for(|is| *is));
-        if !matches!(idle(&mut rx, by_lock).await, Some(Ok(Ok(_)))) {
-            tracing::warn!("remote desktop session ended: {why}");
-            return;
-        }
-        tracing::info!("no peer controls this device while its screen is locked ({why})");
+    let mut ready = Some(ready);
+    loop {
         let unlocked = async {
-            while *locked.borrow() {
-                let _ = locked.wait_for(|is| !*is).await;
+            let known = locked.wait_for(Option::is_some);
+            let _ = tokio::time::timeout(PORTAL_CHECK, known).await;
+            while *locked.borrow() == Some(true) {
+                let _ = locked.wait_for(|is| *is != Some(true)).await;
                 tokio::time::sleep(UNLOCKED).await;
             }
         };
         if idle(&mut rx, unlocked).await.is_none() {
             return;
         }
-        ended = match remote_desktop(home, &mut rx, || ()).await {
-            Ok(ended) => ended,
-            Err(e) => {
-                tracing::warn!("no remote desktop session after the screen was locked: {e}");
-                return;
+        let started = || {
+            if let Some(ready) = ready.take() {
+                let _ = ready.send(Ok(()));
             }
         };
+        let why = match remote_desktop(home, &mut rx, started).await {
+            Ok(None) => return,
+            Ok(Some(why)) | Err(why) => why,
+        };
+        let by_lock = tokio::time::timeout(LOCK_NEWS, locked.wait_for(|is| *is == Some(true)));
+        if !matches!(idle(&mut rx, by_lock).await, Some(Ok(Ok(_)))) {
+            match ready.take() {
+                Some(ready) => {
+                    let _ = ready.send(Err(why));
+                }
+                None => tracing::warn!("remote desktop session ended: {why}"),
+            }
+            return;
+        }
+        tracing::info!("no peer controls this device while its screen is locked ({why})");
     }
 }
 

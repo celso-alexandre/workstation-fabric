@@ -133,6 +133,12 @@ waited for the node's lock, buttons stuck after a drag, a strip that took a poin
 at rest, a peer picked by a made-up position, a late accept, the program could not
 be stopped while a question was open, questions that repeated, no key repeat,
 pictures side by side, and limits on what other programs send through the clipboard.
+After the second, on the lock screen, X11 and extra outputs: a start while the screen
+was locked asked GNOME at once, a session the user stopped came back if the screen
+was locked a few seconds later, a peer kept the input for a second after an EI
+connection broke, a name from a file in the home reached sway unchecked, a moved
+extra output was not reported, outputs could outlive `wsf` in three ways, and the
+viewer's window needed RandR.
 
 Not tried: any video from or to these machines, several monitors, fractional
 scaling, a touchpad, layouts other than US, suspend, lockers of sway, Hyprland and

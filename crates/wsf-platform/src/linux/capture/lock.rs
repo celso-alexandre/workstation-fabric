@@ -36,8 +36,8 @@ pub struct LockWatch {
 }
 
 impl LockWatch {
-    /// Calls `tell` with `true` when the screen is locked, or was already, and
-    /// `false` when it is not any more.
+    /// Calls `tell` with whether the screen is locked, now and whenever that
+    /// changes.
     pub fn start(tell: impl Fn(bool) + Send + 'static) -> std::io::Result<LockWatch> {
         let (stop, mut stopped) = oneshot::channel();
         let thread = std::thread::Builder::new()
@@ -50,9 +50,7 @@ impl LockWatch {
                         news = listen() => news,
                         _ = &mut stopped => return,
                     };
-                    if is {
-                        tell(true);
-                    }
+                    tell(is);
                     loop {
                         tokio::select! {
                             message = news.next() => match message.as_ref().map(locked) {

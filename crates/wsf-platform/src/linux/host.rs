@@ -69,7 +69,8 @@ pub fn display_host(home: &Path) -> Result<Box<dyn DisplayHost>> {
     });
     Ok(Box::new(LinuxHost {
         can_extend: virtuals || maker.is_some(),
-        displays: Displays::new(Driver(portal.clone(), maker))?,
+        displays: Displays::new(Driver(portal.clone(), maker.clone()))?,
+        maker,
         portal,
         waiting: Arc::default(),
     }))
@@ -438,7 +439,18 @@ struct LinuxHost {
     displays: Displays<Driver>,
     portal: Arc<Portal>,
     can_extend: bool,
+    maker: Option<Maker>,
     waiting: Arc<Mutex<Option<Waiting>>>,
+}
+
+impl Drop for LinuxHost {
+    /// The compositor's outputs outlive the program, whose end may come before
+    /// the thread that removes unused displays.
+    fn drop(&mut self) {
+        if let Some(maker) = &self.maker {
+            maker.clean();
+        }
+    }
 }
 
 impl LinuxHost {
@@ -577,6 +589,13 @@ impl Capture for Pictures {
             Pictures::Output(output) => output.next_frame(timeout),
         }
     }
+
+    fn screen(&self) -> Option<ScreenInfo> {
+        match self {
+            Pictures::Cast(_) => None,
+            Pictures::Output(output) => output.screen(),
+        }
+    }
 }
 
 struct Source {
@@ -594,7 +613,8 @@ impl VideoSource for Source {
     }
 
     fn screen(&self) -> Option<ScreenInfo> {
-        Some(whereabouts(&self.place, self.screen))
+        let screen = self.pipeline.screen();
+        screen.or_else(|| Some(whereabouts(&self.place, self.screen)))
     }
 }
 
