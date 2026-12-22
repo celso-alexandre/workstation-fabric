@@ -5416,6 +5416,7 @@ mod tests {
             kind: LineKind::Control,
             text: "control started aaaa (controller)".into(),
         }];
+        s.saved.kvm = false;
         let report = report(&s, &TimeZone::UTC);
         assert!(!report.contains("418"), "{report}");
         assert!(!report.contains("207"), "{report}");

@@ -70,8 +70,9 @@ enum Command {
     /// the settings from the flags only.
     Run(NodeArgs),
     /// Start the node in the background for `wsf console` and the app.
-    /// Reads service.json in the home; the flags can only turn capture on
-    /// and injection or discovery off.
+    /// Reads service.json in the home; without it capture is on (Windows and
+    /// macOS). The flags can only turn capture on and injection or discovery
+    /// off.
     Service(NodeArgs),
     /// Talk to the running service: run one command, or with none an
     /// interactive console.
@@ -130,7 +131,8 @@ struct NodeArgs {
     #[arg(long = "peer-addr")]
     peer_addrs: Vec<SocketAddr>,
     /// Capture the local keyboard and mouse to control peers (Windows
-    /// and macOS for now). Without it nothing hooks local input.
+    /// and macOS for now). Without it `wsf run` hooks no local input, and
+    /// `wsf service` does what service.json says.
     #[arg(long)]
     kvm: bool,
     /// Never let peers control this device, even with permission.
@@ -850,7 +852,8 @@ mod tests {
         let narrowed = effective(Some(all_on), &all);
         assert_eq!((narrowed.inject, narrowed.discovery), (false, false));
         assert!(effective(Some(all_off), &all).kvm);
-        // `wsf run` ignores the file.
-        assert_eq!(effective(None, &none), ServiceSettings::default());
+        // `wsf run` ignores the file and hooks nothing without --kvm.
+        let run = effective(None, &none);
+        assert_eq!((run.kvm, run.inject, run.discovery), (false, true, true));
     }
 }

@@ -143,7 +143,8 @@ pub struct PairingPrompt {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ServiceSettings {
-    /// Capture local input to control peers.
+    /// Capture local input to control peers. On by default where capture
+    /// exists (D72).
     pub kvm: bool,
     /// Let peers with permission control this device.
     pub inject: bool,
@@ -154,7 +155,7 @@ pub struct ServiceSettings {
 impl Default for ServiceSettings {
     fn default() -> ServiceSettings {
         ServiceSettings {
-            kvm: false,
+            kvm: cfg!(any(windows, target_os = "macos")),
             inject: true,
             discovery: true,
         }
@@ -759,6 +760,13 @@ mod tests {
             &self.events
         }
         fn shutdown(&self) {}
+    }
+
+    #[test]
+    fn a_service_without_a_settings_file_captures_input_where_it_can() {
+        let settings = ServiceSettings::load(Path::new("no-such-home")).unwrap();
+        assert_eq!(settings.kvm, !cfg!(target_os = "linux"));
+        assert!(settings.inject && settings.discovery);
     }
 
     fn server() -> Server<Echo> {

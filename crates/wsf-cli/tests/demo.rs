@@ -122,10 +122,13 @@ impl Drop for Wsf {
     }
 }
 
+/// An empty home whose services leave the keyboard and mouse of whoever runs
+/// the tests alone.
 fn temp_home(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("wsf-demo-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("service.json"), r#"{"kvm":false}"#).unwrap();
     dir
 }
 

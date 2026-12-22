@@ -6,6 +6,14 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- "Control other devices from this keyboard and mouse" is on by default on
+  Windows and macOS, so the pointer moves to a connected device without a
+  visit to Settings. It stays off where a setting was changed before with
+  this one off. A Mac asks for Input Monitoring and Accessibility at the next
+  start.
+
 ## [0.2.0] - 2026-12-22
 
 Paired computers can now play each other's sound, send each other files, and

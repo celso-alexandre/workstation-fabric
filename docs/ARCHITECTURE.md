@@ -174,7 +174,7 @@ data directory (`%LOCALAPPDATA%\workstation-fabric`,
 | `layout.json` | Where peers sit relative to this device (left, right, above, below), and what local monitors show: slot, peer, monitor, and a virtual display mode or a screen of the peer; the key map for keys sent to each peer, by key name (`keys`); the sounds of peers played here, with volume and mute (`listens`) |
 | `contexts.json` | This device's parts of workstation contexts: per context its ID (32 hex digits), name, the other devices it names, the setup switching sets (what `layout.json` holds), the peers the clipboard is paused with while it is active (`clipboard_off`) and when it was saved; and the active context (`active`). Never another device's part |
 | `wsf.lock` | Exclusive lock held by the running node (`std::fs::File::try_lock`) |
-| `service.json` | What `wsf service` starts with: `kvm`, `inject`, `discovery` (`settings` changes it). Missing: `kvm` off, the others on. `wsf run` ignores it |
+| `service.json` | What `wsf service` starts with: `kvm`, `inject`, `discovery` (`settings` changes it). Missing: all on, `kvm` only where capture exists (Windows and macOS). `wsf run` ignores it |
 | `control.sock` | macOS and Linux only: the local control socket of the running node, mode 0600, removed when it stops and replaced when a node starts. On Windows the channel is a named pipe instead (see [SECURITY.md](SECURITY.md#local-control-channel)) |
 | `portal-restore-token` | Linux on Wayland only: the RemoteDesktop portal restore token, replaced after every session start. Mode 0600 |
 | `screencast-token-*` | Linux on Wayland only: one ScreenCast portal restore token per shared screen and per virtual display, replaced after every start. Mode 0600 |
@@ -204,14 +204,15 @@ y/N. `quit` leaves it; `shutdown` stops the service. With no service running
 it says to start `wsf service` or the app.
 
 Settings: `wsf run` takes them from its flags only. `wsf service` reads
-`service.json` (`{"kvm":false,"inject":true,"discovery":true}`, these values
-when the file is missing); its `--kvm` can only turn capture on, `--no-inject`
-and `--no-discovery` only turn those off. The `settings` command prints the
+`service.json` (`{"kvm":true,"inject":true,"discovery":true}`, these values
+when the file or one of them is missing, except `kvm` off on Linux; D72); its
+`--kvm` can only turn capture on, `--no-inject` and `--no-discovery` only turn
+those off. The `settings` command prints the
 file and what is in effect, and `settings kvm|inject|discovery on|off`
 rewrites the file atomically for the next start of `wsf service`.
 
 `--kvm` (or `"kvm": true`) installs local input capture (Windows and macOS for
-now); without it nothing hooks local input. Injection is on wherever an
+now); without either nothing hooks local input. Injection is on wherever an
 injector exists; `--no-inject` turns it off. The screen layout is re-read
 every 2 s and announced to peers when it changes, if anything needs it: input
 or displays. `view`, `unview` and `displays` assign what local monitors show

@@ -44,9 +44,12 @@ works on a Mac.
 Tests that touch real keyboard, mouse or cursor are ignored and also skip
 unless `WSF_LIVE_INPUT_TESTS=1` is set. Never set it on a machine someone is
 working on, and never run `wsf run --kvm` or the console `control` command
-there. Tests that use the GPU or open a window over a monitor (names starting
-with `gpu_`) are ignored too and need `WSF_LIVE_GPU_TESTS=1`; they take no
-input and no focus, but ask whoever uses the machine first. Tests that capture
+there. `wsf service`, and the app that starts it, hook the keyboard and mouse
+by default on Windows and macOS: before starting either there, write
+`{"kvm":false}` to `service.json` in the scratch home. Tests that use the GPU
+or open a window over a monitor (names starting with `gpu_`) are ignored too
+and need `WSF_LIVE_GPU_TESTS=1`; they take no input and no focus, but ask
+whoever uses the machine first. Tests that capture
 a real display or add a virtual one need `WSF_LIVE_DISPLAY_TESTS=1`: they
 record what is on the screen and rearrange the desktop, so run them only on a
 machine nobody is using. Tests that play or record sound through real devices

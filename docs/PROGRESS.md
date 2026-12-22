@@ -789,7 +789,8 @@ under test. Nothing here hooks input, captures a screen or needs a second
 machine; `--test-display` keeps the displays synthetic. Use a scratch home so
 the real one stays untouched.
 
-1. Start it: `wsf --home <scratch> service --test-display --no-inject`.
+1. Write `{"kvm":false}` to `<scratch>/service.json`, then start it:
+   `wsf --home <scratch> service --test-display --no-inject`.
    Among its first lines it prints `listening ...` and `id ...`; it reads no
    input.
 2. In a second terminal: `wsf --home <scratch> console status`. It prints the
@@ -868,9 +869,9 @@ input unless a step says so.
 Starts only when the person at the machines agrees; the emergency hotkey works
 throughout.
 
-1. PC Settings: turn on "Control other devices from this keyboard and mouse"
-   ("Applies after a restart" appears), then Restart the service. Diagnostics:
-   "Capture keyboard and mouse" says ok.
+1. PC Settings: "Control other devices from this keyboard and mouse" is on
+   (the default since D72; else turn it on and Restart the service).
+   Diagnostics: "Capture keyboard and mouse" says ok.
 2. PC Displays, Show a display…: the Mac, monitor 2, a new virtual display at
    the monitor's size and 60 Hz, Show. The Mac's virtual display appears on
    monitor 2; the page lists it with its counters, which change every second.
@@ -1160,6 +1161,9 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
    beside them. Those changes do not touch sessions. Not found: whether the
    duplicate-session rule (`Inner::register`) can leave one side without a
    session for longer than 20 s when both devices dial at once under load.
+   It failed the same way once more on 2026-12-21, in a `scripts/check.sh` run
+   with no other build beside it; 0 of 20 runs of the test alone failed
+   afterwards, four at a time.
 
 ### Not tried yet
 

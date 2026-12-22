@@ -718,8 +718,9 @@ hardware-test workflow and the console demo tests keep working. Supersedes D7.
   fetch a new one, instead of deltas: a few kilobytes at human rates, and no
   client can miss an update.
 - Settings the app needs to change before a start (`kvm`, `inject`,
-  `discovery`) live in `service.json`. Capture stays off unless asked for.
-  `wsf run` ignores the file so its behaviour does not change.
+  `discovery`) live in `service.json`. Capture is on unless turned off (D72; it
+  was off until 2026-12-21). `wsf run` ignores the file so its behaviour does
+  not change.
 - Pairing prompts have ids. An answer names the prompt it answers, so a dialog
   left open on a stale prompt cannot accept a newer pairing.
 
@@ -2721,3 +2722,30 @@ Rejected: waiting for the threads (one may be stuck in the OS, the reason for
 not waiting); fewer libraries at start (Direct3D is one of many).
 
 Would change: a step at exit that needs a library's own cleanup.
+
+## D72. The service captures the keyboard and mouse by default (2026-12-21)
+
+Without `service.json`, `wsf service` captures local input on Windows and
+macOS. "Control other devices from this keyboard and mouse" in Settings turns
+it off. Changes D37, which kept capture off unless asked for.
+
+- With capture off, a device can be paired, placed and shown on a monitor
+  while the pointer stays on this one, and nothing on the monitor says why.
+  Version 0.2.0 was used that way.
+- Capture alone sends nothing. Control still needs the peer's permission, and
+  a placement, a picture on a monitor or the Control action to start it.
+- A `service.json` that says `"kvm": false` keeps it off. The file holds all
+  three settings, so a home where another one was changed before keeps
+  capture off too: the two cases look the same.
+- Linux stays off. It has no capture yet, and on would only show as a fault
+  in Diagnostics.
+- `wsf run` still captures only with `--kvm`.
+- The cost on a Mac: its first start asks for Input Monitoring and
+  Accessibility even if the Mac is only ever controlled.
+
+Rejected: on by default only on Windows (the same dead end on a Mac that
+controls); turning it on when a device is placed or shown (a hook that
+appears as a side effect of another action).
+
+Would change: capture on Linux, which would then be on too; the prompts
+putting off people who only want their Mac controlled.

@@ -157,8 +157,10 @@ Closing the window keeps both running. Starting it again brings the window up.
 window (counted from 0) and `--no-focus` opens it without taking the focus.
 
 `wsf service` takes the same options as `wsf run` and also reads
-`service.json` in the home (`settings kvm on`, `settings inject off` and
-`settings discovery off` change it; they apply at its next start). `wsf run`
+`service.json` in the home (`settings kvm off`, `settings inject off` and
+`settings discovery off` change it; they apply at its next start). Without that
+file it captures the keyboard and mouse on Windows and macOS, so that the
+pointer can move to a connected device. `wsf run`
 ignores that file and serves the same channel, so `wsf console` works with it
 too.
 

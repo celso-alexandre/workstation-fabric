@@ -110,6 +110,10 @@ that allows it.
 - Both sides send keepalives every 100 ms and end the episode after 500 ms
   of silence, so a dead network releases the receiver's keys and restores
   the controller's local input within about half a second.
+- On Windows and macOS the service hooks the keyboard and mouse by default
+  (D72); a switch in Settings turns that off. While no peer is controlled,
+  captured keys are dropped and the pointer only feeds the edge detection;
+  neither is sent to a peer or logged.
 - Suppression is a lease, not a flag: hooks swallow local input only until a
   deadline the controller renews every 100 ms (750 ms lease). If the
   process's async runtime hangs, local input returns on its own.
@@ -188,7 +192,7 @@ cannot tell a mapped key from a pressed one.
   Protection Override on 27.3, where macOS shows a persistent menu bar
   indicator while it is in use.
 - `wsf run` reports which of Accessibility, Input Monitoring and Post Event
-  are missing. Injection and `--kvm` call Apple's request functions once
+  are missing. Injection and capture call Apple's request functions once
   (`CGRequestPostEventAccess`, `CGRequestListenEventAccess`,
   `AXIsProcessTrustedWithOptions` with the prompt option); the user grants or
   refuses each. Nothing tries to skip, script or pre-approve a prompt.
