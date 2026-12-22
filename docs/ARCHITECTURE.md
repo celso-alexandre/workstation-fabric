@@ -173,6 +173,7 @@ data directory (`%LOCALAPPDATA%\workstation-fabric`,
 | `peers.json` | Paired peers: id, name, paired time, last addresses, the permissions to control, view, extend, share the clipboard, hear the sound and hear the microphone, and save, switch, rename and delete this device's parts of contexts (`allow_contexts`) |
 | `layout.json` | Where peers sit relative to this device (left, right, above, below), and what local monitors show: slot, peer, monitor, and a virtual display mode or a screen of the peer; the key map for keys sent to each peer, by key name (`keys`); the sounds of peers played here, with volume and mute (`listens`) |
 | `contexts.json` | This device's parts of workstation contexts: per context its ID (32 hex digits), name, the other devices it names, the setup switching sets (what `layout.json` holds), the peers the clipboard is paused with while it is active (`clipboard_off`) and when it was saved; and the active context (`active`). Never another device's part |
+| `appearance.json` | The app's look: the mode, a theme for dark and one for light, the user's own themes, text and layout (D79). Only `wsf-app` reads and writes it. What cannot be read in it is reported, and the file copied to `appearance.invalid.json` first |
 | `transfers.json` | The last 100 finished file transfers, sent and received, without the files: what the Clipboard page lists. Written without a sync after each one ends; a damaged one is ignored (D74) |
 | `clipboard/<n>/` | Files of received clips, one folder each, while they can still be pasted or copied again (D76). Deleted when the node stops, and at the next start after a crash. Mode 0700 on Unix |
 | `wsf.lock` | Exclusive lock held by the running node (`std::fs::File::try_lock`) |
@@ -322,7 +323,7 @@ Inside the crate:
   rows, the Arrangement canvas (monitors to scale, placed devices beside the
   edge of the monitors' bounding box) and the pointer sentences, the display
   rows and the chooser's `view` lines, the preset and key rows of a key map,
-  the abilities, the event filter and the text of "Copy a report" (local
+  the abilities, the event filter and the text of "Copy report" (local
   times through `jiff`), the Contexts page (context cards with their items'
   live states, clipboard switches and devices, the report rows, the line
   shown while an operation waits for devices, the typed name's checks, the
@@ -334,12 +335,31 @@ Inside the crate:
   at most 40 characters, the caret at the end, the UTF-16 offsets and the
   marked (composing) range that input methods use, adapted from GPUI's
   `examples/input.rs`.
+- `appearance`: the themes and the look, without GPUI types: the 19 built-in
+  themes, the roles derived from a theme's seven colors, the checks that text
+  can be read, the user's own copies, `appearance.json` and theme files (D79).
+- `ui/kit`: the design system. `Theme` has the colors by what they are for,
+  `Type` the text sizes, and `Ui` builds every control: buttons, switches,
+  sliders, segmented controls, rows, groups, notices, the focus ring. A page
+  names a role and sets no color or text size of its own. `px` multiplies by
+  the zoom, so every length of a page follows it.
+- `ui/shell`: what is around a page: the sidebar, the banners above the
+  scrolling page (the service, another device in control, errors), the messages
+  at the foot, dialogs, menus and the parts that fold. `ui/icons` and `ui/art`
+  hold the line icons and the picture of the two screens as SVG in the code.
+- `ui/devices`, `clipboard`, `arrangement`, `displays`, `sound`, `keymaps`,
+  `contexts`, `diagnostics`, `settings`, `look` (Settings > Appearance): a page
+  each. `ui/dialogs` has the dialogs and the pairing question, `ui/text` the
+  one-line text field.
 - `ui`: the `Store` entity (the last snapshot, the connection state, the
   bridge, the open window, at most 200 event lines, the files sent from here
-  until their result was shown), and the `MainWindow`
-  view: the left rail, the banners, the pages (Devices, Clipboard, Arrangement,
-  Displays, Sound, Key maps, Contexts, Diagnostics, Settings) and the pairing
-  dialog as a modal layer. The Contexts page's name field (save and rename)
+  until their result was shown, the look, and the lines of access, control and
+  sound changes no snapshot confirmed yet), and the state of the `MainWindow`
+  view. A switch whose line waits is dimmed and shows what the last snapshot
+  said; the wait ends with the first snapshot after the reply, with an error, or
+  3 s after the reply. Only the volume slider shows the new value at once. The
+  one-line field (a context's name, a program's arguments, a theme's name, a
+  color)
   is a focusable element whose canvas registers `MainWindow` as GPUI's input
   handler during paint, so typing, dead keys and input methods arrive through
   the platform's text input; a key-down handler takes Backspace, Enter (send)
@@ -348,9 +368,8 @@ Inside the crate:
   page shows it while the snapshot says an operation waits and the report has
   not changed, else a general line, and the operation buttons are off. The
   tray's "Save current setup…" sets a flag in the store that the window takes
-  when it opens or is already open. One context card is open at a time (a
-  disclosure button with its expanded state), the active one until another
-  is opened. "Open an app…" and "Other app…" ask GPUI's `prompt_for_paths`
+  when it opens or is already open. What a context sets is folded under its
+  card; what the last switch did stands above it. "Open an app…" and "Other app…" ask GPUI's `prompt_for_paths`
   for one file (on macOS also a folder, so an app bundle can be chosen;
   on Linux it goes through the portal); the chosen path becomes one quoted
   console line. "Find monitors" sends `monitors`; the store marks it as
@@ -358,14 +377,15 @@ Inside the crate:
   shows no notice for it. A service event when an operation starts waiting
   (`ContextWaiting`) brings a new snapshot, so the busy line shows for
   operations started anywhere. Choices are segmented controls exposed as radio groups, presets as
-  check boxes. The Arrangement canvas is drawn, not dragged: placement is
+  switches. The Arrangement canvas is drawn, not dragged: placement is
   chosen per device with Left, Right, Above, Below or Nowhere. In the
   Displays chooser a size is the size the display looks like: "Sharp text
   (HiDPI)" doubles the pixels in each direction and adds `x2` (2560×1440 at
   60 Hz becomes `5120x2880@60x2`), while the console's own `x2` keeps the
-  pixels and only doubles the scale. Colours are the
-  mockups', light or dark from `window.appearance()` and redrawn when it
-  changes. One 1 s timer runs while something on screen changes with time alone:
+  pixels and only doubles the scale. Dark or light
+  comes from the look, or from `window.appearance()` when it follows the system.
+  Reduced motion and high contrast come from `wsf_platform::accessibility`, read
+  when the window opens, gets the focus or changes its appearance. One 1 s timer runs while something on screen changes with time alone:
   the pairing countdown on the Devices page, the speed of a file on the
   Clipboard page, a message that goes away after 8 s. The store never shows the
   reply of `file send`; it takes the transfer's number from it
@@ -399,10 +419,11 @@ On Windows `build.rs` puts `icons/workstation-fabric.ico` into `wsf-app.exe`
 as icon 1. GPUI loads that one for its windows, and Windows shows it on the
 taskbar and the shortcuts.
 
-`examples/render_pages.rs` (feature `render`, Linux) draws every page, light
-and dark, the Clipboard page empty, the messages about sent files, the Contexts page with its name field open, and the pairing dialog
-from a fixture snapshot into PNG files with
-GPUI's headless renderer, for review without a window or a screen.
+`examples/render_pages.rs` (feature `render`, Linux) draws every page, light and
+dark, in several states (offline, idle, controlled, many devices, long names, no
+device), with every dialog, other themes and large text, from a fixture snapshot
+into PNG files with GPUI's headless renderer, for review without a window or a
+screen. `--size` sets the window, `--only` picks files by name.
 
 ## Software KVM (Phase 2a)
 

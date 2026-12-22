@@ -13,7 +13,7 @@ never run on real hardware is listed in [PROGRESS.md](PROGRESS.md), and every
 feature is reachable from the app.
 
 1. **Interface (Phase 5):** the background service, the tray and menu bar, and
-   the main window, as in the [mockups](mockups/interface.html). The toolkit
+   the main window, first as in the [mockups](mockups/interface.html), redrawn since (D78). The toolkit
    trial of [DECISIONS.md](DECISIONS.md) D11 chose GPUI. Built on 2026-12-17
    (D37, D38); its manual tests on real machines are in [PROGRESS.md](PROGRESS.md).
 2. **Build, release and update:** the release workflow on `main` produces an

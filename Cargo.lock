@@ -7551,6 +7551,8 @@ dependencies = [
  "image",
  "jiff",
  "ksni",
+ "serde",
+ "serde_json",
  "tokio",
  "tray-icon",
  "wsf-core",

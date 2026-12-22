@@ -7,7 +7,8 @@
 //!            [--size <width>x<height>] [--only <text>]
 //!
 //! `--size` is the window of every render that shows a page as it opens (1100x720
-//! if not given), `--only` keeps the files whose name contains the text.
+//! if not given), `--only` keeps the files whose name contains
+//! one of the texts between commas.
 //! `WSF_RENDER_FONT` names the interface font and `WSF_RENDER_FONT_DIR` a folder
 //! with its files; without them it is DejaVu Sans.
 
@@ -28,6 +29,7 @@ mod linux {
     use std::sync::Arc;
 
     use gpui::{AppContext, HeadlessAppContext, px, size};
+    use wsf_app::appearance::{Corners, Density, Mode, Role, parse_hex};
     use wsf_app::bridge::{Bridge, FromService, ServiceState};
     use wsf_app::model::{self, Now, Updates};
     use wsf_app::ui::{MainWindow, Page, Store};
@@ -36,8 +38,8 @@ mod linux {
         ClipInfo, ClipKind, ClipPeer, ClipProblem, ClipState, Pixels, encode_png,
     };
     use wsf_core::context::{
-        Action, ContextAction, ContextId, ContextItem, ContextReport, DeviceOutcome, DeviceReport,
-        ItemKind, ItemReport,
+        Action, ContextAction, ContextItem, ContextReport, DeviceOutcome, DeviceReport, ItemKind,
+        ItemReport,
     };
     use wsf_core::control::{
         AudioInfo, AudioOutputInfo, ContextInfo, DeviceInfo, DisplayInfo, EventLine, KeyMapInfo,
@@ -567,7 +569,7 @@ mod linux {
             error: error.map(String::from),
         };
         ContextReport {
-            id: ContextId([0x3f; 16]),
+            id: WORK.parse().expect("a context's ID"),
             name: "Work".into(),
             op: ContextAction::Switch,
             devices: vec![
@@ -806,7 +808,7 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
         height: f32,
         path: &Path,
     ) {
-        render_with(cx, snapshot, page, dark, edit, |_| {}, height, path);
+        render_with(cx, snapshot, page, dark, edit, |_, _| {}, height, path);
     }
 
     /// `view_edit` changes the window after it opened.
@@ -817,13 +819,14 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
         page: Page,
         dark: bool,
         edit: impl FnOnce(&mut Store),
-        view_edit: impl FnOnce(&mut MainWindow),
+        view_edit: impl FnOnce(&mut MainWindow, &mut gpui::Context<MainWindow>),
         height: f32,
         path: &Path,
     ) {
         let options = OPTIONS.get().expect("set at start");
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-        if !name.is_some_and(|n| n.contains(&options.only)) {
+        let wanted = |name: String| options.only.split(',').any(|part| name.contains(part));
+        if !name.is_some_and(wanted) {
             return;
         }
         // 720 is a window as it opens; a taller one shows a whole page.
@@ -850,17 +853,163 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 cx.new(|cx| {
                     let mut view = MainWindow::new(store, window, cx);
                     view.show(page, dark);
-                    view_edit(&mut view);
+                    view_edit(&mut view, cx);
                     view
                 })
             })
             .expect("open an offscreen window");
+        cx.run_until_parked();
+        // "focus" pictures: the keyboard moved to the first control of the page.
+        if path.to_string_lossy().contains("-focus-") {
+            for _ in 0..11 {
+                let tab = gpui::Keystroke::parse("tab").expect("a key");
+                let moved = cx.update_window(window.into(), |_, window, cx| {
+                    window.dispatch_keystroke(tab, cx)
+                });
+                moved.expect("the window is open");
+            }
+        }
+        // What fades in is there.
+        cx.advance_clock(std::time::Duration::from_secs(1));
+        let _ = cx.update_window(window.into(), |_, window, _| window.refresh());
         cx.run_until_parked();
         let image = cx
             .capture_screenshot(window.into())
             .expect("render the window");
         image.save(path).expect("write the PNG");
         println!("{}", path.display());
+    }
+
+    /// Dialogs, unfolded parts, messages, and the Appearance page with other
+    /// themes and sizes.
+    fn more(cx: &mut HeadlessAppContext, dir: &Path, dark: bool) {
+        let theme = if dark { "dark" } else { "light" };
+        let mac = DeviceId([0xaa; 32]);
+        for dialog in ["pair", "access", "connection", "unpair", "echo", "show"] {
+            let path = dir.join(format!("dialog-{dialog}-{theme}.png"));
+            let open = |view: &mut MainWindow, _: &mut gpui::Context<MainWindow>| {
+                view.open_for_render(dialog, mac)
+            };
+            render_with(
+                cx,
+                fixture(false),
+                Page::Devices,
+                dark,
+                |_| {},
+                open,
+                720.,
+                &path,
+            );
+        }
+        for (page, key) in [
+            (Page::Displays, "shown-unview-2-stream"),
+            (Page::Sound, "sound-diagnostics"),
+            (Page::Diagnostics, "events"),
+        ] {
+            let path = dir.join(format!("{}-unfolded-{theme}.png", page.slug()));
+            let open = |view: &mut MainWindow, _: &mut gpui::Context<MainWindow>| view.unfold(key);
+            render_with(cx, fixture(false), page, dark, |_| {}, open, 1000., &path);
+        }
+        for (page, menu) in [
+            (Page::Contexts, format!("context-{WORK}-more")),
+            (Page::Sound, format!("sound-{mac}-audio-to")),
+        ] {
+            let path = dir.join(format!("{}-menu-{theme}.png", page.slug()));
+            let open = |view: &mut MainWindow, _: &mut gpui::Context<MainWindow>| {
+                view.open_menu(&menu);
+            };
+            render_with(cx, fixture(false), page, dark, |_| {}, open, 720., &path);
+        }
+        cx.update(wsf_app::ui::bind_keys);
+        for page in [Page::Devices, Page::Sound, Page::Appearance] {
+            let path = dir.join(format!("{}-focus-{theme}.png", page.slug()));
+            render(cx, fixture(false), page, dark, |_| {}, 720., &path);
+        }
+        let path = dir.join(format!("appearance-full-{theme}.png"));
+        render(
+            cx,
+            fixture(false),
+            Page::Appearance,
+            dark,
+            |_| {},
+            1360.,
+            &path,
+        );
+        let path = dir.join(format!("appearance-color-{theme}.png"));
+        let open = |view: &mut MainWindow, cx: &mut gpui::Context<MainWindow>| view.edit_accent(cx);
+        render_with(
+            cx,
+            fixture(false),
+            Page::Appearance,
+            dark,
+            |_| {},
+            open,
+            1360.,
+            &path,
+        );
+        // A picked theme, a copy of the user's own, and large text; once is
+        // enough, they set their own scheme.
+        if !dark {
+            return;
+        }
+        type Look = fn(&mut Store);
+        let mocha: Look = |s| pick(s, "catppuccin-mocha");
+        let custom: Look = |s| {
+            let look = &mut s.appearance;
+            let color = |code| parse_hex(code).expect("a color");
+            look.edit(true, |t| {
+                t.colors[Role::Accent as usize] = color("#ffe14d");
+                t.colors[Role::Background as usize] = color("#000000");
+                t.colors[Role::Sidebar as usize] = color("#000000");
+                t.colors[Role::Text as usize] = color("#ffffff");
+                t.contrast = 100;
+            })
+            .expect("a readable theme");
+            look.rename(true, "High contrast").expect("a free name");
+            s.system.high_contrast = true;
+        };
+        let large: Look = |s| {
+            s.appearance.text.size = 19;
+            s.appearance.layout.zoom = 125;
+            s.appearance.layout.density = Density::Roomy;
+            s.appearance.layout.corners = Corners::Round;
+        };
+        let compact: Look = |s| {
+            s.appearance.text.size = 13;
+            s.appearance.layout.density = Density::Compact;
+            s.appearance.layout.corners = Corners::Square;
+        };
+        for (name, look) in [
+            ("mocha", mocha),
+            ("custom", custom),
+            ("large", large),
+            ("compact", compact),
+        ] {
+            for page in Page::ALL.into_iter().chain([Page::Appearance]) {
+                let path = dir.join(format!("{}-{name}.png", page.slug()));
+                render(cx, fixture(false), page, true, look, 720., &path);
+            }
+            let path = dir.join(format!("appearance-full-{name}.png"));
+            render(
+                cx,
+                fixture(false),
+                Page::Appearance,
+                true,
+                look,
+                1360.,
+                &path,
+            );
+        }
+    }
+
+    fn pick(store: &mut Store, id: &str) {
+        store.appearance.mode = Mode::Dark;
+        let themes = store.appearance.themes(true);
+        let theme = themes
+            .iter()
+            .find(|t| t.id == id)
+            .expect("a built-in theme");
+        store.appearance.pick(theme);
     }
 
     pub fn main() {
@@ -885,7 +1034,7 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
         }
         for dark in [false, true] {
             let theme = if dark { "dark" } else { "light" };
-            for page in Page::ALL {
+            for page in Page::ALL.into_iter().chain([Page::Appearance]) {
                 let path = dir.join(format!("{}-{theme}.png", page.slug()));
                 render(&mut cx, fixture(false), page, dark, |_| {}, 720., &path);
             }
@@ -926,7 +1075,7 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 Page::Clipboard,
                 dark,
                 |_| {},
-                |view| view.list_files(true),
+                |view, _| view.list_files(true),
                 1100.,
                 &path,
             );
@@ -955,18 +1104,20 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 1300.,
                 &path,
             );
-            // The whole Contexts page, and with the save field open as the
-            // tray's "Save current setup…" opens it.
+            // The whole Contexts page with "Work" unfolded, and with the save
+            // field open as the tray's "Save current setup…" opens it.
             let path = dir.join(format!("contexts-full-{theme}.png"));
-            render(
+            render_with(
                 &mut cx,
                 fixture(false),
                 Page::Contexts,
                 dark,
                 |_| {},
-                1600.,
+                |view, _| view.open_card(WORK),
+                2100.,
                 &path,
             );
+            more(&mut cx, &dir, dark);
             let path = dir.join(format!("contexts-save-{theme}.png"));
             render(
                 &mut cx,
@@ -985,8 +1136,8 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 Page::Contexts,
                 dark,
                 |_| {},
-                |view| view.choose_input(WORK, "GSM-5b7f-0", 0x12),
-                1900.,
+                |view, _| view.choose_input(WORK, "GSM-5b7f-0", 0x12),
+                2100.,
                 &path,
             );
             // A monitor that lists no inputs: the standard ones offered.
@@ -997,8 +1148,8 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 Page::Contexts,
                 dark,
                 |_| {},
-                |view| view.choose_input(WORK, "AOC-2402-0", 0x1B),
-                1900.,
+                |view, _| view.choose_input(WORK, "AOC-2402-0", 0x1B),
+                2100.,
                 &path,
             );
             // The Arguments field after "Open an app…", with a long line typed:
@@ -1010,14 +1161,14 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 Page::Contexts,
                 dark,
                 |_| {},
-                |view| {
+                |view, _| {
                     view.type_arguments(
                         WORK,
                         "/usr/share/code/code",
                         "--new-window --profile Work \"/home/user/Projects/Quarterly report\" --goto notes.md:12",
                     )
                 },
-                1900.,
+                2100.,
                 &path,
             );
             // "Gaming" opened instead of the active "Work".
@@ -1028,7 +1179,7 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 Page::Contexts,
                 dark,
                 |_| {},
-                |view| view.open_card(GAMING),
+                |view, _| view.open_card(GAMING),
                 1100.,
                 &path,
             );
@@ -1062,7 +1213,7 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 Page::Settings,
                 dark,
                 |_| {},
-                1500.,
+                1800.,
                 &path,
             );
             let path = dir.join(format!("pairing-{theme}.png"));
@@ -1084,7 +1235,7 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                     dark,
                     move |s| s.updates = updates,
                     // Tall enough to show the Updates card at the end of the page.
-                    1500.,
+                    1800.,
                     &path,
                 );
             }

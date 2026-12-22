@@ -99,19 +99,21 @@ For ARM Linux there is a `.tar.gz` with the
 
 Open Workstation Fabric on both, connected to the same network.
 
-1. On one computer, open **Devices** and choose **Pair…**.
-2. On the other, choose **Pair** beside the first one, under **On this network**.
+1. On one computer, open **Devices**, choose **Pair device** and then **Accept
+   requests for 2 min**.
+2. On the other, choose **Pair device** too, and **Pair** beside the first one.
 3. Check that both show the same six-digit code, then confirm on both.
 
 ### 2. Allow what the other computer may do
 
 Pairing alone allows nothing. On the computer that will be used from the other
 one, open **Devices**, select the other computer and turn on what you want.
+**All permissions** there lists every one with what it means.
 
 ### 3. Share the keyboard and mouse
 
-1. On the computer you want to control, turn on **Control this keyboard and
-   mouse** for the other one.
+1. On the computer you want to control, turn on **Keyboard & mouse** for the
+   other one.
 2. On the computer whose keyboard and mouse you use, open **Arrangement** and
    choose where the other one sits: left, right, above or below.
 3. Push the pointer past that edge of the screen. Come back the same way.
@@ -123,18 +125,20 @@ To take the keyboard and mouse back at any time, press **Ctrl+Alt+Shift+F12**
 
 | To do this | Turn this on, on the other computer | Then, on this one |
 |---|---|---|
-| Use a monitor here as an extra monitor of the other computer | Add virtual displays | **Devices > Show a display… > A new virtual display** |
-| See a screen the other computer already has | View this PC's screens | **Devices > Show a display…**, then pick the screen |
+| Use a monitor here as an extra monitor of the other computer | Add virtual displays | **Devices > Show display > A new virtual display** |
+| See a screen the other computer already has | View this PC's screens | **Devices > Show display**, then pick the screen |
 | Share the clipboard | Share the clipboard, on both computers. For files also Send files here | Copy text, an image or files (up to 200 MB) on one, paste on the other. **Clipboard** lists the last copies |
-| Hear the other computer | Hear this PC's sound | **Devices > Play its sound here**; volume and mute are on **Sound** |
+| Hear the other computer | Hear this PC's sound | **Sound > System sound**, with its volume and mute |
 | Use the other computer's microphone | Hear this PC's microphone | Turn it on under **Sound** |
 | Send a file | Send files here | **Clipboard > Send a file…**; it lands in Downloads. The page shows the progress and what became of each file |
-| Switch whole setups | May switch contexts here | **Contexts > Save current setup…**, then switch there or from the tray |
+| Switch whole setups | May switch contexts here | **Contexts > Save current setup**, then switch there or from the tray |
 
 When you control a Mac from a PC, open **Key maps** and turn on **Ctrl is
 Command** so that Ctrl+C and Ctrl+V copy and paste.
 
 While another computer plays a Mac's sound, the Mac's own speakers are silent.
+
+**Settings > Appearance** has the themes, the text size and the zoom of the app.
 
 Closing the window keeps the connections running. The tray or menu bar icon
 opens it again, and **Quit** there stops everything. To start the app with the
@@ -188,7 +192,7 @@ Turn off **Start when I sign in** and quit the app from its icon first.
 - **Clicks do nothing in one window on a controlled Windows PC.** Windows does
   not let other programs control apps that run as administrator.
 - **Something else.** **Diagnostics** shows what runs and what is missing, and
-  **Copy a report** collects it for an
+  **Copy report** collects it for an
   [issue](https://github.com/gabaeba/workstation-fabric/issues).
 
 ## Build from source

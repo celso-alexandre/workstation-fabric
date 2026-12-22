@@ -248,6 +248,23 @@ fn capability_word(what: Capability) -> &'static str {
 }
 
 impl Command {
+    /// Whether the app marks the change as on its way until the service shows
+    /// it: access, control, pairing and what plays or runs here.
+    pub fn needs_confirmation(&self) -> bool {
+        matches!(
+            self,
+            Command::Allow { .. }
+                | Command::Control(_)
+                | Command::Stop
+                | Command::Release
+                | Command::Pair(_)
+                | Command::Unpair(_)
+                | Command::Listen { .. }
+                | Command::Mute { .. }
+                | Command::Setting { .. }
+        )
+    }
+
     pub fn line(&self) -> String {
         match self {
             Command::Control(id) => format!("control {id}"),
@@ -452,6 +469,15 @@ pub fn peer_name(snapshot: &Snapshot, id: &DeviceId) -> String {
     peer.map_or_else(|| id.short(), |p| p.peer.name.clone())
 }
 
+/// A paired device's name, with its short ID if another one has the same.
+pub fn peer_label(snapshot: &Snapshot, peer: &PeerInfo) -> String {
+    let mut others = snapshot.peers.iter();
+    match others.any(|p| p.peer.id != peer.peer.id && p.peer.name == peer.peer.name) {
+        true => format!("{} ({})", peer.peer.name, short_id(&peer.peer.id)),
+        false => peer.peer.name.clone(),
+    }
+}
+
 /// The local monitors that show `id`, counted from 1 as `view` takes them.
 pub fn monitors_showing(snapshot: &Snapshot, id: &DeviceId) -> Vec<usize> {
     let mut monitors: Vec<usize> = snapshot
@@ -512,6 +538,127 @@ impl PermissionRow {
             on: !self.on,
         }
     }
+}
+
+/// A permission in the few words of the Devices page, which shows the four
+/// that matter most; the rest stands in the dialog with all of them.
+pub fn permission_in_short(what: Capability) -> Option<&'static str> {
+    match what {
+        Capability::Control => Some("Keyboard & mouse"),
+        Capability::View => Some("View screens"),
+        Capability::Clipboard => Some("Share clipboard"),
+        Capability::Microphone => Some("Microphone"),
+        _ => None,
+    }
+}
+
+/// What an entry of "Live activity" is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActivityKind {
+    /// A display of the device here.
+    Shown,
+    /// A screen of this device there.
+    Viewed,
+    Sound,
+    Microphone,
+    Clipboard,
+}
+
+/// Something that runs with a device now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityRow {
+    pub kind: ActivityKind,
+    pub title: String,
+    pub detail: String,
+    /// The device hears this one's microphone.
+    pub warn: bool,
+}
+
+/// What runs with a connected device now, from the sessions the service
+/// reports. A permission alone is no activity: nobody may be using it.
+pub fn activity_rows(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Vec<ActivityRow> {
+    if peer.session.is_none() {
+        return Vec::new();
+    }
+    let kind = device_kind(os);
+    let (id, name) = (peer.peer.id, &peer.peer.name);
+    let row = |kind, title: String, detail: String| ActivityRow {
+        kind,
+        title,
+        detail,
+        warn: false,
+    };
+    let runs = |state: &str| state == "running";
+    let mut rows = Vec::new();
+    let displays = snapshot.displays.iter();
+    for d in displays.filter(|d| d.peer == id && runs(&d.state)) {
+        let monitor = d.screen.as_ref().and_then(|s| monitor_number(snapshot, s));
+        rows.push(match (d.role, &d.target) {
+            (DisplayRole::Viewer, target) => row(
+                ActivityKind::Shown,
+                match monitor {
+                    Some(m) => format!("{name} on monitor {m}"),
+                    None => format!("A display of {name}"),
+                },
+                capitalized(&shown_words(snapshot, &id, target)),
+            ),
+            (DisplayRole::Source, DisplayTarget::Virtual(_)) => row(
+                ActivityKind::Viewed,
+                "Sharing a virtual display".into(),
+                format!("{name} shows it on a monitor of its own"),
+            ),
+            (DisplayRole::Source, DisplayTarget::Screen(screen)) => row(
+                ActivityKind::Viewed,
+                match monitor_number(snapshot, screen) {
+                    Some(m) => format!("Sharing monitor {m}"),
+                    None => "Sharing a screen".into(),
+                },
+                format!("{name} sees this screen"),
+            ),
+        });
+    }
+    let sounds = snapshot.audio.iter();
+    for a in sounds.filter(|a| a.peer == id && runs(&a.state)) {
+        rows.push(match (a.role, a.source) {
+            (AudioRole::Listener, source) => row(
+                match source {
+                    AudioSource::System => ActivityKind::Sound,
+                    AudioSource::Microphone => ActivityKind::Microphone,
+                },
+                format!("{name}'s {source} on this {kind}"),
+                match a.muted {
+                    true => format!("{} · Muted", destination_title(a.to)),
+                    false => format!("{} · {}% volume", destination_title(a.to), a.volume),
+                },
+            ),
+            (AudioRole::Source, AudioSource::Microphone) => ActivityRow {
+                warn: true,
+                ..row(
+                    ActivityKind::Microphone,
+                    "Microphone live".into(),
+                    format!("{name} can hear this {kind}"),
+                )
+            },
+            (AudioRole::Source, AudioSource::System) => row(
+                ActivityKind::Sound,
+                format!("Sending this {kind}'s sound"),
+                format!("{name} plays it"),
+            ),
+        });
+    }
+    if peer.clipboard_shared {
+        rows.push(row(
+            ActivityKind::Clipboard,
+            "Shared clipboard".into(),
+            "Copy and paste in both directions".into(),
+        ));
+    }
+    rows
+}
+
+/// Where a sound plays, as a choice: "Speakers".
+pub fn destination_title(to: Destination) -> String {
+    capitalized(&to.to_string().replace("the ", ""))
 }
 
 /// The permission switches of the Devices page, as in the mockup.
@@ -681,6 +828,9 @@ pub struct SoundRow {
     pub play_on: Option<Option<String>>,
     /// The counters while it plays.
     pub stats: Vec<String>,
+    /// It waits because the device hears this one's microphone: playing it here
+    /// too would feed each into the other.
+    pub echo: bool,
 }
 
 impl SoundRow {
@@ -690,16 +840,6 @@ impl SoundRow {
             source: self.source,
             on: !self.on,
         }
-    }
-
-    /// One step quieter or louder; `None` at the end of the scale.
-    pub fn volume(&self, louder: bool) -> Option<Command> {
-        let volume = volume_step(self.volume, louder);
-        (volume != self.volume).then_some(Command::Volume {
-            peer: self.peer,
-            source: self.source,
-            volume,
-        })
     }
 
     pub fn mute(&self) -> Command {
@@ -749,45 +889,73 @@ pub fn sound_rows(snapshot: &Snapshot) -> Vec<SoundRow> {
                     Some(l) if running => l.stats.clone(),
                     _ => Vec::new(),
                 },
+                echo: listen.is_some_and(|l| l.state.starts_with("waiting (would make a loop")),
             });
         }
     }
     rows
 }
 
-/// A paired device on the Sound page's "Heard by peers": the permissions to
-/// hear this device and the streams it hears now.
+/// Whether a device may hear a sound of this one, and whether it does now.
 pub struct HeardRow {
-    pub peer: DeviceId,
-    pub name: String,
-    pub permissions: Vec<PermissionRow>,
-    /// What it hears, its state and its counters.
-    pub streams: Vec<(String, String, Vec<String>)>,
+    pub permission: PermissionRow,
+    /// "Allow this PC's microphone".
+    pub title: String,
+    pub detail: String,
+    /// It hears it now.
+    pub live: bool,
 }
 
-/// "Heard by peers" of the Sound page, online first.
-pub fn heard_rows(snapshot: &Snapshot, os: &str) -> Vec<HeardRow> {
+/// What a device may hear of this one: its sound, then its microphone.
+pub fn heard_rows(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Vec<HeardRow> {
     let kind = device_kind(os);
-    let rows = paired_in_order(snapshot).into_iter().map(|peer| {
-        let mut permissions = permission_rows(snapshot, peer, os);
-        permissions.retain(|r| matches!(r.what, Capability::Audio | Capability::Microphone));
-        for row in &mut permissions {
-            row.title = row.title.replace("Hear this", "May hear this");
-        }
-        let heard = snapshot.audio.iter();
-        let heard = heard.filter(|a| a.role == AudioRole::Source && a.peer == peer.peer.id);
-        let streams = heard.map(|a| {
-            let what = format!("Hears this {kind}'s {}", a.source);
-            (what, capitalized(&a.state), a.stats.clone())
-        });
-        HeardRow {
-            peer: peer.peer.id,
-            name: peer.peer.name.clone(),
-            permissions,
-            streams: streams.collect(),
-        }
-    });
-    rows.collect()
+    let name = &peer.peer.name;
+    let rows = permission_rows(snapshot, peer, os).into_iter();
+    rows.filter_map(|permission| {
+        let source = match permission.what {
+            Capability::Audio => AudioSource::System,
+            Capability::Microphone => AudioSource::Microphone,
+            _ => return None,
+        };
+        let mut streams = snapshot.audio.iter();
+        let stream = streams
+            .find(|a| a.role == AudioRole::Source && a.peer == peer.peer.id && a.source == source);
+        let live = stream.is_some_and(|a| a.state == "running");
+        let detail = match stream {
+            Some(_) if live => format!("Live · {name} hears this {kind}'s {source}"),
+            Some(a) => sound_state(&a.state),
+            None if permission.on && !permission.locked => {
+                format!("Allowed. {name} does not listen now.")
+            }
+            None => permission.detail.clone(),
+        };
+        Some(HeardRow {
+            permission,
+            title: format!("Allow this {kind}'s {source}"),
+            detail,
+            live,
+        })
+    })
+    .collect()
+}
+
+/// The configuration and counters of every sound that runs, for the
+/// diagnostics of the Sound page.
+pub fn sound_counters(snapshot: &Snapshot) -> Vec<(String, String)> {
+    let running = snapshot.audio.iter().filter(|a| !a.stats.is_empty());
+    running
+        .map(|a| {
+            let name = peer_name(snapshot, &a.peer);
+            let title = match a.role {
+                AudioRole::Listener => format!("{name}'s {}", a.source),
+                AudioRole::Source => format!("To {name}: {}", a.source),
+            };
+            let lines: Vec<&str> = (a.config.iter().chain(&a.stats))
+                .map(String::as_str)
+                .collect();
+            (title, lines.join("; "))
+        })
+        .collect()
 }
 
 /// "This device" of the Sound page: what it can do with sound, and the gaps
@@ -823,7 +991,7 @@ pub fn sound_abilities(snapshot: &Snapshot, os: &str) -> Vec<(String, String)> {
         ),
     ];
     for output in &snapshot.audio_outputs {
-        let title = capitalized(&output.to.to_string().replace("the ", ""));
+        let title = destination_title(output.to);
         let gaps = match output.gaps {
             1 => "1 gap".to_string(),
             n => format!("{n} gaps"),
@@ -1417,7 +1585,7 @@ pub fn context_report(snapshot: &Snapshot, os: &str) -> Option<(String, Vec<Repo
         };
         ReportRow {
             who,
-            summary,
+            summary: capitalized(&summary),
             warn,
             failures,
         }
@@ -2153,6 +2321,8 @@ pub struct CanvasMonitor {
     pub size: String,
     /// What it shows of a device, if anything.
     pub shows: Option<String>,
+    /// The same in short, for the drawing: `MacBook Pro · virtual`.
+    pub shown: Option<String>,
 }
 
 /// A placed device on the canvas.
@@ -2190,7 +2360,7 @@ pub fn canvas(snapshot: &Snapshot, width: f32, height: f32) -> Canvas {
             peers: Vec::new(),
         };
     };
-    let gap = 0.06 * bounds.w.max(bounds.h);
+    let gap = 0.075 * bounds.w.max(bounds.h);
     let mut peers = Vec::new();
     for side in Side::ALL {
         let placed: Vec<&PeerInfo> = paired_in_order(snapshot)
@@ -2293,6 +2463,15 @@ pub fn canvas(snapshot: &Snapshot, width: f32, height: f32) -> Canvas {
                         shown_words(snapshot, &d.peer, &d.target)
                     )
                 }),
+            shown: (snapshot.displays.iter())
+                .find(|d| d.role == DisplayRole::Viewer && d.screen == Some(*m))
+                .map(|d| {
+                    let what = match d.target {
+                        DisplayTarget::Virtual(_) => "virtual",
+                        DisplayTarget::Screen(_) => "its screen",
+                    };
+                    format!("{} · {what}", peer_name(snapshot, &d.peer))
+                }),
         })
         .collect();
     Canvas { monitors, peers }
@@ -2310,6 +2489,7 @@ pub fn side_title(side: Side) -> &'static str {
 /// One choice of "Sits beside this PC".
 pub struct PlacementOption {
     pub label: &'static str,
+    pub side: Option<Side>,
     pub on: bool,
     pub command: Command,
 }
@@ -2321,6 +2501,7 @@ pub fn placement_options(peer: &PeerInfo) -> Vec<PlacementOption> {
     sides
         .map(|side| PlacementOption {
             label: side.map_or("Nowhere", side_title),
+            side,
             on: peer.placement == side,
             command: Command::Place { peer: id, side },
         })
@@ -2347,6 +2528,59 @@ fn bottom(s: &ScreenInfo) -> i64 {
     i64::from(s.y) + i64::from(s.height)
 }
 
+/// The edge of the monitors that a placement stands at, and the monitors on it.
+fn edge_monitors(screens: &[ScreenInfo], side: Side) -> (&'static str, Vec<usize>) {
+    let min_x = screens.iter().map(|s| i64::from(s.x)).min().unwrap_or(0);
+    let min_y = screens.iter().map(|s| i64::from(s.y)).min().unwrap_or(0);
+    let max_x = screens.iter().map(right).max().unwrap_or(0);
+    let max_y = screens.iter().map(bottom).max().unwrap_or(0);
+    let (edge, on_edge): (&str, &dyn Fn(&ScreenInfo) -> bool) = match side {
+        Side::Left => ("left", &|s| i64::from(s.x) == min_x),
+        Side::Right => ("right", &|s| right(s) == max_x),
+        Side::Above => ("top", &|s| i64::from(s.y) == min_y),
+        Side::Below => ("bottom", &|s| bottom(s) == max_y),
+    };
+    let numbers = (1..=screens.len())
+        .filter(|n| on_edge(&screens[n - 1]))
+        .collect();
+    (edge, numbers)
+}
+
+/// Where the pointer crosses to the placed devices, under the drawing of the
+/// monitors.
+pub fn crossing_caption(snapshot: &Snapshot, os: &str) -> String {
+    let screens = &snapshot.local_screens;
+    let placed = paired_in_order(snapshot).into_iter();
+    let ways: Vec<String> = placed
+        .filter_map(|p| {
+            let (edge, numbers) = edge_monitors(screens, p.placement?);
+            Some(format!(
+                "Move past the {edge} edge of {} to reach {}.",
+                monitors_words(&numbers),
+                p.peer.name
+            ))
+        })
+        .collect();
+    match ways.is_empty() {
+        true => format!(
+            "No device sits beside this {}: the pointer stays here.",
+            device_kind(os)
+        ),
+        false => ways.join(" "),
+    }
+}
+
+/// What a placement did, for the message that offers Undo.
+pub fn placed_text(name: &str, side: Option<Side>) -> String {
+    match side {
+        Some(Side::Left) => format!("{name} now sits on the left"),
+        Some(Side::Right) => format!("{name} now sits on the right"),
+        Some(Side::Above) => format!("{name} now sits above"),
+        Some(Side::Below) => format!("{name} now sits below"),
+        None => format!("{name} sits nowhere now"),
+    }
+}
+
 /// How the pointer reaches a device from here, in sentences: past an edge
 /// for its placement, into its picture for each monitor that shows it.
 pub fn pointer_sentence(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> String {
@@ -2354,19 +2588,7 @@ pub fn pointer_sentence(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Strin
     let screens = &snapshot.local_screens;
     let mut parts = Vec::new();
     if let (Some(side), false) = (peer.placement, screens.is_empty()) {
-        let min_x = screens.iter().map(|s| i64::from(s.x)).min().unwrap_or(0);
-        let min_y = screens.iter().map(|s| i64::from(s.y)).min().unwrap_or(0);
-        let max_x = screens.iter().map(right).max().unwrap_or(0);
-        let max_y = screens.iter().map(bottom).max().unwrap_or(0);
-        let (edge, on_edge): (&str, &dyn Fn(&ScreenInfo) -> bool) = match side {
-            Side::Left => ("left", &|s| i64::from(s.x) == min_x),
-            Side::Right => ("right", &|s| right(s) == max_x),
-            Side::Above => ("top", &|s| i64::from(s.y) == min_y),
-            Side::Below => ("bottom", &|s| bottom(s) == max_y),
-        };
-        let numbers: Vec<usize> = (1..=screens.len())
-            .filter(|n| on_edge(&screens[n - 1]))
-            .collect();
+        let (edge, numbers) = edge_monitors(screens, side);
         parts.push(format!(
             "From {}, past the {edge} edge, into {name}'s own screen.",
             monitors_words(&numbers)
@@ -2418,6 +2640,9 @@ pub struct DisplayRow {
     pub stats: Vec<String>,
     /// Viewers: the line that stops showing it.
     pub stop: Option<Command>,
+    /// Sources: the line that takes the permission behind it back.
+    pub revoke: Option<Command>,
+    pub running: bool,
 }
 
 /// The displays this device shows, by monitor.
@@ -2430,7 +2655,7 @@ pub fn shown_here(snapshot: &Snapshot) -> Vec<DisplayRow> {
             let name = peer_name(snapshot, &d.peer);
             let monitor = d.screen.as_ref().and_then(|s| monitor_number(snapshot, s));
             let title = match monitor {
-                Some(m) => format!("Monitor {m} shows {name}"),
+                Some(m) => format!("{name} on monitor {m}"),
                 None => format!("{name}, waiting for a monitor"),
             };
             let target = capitalized(&shown_words(snapshot, &d.peer, &d.target));
@@ -2451,6 +2676,8 @@ fn display_row(d: &DisplayInfo, title: String, target: String) -> DisplayRow {
         config: d.config.clone(),
         stats: d.stats.clone(),
         stop: None,
+        revoke: None,
+        running: d.state == "running",
     }
 }
 
@@ -2474,13 +2701,23 @@ pub fn viewed_by_peers(snapshot: &Snapshot, os: &str) -> Vec<DisplayRow> {
                 ),
                 DisplayTarget::Screen(s) => (
                     match monitor_number(snapshot, s) {
-                        Some(n) => format!("monitor {n} of this {kind}"),
+                        Some(n) => format!("monitor {n}"),
                         None => format!("a screen of this {kind}"),
                     },
                     size_label(s.width, s.height),
                 ),
             };
-            display_row(d, format!("{name} views {what}"), target)
+            let permission = match &d.target {
+                DisplayTarget::Virtual(_) => Capability::Extend,
+                DisplayTarget::Screen(_) => Capability::View,
+            };
+            let mut row = display_row(d, format!("{name} sees {what}"), target);
+            row.revoke = Some(Command::Allow {
+                peer: d.peer,
+                what: permission,
+                on: false,
+            });
+            row
         })
         .collect()
 }
@@ -2756,9 +2993,9 @@ pub enum Status {
 impl Status {
     pub fn word(self) -> &'static str {
         match self {
-            Status::Ok => "ok",
-            Status::Missing => "missing",
-            Status::Off => "off",
+            Status::Ok => "Ready",
+            Status::Missing => "Not ready",
+            Status::Off => "Off",
         }
     }
 }
@@ -3136,6 +3373,7 @@ pub struct FileRow {
     pub cancel: Option<Command>,
     /// A received file: shown in the file manager, never opened.
     pub reveal: Option<std::path::PathBuf>,
+    pub incoming: bool,
 }
 
 /// The transfers with all devices: running, then waiting, then finished ones,
@@ -3183,6 +3421,7 @@ pub fn clips_in_progress(snapshot: &Snapshot, now: &Now) -> Vec<FileRow> {
             progress: Some((way.done as f64 / c.size.max(1) as f64) as f32),
             cancel: Some(Command::CancelClip(c.id)),
             reveal: None,
+            incoming: way.state == ClipState::Receiving,
         }
     };
     ways.filter(|(_, way)| way.state.is_running())
@@ -3208,6 +3447,7 @@ fn files_title(clip: &ClipInfo) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClipRow {
     pub id: u32,
+    pub kind: ClipKind,
     /// The start of the text, the names of the files, or what image it is.
     pub title: String,
     /// Where it came from and went.
@@ -3288,6 +3528,7 @@ fn clip_row(s: &Snapshot, c: &ClipInfo, now: &Now, os: &str) -> ClipRow {
     }
     ClipRow {
         id: c.id,
+        kind: c.kind,
         title: match c.kind {
             ClipKind::Files => files_title(c),
             ClipKind::Image if c.width > 0 => {
@@ -3360,10 +3601,11 @@ fn percent(done: u64, size: u64) -> u64 {
 /// How long a transfer runs before its speed says anything.
 const SPEED_AFTER_MS: u64 = 2_000;
 
-/// `1.2 of 10 GB · 12% · 45 MB/s · 3 min left`. The speed is the average since
-/// `since_ms`, shown once that is more than a moment ago.
+/// `1.2 of 10 GB · 45 MB/s · 3 min left`; the page writes the percent apart. The
+/// speed is the average since `since_ms`, shown once that is more than a moment
+/// ago.
 fn running_text(done: u64, size: u64, since_ms: u64, now: &Now) -> String {
-    let text = format!("{} · {}%", progress_text(done, size), percent(done, size));
+    let text = progress_text(done, size);
     let ran = now.ms.saturating_sub(since_ms);
     if since_ms == 0 || ran < SPEED_AFTER_MS || done == 0 {
         return text;
@@ -3406,6 +3648,7 @@ fn file_row(s: &Snapshot, t: &TransferInfo, now: &Now, os: &str) -> FileRow {
         progress: None,
         cancel: None,
         reveal: None,
+        incoming: !outgoing,
     };
     let gone = if outgoing {
         format!("was not sent to {peer}")
@@ -4585,7 +4828,7 @@ pub(crate) mod tests {
             [
                 "This PC: 3 changes",
                 "MacBook Pro: 2 changes, 1 failed",
-                "Linux workstation: not allowed: on Linux workstation, allow Desktop PC to switch contexts",
+                "Linux workstation: Not allowed: on Linux workstation, allow Desktop PC to switch contexts",
             ]
         );
         assert_eq!(
@@ -4611,9 +4854,9 @@ pub(crate) mod tests {
         assert_eq!(title, "Last delete: Work");
         assert_eq!(
             (rows[0].who.as_str(), rows[0].summary.as_str()),
-            ("This Mac", "deleted")
+            ("This Mac", "Deleted")
         );
-        assert_eq!(rows[1].summary, "not done");
+        assert_eq!(rows[1].summary, "Not done");
         assert_eq!(rows[1].failures.len(), 1);
     }
 
@@ -4949,12 +5192,12 @@ pub(crate) mod tests {
         let lines = [
             (sound.toggle(), format!("unlisten {full} audio")),
             (
-                sound.volume(false).unwrap(),
+                Command::Volume {
+                    peer: sound.peer,
+                    source: sound.source,
+                    volume: 40,
+                },
                 format!("volume {full} audio 40"),
-            ),
-            (
-                sound.volume(true).unwrap(),
-                format!("volume {full} audio 50"),
             ),
             (sound.mute(), format!("mute {full} audio")),
             (
@@ -4971,10 +5214,10 @@ pub(crate) mod tests {
         }
         assert_eq!((volume_step(100, true), volume_step(0, false)), (100, 0));
         assert_eq!((volume_step(50, false), volume_step(50, true)), (40, 60));
-        let mut loud = listener(MAC, AudioSource::System, "running");
-        loud.volume = 100;
-        s.audio = vec![loud];
-        assert!(sound_rows(&s)[0].volume(true).is_none());
+        assert_eq!(
+            rows.iter().map(|r| r.echo).collect::<Vec<_>>(),
+            [false, true, false, false]
+        );
 
         // "Play on" only where a virtual microphone can exist; locked with
         // the reason while it is not ready.
@@ -5110,27 +5353,28 @@ pub(crate) mod tests {
             to: Destination::Speakers,
             gaps: 3,
         }];
-        let heard = heard_rows(&s, "windows");
-        let titles: Vec<(&str, bool, bool)> = heard[0]
-            .permissions
+        let heard = heard_rows(&s, &s.peers[0], "windows");
+        let titles: Vec<(&str, bool, bool)> = heard
             .iter()
-            .map(|r| (r.title.as_str(), r.on, r.locked))
+            .map(|r| (r.title.as_str(), r.permission.on, r.permission.locked))
             .collect();
         assert_eq!(
             titles,
             [
-                ("May hear this PC's sound", true, true),
-                ("May hear this PC's microphone", false, false)
+                ("Allow this PC's sound", true, true),
+                ("Allow this PC's microphone", false, false)
             ]
         );
+        assert_eq!(heard[0].detail, "This device cannot capture its sound");
+        assert!(!heard[0].live);
         assert_eq!(
-            heard[0].streams,
-            [(
-                "Hears this PC's microphone".to_string(),
-                "Running".to_string(),
-                vec!["received 10".to_string()]
-            )]
+            (heard[1].detail.as_str(), heard[1].live),
+            ("Live · MacBook Pro hears this PC's microphone", true)
         );
+        let counters = sound_counters(&s);
+        assert_eq!(counters.len(), 1);
+        assert_eq!(counters[0].0, "To MacBook Pro: microphone");
+        assert!(counters[0].1.ends_with("received 10"));
         let abilities = sound_abilities(&s, "windows");
         let value = |title: &str| {
             let found = abilities.iter().find(|(t, _)| t == title);
@@ -5399,6 +5643,14 @@ pub(crate) mod tests {
         assert_eq!(peer_status(&offline), "Offline · last 192.168.1.5:47800");
         offline.peer.addrs.clear();
         assert_eq!(peer_status(&offline), "Offline");
+        let twins = snapshot(vec![online.clone(), peer(0xbb, "MacBook Pro", true)]);
+        let labels = twins.peers.iter().map(|p| peer_label(&twins, p));
+        let labels: Vec<String> = labels.collect();
+        assert_ne!(labels[0], labels[1], "two devices with one name");
+        assert_eq!(
+            peer_label(&snapshot(vec![online.clone()]), &online),
+            "MacBook Pro"
+        );
 
         let s = snapshot(vec![
             peer(0xbb, "zeta", false),
@@ -5764,7 +6016,7 @@ pub(crate) mod tests {
         let [row] = &shown_here(&s)[..] else {
             panic!("one shown display");
         };
-        assert_eq!(row.title, "Monitor 2 shows Mac");
+        assert_eq!(row.title, "Mac on monitor 2");
         assert_eq!(row.target, "Virtual display 2560×1440 at 60 Hz");
         assert_eq!(row.state, "Running");
         assert_eq!(row.stats, ["measured:  60 fps", "estimated: 12 ms"]);
@@ -5772,9 +6024,46 @@ pub(crate) mod tests {
         let [source] = &viewed_by_peers(&s, "windows")[..] else {
             panic!("one viewed display");
         };
-        assert_eq!(source.title, "Mac views monitor 1 of this PC");
+        assert_eq!(source.title, "Mac sees monitor 1");
         assert_eq!(source.state, "Waiting (no session)");
         assert_eq!(source.stop, None);
+        let revoke = source.revoke.as_ref().map(Command::line);
+        assert_eq!(revoke, Some(format!("deny {id} view")));
+    }
+
+    /// "Live activity" must never say that somebody sees, hears or shares
+    /// something because it is only allowed, or because it waits.
+    #[test]
+    fn only_running_sessions_are_live_activity() {
+        let id = DeviceId([MAC; 32]);
+        let mut s = snapshot(vec![peer(MAC, "Mac", true)]);
+        let p = &mut s.peers[0].peer;
+        (p.allow_view, p.allow_microphone, p.allow_clipboard) = (true, true, true);
+        let titles = |s: &Snapshot| {
+            let rows = activity_rows(s, &s.peers[0], "windows");
+            let rows = rows.into_iter().map(|r| (r.title, r.warn));
+            rows.collect::<Vec<_>>()
+        };
+        assert!(titles(&s).is_empty());
+
+        let microphone = |state: &str| AudioInfo {
+            role: AudioRole::Source,
+            ..listener(MAC, AudioSource::Microphone, state)
+        };
+        s.displays.push(virtual_display(id, screen(2560)));
+        s.audio = vec![microphone("waiting (not connected)")];
+        assert_eq!(titles(&s), [("Mac on monitor 2".to_string(), false)]);
+        s.audio = vec![microphone("running")];
+        s.peers[0].clipboard_shared = true;
+        assert_eq!(
+            titles(&s)[1..],
+            [
+                ("Microphone live".to_string(), true),
+                ("Shared clipboard".to_string(), false)
+            ]
+        );
+        s.peers[0].session = None;
+        assert!(titles(&s).is_empty(), "nothing runs with an offline device");
     }
 
     #[test]
@@ -6204,7 +6493,7 @@ pub(crate) mod tests {
             [
                 (
                     "Receiving holiday.mov from MacBook Pro",
-                    "1.2 of 3.4 GB · 35% · saved as holiday.mov in Downloads when complete",
+                    "1.2 of 3.4 GB · saved as holiday.mov in Downloads when complete",
                     false
                 ),
                 (
@@ -6282,20 +6571,20 @@ pub(crate) mod tests {
         let gb = 1_000_000_000;
         assert_eq!(
             detail(1_200_000_000, 10 * gb, 26_667),
-            "1.2 of 10 GB · 12% · 45 MB/s · 4 min left"
+            "1.2 of 10 GB · 45 MB/s · 4 min left"
         );
         assert_eq!(
             detail(9 * gb, 10 * gb, 90_000),
-            "9.0 of 10 GB · 90% · 100 MB/s · 10 s left"
+            "9.0 of 10 GB · 100 MB/s · 10 s left"
         );
         assert_eq!(
             detail(gb, 61 * gb, 100_000),
-            "1.0 of 61 GB · 1% · 10 MB/s · 1 h 40 min left"
+            "1.0 of 61 GB · 10 MB/s · 1 h 40 min left"
         );
         // Too soon to say, nothing moved yet, and an older service.
-        assert_eq!(detail(gb, 10 * gb, 1_999), "1.0 of 10 GB · 10%");
-        assert_eq!(detail(0, 10 * gb, 9_000), "0 B of 10 GB · 0%");
-        assert_eq!(detail(gb, 10 * gb, NOON), "1.0 of 10 GB · 10%");
+        assert_eq!(detail(gb, 10 * gb, 1_999), "1.0 of 10 GB");
+        assert_eq!(detail(0, 10 * gb, 9_000), "0 B of 10 GB");
+        assert_eq!(detail(gb, 10 * gb, NOON), "1.0 of 10 GB");
     }
 
     #[test]

@@ -170,3 +170,45 @@ a per-crate exception there. Of those, the app ships:
   through `dirs` and `zed-font-kit`. Its source is available at
   <https://crates.io/crates/option-ext>.
 - `ksni` (Unlicense), the Linux tray icon of `wsf-app`.
+
+## Color themes
+
+`crates/wsf-app/src/appearance.rs` names seven colors for each built-in theme.
+Graphite, Black, Midnight, Fabric Light and Paper are this project's own. The
+others take their colors from the projects below, all under the MIT license.
+No project here made or endorses these adaptations. A color that differs from
+its source was changed so that text and status marks can be read on every surface
+of the app (4.5 to 1 for text, 3 to 1 for marks).
+
+| Theme | Source and revision | Differs from the source |
+|---|---|---|
+| Catppuccin Mocha, Latte | [catppuccin/palette](https://github.com/catppuccin/palette) `07d02aa`, Copyright (c) 2021 Catppuccin | Mocha: nothing. Latte: connected (from green), warning (from yellow) |
+| Dracula | [dracula/dracula-theme](https://github.com/dracula/dracula-theme) `f7dd2bb`, Copyright (c) 2023 Dracula Theme; the sidebar from [its VS Code theme](https://github.com/dracula/visual-studio-code) | Nothing |
+| Everforest Dark | [sainnhe/everforest](https://github.com/sainnhe/everforest) `755cfac`, Copyright (c) 2019 sainnhe | Nothing |
+| GitHub Dark, Light | [primer/primitives](https://github.com/primer/primitives) 7.17.1, Copyright (c) 2018 GitHub Inc. | Dark: the accent, connected and warning colors are steps of the color scales, not the text tokens. Light: connected is such a step, warning differs |
+| Gruvbox Dark | [morhetz/gruvbox](https://github.com/morhetz/gruvbox) `ef8864b`, by Pavel Pertsev, "MIT/X11" in its README | Nothing |
+| Nord | [nordtheme/nord](https://github.com/nordtheme/nord) `1cef716`, Copyright (c) 2016-present Sven Greb | Sidebar (darker than nord0), error (lighter than nord11) |
+| One Dark | [atom/atom](https://github.com/atom/atom) `1c3bd35`, Copyright (c) 2011-2022 GitHub Inc. | Text (lighter) |
+| Rosé Pine, Dawn | [rose-pine/palette](https://github.com/rose-pine/palette) `92af52b`, Copyright (c) mvllow | Rosé Pine: sidebar. Dawn: accent (from iris), warning (from gold), text (as in earlier versions of the palette) |
+| Solarized Dark, Light | [altercation/solarized](https://github.com/altercation/solarized) `62f656a`, Copyright (c) 2011 Ethan Schoonover | Dark: all but the background. Light: all but the background and the sidebar |
+| Tokyo Night | [enkia/tokyo-night-vscode-theme](https://github.com/enkia/tokyo-night-vscode-theme) `7c0f11e`, Copyright (c) 2018-present Enkia | Text (the theme's color for variables) |
+
+```text
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

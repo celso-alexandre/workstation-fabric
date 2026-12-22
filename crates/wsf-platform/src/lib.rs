@@ -42,8 +42,11 @@
 //!   the Downloads folder, for file transfer.
 //! - [`ipc`]: the transport of the local control channel, open only to the
 //!   same OS user.
+//! - [`accessibility`]: whether the OS asks for reduced motion or high
+//!   contrast, for the app's window.
 //! - [`leave`]: ends the program; the last step of both `main`s.
 
+mod accessibility;
 pub mod autostart;
 pub mod files;
 pub mod ipc;
@@ -54,6 +57,7 @@ pub mod mac_microphone;
 #[path = "../../wsf-microphone/src/names.rs"]
 pub mod microphone_names;
 
+pub use accessibility::{Accessibility, accessibility};
 pub use leave::leave;
 
 #[cfg(windows)]

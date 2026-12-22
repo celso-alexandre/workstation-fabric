@@ -2905,3 +2905,77 @@ The Clipboard page lists the last 50 copies and copies one again.
 Rejected: a switch for it. "Clear" and turning off sharing cover it.
 
 Would change: a wish to keep some copies (then chosen ones, by hand).
+
+## D78. A design system for the window (2026-12-22)
+
+Every page drew its own rows, cards and sizes from one set of colors. At the
+smallest window the name of a device stood one letter per line, a permission
+looked like a live session, and the text on the main button had a contrast of
+3.2 to 1. The window was redrawn after an approved mock of all nine pages and
+the pairing question. The mock was HTML and is not part of the app.
+
+1. **Pages name roles, not values.** `ui/kit` has the colors by purpose, the text
+   sizes, the spacing and the controls. That made the themes of D79 possible
+   without touching a page.
+2. **What runs and what is allowed are two lists.** "Live activity" comes from
+   the running sessions of the snapshot, the switches from the saved
+   permissions. A test pins that a permission alone never shows as activity.
+3. **Nothing looks changed before the service changed it.** Access, control,
+   pairing and playback wait for the snapshot after the reply. The volume slider
+   is the exception: it follows the hand and falls back after a refusal.
+4. **The ribbon of the app icon is the sign of control.** It crosses the picture
+   of the two screens only while one device controls the other. The words beside
+   it say the same, and the picture goes when the text needs the room.
+5. **Details fold.** Stream and sound counters, events and what a context sets
+   are one click away, under the thing they belong to.
+6. **Errors stay above the page, other messages at the foot.** The page does not
+   move for a message that goes away by itself.
+7. **Pairing and permissions are dialogs.** The focus stays inside, Escape
+   closes, and the focus returns to where it was. The pairing question closes
+   only with an answer, or when the code expires.
+
+Differences from the mock: the presets of a key map, the monitor buttons on
+Arrangement and everything on Contexts keep what they could do before, so those
+pages show more than the mock. The emergency release keys always show, not only
+during control.
+
+[mockups/interface.html](mockups/interface.html) shows the first design (D11)
+and no longer the app.
+
+## D79. Themes of seven colors, kept by the app (2026-12-22)
+
+1. **A theme names seven colors** (accent, background, sidebar, text, connected,
+   warning, error) and a contrast. The other thirteen are derived, so an
+   imported theme cannot leave a gap.
+2. **Text can always be read.** Each color used as text moves toward the text
+   color until it reaches 4.5 to 1 on every surface it is drawn on; status marks
+   and the focus ring need 3 to 1. A theme whose own text fails is refused, on
+   import and while editing, and the last readable one stays.
+3. **The two default themes use the exact colors of the approved mock.** They
+   differ from the derived ones, most of all in the tinted surfaces. The
+   difference fades out as a copy's colors move away from the default theme, so
+   the first small change does not repaint the window.
+4. **Built-in themes never change.** An edit goes to a copy. Dark and light keep
+   a choice each.
+5. **`appearance.json` belongs to the app**, not to the service: no console line,
+   no restart, and it works while the service is stopped. It is read value by
+   value; one bad value falls back alone. A file with a theme that cannot be read,
+   that is damaged or comes from a later version is copied aside under a free
+   name and reported before anything replaces it.
+6. **Theme files are data.** At most 16 KB, a version, a name without control
+   characters and seven `#rrggbb` colors. Nothing in them is a path, an address or
+   code.
+7. **Fonts are the installed ones.** The app ships none.
+
+The colors of the themes made after other projects are listed with their
+sources and differences in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+
+High contrast raises the contrast of the picked theme. It does not take over the
+colors of a Windows contrast theme.
+
+Rejected: `gpui-component` for ready-made controls and themes (a second design
+system beside this one, and its themes have no readability check); colors in the
+console's settings (they are no business of the node).
+
+Would change: a wish to share the look between computers (then a context could
+carry it).

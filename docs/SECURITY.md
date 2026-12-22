@@ -29,6 +29,8 @@ has not been audited by a third party.
    updates and Install in the app), over HTTPS to
    GitHub only; what it returns is untrusted text until a file's signature
    verified (see "Updates").
+   A theme file the user imports is untrusted as well: at most 16 KB, parsed as
+   data, every value checked, and nothing in it is a path or an address (D79).
 2. A paired peer. Authenticated, but trusted only for what the user granted.
    Pairing establishes identity, not permission. Permissions are per peer:
    control of this device's input (Phase 2a), viewing its screens and extending
@@ -362,7 +364,7 @@ copied on the PC. Decided on 2026-12-17.
 ### Logs and storage
 
 Clipboard content and the names of copied files are never logged and never put
-into an error, an event line or "Copy a report". Logs carry kinds and byte
+into an error, an event line or "Copy report". Logs carry kinds and byte
 counts at debug level at most. A type that holds content or names has no `Debug`
 output or one without them (tests).
 
@@ -1227,7 +1229,7 @@ or the pipe's integrity rules; neither has been tried.
   read as mnemonics.
 - `<home>/app.lock` only keeps a second app for the same home from starting;
   that second app sends `raise` and exits.
-- "Copy a report" (Diagnostics) puts versions, settings, what runs, the OS
+- "Copy report" (Diagnostics) puts versions, settings, what runs, the OS
   permissions and the event lines on the clipboard. It never includes keys,
   the pending pairing prompt or its code, or clipboard text; event lines carry
   neither. A unit test checks that a pending code stays out.

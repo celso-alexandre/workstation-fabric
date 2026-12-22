@@ -119,6 +119,8 @@ fn main() -> ExitCode {
             let mut store = Store::new(bridge, args.display, !args.no_focus);
             store.check_start_at_sign_in();
             store.read_microphone();
+            store.load_appearance(&home);
+            store.follow_system = true;
             store.updater(home, app_lock);
             store
         });

@@ -2,6 +2,7 @@
 //! menu bar item and a main window. The binary in `main.rs` wires these
 //! together; `examples/render_pages.rs` draws the pages offscreen.
 
+pub mod appearance;
 pub mod bridge;
 pub mod field;
 pub mod icon;

@@ -8,6 +8,16 @@ publish a version without a section in this file.
 
 ### Added
 
+- **Settings > Appearance.** Dark, light, or following the system, with a theme
+  of its own for each. 19 themes, among them Catppuccin, Dracula, Nord, Tokyo
+  Night, Gruvbox and Solarized. Changing a color makes a copy of your own, which
+  can be renamed, exported and imported. Also the fonts, the text size, the line
+  spacing, the density, the corners, the zoom and the animations. Each change
+  shows at once. A color that would make the text unreadable is not applied.
+- The app follows the system's settings for reduced motion and high contrast.
+- Undo after a device was placed beside another edge on **Arrangement**.
+- **Revoke access** on **Displays**, for a screen of this computer that another
+  one sees.
 - A Clipboard page in the app. It shows files on their way with a progress
   bar, the speed and the time left, and the last 100 files sent and received,
   also after a restart. "Clear finished" empties that list. It replaces the
@@ -28,6 +38,16 @@ publish a version without a section in this file.
 
 ### Changed
 
+- The app's window has a new design. **Devices** shows who controls whom, what
+  runs with a device now, and separately what it may do here. Pairing, all
+  permissions and the connection's details open as dialogs. The sidebar always
+  shows the emergency release keys.
+- **Sound** has a section for each direction, a slider for the volume and an
+  explanation when the echo guard holds a microphone back.
+- A switch for access or sound is dimmed until the background service confirms
+  the change.
+- Messages about things that went well appear at the bottom of the window and
+  no longer move the page.
 - "Control other devices from this keyboard and mouse" is on by default on
   Windows and macOS, so the pointer moves to a connected device without a
   visit to Settings. It stays off where a setting was changed before with

@@ -127,6 +127,13 @@ impl Bridge {
         }
     }
 
+    /// A bridge whose messages a test reads.
+    #[cfg(test)]
+    pub(crate) fn recorded() -> (Bridge, async_channel::Receiver<ToService>) {
+        let (tx, rx) = async_channel::unbounded();
+        (Bridge { tx }, rx)
+    }
+
     pub fn send(&self, msg: ToService) {
         let _ = self.tx.try_send(msg);
     }

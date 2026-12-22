@@ -893,15 +893,17 @@ input unless a step says so.
 ### Part B: pairing and permissions from the windows (5 minutes)
 
 1. Unpair the two machines first if they are paired (Devices, the device,
-   Unpair, then Unpair again to confirm).
-2. On the Mac: Devices, Pair… (the countdown starts). On the PC: Devices, the
-   Mac under "On this network", Pair. Both windows show the same six digits in
+   Connection details, Unpair, then Unpair again to confirm).
+2. On the Mac: Devices, Pair device, Accept requests for 2 min (the countdown
+   starts). On the PC: Devices, Pair device, the Mac under "On this network",
+   Pair. Both windows show the same six digits in
    groups of three; accept on both. Both list the other as paired, with every
    switch off.
-3. On the Mac: turn on "Control this keyboard and mouse" and "Add virtual
-   displays" for the PC. On the PC: the tray menu shows the Mac with Control
+3. On the Mac: All permissions, turn on "Control this keyboard and mouse" and
+   "Add virtual displays" for the PC. Each switch is dimmed until the service
+   confirms. On the PC: the tray menu shows the Mac with Control
    and Show on monitor 2.
-4. Ping on the Devices page: the result line appears under the connection.
+4. Connection details, Ping: the result line appears there.
 
 ### Part C: daily actions from the tray and the pages (15 minutes, takes over input)
 
@@ -910,10 +912,11 @@ throughout.
 
 1. PC Settings: "Control other devices from this keyboard and mouse" is on
    (the default since D72; else turn it on and Restart the service).
-   Diagnostics: "Capture keyboard and mouse" says ok.
-2. PC Displays, Show a display…: the Mac, monitor 2, a new virtual display at
+   Diagnostics: "Capture keyboard and mouse" says Ready.
+2. PC Displays, Show display: the Mac, monitor 2, a new virtual display at
    the monitor's size and 60 Hz, Show. The Mac's virtual display appears on
-   monitor 2; the page lists it with its counters, which change every second.
+   monitor 2; the page lists it with its counters under Stream details, which
+   change every second.
    Moving into it controls the Mac. Stop showing ends it. Then the same with
    "Sharp text (HiDPI)" on: the desktop looks as large as before with sharper
    text, and the page names it `2560×1440 at 60 Hz, HiDPI (5120×2880
@@ -921,17 +924,18 @@ throughout.
    events say.
 3. PC Arrangement: the Mac, Left. The canvas shows it left of the monitors;
    pushing the pointer past the left edge of monitor 1 controls the Mac. The
-   pointer sentence says the same; Nowhere removes it.
-4. PC Key maps: the Mac, tick "Ctrl is Command" and choose Mac functions;
-   control the Mac: Ctrl+C copies, F1 dims the screen. Untick both: the map is
-   cleared.
+   pointer sentence says the same; Nowhere removes it, and Undo in the message
+   puts it back.
+4. PC Key maps: the Mac, turn on "Ctrl is Command" and choose Mac functions;
+   control the Mac: Ctrl+C copies, F1 dims the screen. Turn both off: the map
+   is cleared.
 5. Tray, the Mac, Control: the PC's input goes to the Mac; Ctrl+Alt+Shift+F12
    takes it back. While the PC controls the Mac, the Mac's window shows
    "Desktop PC controls this Mac" with Release.
 6. Tray, the Mac, Share the clipboard on both machines (Mac: its menu bar
    menu): copy on one, paste on the other.
-7. PC Diagnostics: the events of the steps above, filtered by Control,
-   Displays and Network. Copy a report and paste it into a text editor: no
+7. PC Diagnostics, Recent events: the events of the steps above, filtered by
+   Control, Displays and Network. Copy report and paste it into a text editor: no
    pairing code, no clipboard text.
 8. Close every window of the app on both machines and keep a stream running
    for two minutes: it keeps running, and `wsf-app` uses no more CPU than with
@@ -943,6 +947,12 @@ throughout.
    Devices page: each control is announced with its name and role, and
    switches with their state. Record anything silent.
 2. Mac: VoiceOver (Command+F5), the same walk; the menu bar menu is read.
+
+3. Settings, Appearance: pick a theme, drag the zoom, change the accent of a
+   built-in theme (a copy appears), export it and import it again. Close and
+   open the app: the look is the same. Turn on reduced motion and high contrast
+   in the system, go back to the window: the switches jump and the lines get
+   strong.
 
 ### Part E: idle cost (optional, 3 minutes)
 
@@ -1295,6 +1305,22 @@ A phone that films slow motion at 240 frames per second. On the Mac, open a
 millisecond counter twice: one window on its own panel, one on the virtual
 display shown on the PC. Film both screens for 10 s and follow "Glass to glass"
 in [PERFORMANCE.md](PERFORMANCE.md).
+
+## Redesign and themes status (2026-12-22)
+
+The window was redrawn (D78) and got Settings > Appearance (D79). Nothing in
+`wsf-core`, the protocol or the service changed for it.
+
+| Item | Status | Evidence |
+|---|---|---|
+| Design system: roles, text sizes, density, corners, zoom, focus ring | Drawn offscreen | `ui/kit.rs`; every page in WSL2 (lavapipe) at 900x600, 1100x720 and 1700x1000 |
+| All pages, dialogs and the pairing question | Drawn offscreen | The same renders compared with the approved mock; the list of controls and console lines of the old window checked against the new one: none is gone |
+| Live activity only from running sessions | Unit-tested | `only_running_sessions_are_live_activity` |
+| Changes wait for the service; Undo of a placement; volume by click, drag and keys | Tested in simulation | GPUI tests in `ui.rs` that read the console lines sent |
+| Focus stays in a dialog and returns to its opener | Tested in simulation | The test fails when the controls behind the dialog keep their tab stops |
+| 19 themes, copies, import, export, a damaged or later file | Unit-tested | `appearance.rs` |
+| Reduced motion and high contrast of the OS | Compiled | Type-checked for macOS |
+| The window on a real desktop, screen readers, the font menus with a real font list, the file dialogs, frame times | Not started | |
 
 ## Clipboard status: images, formatted text and files (2026-12-22)
 

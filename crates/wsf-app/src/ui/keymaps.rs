@@ -1,0 +1,175 @@
+//! The Key maps page: what this keyboard sends to the chosen device.
+
+use gpui::{AnyElement, Context, FontWeight, Role, SharedString, div, prelude::*};
+
+use super::icons::Icon;
+use super::kit::{Kind, Tone, Type, Ui, eid, px};
+use super::{MainWindow, Page, on_run};
+use crate::model::{self, Command};
+
+impl MainWindow {
+    pub(super) fn keymaps(&mut self, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
+        let store = self.store.read(cx);
+        let Some(s) = store.snapshot.clone() else {
+            return self.waiting(ui, Page::KeyMaps, cx);
+        };
+        let live = store.live().is_some();
+        let kind = model::device_kind(std::env::consts::OS);
+        let Some(id) = self.select_valid(&s) else {
+            return div()
+                .child(ui.header("Key maps", None, None))
+                .child(ui.text("no-paired", "Nothing is paired."))
+                .child(
+                    ui.alone(
+                        ui.more("go-devices", "Pair a device")
+                            .ml(px(-8.))
+                            .on_click(cx.listener(|this, _, _, cx| this.go(Page::Devices, cx))),
+                    ),
+                )
+                .into_any_element();
+        };
+        let name = model::peer_name(&s, &id);
+        let run = |command: Command| on_run(&self.store, command);
+
+        let presets = model::preset_rows(&s, id)
+            .into_iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let switch = ui
+                    .switch(
+                        eid(format!("preset-{i}")),
+                        format!("{}: {name}", row.title),
+                        row.detail,
+                        row.on,
+                        !live,
+                    )
+                    .when(live, |d| d.on_click(run(row.toggle)));
+                ui.item(i == 0)
+                    .child(ui.tile(Icon::Keyboard, row.on))
+                    .child(ui.words(&format!("preset-{i}"), row.title, row.detail, Tone::Muted))
+                    .child(switch)
+            });
+
+        let mac = model::fkeys_mac(&s, &id);
+        let fkeys = |mac: bool| Command::KeymapFkeys { peer: id, mac };
+        let choice = ui
+            .segments("fkeys", "F1 to F12")
+            .child(
+                ui.segment("fkeys-plain", "Plain F keys", !mac)
+                    .when(live && mac, |d| d.on_click(run(fkeys(false)))),
+            )
+            .child(
+                ui.segment("fkeys-mac", "Mac functions", mac)
+                    .when(live && !mac, |d| d.on_click(run(fkeys(true)))),
+            );
+        let legend = model::mac_fkey_legend();
+        let cells = legend.iter().enumerate().map(|(i, function)| {
+            div()
+                .id(eid(format!("fkey-{i}")))
+                .role(Role::Label)
+                .aria_label(SharedString::from(format!("F{}: {function}", i + 1)))
+                .flex()
+                .flex_col()
+                .items_center()
+                .text_center()
+                .min_w(px(0.))
+                .p(px(6.))
+                .rounded(ui.radius())
+                .bg(ui.t.side)
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("F{}", i + 1)),
+                )
+                .child(
+                    div()
+                        .text_size(ui.size(Type::Caption))
+                        .text_color(ui.t.muted)
+                        .child(function.clone()),
+                )
+        });
+        let columns = if ui.wide() { 6 } else { 4 };
+        let functions = ui
+            .group()
+            .child(ui.setting(
+                true,
+                "F1 to F12",
+                "Mac functions sends brightness, media and volume keys. A single key below wins over it.",
+                choice,
+            ))
+            .when(mac, |d| {
+                d.child(
+                    div()
+                        .grid()
+                        .grid_cols(columns)
+                        .gap(px(6.))
+                        .pb(ui.pad(14.))
+                        .children(cells),
+                )
+            });
+
+        let rows = model::key_rows(&s, id);
+        let none = rows.is_empty();
+        let keys = ui
+            .group()
+            .children(rows.into_iter().enumerate().map(|(i, row)| {
+                let remove = ui
+                    .button(eid(format!("key-remove-{i}")), "Remove", Kind::Normal)
+                    .aria_label(SharedString::from(format!("Remove {}", row.from)))
+                    .when(live, |b| b.on_click(run(row.remove)));
+                ui.item(i == 0)
+                    .py(ui.pad(7.))
+                    .child(
+                        ui.text(
+                            eid(format!("key-{i}")),
+                            format!("{} sends {}", row.from, row.to),
+                        )
+                        .flex()
+                        .flex_1()
+                        .min_w(px(0.)),
+                    )
+                    .child(remove)
+            }))
+            .when(none, |d| {
+                d.child(
+                    ui.muted("no-keys", "No single keys changed.")
+                        .py(ui.pad(12.)),
+                )
+            });
+
+        let detail = format!(
+            "Choose how this keyboard works on {name}. Changes apply the next time control starts."
+        );
+        div()
+            .child(ui.header("Key maps", Some(detail), None))
+            .when(s.peers.len() > 1, |d| {
+                d.child(self.device_tabs(ui, &s, id, cx))
+            })
+            .child(ui.section("presets-label", "Presets").mt(px(4.)))
+            .child(ui.group().children(presets))
+            .child(
+                ui.muted(
+                    "presets-note",
+                    "Turning a preset on or off builds the map again from the presets that are \
+                     on, and replaces single keys changed one by one.",
+                )
+                .mt(px(10.)),
+            )
+            .child(ui.section("fkeys-label", "Function keys"))
+            .child(functions)
+            .child(ui.section("keys-label", "Single keys"))
+            .child(keys)
+            .child(
+                ui.muted(
+                    "keys-add",
+                    format!(
+                        "To change a single key, use the console on this {kind}: \
+                         wsf console keymap {} set <key> <key>",
+                        id.short()
+                    ),
+                )
+                .mt(px(8.)),
+            )
+            .into_any_element()
+    }
+}
