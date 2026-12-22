@@ -6,41 +6,39 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
-Linux catches up: a Linux computer can now control the others and share its
-clipboard, X11 desktops can show and share screens, and there are packages for
-Fedora, openSUSE and Arch. This was tried on GNOME, KDE Plasma, Hyprland, sway
-and Xfce in virtual machines, not yet on a real computer. Screens on or from
-Linux have not run from one computer to another yet: the virtual machines have
-no GPU for it.
+## [0.4.0] - 2026-12-22
+
+Linux gets most of what Windows and macOS have. It was tried on GNOME, KDE Plasma,
+Hyprland, sway and Xfce in virtual machines, not yet on a real Linux computer.
+Showing screens to or from Linux has not run between two computers yet.
 
 ### Added
 
-- Control other computers from Linux: over the edge of the screen on GNOME 45
-  and KDE Plasma 6.1 or later, on Hyprland, sway, niri and similar compositors,
-  and on any X11 desktop, and over a picture of the other computer. GNOME and
-  KDE ask for permission when you choose the side.
-- The shared clipboard on Linux: text, formatted text, images and files, on the
-  same desktops. What a password manager marks as private is never sent.
-- X11 desktops such as Cinnamon, MATE and Xfce show screens of other computers,
-  let others show theirs, and place app windows for contexts.
-- sway and Hyprland can be extended with a monitor of another computer.
-- An `.rpm` for Fedora and openSUSE and a `.pkg.tar.zst` for Arch.
-- Quit at the end of Settings, for desktops that show no tray icon.
+- Linux computers can control the others, over the edge of the screen or a
+  picture of the other computer, on GNOME 45, KDE Plasma 6.1 or later, Hyprland,
+  sway and similar desktops, and in X11 sessions. GNOME and KDE ask for
+  permission when you choose the side.
+- The shared clipboard on Linux: text, formatted text, images and files.
+- X11 sessions show screens of other computers, let others view theirs, and place
+  app windows for contexts. Tried on Xfce only.
+- sway and Hyprland can use another computer's monitor as an extra one.
+- Packages for Fedora and openSUSE (`.rpm`) and for Arch (`.pkg.tar.zst`).
+- Quit at the end of Settings, for desktops without a tray.
 
 ### Changed
 
-- Linux computers with an AMD or Intel GPU offer to show screens of other
-  computers. This has not run on such a GPU yet.
 - "Control other devices from this keyboard and mouse" is on by default on Linux
   too.
+- Linux computers with an AMD or Intel GPU offer to show screens of other
+  computers. This has not run on such a GPU yet.
 
 ### Fixed
 
 - Hyprland could not be controlled where its desktop portal was installed.
-- On a controlled KDE Plasma, Shift sometimes stayed held after the emergency
-  hotkey.
 - After GNOME locked its screen, that computer could not be controlled until the
   app was started again.
+- On a controlled KDE Plasma, Shift sometimes stayed held after the emergency
+  hotkey.
 
 ## [0.3.0] - 2026-12-22
 

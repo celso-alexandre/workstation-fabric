@@ -180,6 +180,8 @@ computer, turn on **Settings > Start when I sign in**.
 | Send and receive files | Yes | Yes | Yes |
 | Contexts | Yes | Yes | Yes |
 
+On Linux, screens in either direction and extra monitors have not run between two
+computers yet, and nothing here has been used on a real Linux computer.
 [Platform support](docs/PLATFORM_SUPPORT.md) has the details and the limits of
 each system.
 
