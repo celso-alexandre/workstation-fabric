@@ -11,13 +11,12 @@ mod tray;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
 
 use gpui::{App, AppContext, Entity, QuitMode};
 use gpui_platform::application;
-use wsf_app::bridge::{self, Bridge, FromService, ServiceState, ToService};
+use wsf_app::bridge::{self, Bridge, FromService, ServiceState};
 use wsf_app::model::{self, ServiceView, TrayAction};
-use wsf_app::ui::{self, Notice, Store, open_main_window};
+use wsf_app::ui::{self, Store, open_main_window};
 use wsf_platform::autostart;
 
 use crate::tray::Tray;
@@ -233,23 +232,7 @@ fn tray_action(store: &Entity<Store>, action: TrayAction, cx: &mut App) {
             });
             open_main_window(store, cx);
         }
-        // Stopping midway could leave a half-replaced copy.
-        TrayAction::Quit if store.read(cx).updates.installing => {
-            store.update(cx, |s, cx| {
-                s.notice = Some(Notice::new(true, model::QUIT_WHILE_INSTALLING));
-                cx.notify();
-            });
-            open_main_window(store, cx);
-        }
-        TrayAction::Quit => {
-            store.read(cx).bridge.send(ToService::Quit);
-            // The bridge answers with `Quit`; quit anyway if it cannot.
-            cx.spawn(async move |cx| {
-                cx.background_executor().timer(Duration::from_secs(3)).await;
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
-        }
+        TrayAction::Quit => ui::quit(store, cx),
     }
 }
 

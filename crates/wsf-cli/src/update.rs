@@ -208,9 +208,14 @@ fn text(r: &Report) -> String {
         Some(Asset::Download { name }) => {
             writeln!(out, "The release file that replaces this copy: {name}")
         }
-        Some(Asset::Notice { name, url, command }) => writeln!(
+        Some(Asset::Notice {
+            manager,
+            name,
+            url,
+            command,
+        }) => writeln!(
             out,
-            "apt manages this copy: download {name} from\n  {url}\nand install it with `{command}`."
+            "{manager} manages this copy: download {name} from\n  {url}\nand install it with `{command}`."
         ),
         None => Ok(()),
     };
@@ -242,6 +247,7 @@ mod tests {
             kind: Some(Kind::Deb),
             latest: newer("Faster pairing.\nFewer prompts."),
             asset: Some(Asset::Notice {
+                manager: "apt",
                 name: "workstation-fabric_0.2.0_amd64.deb".into(),
                 url: "https://github.com/gabaeba/workstation-fabric/releases/download/v0.2.0/workstation-fabric_0.2.0_amd64.deb".into(),
                 command: "sudo apt install ./workstation-fabric_0.2.0_amd64.deb".into(),

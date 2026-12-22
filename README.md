@@ -79,6 +79,21 @@ On Debian and Ubuntu, download the `.deb` and install it:
 sudo apt install ./workstation-fabric_*_amd64.deb
 ```
 
+On Fedora and other RPM distributions, download the `.rpm`:
+
+```bash
+sudo dnf install ./workstation-fabric-*.x86_64.rpm
+```
+
+On openSUSE it is
+`sudo zypper install --allow-unsigned-rpm ./workstation-fabric-*.x86_64.rpm`.
+
+On Arch, Manjaro and others based on Arch, download the `.pkg.tar.zst`:
+
+```bash
+sudo pacman -U ./workstation-fabric-*-x86_64.pkg.tar.zst
+```
+
 On other distributions, download the `.AppImage`. It needs the Vulkan loader
 (`libvulkan1` or `vulkan-icd-loader`):
 
@@ -88,7 +103,8 @@ chmod +x workstation-fabric_*_amd64.AppImage
 ```
 
 On GNOME, the tray icon needs the AppIndicator extension, which Ubuntu already
-has. If a firewall is on, open UDP ports 47800 and 5353.
+has; Fedora and Arch package it as `gnome-shell-extension-appindicator`. Without
+it, open the app again to see its window, and quit it at the end of **Settings**. If a firewall is on, open UDP ports 47800 and 5353.
 
 For ARM Linux there is a `.tar.gz` with the
 [command-line tool](docs/COMMAND_LINE.md) only.
@@ -166,8 +182,8 @@ each system.
 ## Update
 
 Open **Settings > Updates** and choose **Check for updates**. The app contacts
-GitHub only when you do this. If you installed the `.deb`, it shows the `apt`
-command to run instead.
+GitHub only when you do this. If you installed a `.deb`, an `.rpm` or the
+Arch package, it shows the command to run instead.
 
 ## Uninstall
 
@@ -177,6 +193,9 @@ Turn off **Start when I sign in** and quit the app from its icon first.
 - **macOS:** if you installed the virtual microphone, remove it on the **Sound**
   page before you quit. Then move the app from Applications to the Trash.
 - **Debian and Ubuntu:** run `sudo apt remove workstation-fabric`.
+- **Fedora:** run `sudo dnf remove workstation-fabric`. On openSUSE it is
+  `sudo zypper remove workstation-fabric`.
+- **Arch:** run `sudo pacman -R workstation-fabric`.
 - **AppImage:** delete the file.
 
 ## Troubleshooting

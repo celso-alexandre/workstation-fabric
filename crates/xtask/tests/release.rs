@@ -528,6 +528,8 @@ fn a_release_holds_the_archives_and_the_installers() {
         // The installers: Windows x64 (no MSI), Linux x86_64, macOS arm64; none for Linux arm64.
         "workstation-fabric_1.2.3_x64-setup.exe",
         "workstation-fabric_1.2.3_amd64.deb",
+        "workstation-fabric-1.2.3-1.x86_64.rpm",
+        "workstation-fabric-1.2.3-1-x86_64.pkg.tar.zst",
         "workstation-fabric_1.2.3_amd64.AppImage",
         "workstation-fabric_1.2.3_aarch64.dmg",
         "workstation-fabric_1.2.3_aarch64.app.tar.gz",
@@ -547,14 +549,14 @@ fn a_release_holds_the_archives_and_the_installers() {
         archive_name("1.2.3", target("x86_64-pc-windows-msvc").unwrap()),
         "workstation-fabric-1.2.3-x86_64-pc-windows-msvc.zip"
     );
-    // A release publishes the 9 assets, a minisign signature for each and the feed: 19 files.
+    // A release publishes the 11 assets, a minisign signature for each and the feed: 23 files.
     let all: Vec<String> = expected
         .iter()
         .map(|name| name.to_string())
         .chain(expected.iter().map(|name| format!("{name}.minisig")))
         .chain(["latest.json".to_string()])
         .collect();
-    assert_eq!(all.len(), 19);
+    assert_eq!(all.len(), 23);
     assert_eq!(FEED, "latest.json");
     let mut files = release_files("1.2.3");
     files.sort();
@@ -689,7 +691,7 @@ fn signing_needs_the_password_every_asset_the_key_and_minisign() {
     assert!(!ok && said.contains("Cannot run minisign"), "{said}");
     assert_eq!(
         list_files(&release.0).unwrap().len(),
-        9,
+        11,
         "no signature written"
     );
 }
@@ -817,7 +819,7 @@ fn each_installer_must_hold_the_app_the_cli_and_the_licenses() {
     let mac = target("aarch64-apple-darwin").unwrap();
     let formats = |t: &xtask::Target| t.installers.iter().map(|i| i.format).collect::<Vec<_>>();
     assert_eq!(formats(windows), ["nsis"]);
-    assert_eq!(formats(linux), ["deb", "appimage"]);
+    assert_eq!(formats(linux), ["deb", "rpm", "pacman", "appimage"]);
     assert_eq!(formats(mac), ["dmg", "app"]);
     let files = |list: &[&str]| list.iter().map(|f| f.to_string()).collect::<Vec<_>>();
     // Unpacked NSIS: both programs, the licenses and the marker at the top, beside NSIS's own
@@ -867,7 +869,7 @@ fn each_installer_must_hold_the_app_the_cli_and_the_licenses() {
     other[0] = "xusr/bin/wsf".to_string();
     assert_eq!(missing_files(deb, &other), ["usr/bin/wsf"]);
     // The AppImage: the same programs and resources inside the image, with its entry points.
-    let appimage = &linux.installers[1];
+    let appimage = linux.installers.last().unwrap();
     let mut image: Vec<String> = unpacked
         .iter()
         .filter(|f| !f.starts_with("usr/share"))
@@ -1007,6 +1009,8 @@ fn each_program_finds_its_install_kind_where_the_updater_will_look() {
         [
             ("nsis", "nsis"),
             ("deb", "deb"),
+            ("rpm", "rpm"),
+            ("pacman", "pacman"),
             ("appimage", "appimage"),
             ("dmg", "app"),
             ("app", "app"),

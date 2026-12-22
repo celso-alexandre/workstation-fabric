@@ -130,6 +130,8 @@ fn each_program_is_run_by_its_absolute_path_with_fixed_arguments() {
         (Kind::Archive, LINUX_ARM, root.clone(), None),
         (Kind::Nsis, WINDOWS, root.clone(), None),
         (Kind::Deb, LINUX, root.clone(), None),
+        (Kind::Rpm, LINUX, root.clone(), None),
+        (Kind::Pacman, LINUX, root.clone(), None),
     ] {
         let got = relaunch_command(kind, target, &path, &[]);
         if let Some((program, _)) = &got {
@@ -524,6 +526,12 @@ fn nothing_is_asked_before_the_place_is_found() {
         (Kind::Archive, WINDOWS, "no archive's install-kind beside"),
         (Kind::Archive, LINUX_ARM, "no archive's install-kind beside"),
         (Kind::Deb, LINUX, "apt manages this copy: download https://"),
+        (Kind::Rpm, LINUX, "rpm manages this copy: download https://"),
+        (
+            Kind::Pacman,
+            LINUX,
+            "pacman manages this copy: download https://",
+        ),
     ] {
         let e = refused(kind, target, &plain, &feed, key());
         assert!(e.contains(why), "{kind:?} on {target}: {e}");

@@ -447,7 +447,7 @@ fn the_first_marker_from_the_executable_names_the_install_kind() {
     );
     write("install-kind", "nsis");
     assert_eq!(install_kind(&exe), Ok(Kind::Nsis), "the first place wins");
-    for word in ["deb", "archive", " archive\n"] {
+    for word in ["deb", "rpm", "pacman", "archive", " archive\n"] {
         write("install-kind", word);
         assert_eq!(install_kind(&exe).map(Kind::id), Ok(word.trim()));
     }
@@ -503,9 +503,30 @@ fn each_install_kind_updates_from_its_own_release_file() {
             Kind::Deb,
             linux,
             Ok(Asset::Notice {
+                manager: "apt",
                 name: "workstation-fabric_0.2.0_amd64.deb".into(),
                 url: "https://github.com/gabaeba/workstation-fabric/releases/download/v0.2.0/workstation-fabric_0.2.0_amd64.deb".into(),
                 command: "sudo apt install ./workstation-fabric_0.2.0_amd64.deb".into(),
+            }),
+        ),
+        (
+            Kind::Rpm,
+            linux,
+            Ok(Asset::Notice {
+                manager: "rpm",
+                name: "workstation-fabric-0.2.0-1.x86_64.rpm".into(),
+                url: "https://github.com/gabaeba/workstation-fabric/releases/download/v0.2.0/workstation-fabric-0.2.0-1.x86_64.rpm".into(),
+                command: "sudo rpm -U ./workstation-fabric-0.2.0-1.x86_64.rpm".into(),
+            }),
+        ),
+        (
+            Kind::Pacman,
+            linux,
+            Ok(Asset::Notice {
+                manager: "pacman",
+                name: "workstation-fabric-0.2.0-1-x86_64.pkg.tar.zst".into(),
+                url: "https://github.com/gabaeba/workstation-fabric/releases/download/v0.2.0/workstation-fabric-0.2.0-1-x86_64.pkg.tar.zst".into(),
+                command: "sudo pacman -U ./workstation-fabric-0.2.0-1-x86_64.pkg.tar.zst".into(),
             }),
         ),
         (
@@ -545,7 +566,7 @@ fn each_install_kind_updates_from_its_own_release_file() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 30);
+    assert_eq!(checked, 42);
     assert_eq!(
         asset(Kind::Nsis, windows, "0.2.0"),
         download("workstation-fabric_0.2.0_x64-setup.exe")
@@ -573,7 +594,7 @@ fn the_release_tool_publishes_every_file_the_updater_asks_for() {
             asked += 1;
         }
     }
-    assert_eq!(asked, 8);
+    assert_eq!(asked, 10);
     assert!(Kind::from_id("archive").is_some(), "the archives' marker");
     for installer in xtask::TARGETS.iter().flat_map(|t| t.installers) {
         assert!(

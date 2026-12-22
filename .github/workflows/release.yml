@@ -106,11 +106,13 @@ jobs:
         with:
           key: ${{ matrix.target }}
           cache-on-failure: true
-      - name: Install GPUI's libraries (wsf-app)
+      - name: Install GPUI's libraries (wsf-app) and the packaging tools
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev
+          # rpmbuild for the .rpm, zstd for the Arch package (xtask installers).
+          sudo apt-get install -y --no-install-recommends rpm zstd
       - name: Install cargo-packager
         # Builds the installers. Kept in ~/.cargo/bin by rust-cache, so later runs skip the build.
         if: matrix.installers
@@ -236,6 +238,8 @@ jobs:
             dist/*.tar.gz
             dist/*.exe
             dist/*.deb
+            dist/*.rpm
+            dist/*.pkg.tar.zst
             dist/*.AppImage
             dist/*.dmg
           if-no-files-found: error
@@ -501,7 +505,7 @@ jobs:
           path: release
       - name: Check the assets
         if: steps.plan.outputs.action == 'publish'
-        # Exactly the version's 19 files: the archives and installers, a .minisig for each and
+        # Exactly the version's 23 files: the archives and installers, a .minisig for each and
         # latest.json. GitHub shows each asset's SHA-256.
         run: cargo run -p xtask --locked -- check-assets --dir release
       - name: Tag the built commit

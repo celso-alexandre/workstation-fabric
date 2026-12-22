@@ -15,10 +15,11 @@ impl MainWindow {
     pub(super) fn settings(&self, ui: &Ui, cx: &Context<Self>) -> AnyElement {
         let os = std::env::consts::OS;
         let kind = model::device_kind(os);
-        // These two are the app's own and work without the service.
+        // These are the app's own and work without the service.
         let start = self.start_switch(ui, cx);
         let updates = self.updates(ui, cx);
         let appearance = self.appearance_row(ui, cx);
+        let quit = self.quit_row(ui, cx);
         let store = self.store.read(cx);
         let page = div()
             .child(ui.header("Settings", Some(format!("For this {kind}.")), None))
@@ -36,6 +37,7 @@ impl MainWindow {
                 )
                 .child(ui.section("updates-label", "Updates"))
                 .child(updates)
+                .child(quit)
                 .into_any_element();
         };
         let live = store.live().is_some();
@@ -207,7 +209,23 @@ impl MainWindow {
             .child(network)
             .child(ui.section("updates-label", "Updates"))
             .child(updates)
+            .child(quit)
             .into_any_element()
+    }
+
+    /// Quit, also without a tray icon (GNOME shows none by itself) and without the service.
+    fn quit_row(&self, ui: &Ui, cx: &Context<Self>) -> Div {
+        let quit = ui
+            .button("quit", "Quit", Kind::Normal)
+            .debug_selector(|| "quit".into())
+            .aria_label("Quit Workstation Fabric")
+            .on_click(cx.listener(|this, _, _, cx| super::quit(&this.store.clone(), cx)));
+        ui.group().child(ui.setting(
+            true,
+            "Quit Workstation Fabric",
+            "Closing the window keeps the connections running. This ends them",
+            quit,
+        ))
     }
 
     /// The way to the Appearance page, with what is picked there.

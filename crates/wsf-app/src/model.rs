@@ -2179,9 +2179,9 @@ pub fn update_card(u: &Updates) -> UpdateCard {
                 ));
                 notes = feed.notes.lines().map(String::from).collect();
                 match (&r.asset, &r.unavailable) {
-                    (Some(Asset::Notice { name, url, command }), _) => lines.push(format!(
-                        "apt manages this copy: download {name} from {url}, install it with \
-                         `{command}`, then quit Workstation Fabric from its menu and open it \
+                    (Some(Asset::Notice { manager, name, url, command }), _) => lines.push(format!(
+                        "{manager} manages this copy: download {name} from {url}, install it with \
+                         `{command}`, then quit Workstation Fabric at the end of Settings and open it \
                          again."
                     )),
                     (_, Some(why)) => lines.push(format!("It cannot be installed here: {why}.")),
@@ -4318,6 +4318,7 @@ pub(crate) mod tests {
             ..report(
                 newer("99.0.0", ""),
                 Some(Asset::Notice {
+                    manager: "apt",
                     name: "workstation-fabric_99.0.0_amd64.deb".into(),
                     url: "https://github.com/gabaeba/workstation-fabric/releases/download/v99.0.0/workstation-fabric_99.0.0_amd64.deb".into(),
                     command: "sudo apt install ./workstation-fabric_99.0.0_amd64.deb".into(),
@@ -4332,7 +4333,7 @@ pub(crate) mod tests {
             "apt manages this copy: download workstation-fabric_99.0.0_amd64.deb from \
              https://github.com/gabaeba/workstation-fabric/releases/download/v99.0.0/workstation-fabric_99.0.0_amd64.deb, \
              install it with `sudo apt install ./workstation-fabric_99.0.0_amd64.deb`, then quit \
-             Workstation Fabric from its menu and open it again."
+             Workstation Fabric at the end of Settings and open it again."
         );
 
         let failed = update_card(&checked(report(

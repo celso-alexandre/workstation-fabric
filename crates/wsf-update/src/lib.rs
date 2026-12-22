@@ -299,15 +299,19 @@ pub fn fetch<T: Transport + ?Sized>(
 pub enum Kind {
     Nsis,
     Deb,
+    Rpm,
+    Pacman,
     AppImage,
     App,
     Archive,
 }
 
 impl Kind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Nsis,
         Self::Deb,
+        Self::Rpm,
+        Self::Pacman,
         Self::AppImage,
         Self::App,
         Self::Archive,
@@ -318,6 +322,8 @@ impl Kind {
         match self {
             Self::Nsis => "nsis",
             Self::Deb => "deb",
+            Self::Rpm => "rpm",
+            Self::Pacman => "pacman",
             Self::AppImage => "appimage",
             Self::App => "app",
             Self::Archive => "archive",
@@ -329,9 +335,22 @@ impl Kind {
         match self {
             Self::Nsis => "Windows setup",
             Self::Deb => "Debian package",
+            Self::Rpm => "RPM package",
+            Self::Pacman => "Arch package",
             Self::AppImage => "AppImage",
             Self::App => "macOS app",
             Self::Archive => "archive",
+        }
+    }
+
+    /// The system's package manager that owns a copy of this kind; the updater replaces the others
+    /// itself.
+    pub fn manager(self) -> Option<&'static str> {
+        match self {
+            Self::Deb => Some("apt"),
+            Self::Rpm => Some("rpm"),
+            Self::Pacman => Some("pacman"),
+            Self::Nsis | Self::AppImage | Self::App | Self::Archive => None,
         }
     }
 
@@ -369,8 +388,11 @@ pub fn install_kind(exe: &Path) -> Result<Kind, String> {
 pub enum Asset {
     /// The updater downloads and checks this file.
     Download { name: String },
-    /// apt owns the installed package: the updater only says where the file is and what to run.
+    /// The system's package manager owns the installed package: the updater only says where the
+    /// file is and what to run.
     Notice {
+        /// [`Kind::manager`].
+        manager: &'static str,
         name: String,
         url: String,
         command: String,
@@ -390,12 +412,35 @@ pub fn asset(kind: Kind, target: &str, version: &str) -> Result<Asset, String> {
         (Kind::Archive, LINUX | LINUX_ARM | MAC) => {
             format!("workstation-fabric-{version}-{target}.tar.gz")
         }
-        (Kind::Deb, LINUX) => {
-            let name = format!("workstation-fabric_{version}_amd64.deb");
+        (Kind::Deb | Kind::Rpm | Kind::Pacman, LINUX) => {
+            // `rpm -U` is the one command that Fedora and openSUSE share. This copy is installed,
+            // so what it needs is there; rpm names whatever a new version needs besides.
+            let (manager, command, name) = match kind {
+                Kind::Rpm => (
+                    "rpm",
+                    "rpm -U",
+                    format!("workstation-fabric-{version}-1.x86_64.rpm"),
+                ),
+                Kind::Pacman => (
+                    "pacman",
+                    "pacman -U",
+                    format!("workstation-fabric-{version}-1-x86_64.pkg.tar.zst"),
+                ),
+                _ => (
+                    "apt",
+                    "apt install",
+                    format!("workstation-fabric_{version}_amd64.deb"),
+                ),
+            };
             let url = package_url(version, &name)
                 .ok_or_else(|| format!("{} is not a release version", quote(version)))?;
-            let command = format!("sudo apt install ./{name}");
-            return Ok(Asset::Notice { name, url, command });
+            let command = format!("sudo {command} ./{name}");
+            return Ok(Asset::Notice {
+                manager,
+                name,
+                url,
+                command,
+            });
         }
         _ => {
             return Err(format!(
@@ -575,8 +620,9 @@ pub fn report<T: Transport + ?Sized>(transport: &T, exe: &Path, public_key: &str
             Err(why) => unavailable = Some(why),
         }
     }
-    // apt installs the `.deb`; the updater checks no file for it.
-    if unavailable.is_none() && kind != Some(Kind::Deb) && public_key.is_empty() {
+    // The package manager installs its packages; the updater checks no file for them.
+    let managed = kind.and_then(Kind::manager).is_some();
+    if unavailable.is_none() && !managed && public_key.is_empty() {
         unavailable = Some(NO_KEY.into());
     }
     Report {

@@ -753,6 +753,26 @@ pub fn open_main_window(store: &Entity<Store>, cx: &mut App) {
     .detach();
 }
 
+/// Stops the background service, then the app: Quit of the tray menu and of Settings, which is
+/// the way out on a desktop that shows no tray icon.
+pub fn quit(store: &Entity<Store>, cx: &mut App) {
+    // Stopping midway could leave a half-replaced copy.
+    if store.read(cx).updates.installing {
+        store.update(cx, |s, cx| {
+            s.notice = Some(Notice::new(true, model::QUIT_WHILE_INSTALLING));
+            cx.notify();
+        });
+        return open_main_window(store, cx);
+    }
+    store.read(cx).bridge.send(ToService::Quit);
+    // The bridge answers with `Quit`; quit anyway if it cannot.
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(Duration::from_secs(3)).await;
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
 /// Asks for files with the OS chooser (files only, several allowed) and sends
 /// them to `peer`. Works with the window closed (the tray).
 pub fn send_files(store: &Entity<Store>, peer: DeviceId, cx: &mut App) {
@@ -1809,6 +1829,26 @@ mod tests {
             on: false,
         };
         store.read_with(cx, |s, _| assert!(!s.is_waiting(&undo)));
+    }
+
+    /// A desktop without a tray icon has no other way to stop the app, also when no service runs.
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "GPUI records element bounds only in debug builds"
+    )]
+    fn settings_can_quit_without_a_service(cx: &mut TestAppContext) {
+        let (bridge, sent) = Bridge::recorded();
+        let store = cx.new(|_| Store::new(bridge, None, true));
+        let window = cx.open_window(size(px(1100.), px(2000.)), |window, cx| {
+            let mut view = MainWindow::new(store.clone(), window, cx);
+            view.show(Page::Settings, true);
+            view
+        });
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        click(cx, "quit");
+        assert_eq!(sent.try_recv(), Ok(ToService::Quit));
     }
 
     /// Tab stays inside an open dialog, Escape closes it, and the focus goes

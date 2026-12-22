@@ -142,9 +142,14 @@ fn prepare_for<T: Transport + ?Sized>(
     let (kind, version) = (this.kind, &feed.version);
     let name = match crate::asset(kind, target, version)? {
         Asset::Download { name } => name,
-        Asset::Notice { url, command, .. } => {
+        Asset::Notice {
+            manager,
+            url,
+            command,
+            ..
+        } => {
             return Err(format!(
-                "apt manages this copy: download {url} and install it with `{command}`"
+                "{manager} manages this copy: download {url} and install it with `{command}`"
             ));
         }
     };
@@ -167,7 +172,9 @@ fn prepare_for<T: Transport + ?Sized>(
             own_folder(&root, target)?;
             Found::Root(root)
         }
-        Kind::Deb => return Err(format!("there is no {} to install", kind.title())),
+        Kind::Deb | Kind::Rpm | Kind::Pacman => {
+            return Err(format!("there is no {} to install", kind.title()));
+        }
     };
     let bytes = crate::download(transport, feed, &name, public_key)?;
     let place = match found {

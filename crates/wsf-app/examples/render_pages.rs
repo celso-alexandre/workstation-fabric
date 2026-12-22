@@ -628,6 +628,7 @@ mod linux {
             name: "workstation-fabric_0.2.0_x64-setup.exe".into(),
         };
         let deb = Asset::Notice {
+            manager: "apt",
             name: "workstation-fabric_0.2.0_amd64.deb".into(),
             url: "https://github.com/gabaeba/workstation-fabric/releases/download/v0.2.0/workstation-fabric_0.2.0_amd64.deb".into(),
             command: "sudo apt install ./workstation-fabric_0.2.0_amd64.deb".into(),

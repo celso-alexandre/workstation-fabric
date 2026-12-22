@@ -49,7 +49,7 @@ need for them, were added on 2026-12-18 and first ran on GitHub for 0.1.1.
 
   | Job | Runner | Steps |
   |---|---|---|
-  | Linux | `ubuntu-24.04` | GPUI's apt libraries, fmt, `cargo deny check`, `THIRD_PARTY_LICENSES.md` against `Cargo.lock`, clippy, `cargo test --release`, release build, the archive, the `.deb` and the AppImage |
+  | Linux | `ubuntu-24.04` | GPUI's apt libraries, fmt, `cargo deny check`, `THIRD_PARTY_LICENSES.md` against `Cargo.lock`, clippy, `cargo test --release`, release build, the archive, the `.deb`, the `.rpm`, the Arch package and the AppImage |
   | Linux ARM | `ubuntu-24.04-arm` | clippy, `cargo test --release` and the release build without `wsf-app`, the archive with `wsf` only |
   | Windows | `windows-latest` | clippy, `cargo test --release`, release build, the zip and the NSIS setup |
   | macOS | `macos-latest` (Apple silicon) | the Metal toolchain if missing, clippy, `cargo test --release`, release build, the archive with the app bundle, the `.dmg` and the `.app.tar.gz` |
@@ -95,7 +95,7 @@ need for them, were added on 2026-12-18 and first ran on GitHub for 0.1.1.
   alone sees the key and writes it to `$RUNNER_TEMP` under `umask 077`; the
   next alone sees the password and runs `xtask sign`; a step that always runs
   deletes the key. Then `xtask feed` writes `latest.json`, and the job uploads
-  the 9 `.minisig` files and `latest.json` as `signatures-<commit>`, a name
+  the 11 `.minisig` files and `latest.json` as `signatures-<commit>`, a name
   the other jobs' download pattern never matches.
 - **verify** (`ubuntu-24.04`, 30 min, `contents: read`, no secrets and no
   environment), after sign: downloads the build artifacts and the signatures
@@ -110,7 +110,7 @@ need for them, were added on 2026-12-18 and first ran on GitHub for 0.1.1.
   each succeeded (its condition names all four results): plans again, since
   another run may have published meanwhile, and stops on a draft of the
   version. It writes the notes before anything else, downloads every archive
-  and installer and the signatures, requires exactly the release's 19 files
+  and installer and the signatures, requires exactly the release's 23 files
   (`xtask check-assets`), creates the annotated tag
   `git tag -a vX.Y.Z -m "Workstation Fabric X.Y.Z"` at the built commit as
   `github-actions[bot]`, pushes it, and publishes with
@@ -165,11 +165,11 @@ section at the bump, before the release commit.
 | `plan --repo <owner/name> --branch <name>` | The plan above, which also requires the release's notes; writes `action`, `version` and `tagged` to `$GITHUB_OUTPUT` when set. |
 | `package --target <triple> --out <dir>` | Stages and archives one target with its `install-kind` markers, then unpacks the archive into a fresh folder and checks its exact file list, that every marker holds `archive`, that each program finds a marker, and runs each program's `--version` when the target is the machine's own; on macOS it puts the virtual microphone's plug-in bundle in the app's `Contents/Resources`, signs the plug-in, the CLI and the app ad hoc in that order and verifies the signature. |
 | `installers --target <triple> --out <dir>` | Makes the target's installers with cargo-packager from the release build, one run per format with that format's `install-kind` marker as a resource (on macOS also the virtual microphone's plug-in bundle, signed ad hoc first), fails if cargo-packager's `-v` log shows a download ("Tools downloaded during the build"), names them as published, and checks each without installing it: unpacks it (`7z` for the setup, `dpkg-deb -x` plus its `Package`, `Depends` and `Recommends` for the `.deb`, `--appimage-extract` for the AppImage, `hdiutil attach` read-only for the `.dmg`, `tar` for the `.app.tar.gz`), requires its files, requires that `wsf` and `wsf-app` each find the marker with the format's word, runs both programs' `--version` when the target is the machine's own, and on macOS verifies the app's signature. |
-| `sign --dir <dir> --key <file>` | Signs each of the version's 9 assets in `<dir>` with `minisign -S -s <key> -m <asset> -t file:<asset> -x <asset>.minisig`, writing the password from `WSF_SIGNING_KEY_PASSWORD` to minisign's standard input. Signs nothing unless the password is set, every asset is there and the key file exists; stops at the first failure with minisign's message. |
+| `sign --dir <dir> --key <file>` | Signs each of the version's 11 assets in `<dir>` with `minisign -S -s <key> -m <asset> -t file:<asset> -x <asset>.minisig`, writing the password from `WSF_SIGNING_KEY_PASSWORD` to minisign's standard input. Signs nothing unless the password is set, every asset is there and the key file exists; stops at the first failure with minisign's message. |
 | `feed --dir <dir>` | Writes `<dir>/latest.json`: `version`, `pub_date` (UTC, `YYYY-MM-DDTHH:MM:SSZ`), `notes` (the release notes) and `signatures`, each asset's name with the text of its `.minisig`. Fails, writing nothing, when a signature file is missing. |
 | `mac-sign --dir <dir> --keychain <file>` | macOS only. Requires the version's three macOS assets in `<dir>` and refuses while `MAC_CERTIFICATE` is empty. Signs each again with the project certificate from the keychain `<file>`: `codesign --force --sign <MAC_CERTIFICATE> --keychain <file> --timestamp=none`, inside out (the virtual microphone's plug-in `Contents/Resources/WorkstationFabricMicrophone.driver` with `--identifier workstation-fabric.microphone` and the bundle's `Contents/MacOS/wsf` with `--identifier wsf`, then the bundle, whose identifier `workstation-fabric.app` comes from `Info.plist`, and in the archive also the `wsf` beside it with `--identifier wsf`). The `.tar.gz` files are unpacked into a work folder, signed and packed again with every entry owned by 0 and no AppleDouble `._` entries (`--no-mac-metadata`); the `.dmg` is attached read-only, its volume copied out with `ditto`, the app signed there and a new image made with `hdiutil create -volname "Workstation Fabric" -format UDZO`. Each new file must hold exactly what the old one held, hidden files and links included (listed unpacked, the images as attached read-only); a disk image may only gain `.fseventsd`, `.Trashes` and `.Spotlight-V100` at the top of its volume. Runs only Apple's tools and `tar`, never a program from the packages. |
 | `mac-check --dir <dir>` | On the three signed macOS files: the checks of `package` and `installers` (file lists, markers, both programs' `--version`, `codesign --verify --strict`), plus `codesign --verify --strict` of every signed program, a designated requirement (`codesign -d -r-`) that is exactly `identifier "<id>" and certificate root = H"<sha1>"` (or `certificate leaf`, and the identifier unquoted when it is a bare word, as codesign prints `wsf`), with `wsf` for both CLIs, `workstation-fabric.microphone` for the plug-in and `workstation-fabric.app` for the bundle, every entry of both `.tar.gz` files owned by 0 (`tar --numeric-owner -tvzf`) and none an AppleDouble `._` entry (`tar -tzf`). |
-| `check-assets --dir <dir>` | Requires exactly the version's 19 files in `<dir>`: the 9 assets, a `.minisig` for each and `latest.json`. |
+| `check-assets --dir <dir>` | Requires exactly the version's 23 files in `<dir>`: the 11 assets, a `.minisig` for each and `latest.json`. |
 | `icons --dir <dir>` | Packs the icon PNGs into `workstation-fabric.ico` and `workstation-fabric.icns` ([crates/wsf-app/icons/README.md](../crates/wsf-app/icons/README.md)). |
 
 Every rule is a function with unit tests in `crates/xtask/tests/release.rs`,
@@ -178,7 +178,7 @@ to see a test fail ([PROGRESS.md](PROGRESS.md)).
 
 ## What a release holds
 
-Nineteen files: nine assets, a minisign signature `<asset>.minisig` for each,
+Twenty-three files: eleven assets, a minisign signature `<asset>.minisig` for each,
 and `latest.json`, the updater's feed (version, publication time, release
 notes and every signature; [SECURITY.md](SECURITY.md), "Updates"). The
 installers hold the app (`wsf-app`, the main program) and the CLI (`wsf`) side
@@ -188,6 +188,8 @@ by side, because the app starts `wsf service` from its own folder:
 |---|---|
 | `workstation-fabric_X.Y.Z_x64-setup.exe` | Windows x64 NSIS setup; installs for the current user, without administrator rights, in `%LOCALAPPDATA%\Workstation Fabric`, and adds that folder to the user's `PATH` |
 | `workstation-fabric_X.Y.Z_amd64.deb` | Debian and Ubuntu x86_64: both programs in `/usr/bin`, a desktop entry and the icon |
+| `workstation-fabric-X.Y.Z-1.x86_64.rpm` | Fedora, openSUSE and other RPM distributions, x86_64: the files of the `.deb` |
+| `workstation-fabric-X.Y.Z-1-x86_64.pkg.tar.zst` | Arch and distributions based on it, x86_64: the files of the `.deb` |
 | `workstation-fabric_X.Y.Z_amd64.AppImage` | Linux x86_64, one file that runs without installing |
 | `workstation-fabric_X.Y.Z_aarch64.dmg` | macOS on Apple silicon: `Workstation Fabric.app` to drag to Applications |
 | `workstation-fabric_X.Y.Z_aarch64.app.tar.gz` | the same app bundle, archived |
@@ -257,6 +259,18 @@ client `libwayland-client0`, which `wsf` opens to show displays of peers
 and `xtask installers` reads both fields back from the built package. The
 AppImage carries the X libraries it links, not the Vulkan loader, so the
 system needs `libvulkan1`.
+
+The `.rpm` and the Arch package hold the files of the `.deb`, unpacked again,
+with a marker of their own (`from_deb` in `xtask installers`): cargo-packager
+makes no RPM, and for Arch only a recipe that the user would build. `rpmbuild`
+finds the libraries the programs link by itself and names them by library, not
+by package, so one `.rpm` fits Fedora and openSUSE, whose packages have other
+names; the libraries opened at run time are its `Recommends`, in the same way.
+The Arch package is a `.tar.zst` with a `.PKGINFO`. Neither is signed: the
+package managers install a local file without, `zypper` after a question. The
+Linux job installs `rpm` and `zstd` for them from Ubuntu's archive. There is no
+package repository and no entry in the AUR: nothing is published besides the
+release.
 
 ### The service and the Windows setup
 
@@ -429,7 +443,7 @@ it signs exactly the files present besides the `.minisig` files and itself,
 each entry equal to that file's `.minisig`; every file verifies over its
 complete bytes with the trusted comment `file:<name>`; and every file the
 updater would ask for (each install kind on each target, download or notice)
-is in the release. It also requires exactly the release's 19 files
+is in the release. It also requires exactly the release's 23 files
 (`xtask::check_assets`, as the release job does), so a missing `.dmg`, which
 no updater asks for, stops the run there too. It cannot tell whether the code
 in a file is good: anyone who can push to `main` gets anything signed

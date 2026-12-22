@@ -626,6 +626,17 @@ const WINDOWS_INSTALLED: &[&str] = &[
     "THIRD_PARTY_NOTICES.md",
     "install-kind",
 ];
+const LINUX_INSTALLED: &[&str] = &[
+    "usr/bin/wsf",
+    "usr/bin/wsf-app",
+    "usr/share/applications/wsf-app.desktop",
+    "usr/share/icons/hicolor/256x256/apps/wsf-app.png",
+    "usr/lib/wsf-app/LICENSE-MIT",
+    "usr/lib/wsf-app/LICENSE-APACHE",
+    "usr/lib/wsf-app/THIRD_PARTY_LICENSES.md",
+    "usr/lib/wsf-app/THIRD_PARTY_NOTICES.md",
+    "usr/lib/wsf-app/install-kind",
+];
 const MAC_APP: &[&str] = &[
     "Workstation Fabric.app/Contents/MacOS/wsf",
     "Workstation Fabric.app/Contents/MacOS/wsf-app",
@@ -670,17 +681,23 @@ pub const TARGETS: [Target; 4] = [
                 kind: "deb",
                 output: ".deb",
                 asset: "workstation-fabric_{version}_amd64.deb",
-                required: &[
-                    "usr/bin/wsf",
-                    "usr/bin/wsf-app",
-                    "usr/share/applications/wsf-app.desktop",
-                    "usr/share/icons/hicolor/256x256/apps/wsf-app.png",
-                    "usr/lib/wsf-app/LICENSE-MIT",
-                    "usr/lib/wsf-app/LICENSE-APACHE",
-                    "usr/lib/wsf-app/THIRD_PARTY_LICENSES.md",
-                    "usr/lib/wsf-app/THIRD_PARTY_NOTICES.md",
-                    "usr/lib/wsf-app/install-kind",
-                ],
+                required: LINUX_INSTALLED,
+            },
+            // Both are made from the `.deb`'s files by the release tool itself (`from_deb`):
+            // cargo-packager makes no RPM, and for Arch only a recipe to build one.
+            Installer {
+                format: "rpm",
+                kind: "rpm",
+                output: ".rpm",
+                asset: "workstation-fabric-{version}-1.x86_64.rpm",
+                required: LINUX_INSTALLED,
+            },
+            Installer {
+                format: "pacman",
+                kind: "pacman",
+                output: ".pkg.tar.zst",
+                asset: "workstation-fabric-{version}-1-x86_64.pkg.tar.zst",
+                required: LINUX_INSTALLED,
             },
             Installer {
                 format: "appimage",
@@ -1340,6 +1357,95 @@ pub const DEB_DEPENDS: &str =
 pub const DEB_RECOMMENDS: &str =
     "mesa-vulkan-drivers, libpipewire-0.3-0t64, libva2, libva-drm2, libwayland-client0";
 
+/// Where the project lives, for the packages that name a home page.
+pub const HOMEPAGE: &str = "https://github.com/gabaeba/workstation-fabric";
+const DESCRIPTION: &str = "Combines several computers into one workstation over the local network";
+
+/// What the `.rpm` needs besides the libraries the programs link, which `rpmbuild` finds by
+/// itself: the Vulkan loader ([`DEB_DEPENDS`]). By library, not by package: Fedora and openSUSE
+/// name their packages differently and both provide these.
+pub const RPM_REQUIRES: &str = "libvulkan.so.1()(64bit)";
+/// The `.rpm`'s `Recommends`, as in [`DEB_RECOMMENDS`]; the Vulkan drivers come with the desktop.
+pub const RPM_RECOMMENDS: [&str; 4] = [
+    "libpipewire-0.3.so.0()(64bit)",
+    "libva.so.2()(64bit)",
+    "libva-drm.so.2()(64bit)",
+    "libwayland-client.so.0()(64bit)",
+];
+
+/// The spec file that packs the folder `tree`, laid out as the installed system, into the
+/// `.rpm`. The files go in as they are: nothing is built, stripped or compiled again.
+pub fn rpm_spec(version: &str, tree: &Path) -> String {
+    let recommends: String = RPM_RECOMMENDS
+        .iter()
+        .map(|library| format!("Recommends: {library}\n"))
+        .collect();
+    format!(
+        r#"%global debug_package %{{nil}}
+%global _build_id_links none
+%global __os_install_post %{{nil}}
+%global _binary_payload w19.zstdio
+Name: {NAME}
+Version: {version}
+Release: 1
+Summary: {DESCRIPTION}
+License: MIT OR Apache-2.0
+URL: {HOMEPAGE}
+Requires: {RPM_REQUIRES}
+{recommends}
+%description
+{PRODUCT} shares one keyboard and mouse, monitors, sound, the clipboard and files
+between computers on the same network.
+
+%install
+mkdir -p %{{buildroot}}
+cp -a "{tree}/usr" %{{buildroot}}/
+
+%files
+%defattr(-,root,root,-)
+/usr/bin/wsf
+/usr/bin/wsf-app
+/usr/lib/wsf-app
+/usr/share/applications/wsf-app.desktop
+/usr/share/icons/hicolor/*/apps/wsf-app.png
+"#,
+        tree = tree.display(),
+    )
+}
+
+/// What the Arch package needs and what it can use, under Arch's package names, as
+/// [`DEB_DEPENDS`] and [`DEB_RECOMMENDS`]. pacman's optional dependencies are only shown.
+pub const ARCH_DEPENDS: [&str; 6] = [
+    "glibc>=2.39",
+    "gcc-libs",
+    "libxcb",
+    "libxkbcommon",
+    "libxkbcommon-x11",
+    "vulkan-icd-loader",
+];
+pub const ARCH_OPTIONAL: [&str; 3] = [
+    "libpipewire: sound, and showing this computer's screens on another",
+    "libva: showing screens with an AMD or Intel GPU",
+    "wayland: showing another computer's screens",
+];
+
+/// The `.PKGINFO` that makes a `.tar.zst` of an installed layout an Arch package. `size` is that
+/// of its files in bytes, `built` in seconds since 1970.
+pub fn pkginfo(version: &str, size: u64, built: u64) -> String {
+    let mut text = format!(
+        "pkgname = {NAME}\npkgbase = {NAME}\npkgver = {version}-1\npkgdesc = {DESCRIPTION}\n\
+         url = {HOMEPAGE}\nbuilddate = {built}\npackager = {PRODUCT}\nsize = {size}\n\
+         arch = x86_64\nlicense = MIT OR Apache-2.0\n"
+    );
+    for package in ARCH_DEPENDS {
+        text.push_str(&format!("depend = {package}\n"));
+    }
+    for package in ARCH_OPTIONAL {
+        text.push_str(&format!("optdepend = {package}\n"));
+    }
+    text
+}
+
 /// cargo-packager's configuration for one installer of `target`: the app as the main binary
 /// with the CLI beside it, from `binaries` (the release folder), into `out`, with the icons in
 /// `icons` (`crates/wsf-app/icons`), the licenses from `root`, and the file `marker` as the
@@ -1383,7 +1489,7 @@ pub fn packager_config(
   "version": {version},
   "identifier": {identifier},
   "publisher": {product},
-  "description": "Combines several computers into one workstation over the local network",
+  "description": {description},
   "category": "Utility",
   "targetTriple": {triple},
   "binariesDir": {binaries},
@@ -1404,6 +1510,7 @@ pub fn packager_config(
 "#,
         name = json(NAME),
         product = json(PRODUCT),
+        description = json(DESCRIPTION),
         identifier = json(IDENTIFIER),
         // cargo-packager 0.11.8 has no field for Recommends and writes the priority as the
         // control file's `Priority:` line as it is, so Recommends follows it on its own line.

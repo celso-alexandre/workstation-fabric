@@ -28,16 +28,18 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use xtask::{
     DEB_DEPENDS, DEB_RECOMMENDS, DMG_SYSTEM_ENTRIES, FEED, Facts, Installer, MAC_CERTIFICATE,
-    MARKER, NAME, Plan, Result, Target, archive_files, archive_name, asset_names, bump_version,
-    check_assets, check_marker, check_no_apple_double, check_owners, check_requirement,
-    check_same_contents, codesign_args, current_version, dmg_attach_args, dmg_create_args,
-    downloads, feed_json, find_file, find_marker, icns, ico, installer_name, list_files,
-    mac_assets, mac_sign_targets, mac_tar_args, microphone_bundle, missing_files, package_name,
-    packager_config, parse_releases, plan_notes, png_size, release_notes, release_plan, remote_tag,
-    sign_args, stage, target, usage_plist, utc_day, utc_time, version_line,
+    MARKER, NAME, Plan, RPM_RECOMMENDS, RPM_REQUIRES, Result, Target, archive_files, archive_name,
+    asset_names, bump_version, check_assets, check_marker, check_no_apple_double, check_owners,
+    check_requirement, check_same_contents, codesign_args, current_version, dmg_attach_args,
+    dmg_create_args, downloads, feed_json, find_file, find_marker, icns, ico, installer_name,
+    list_files, mac_assets, mac_sign_targets, mac_tar_args, microphone_bundle, missing_files,
+    package_name, packager_config, parse_releases, pkginfo, plan_notes, png_size, release_notes,
+    release_plan, remote_tag, rpm_spec, sign_args, stage, target, usage_plist, utc_day, utc_time,
+    version_line,
 };
 
 fn main() -> ExitCode {
@@ -416,6 +418,55 @@ fn fresh(dir: &Path) -> Result<()> {
     fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))
 }
 
+/// Makes the `.rpm` or the Arch package from the files of the `.deb`, so that all three install
+/// the same, with a marker of its own.
+fn from_deb(deb: &Path, format: &str, version: &str, marker: &Path, asset: &Path) -> Result<()> {
+    let work = asset.with_extension("work");
+    let tree = work.join("tree");
+    fresh(&tree)?;
+    let (deb, into) = (deb.to_string_lossy(), tree.to_string_lossy());
+    output(Path::new("dpkg-deb"), &["-x", &deb, &into], &work)?;
+    let place = tree.join("usr/lib/wsf-app").join(MARKER);
+    fs::copy(marker, &place).map_err(|error| format!("{}: {error}", place.display()))?;
+    let write = |path: &Path, text: String| {
+        fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let made = match format {
+        "rpm" => {
+            let spec = work.join(format!("{NAME}.spec"));
+            write(&spec, rpm_spec(version, &tree))?;
+            let top = format!("_topdir {}", work.join("rpm").display());
+            let spec = spec.to_string_lossy();
+            let args = ["-bb", "--target", "x86_64", "--define", &top, &spec];
+            output(Path::new("rpmbuild"), &args, &work)?;
+            work.join(format!("rpm/RPMS/x86_64/{NAME}-{version}-1.x86_64.rpm"))
+        }
+        // ponytail: no .MTREE, so `pacman -Qkk` has nothing to compare the files with; bsdtar
+        // writes one if somebody asks for it.
+        _ => {
+            let mut size = 0;
+            for file in list_files(&tree)? {
+                let path = tree.join(file);
+                let about =
+                    fs::metadata(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+                size += about.len();
+            }
+            let built = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|error| error.to_string())?
+                .as_secs();
+            write(&tree.join(".PKGINFO"), pkginfo(version, size, built))?;
+            let made = work.join("package");
+            let file = made.to_string_lossy().into_owned();
+            let create = ["--zstd", "-cf", &file, "-C", &into, ".PKGINFO", "usr"];
+            output(&tar(), &[OWNED_BY_ROOT, &create].concat(), &work)?;
+            made
+        }
+    };
+    fs::rename(&made, asset).map_err(|error| format!("{}: {error}", made.display()))?;
+    fs::remove_dir_all(&work).map_err(|error| format!("{}: {error}", work.display()))
+}
+
 /// Makes the installers of `triple` with cargo-packager from the release build, names them as
 /// published in `out`, and checks each one.
 fn installers(root: &Path, triple: &str, out: &Path) -> Result<()> {
@@ -454,6 +505,21 @@ fn installers(root: &Path, triple: &str, out: &Path) -> Result<()> {
         fresh(marker.parent().unwrap_or(&work))?;
         fs::write(&marker, format!("{}\n", installer.kind))
             .map_err(|error| format!("{}: {error}", marker.display()))?;
+        let asset = out.join(installer_name(&version, installer));
+        if asset.exists() {
+            fs::remove_file(&asset).map_err(|error| format!("{}: {error}", asset.display()))?;
+        }
+        if matches!(format, "rpm" | "pacman") {
+            // The target lists the `.deb` first.
+            let deb = target.installers.iter().find(|i| i.format == "deb");
+            let deb =
+                deb.ok_or_else(|| format!("{triple} has no .deb to make the {format} from."))?;
+            let deb = out.join(installer_name(&version, deb));
+            from_deb(&deb, format, &version, &marker, &asset)?;
+            check_installer(target, installer, &asset, &work, &version)?;
+            println!("{}", asset.display());
+            continue;
+        }
         let config = work.join(format!("packager-{format}.json"));
         fs::write(
             &config,
@@ -506,10 +572,6 @@ fn installers(root: &Path, triple: &str, out: &Path) -> Result<()> {
                 installer.format, installer.output
             ));
         };
-        let asset = out.join(installer_name(&version, installer));
-        if asset.exists() {
-            fs::remove_file(&asset).map_err(|error| format!("{}: {error}", asset.display()))?;
-        }
         if installer.format == "app" {
             let (asset, made) = (asset.to_string_lossy(), made.to_string_lossy());
             let create = [OWNED_BY_ROOT, &["-czf", &asset, "-C", &made, made_name]].concat();
@@ -557,6 +619,55 @@ fn check_installer(
                 if value.trim() != expected {
                     return Err(format!("{file} has {field} {value:?}, not {expected:?}."));
                 }
+            }
+        }
+        "rpm" => {
+            let ask = |query: &[&str]| {
+                output(
+                    Path::new("rpm"),
+                    &[&["-qp"], query, &[&file]].concat(),
+                    work,
+                )
+            };
+            let name = ask(&["--qf", "%{NAME} %{VERSION}-%{RELEASE} %{ARCH}"])?;
+            if name != format!("{NAME} {version}-1 x86_64") {
+                return Err(format!("{file} is {name:?}."));
+            }
+            let (requires, recommends) = (ask(&["--requires"])?, ask(&["--recommends"])?);
+            // The first three by rpmbuild from the programs, so its scan ran.
+            let linked = [
+                "libc.so.6(GLIBC_2.39)(64bit)",
+                "libxcb.so.1()(64bit)",
+                "libxkbcommon-x11.so.0()(64bit)",
+            ];
+            let needed = linked.iter().chain([&RPM_REQUIRES]).map(|l| (l, &requires));
+            for (library, listed) in needed.chain(RPM_RECOMMENDS.iter().map(|l| (l, &recommends))) {
+                if !listed.lines().any(|line| line.trim() == *library) {
+                    return Err(format!("{file} does not name {library}: {listed}"));
+                }
+            }
+            // From standard input to standard output, which every version of it can.
+            let unpacked = dir.join("package.tgz");
+            let open =
+                |path: &Path| fs::File::open(path).map_err(|error| format!("{file}: {error}"));
+            let into = fs::File::create(&unpacked).map_err(|error| format!("{file}: {error}"))?;
+            let status = Command::new("rpm2archive")
+                .arg("-")
+                .stdin(open(asset)?)
+                .stdout(into)
+                .status()
+                .map_err(|error| format!("Cannot run rpm2archive: {error}"))?;
+            if !status.success() {
+                return Err(format!("rpm2archive failed on {file} ({status})."));
+            }
+            output(&tar(), &["-xzf", "package.tgz"], &dir)?;
+        }
+        "pacman" => {
+            output(&tar(), &["--zstd", "-xf", &file, "-C", &into], work)?;
+            let info = read(&dir.join(".PKGINFO"))?;
+            let named = [format!("pkgname = {NAME}"), format!("pkgver = {version}-1")];
+            if !named.iter().all(|line| info.lines().any(|l| l == line)) {
+                return Err(format!("{file} has another .PKGINFO: {info}"));
             }
         }
         "appimage" => {
