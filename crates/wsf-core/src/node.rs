@@ -490,6 +490,8 @@ struct Inner {
     inject_warned: AtomicBool,
     /// Moves the local cursor; set by `attach_capture`.
     warp: Mutex<Option<input::Warp>>,
+    /// See [`Node::set_starts_at_edges`].
+    starts_at_edges: AtomicBool,
     /// Locked only on blocking threads: an adapter may wait for the user.
     display_host: Mutex<Option<Box<dyn DisplayHost>>>,
     /// Taken out of the lock before use: asking for modes must not wait for a
@@ -629,6 +631,7 @@ impl Node {
             injector: Mutex::new(cfg.injector),
             inject_warned: AtomicBool::new(false),
             warp: Mutex::new(None),
+            starts_at_edges: AtomicBool::new(false),
             can_stream: cfg.display_host.is_some(),
             can_extend: cfg.display_host.as_ref().is_some_and(|h| h.can_extend()),
             can_view: cfg.display_viewer.is_some(),

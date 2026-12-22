@@ -54,7 +54,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR, PWSTR};
 use wsf_core::keymap;
-use wsf_core::kvm::{CaptureFilter, Captured, InjectEvent, InputInjector, Lease, Verdict};
+use wsf_core::kvm::{
+    CaptureFilter, Captured, Crossings, InjectEvent, InputInjector, Lease, Verdict,
+};
 use wsf_core::protocol::{Button, ScreenInfo};
 use wsf_core::{Error, Result};
 
@@ -581,7 +583,11 @@ pub struct Capture {
 impl Capture {
     /// Installs the hooks. Events arrive on the returned queue; the hooks
     /// swallow input only while `lease` is active.
-    pub fn start(lease: Arc<Lease>) -> Result<(Capture, mpsc::Receiver<Captured>)> {
+    pub fn start(
+        _home: &Path,
+        lease: Arc<Lease>,
+        _crossings: impl Fn() -> Crossings + Send + Sync + 'static,
+    ) -> Result<(Capture, mpsc::Receiver<Captured>)> {
         dpi_aware();
         let (tx, rx) = mpsc::channel(CAPTURE_QUEUE);
         let dropped = Arc::new(AtomicU64::new(0));
@@ -615,6 +621,12 @@ impl Capture {
                 Err(os_error("capture thread", "ended during start"))
             }
         }
+    }
+
+    /// Whether control can start only at an edge: not here, the hooks see
+    /// everything.
+    pub fn starts_at_edges(&self) -> bool {
+        false
     }
 
     /// Unhooks and stops the thread. Returns how many events were dropped

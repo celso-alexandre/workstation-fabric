@@ -228,6 +228,18 @@ impl KvmController {
         screens.filter(|s| !shown(s)).copied().collect()
     }
 
+    /// The sides of the local screens beyond which a peer can be controlled now, for a capture
+    /// that must say beforehand where it wants to be told.
+    pub fn sides(&self) -> Vec<Side> {
+        let leads = |p: &&Placement| !self.beside(p.id).is_empty();
+        self.layout.iter().filter(leads).map(|p| p.side).collect()
+    }
+
+    /// Whether a peer is controlled or asked for control.
+    pub fn is_away(&self) -> bool {
+        self.mode != Mode::Local
+    }
+
     fn side_of(&self, peer: DeviceId) -> Option<Side> {
         self.layout.iter().find(|p| p.id == peer).map(|p| p.side)
     }

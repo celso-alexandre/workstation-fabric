@@ -1,6 +1,4 @@
-//! What has no adapter yet: input capture and cursor warping on Linux (the
-//! controller side), keeping the display awake and the clipboard on Linux, and
-//! everything on other OSes.
+//! What has no adapter: everything on other OSes.
 
 // Each OS uses only what it lacks.
 #![allow(dead_code)]
@@ -10,7 +8,7 @@ use std::sync::Arc;
 
 use tokio::sync::mpsc;
 use wsf_core::audio::AudioHost;
-use wsf_core::kvm::{Captured, InputInjector, Lease};
+use wsf_core::kvm::{Captured, Crossings, InputInjector, Lease};
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{DisplayHost, DisplayViewer};
 use wsf_core::{Clipboard, Error, Result};
@@ -42,9 +40,7 @@ pub fn audio_host() -> Result<Box<dyn AudioHost>> {
     Err(unsupported("audio"))
 }
 
-/// Linux needs the Clipboard interface of the portal inside a remote desktop
-/// session, or the data-control protocol, on Wayland, and selection
-/// ownership on X11. Not started.
+/// The local clipboard.
 pub fn clipboard() -> Result<Box<dyn Clipboard>> {
     Err(unsupported("sharing the clipboard"))
 }
@@ -58,8 +54,16 @@ pub struct Capture {
 }
 
 impl Capture {
-    pub fn start(_lease: Arc<Lease>) -> Result<(Capture, mpsc::Receiver<Captured>)> {
+    pub fn start(
+        _home: &Path,
+        _lease: Arc<Lease>,
+        _crossings: impl Fn() -> Crossings + Send + Sync + 'static,
+    ) -> Result<(Capture, mpsc::Receiver<Captured>)> {
         Err(unsupported("input capture"))
+    }
+
+    pub fn starts_at_edges(&self) -> bool {
+        false
     }
 
     pub fn stop(self) -> u64 {

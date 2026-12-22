@@ -9,12 +9,15 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::keymap::{self, KeyMap, Mapping};
-use crate::kvm::{Captured, Held, InjectEvent, StartError};
+use crate::kvm::{Captured, Crossings, Held, InjectEvent, StartError};
 use crate::protocol::{Datagram, InputFrame, InputReply, StreamOpen, seq_newer};
 use crate::topology::{Action, clamp_to_screens};
 
 /// Moves the local cursor to absolute coordinates.
 pub(super) type Warp = Box<dyn Fn(i32, i32) + Send + Sync>;
+
+/// Why the `control` command does nothing on Wayland.
+const EDGES_ONLY: &str = "this desktop gives the keyboard and mouse away only where the pointer is pushed over the edge of the screen, or onto a picture of the device: do that instead";
 
 /// Largest scroll step injected per frame, in 1/120 notch units.
 const MAX_SCROLL: i32 = 120 * 100;
@@ -68,6 +71,27 @@ impl Node {
                 inner.on_captured(event);
             }
         });
+    }
+
+    /// What a capture needs that sees nothing before the pointer is pushed over
+    /// an edge.
+    pub fn crossings(&self) -> Crossings {
+        let st = self.inner.lock();
+        Crossings {
+            // Nobody crosses while a peer has the pointer.
+            sides: match st.ownership {
+                Ownership::ControlledBy { .. } => Vec::new(),
+                _ => st.kvm.sides(),
+            },
+            away: st.kvm.is_away(),
+        }
+    }
+
+    /// Whether control starts only at an edge or a picture, because the
+    /// desktop gives the keyboard and mouse away nowhere else.
+    /// [`control`](Node::control) then says so.
+    pub fn set_starts_at_edges(&self, only: bool) {
+        self.inner.starts_at_edges.store(only, Ordering::Relaxed);
     }
 
     /// Sets this device's screens (invalid ones are dropped) and announces
@@ -188,6 +212,9 @@ impl Node {
         }
         if !st.sessions.contains_key(&id) {
             return Err(Error::NotConnected(id));
+        }
+        if self.inner.starts_at_edges.load(Ordering::Relaxed) {
+            return Err(Error::Control(EDGES_ONLY.into()));
         }
         let at = st
             .kvm

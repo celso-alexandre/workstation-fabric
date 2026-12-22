@@ -62,7 +62,7 @@ objc2-video-toolbox = { version = "0.3.2", default-features = false, features = 
 security-framework = { version = "3.7.0", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "inhibit", "remote_desktop", "screencast", "settings"] }
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "inhibit", "input_capture", "remote_desktop", "screencast", "settings"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 # The identity key in the Secret Service (D64); already in Cargo.lock through
 # GPUI with these features. Its default `tokio` feature turns on ashpd/tokio,
@@ -84,7 +84,7 @@ wayland-protocols = { version = "0.32.13", features = ["client", "staging", "uns
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 wayland-scanner = "0.31.11"
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
-x11rb = { version = "0.14.0", features = ["xtest", "randr"] }
+x11rb = { version = "0.14.0", features = ["xtest", "randr", "xfixes", "xinput"] }
 
 # The macOS viewer's panel on a real screen. AppKit needs the main thread,
 # which the test harness keeps for itself.

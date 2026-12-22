@@ -407,7 +407,7 @@ async fn serve(
     // The node holds the home lock now, so a socket left there is stale.
     let listener = wsf_platform::ipc::listen(&home).context("cannot open the control channel")?;
     let capture = if settings.kvm {
-        start_capture(&node)
+        start_capture(&home, &node)
     } else {
         None
     };
@@ -793,9 +793,12 @@ Intel GPU through VA-API (libva, libva-drm and the Mesa or Intel driver). If
 group and log in again.";
 
 /// Starts local input capture, or explains why it is unavailable.
-fn start_capture(node: &Node) -> Option<wsf_platform::Capture> {
-    match wsf_platform::Capture::start(node.suppression()) {
+fn start_capture(home: &Path, node: &Arc<Node>) -> Option<wsf_platform::Capture> {
+    let asked = node.clone();
+    let crossings = move || asked.crossings();
+    match wsf_platform::Capture::start(home, node.suppression(), crossings) {
         Ok((capture, events)) => {
+            node.set_starts_at_edges(capture.starts_at_edges());
             node.attach_capture(events, |x, y| {
                 if let Err(e) = wsf_platform::warp_cursor(x, y) {
                     tracing::debug!("cannot move the cursor: {e}");

@@ -31,7 +31,7 @@
 //!   display is streamed or a device is controlled (Windows, macOS, and
 //!   Linux through the Inhibit portal).
 //! - [`clipboard`]: the local clipboard as text with its formatting, images
-//!   and files, for sharing it with peers (Windows and macOS). Content an app
+//!   and files, for sharing it with peers. Content an app
 //!   marked as private reads as nothing.
 //! - [`key_store`]: the OS credential store for the identity key (DPAPI,
 //!   the login keychain, the Secret Service), or none.
@@ -84,14 +84,14 @@ pub use macos::show_test_pictures;
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{
-    KeepAwake, audio_host, desktop, display_host, display_viewer, injector, keep_awake, key_store,
-    permissions, screens,
+    Capture, KeepAwake, audio_host, clipboard, desktop, display_host, display_viewer, injector,
+    keep_awake, key_store, permissions, screens, warp_cursor,
 };
 
 mod unsupported;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::audio_host;
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::clipboard;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::desktop;
@@ -101,7 +101,7 @@ pub use unsupported::display_host;
 pub use unsupported::display_viewer;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::key_store;
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::{Capture, warp_cursor};
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::{KeepAwake, keep_awake};
@@ -148,6 +148,10 @@ mod steady;
 mod convert;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod h264;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod linux_clip;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod linux_edge;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod linux_place;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]

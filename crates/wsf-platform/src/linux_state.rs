@@ -88,6 +88,67 @@ pub fn evdev_button(button: Button) -> u32 {
     }
 }
 
+/// HID usage of an evdev `KEY_*` code: [`evdev_key`] the other way.
+pub fn usage_of(code: u32) -> Option<u16> {
+    let code = u16::try_from(code).ok()?;
+    Some(match code {
+        113 => keymap::MUTE,
+        114 => keymap::VOLUME_DOWN,
+        115 => keymap::VOLUME_UP,
+        163 => keymap::NEXT_TRACK,
+        164 => keymap::PLAY_PAUSE,
+        165 => keymap::PREVIOUS_TRACK,
+        166 => keymap::STOP,
+        _ => return keymap::evdev_to_hid(code),
+    })
+}
+
+/// The button of an evdev `BTN_*` code. Mice send either pair for the two
+/// buttons at the side.
+pub fn button_of(code: u32) -> Option<Button> {
+    Some(match code {
+        0x110 => Button::Left,
+        0x111 => Button::Right,
+        0x112 => Button::Middle,
+        0x113 | 0x116 => Button::Back,
+        0x114 | 0x115 => Button::Forward,
+        _ => return None,
+    })
+}
+
+/// The button of an X button number, the wheel's not among them.
+pub fn button_of_x(number: u32) -> Option<Button> {
+    Some(match number {
+        1 => Button::Left,
+        2 => Button::Middle,
+        3 => Button::Right,
+        8 => Button::Back,
+        9 => Button::Forward,
+        _ => return None,
+    })
+}
+
+/// X's wheel buttons, each with what one notch of it scrolls in 1/120
+/// notches, positive right and up.
+pub const X_WHEEL: [(u32, i32, i32); 4] = [(4, 0, 120), (5, 0, -120), (6, -120, 0), (7, 120, 0)];
+
+/// Pixels a touchpad scrolled (positive right and down) as 1/120 notches,
+/// positive right and up. `left` keeps what is less than one.
+pub fn wheel_from_pixels(left: &mut (f64, f64), dx: f64, dy: f64) -> (i32, i32) {
+    // Compositors count a notch of a wheel as 15 pixels.
+    const PER_PIXEL: f64 = 120.0 / 15.0;
+    if !dx.is_finite() || !dy.is_finite() {
+        return (0, 0);
+    }
+    let whole = |left: &mut f64, by: f64| {
+        *left += by * PER_PIXEL;
+        let whole = left.trunc();
+        *left -= whole;
+        whole as i32
+    };
+    (whole(&mut left.0, dx), whole(&mut left.1, -dy))
+}
+
 /// X wheel buttons and click counts for whole scroll lines, positive right
 /// and up: 4 up, 5 down, 6 left, 7 right. Counts are capped at
 /// [`MAX_WHEEL_CLICKS`].

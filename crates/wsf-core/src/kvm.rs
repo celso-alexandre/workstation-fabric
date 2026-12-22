@@ -69,6 +69,15 @@ pub enum Captured {
     Interrupted,
 }
 
+/// Where control can start now ([`Node::crossings`](crate::Node::crossings)).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Crossings {
+    /// The outer edges of the local screens with a peer beyond them.
+    pub sides: Vec<Side>,
+    /// A peer is controlled, or was asked.
+    pub away: bool,
+}
+
 static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// Milliseconds on a monotonic clock, starting at 1 (0 means "never").

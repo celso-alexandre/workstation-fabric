@@ -13,8 +13,7 @@
 //!   (`wlroots`), with the outputs' logical rectangles as screens (D67).
 //! - X11: XTest for input and RandR for screens (`x11rb`), in X pixels.
 //!
-//! Capture (controlling peers from Linux) and cursor warping are not
-//! implemented; see `unsupported`.
+//! Controlling peers from Linux is in `capture`, the clipboard in `clipboard`.
 //!
 //! Verification: compiled, linted and unit-tested on Linux (WSL2) only; the
 //! PipeWire client ran against a private daemon, NVENC and NVDEC on a GPU
@@ -24,6 +23,8 @@
 //! `linux_state`, `spa`, `convert` and `h264` and is tested on every OS.
 
 mod audio;
+mod capture;
+mod clipboard;
 #[cfg(test)]
 mod compositor_tests;
 mod cuda;
@@ -43,6 +44,8 @@ mod wayland;
 mod wlroots;
 
 pub use audio::audio_host;
+pub use capture::{Capture, warp_cursor};
+pub use clipboard::clipboard;
 pub use desktop::desktop;
 pub use host::display_host;
 pub use keys::key_store;
