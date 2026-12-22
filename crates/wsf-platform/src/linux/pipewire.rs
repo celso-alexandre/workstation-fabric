@@ -144,6 +144,32 @@ fn failed(what: &str) -> Error {
 /// A picture in NV12 without padding.
 pub struct Picture(pub Vec<u8>);
 
+/// Pictures of one size: those somebody holds, such as the encoder, and others
+/// to write to.
+#[derive(Default)]
+pub struct Pictures(Vec<Arc<Picture>>);
+
+impl Pictures {
+    /// Lets `write` fill one that nobody holds.
+    pub fn fill(
+        &mut self,
+        (width, height): (u32, u32),
+        write: impl FnOnce(&mut [u8]),
+    ) -> Arc<Picture> {
+        let free = self.0.iter_mut().position(|p| Arc::get_mut(p).is_some());
+        let index = free.unwrap_or_else(|| {
+            let empty = vec![0; nv12_len(width, height)];
+            self.0.push(Arc::new(Picture(empty)));
+            self.0.len() - 1
+        });
+        if let Some(Picture(nv12)) = Arc::get_mut(&mut self.0[index]) {
+            nv12.resize(nv12_len(width, height), 0);
+            write(nv12);
+        }
+        self.0[index].clone()
+    }
+}
+
 #[derive(Default)]
 struct State {
     format: Option<Format>,
@@ -190,8 +216,7 @@ struct Client {
     stream: Cell<*mut PwStream>,
     hook: UnsafeCell<Hook>,
     format: Cell<Option<Format>>,
-    /// Those in the slot and at the encoder, and others to write to.
-    pictures: RefCell<Vec<Arc<Picture>>>,
+    pictures: RefCell<Pictures>,
     slot: Arc<Slot>,
 }
 
@@ -388,21 +413,9 @@ impl Client {
     /// Converts a picture and puts it in the slot.
     fn keep(&self, format: &Format, pixels: &[u8], stride: usize, at: Option<Instant>) {
         let size = (format.width, format.height);
-        let mut pictures = self.pictures.borrow_mut();
-        let free = pictures
-            .iter_mut()
-            .position(|picture| Arc::get_mut(picture).is_some());
-        let index = free.unwrap_or_else(|| {
-            pictures.push(Arc::new(Picture(vec![0; nv12_len(size.0, size.1)])));
-            pictures.len() - 1
-        });
-        let picture = &mut pictures[index];
-        let Some(Picture(nv12)) = Arc::get_mut(picture) else {
-            return;
-        };
-        to_nv12(pixels, stride, size, format.blue_first, nv12);
+        let write = |nv12: &mut [u8]| to_nv12(pixels, stride, size, format.blue_first, nv12);
         let captured = Captured {
-            frame: picture.clone(),
+            frame: self.pictures.borrow_mut().fill(size, write),
             at: at.unwrap_or_else(Instant::now),
         };
         let mut state = self.slot.lock();

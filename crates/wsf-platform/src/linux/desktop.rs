@@ -67,7 +67,7 @@ fn notifications() -> Notifications {
 /// A compositor `wsf` can place windows on (D68), found by its environment
 /// when the adapter is made.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Placer {
+pub(super) enum Placer {
     /// sway's IPC socket.
     Sway(PathBuf),
     /// Hyprland's request socket.
@@ -78,7 +78,7 @@ enum Placer {
     X11,
 }
 
-fn placer() -> Option<Placer> {
+pub(super) fn placer() -> Option<Placer> {
     let var = |key| std::env::var_os(key).filter(|v| !v.is_empty());
     if let Some(socket) = var("SWAYSOCK") {
         return Some(Placer::Sway(socket.into()));
@@ -135,7 +135,7 @@ fn sway_place(socket: &Path, pids: &[u32], rect: Rect) -> Result<usize> {
 
 /// One Hyprland request on a connection of its own (Hyprland waits for
 /// nothing else while one is open), read to its end.
-fn hyprland_request(socket: &Path, request: &str) -> Result<String> {
+pub(super) fn hyprland_request(socket: &Path, request: &str) -> Result<String> {
     let failed = ipc_error("Hyprland's socket");
     let mut stream = UnixStream::connect(socket).map_err(&failed)?;
     stream.set_read_timeout(Some(IPC_TIME)).map_err(&failed)?;

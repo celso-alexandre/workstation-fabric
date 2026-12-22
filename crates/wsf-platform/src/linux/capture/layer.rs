@@ -1,5 +1,5 @@
 //! Compositors without the InputCapture portal but with the layer shell
-//! (sway, niri, labwc, river, Wayfire, Hyprland before 0.56): an invisible
+//! (sway, niri, labwc, river, Wayfire), and Hyprland: an invisible
 //! strip one pixel wide lies on each edge that leads to a peer. When the
 //! pointer is pushed out over it, the pointer is locked there and the strip
 //! takes the keyboard, until the core gives the input back.

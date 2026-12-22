@@ -4,12 +4,10 @@
 //! on Windows. X11 has no virtual displays to add.
 
 use std::os::fd::OwnedFd;
-use std::ptr::NonNull;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{
     Capture, Captured, CodecCaps, DisplayHost, DisplayMode, DisplayTarget, Pipeline, StreamConfig,
@@ -26,9 +24,10 @@ use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, ImageOrder, Windo
 use x11rb::rust_connection::RustConnection;
 
 use super::host::{LinuxEncoder, encoders};
-use super::pipewire::Picture;
+use super::mapping::Mapping;
+use super::pipewire::{Picture, Pictures};
 use super::{monitor_is_there, to_i16};
-use crate::convert::{nv12_len, to_nv12};
+use crate::convert::to_nv12;
 use crate::linux_state::cast_mode;
 
 fn failed(e: impl std::fmt::Display) -> Error {
@@ -142,13 +141,9 @@ impl DisplayHost for X11Host {
 
 /// Memory that the X server writes pictures to.
 struct Shared {
-    data: NonNull<u8>,
-    len: usize,
+    memory: Mapping,
     segment: Seg,
 }
-
-// SAFETY: the mapping belongs to this value alone, and any thread may use it.
-unsafe impl Send for Shared {}
 
 impl Shared {
     fn new(conn: &RustConnection, len: usize) -> Result<Shared> {
@@ -161,25 +156,8 @@ impl Shared {
         let size = u32::try_from(len).map_err(failed)?;
         let made = conn.shm_create_segment(segment, size, false);
         let fd: OwnedFd = made.map_err(failed)?.reply().map_err(failed)?.shm_fd;
-        let (prot, flags) = (ProtFlags::READ | ProtFlags::WRITE, MapFlags::SHARED);
-        // SAFETY: a new mapping, at an address the system picks.
-        let data = unsafe { mmap(std::ptr::null_mut(), len, prot, flags, &fd, 0) };
-        let data = data.map_err(failed)?;
-        let data = NonNull::new(data.cast()).ok_or_else(|| failed("no mapping"))?;
-        Ok(Shared { data, len, segment })
-    }
-
-    fn bytes(&mut self) -> &mut [u8] {
-        // SAFETY: the mapping has this length and lives as long as this value.
-        // The X server writes to it only between a request and its reply.
-        unsafe { std::slice::from_raw_parts_mut(self.data.as_ptr(), self.len) }
-    }
-}
-
-impl Drop for Shared {
-    fn drop(&mut self) {
-        // SAFETY: mapped by `new` with this length, and no slice is left.
-        let _ = unsafe { munmap(self.data.as_ptr().cast(), self.len) };
+        let memory = Mapping::new(&fd, len).map_err(failed)?;
+        Ok(Shared { memory, segment })
     }
 }
 
@@ -199,8 +177,7 @@ pub struct ScreenCapture {
     pointer: Option<(i16, i16, u32)>,
     /// When the last picture was taken.
     taken: Option<Instant>,
-    /// The one at the encoder, and others to write to.
-    pictures: Vec<Arc<Picture>>,
+    pictures: Pictures,
 }
 
 impl ScreenCapture {
@@ -232,7 +209,7 @@ impl ScreenCapture {
             drawn: true,
             pointer: None,
             taken: None,
-            pictures: Vec::new(),
+            pictures: Pictures::default(),
         })
     }
 
@@ -274,7 +251,7 @@ impl ScreenCapture {
                     .conn
                     .shm_get_image(self.root, x, y, width, height, all, kind, segment, 0);
                 got.map_err(failed)?.reply().map_err(failed)?;
-                shared.bytes()
+                shared.memory.bytes()
             }
             None => {
                 let got = self
@@ -294,19 +271,9 @@ impl ScreenCapture {
         );
         let image = (pointer.cursor_image.as_slice(), pointer.width.into());
         draw_pointer(pixels, stride, image, corner, self.blue_first);
-        let free = self
-            .pictures
-            .iter_mut()
-            .position(|p| Arc::get_mut(p).is_some());
-        let index = free.unwrap_or_else(|| {
-            let empty = vec![0; nv12_len(self.size.0, self.size.1)];
-            self.pictures.push(Arc::new(Picture(empty)));
-            self.pictures.len() - 1
-        });
-        if let Some(Picture(nv12)) = Arc::get_mut(&mut self.pictures[index]) {
-            to_nv12(pixels, stride, self.size, self.blue_first, nv12);
-        }
-        Ok(self.pictures[index].clone())
+        let (size, blue_first) = (self.size, self.blue_first);
+        let write = |nv12: &mut [u8]| to_nv12(pixels, stride, size, blue_first, nv12);
+        Ok(self.pictures.fill(size, write))
     }
 
     /// Until the X server says something.

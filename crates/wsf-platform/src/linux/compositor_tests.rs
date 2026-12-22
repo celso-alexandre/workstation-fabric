@@ -349,6 +349,79 @@ fn key(usage: u16, down: bool) -> InjectEvent {
     InjectEvent::Key { usage, down }
 }
 
+/// An output that sway makes for a peer: its place, its pictures, its end, and
+/// one that a crash left behind.
+#[test]
+#[ignore = "needs the private headless sway of scripts/linux-wlroots-test.sh"]
+fn wlroots_sway_makes_an_output() {
+    use super::extra_output::{Maker, OutputCapture};
+    use wsf_core::video::{Capture as _, DisplayMode, VirtualDisplay as _};
+
+    if !gate("WSF_WLROOTS_TESTS") {
+        return;
+    }
+    let home = temp_home("output");
+    let screens = || super::screens().unwrap();
+    assert_eq!(screens().len(), 1);
+    let maker = Maker::find(&home).expect("sway makes outputs");
+    let mode = DisplayMode {
+        width: 1600,
+        height: 900,
+        refresh_mhz: 60_000,
+        scale_milli: 2000,
+    };
+    let output = maker.make(1, &mode).unwrap();
+    let screen = output.screen().unwrap();
+    let place = |s: &ScreenInfo| (s.x, s.y, s.width, s.height);
+    assert_eq!(place(&screen), (1280, 0, 800, 450));
+    assert!(screens().iter().any(|s| place(s) == place(&screen)));
+
+    // Its pictures: what the desktop shows there, then a grey one over it.
+    let size = (mode.width, mode.height);
+    let mut capture = OutputCapture::open(&output.name, size).unwrap();
+    let frame = Duration::from_millis(16);
+    let mut shows = |window: Option<&mut super::present::WindowPresenter>, luma: Option<u8>| {
+        let mut window = window;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(window) = &mut window {
+                window.present(&grey_picture()).unwrap();
+            }
+            let new = capture.next_frame(frame).unwrap();
+            // The middle, where a square picture is.
+            let middle = |p: &super::pipewire::Picture| p.0[450 * 1600 + 800];
+            let right = |p: &super::pipewire::Picture| {
+                luma.is_none_or(|luma| middle(p).abs_diff(luma) <= 1)
+            };
+            if new.is_some_and(|new| right(&new.frame)) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "no picture with {luma:?}");
+        }
+    };
+    shows(None, None);
+    let mut window = super::present::WindowPresenter::open(&screen, "a picture").unwrap();
+    shows(Some(&mut window), Some(128));
+    drop(window);
+
+    // It ends with its value, and one that was not dropped with the next start.
+    drop(output);
+    let gone = |what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while screens().len() > 1 {
+            assert!(Instant::now() < deadline, "{what}");
+        }
+    };
+    gone("removed");
+    assert!(capture.next_frame(frame).is_err() || capture.next_frame(frame).is_err());
+    let left = maker.make(1, &mode).unwrap();
+    std::mem::forget(left);
+    assert_eq!(screens().len(), 2);
+    Maker::find(&home).unwrap();
+    gone("left behind");
+    let _ = std::fs::remove_dir_all(home);
+}
+
 fn grey_picture() -> super::present::Picture {
     super::present::Picture {
         nv12: Arc::new(vec![128; 64 * 64 * 3 / 2]),

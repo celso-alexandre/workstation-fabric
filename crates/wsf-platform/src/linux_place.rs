@@ -8,6 +8,7 @@
 use serde_json::Value;
 use wsf_core::desktop::Area;
 use wsf_core::protocol::ScreenInfo;
+use wsf_core::video::DisplayMode;
 
 /// Longest IPC reply read from a compositor.
 pub const MAX_REPLY: usize = 16 << 20;
@@ -105,6 +106,80 @@ pub fn sway_success(reply: &Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+pub const GET_OUTPUTS: u32 = 3;
+
+fn number(value: &Value, key: &str) -> Option<i64> {
+    let value = value.get(key)?;
+    value.as_i64().or_else(|| value.as_f64().map(|v| v as i64))
+}
+
+/// Whether an output's name may enter a request.
+fn valid_output(name: &str) -> bool {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    !name.is_empty() && name.len() <= 64 && name.bytes().all(plain)
+}
+
+/// The name and the place of each output in `found`, where `place` reads the
+/// latter. Those with a name of another form are skipped.
+fn outputs(found: &Value, place: impl Fn(&Value) -> Option<Rect>) -> Vec<(String, Rect)> {
+    let found = found.as_array().map(Vec::as_slice).unwrap_or_default();
+    let named = found.iter().filter_map(|output| {
+        let name = output.get("name")?.as_str().filter(|n| valid_output(n))?;
+        Some((name.to_owned(), place(output)?))
+    });
+    named.collect()
+}
+
+fn side(value: i64) -> Option<u32> {
+    u32::try_from(value).ok().filter(|&v| v > 0)
+}
+
+/// The outputs of a GET_OUTPUTS reply that are on.
+pub fn sway_outputs(reply: &Value) -> Vec<(String, Rect)> {
+    outputs(reply, |output| {
+        let rect = output.get("rect")?;
+        let at = |key| i32::try_from(number(rect, key)?).ok();
+        let size = |key| side(number(rect, key)?);
+        Some((at("x")?, at("y")?, size("width")?, size("height")?))
+    })
+}
+
+/// The outputs of a `j/monitors` reply, whose sizes are in pixels.
+pub fn hyprland_monitors(reply: &Value) -> Vec<(String, Rect)> {
+    outputs(reply, |output| {
+        let at = |key| i32::try_from(number(output, key)?).ok();
+        let scale = output.get("scale").and_then(Value::as_f64);
+        let scale = scale.filter(|s| *s > 0.0).unwrap_or(1.0);
+        let size = |key| side((number(output, key)? as f64 / scale).round() as i64);
+        Some((at("x")?, at("y")?, size("width")?, size("height")?))
+    })
+}
+
+/// "1600x900@59.94" and the scale of a mode.
+fn mode_and_scale(mode: &DisplayMode) -> (String, f64) {
+    let rate = f64::from(mode.refresh_mhz) / 1000.0;
+    let size = format!("{}x{}@{rate}", mode.width, mode.height);
+    (size, f64::from(mode.scale_milli) / 1000.0)
+}
+
+/// The command that gives an output without a screen its mode. Callers pass
+/// only names from [`sway_outputs`].
+pub fn sway_output(name: &str, mode: &DisplayMode) -> String {
+    let (size, scale) = mode_and_scale(mode);
+    format!("output {name} mode --custom {size}Hz scale {scale}")
+}
+
+/// The same for Hyprland, whose newer configuration is Lua.
+pub fn hyprland_monitor(form: Dispatch, name: &str, mode: &DisplayMode) -> String {
+    let (size, scale) = mode_and_scale(mode);
+    match form {
+        Dispatch::Classic => format!("keyword monitor {name},{size},auto,{scale}"),
+        Dispatch::Lua => format!(
+            "eval hl.monitor({{ output = \"{name}\", mode = \"{size}\", position = \"auto\", scale = {scale} }})"
+        ),
+    }
 }
 
 /// How Hyprland's `dispatch` takes its argument.
@@ -305,6 +380,42 @@ mod tests {
         );
         assert!(sway_success(&json!([])).is_err());
         assert!(sway_success(&json!({"success": true})).is_err());
+    }
+
+    #[test]
+    fn outputs_are_read_and_given_a_mode() {
+        let sway = json!([
+            {"name": "eDP-1", "rect": {"x": 0, "y": 0, "width": 1280, "height": 720}},
+            {"name": "HEADLESS-2", "rect": {"x": 1280, "y": -10, "width": 960, "height": 540}},
+            {"name": "DP-1", "rect": {"x": 0, "y": 0, "width": 0, "height": 0}},
+            {"name": "x; exec sh", "rect": {"x": 0, "y": 0, "width": 1, "height": 1}},
+        ]);
+        let laptop = ("eDP-1".to_string(), (0, 0, 1280, 720));
+        let extra = |name: &str| (name.to_string(), (1280, -10, 960, 540));
+        assert_eq!(sway_outputs(&sway), [laptop.clone(), extra("HEADLESS-2")]);
+        let hyprland = json!([
+            {"name": "eDP-1", "x": 0, "y": 0, "width": 1280, "height": 720, "scale": 1.0},
+            {"name": "wsf-1", "x": 1280, "y": -10, "width": 1920, "height": 1080, "scale": 2.0},
+        ]);
+        assert_eq!(hyprland_monitors(&hyprland), [laptop, extra("wsf-1")]);
+        let mode = DisplayMode {
+            width: 1920,
+            height: 1080,
+            refresh_mhz: 59_940,
+            scale_milli: 1500,
+        };
+        assert_eq!(
+            sway_output("HEADLESS-2", &mode),
+            "output HEADLESS-2 mode --custom 1920x1080@59.94Hz scale 1.5"
+        );
+        assert_eq!(
+            hyprland_monitor(Dispatch::Classic, "wsf-1", &mode),
+            "keyword monitor wsf-1,1920x1080@59.94,auto,1.5"
+        );
+        assert_eq!(
+            hyprland_monitor(Dispatch::Lua, "wsf-1", &mode),
+            "eval hl.monitor({ output = \"wsf-1\", mode = \"1920x1080@59.94\", position = \"auto\", scale = 1.5 })"
+        );
     }
 
     #[test]

@@ -13,11 +13,13 @@ use futures_util::StreamExt;
 use tokio::sync::oneshot;
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{
-    CodecCaps, DisplayHost, DisplayMode, DisplayTarget, EncodeRequest, Encoded, Encoder, Pipeline,
-    SourceFrame, StreamConfig, VideoSource, VirtualDisplay, VirtualDisplayDriver,
+    Capture, Captured, CodecCaps, DisplayHost, DisplayMode, DisplayTarget, EncodeRequest, Encoded,
+    Encoder, Pipeline, SourceFrame, StreamConfig, VideoSource, VirtualDisplay,
+    VirtualDisplayDriver,
 };
 use wsf_core::{Error, Result};
 
+use super::extra_output::{ExtraOutput, Maker, OutputCapture};
 use super::nvenc::{self, NvEncoder};
 use super::pipewire::{self, Picture, Slot, SlotCapture, Stream, Target};
 use super::vaapi::{self, VaEncoder};
@@ -53,18 +55,22 @@ pub fn display_host(home: &Path) -> Result<Box<dyn DisplayHost>> {
         }
         None => return Err(no_session()),
     }
-    pipewire::available()?;
-    let sources = sources().ok_or_else(|| {
-        Error::Unsupported("this desktop has no ScreenCast portal, or it does not answer".into())
-    })?;
+    let sources = pipewire::available().map(|()| sources());
+    let virtuals = matches!(&sources, Ok(Some(s)) if s.contains(SourceType::VIRTUAL));
+    let maker = if virtuals { None } else { Maker::find(home) };
+    if maker.is_none() && sources?.is_none() {
+        return Err(Error::Unsupported(
+            "this desktop has no ScreenCast portal, or it does not answer".into(),
+        ));
+    }
     let portal = Arc::new(Portal {
         home: home.to_path_buf(),
         refused: Mutex::default(),
     });
     Ok(Box::new(LinuxHost {
-        displays: Displays::new(Driver(portal.clone()))?,
+        can_extend: virtuals || maker.is_some(),
+        displays: Displays::new(Driver(portal.clone(), maker))?,
         portal,
-        can_extend: sources.contains(SourceType::VIRTUAL),
         waiting: Arc::default(),
     }))
 }
@@ -344,18 +350,28 @@ async fn start(
     })
 }
 
-struct Driver(Arc<Portal>);
+/// The compositor's own way makes the displays where it is given, else the
+/// portal.
+struct Driver(Arc<Portal>, Option<Maker>);
 
-/// Exists as long as its portal session.
-struct LinuxDisplay {
-    cast: Cast,
-    screen: ScreenInfo,
+enum LinuxDisplay {
+    /// Exists as long as its portal session.
+    Cast {
+        cast: Box<Cast>,
+        screen: ScreenInfo,
+    },
+    Output(ExtraOutput),
 }
 
 impl VirtualDisplay for LinuxDisplay {
     fn screen(&self) -> Result<ScreenInfo> {
-        self.cast.stream.slot.check()?;
-        Ok(whereabouts(&self.cast.place, self.screen))
+        match self {
+            LinuxDisplay::Cast { cast, screen } => {
+                cast.stream.slot.check()?;
+                Ok(whereabouts(&cast.place, *screen))
+            }
+            LinuxDisplay::Output(output) => output.screen(),
+        }
     }
 }
 
@@ -375,6 +391,9 @@ impl VirtualDisplayDriver for Driver {
     type Display = LinuxDisplay;
 
     fn create(&mut self, key: u64, mode: &DisplayMode) -> Result<LinuxDisplay> {
+        if let Some(maker) = &self.1 {
+            return maker.make(key, mode).map(LinuxDisplay::Output);
+        }
         if mode.scale_milli != 1000 {
             return Err(Error::Unsupported(
                 "a virtual display with a scale (set it in the display settings of this desktop)"
@@ -403,7 +422,8 @@ impl VirtualDisplayDriver for Driver {
             }
             std::thread::sleep(POLL);
         };
-        Ok(LinuxDisplay { cast, screen })
+        let cast = Box::new(cast);
+        Ok(LinuxDisplay::Cast { cast, screen })
     }
 }
 
@@ -494,31 +514,38 @@ impl DisplayHost for LinuxHost {
         key: u64,
     ) -> Result<(ScreenInfo, Box<dyn VideoSource>)> {
         let mode = &config.mode;
-        let (slot, place, screen, cast, held) = match target {
+        let (pictures, place, screen, cast, held) = match target {
             DisplayTarget::Screen(screen) => {
                 let waiting = lock(&self.waiting).take();
                 let cast = match waiting.filter(|w| w.screen.same_place(screen)) {
                     Some(waiting) => waiting.cast,
                     None => self.cast_screen(screen)?,
                 };
-                let slot = cast.stream.slot.clone();
-                (slot, cast.place.clone(), *screen, Some(cast), None)
+                let pictures = Pictures::of(&cast);
+                (pictures, cast.place.clone(), *screen, Some(cast), None)
             }
             DisplayTarget::Virtual(mode) => {
                 if !mode.width.is_multiple_of(2) || !mode.height.is_multiple_of(2) {
                     return Err(Error::Unsupported("streaming an odd size".into()));
                 }
                 let read = |display: &LinuxDisplay| {
-                    let slot = display.cast.stream.slot.clone();
-                    Ok((slot, display.cast.place.clone(), display.screen()?))
+                    let (pictures, place) = match display {
+                        LinuxDisplay::Cast { cast, .. } => (Pictures::of(cast), cast.place.clone()),
+                        LinuxDisplay::Output(output) => {
+                            let size = (mode.width, mode.height);
+                            let capture = OutputCapture::open(&output.name, size)?;
+                            (Pictures::Output(Box::new(capture)), Place::default())
+                        }
+                    };
+                    Ok((pictures, place, display.screen()?))
                 };
-                let ((slot, place, screen), held) = self.displays.acquire(key, mode, read)?;
-                (slot, place, screen, None, Some(held))
+                let ((pictures, place, screen), held) = self.displays.acquire(key, mode, read)?;
+                (pictures, place, screen, None, Some(held))
             }
         };
         let encoder = LinuxEncoder::new(config)?;
         let source = Source {
-            pipeline: Pipeline::new(SlotCapture { slot, seen: 0 }, encoder, mode),
+            pipeline: Pipeline::new(pictures, encoder, mode),
             place,
             screen,
             _cast: cast,
@@ -528,8 +555,32 @@ impl DisplayHost for LinuxHost {
     }
 }
 
+/// Where the pictures of a stream come from.
+enum Pictures {
+    Cast(SlotCapture),
+    Output(Box<OutputCapture>),
+}
+
+impl Pictures {
+    fn of(cast: &Cast) -> Pictures {
+        let slot = cast.stream.slot.clone();
+        Pictures::Cast(SlotCapture { slot, seen: 0 })
+    }
+}
+
+impl Capture for Pictures {
+    type Frame = Arc<Picture>;
+
+    fn next_frame(&mut self, timeout: Duration) -> Result<Option<Captured<Arc<Picture>>>> {
+        match self {
+            Pictures::Cast(cast) => cast.next_frame(timeout),
+            Pictures::Output(output) => output.next_frame(timeout),
+        }
+    }
+}
+
 struct Source {
-    pipeline: Pipeline<SlotCapture, LinuxEncoder>,
+    pipeline: Pipeline<Pictures, LinuxEncoder>,
     place: Place,
     screen: ScreenInfo,
     /// The capture of an existing screen, which ends with its stream.
