@@ -41,5 +41,12 @@ image = { version = "0.25", default-features = false, features = ["png"], option
 ksni = { version = "0.3.9", default-features = false, features = ["blocking", "async-io"] }
 
 [dev-dependencies]
+# Windows without a screen, for the tests of `ui`.
+gpui = { version = "=0.3.0", default-features = false, features = ["test-support"] }
 # Writes the icon PNGs (`examples/icons.rs`); already in the tree through gpui.
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.build-dependencies]
+# Puts the icon into the program; already in the tree through gpui, which embeds its manifest
+# the same way.
+embed-resource = "3.0"

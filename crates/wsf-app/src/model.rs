@@ -1912,7 +1912,8 @@ pub const QUIT_WHILE_INSTALLING: &str =
 /// The arguments the new app starts with after an update: this app's `args`, with `--home`
 /// given as `home`, the absolute home this app uses, since the new app starts in another
 /// folder. `--home` is added too when the home came from `WSF_HOME` (`from_env`): an app that
-/// macOS's `open` starts does not inherit the caller's environment.
+/// macOS's `open` starts does not inherit the caller's environment. A sign-in's `--tray` is
+/// left out: the update was installed from the window, which comes back.
 pub fn relaunch_args(
     args: &[std::ffi::OsString],
     home: &std::path::Path,
@@ -1925,7 +1926,7 @@ pub fn relaunch_args(
         if arg == "--home" {
             rest.next();
             named = true;
-        } else {
+        } else if arg != wsf_platform::autostart::TRAY {
             out.push(arg.clone());
         }
     }
@@ -3430,6 +3431,8 @@ mod tests {
         );
         // The default home: nothing to add, so the Windows setup can start the app itself.
         assert!(relaunch_args(&[], home, false).is_empty());
+        // The same after a start at sign-in; the window the update ran from comes back.
+        assert!(relaunch_args(&os(&["--tray"]), home, false).is_empty());
     }
 
     #[test]

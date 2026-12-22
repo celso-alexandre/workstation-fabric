@@ -11,9 +11,10 @@ use std::ops::Range;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, FontWeight, KeyBinding,
-    KeyDownEvent, PathPromptOptions, Pixels, Point, Rgba, SharedString, Stateful, Subscription,
-    Task, TitlebarOptions, Toggled, UTF16Selection, Window, WindowAppearance, WindowBounds,
-    WindowHandle, WindowOptions, actions, canvas, div, prelude::*, px, rgb, rgba, size,
+    KeyDownEvent, PathPromptOptions, Pixels, Point, Rgba, ScrollHandle, SharedString, Stateful,
+    Subscription, Task, TitlebarOptions, Toggled, UTF16Selection, Window, WindowAppearance,
+    WindowBounds, WindowHandle, WindowOptions, actions, canvas, div, prelude::*, px, rgb, rgba,
+    size,
 };
 use gpui::{Div, Role};
 use jiff::tz::TimeZone;
@@ -205,12 +206,17 @@ impl Store {
         self.bridge.run(command);
     }
 
-    /// Finds the app's sign-in entry in the OS and reads it (at start).
+    /// Finds the app's sign-in entry in the OS, makes one of 0.2.0 or older start in the tray, and
+    /// reads it (at start).
     pub fn check_start_at_sign_in(&mut self) {
         match wsf_platform::autostart::app_entry() {
             Ok(entry) => {
+                let failed = entry.update().err();
                 self.autostart = Some(entry);
                 self.read_start_at_sign_in();
+                if let Some(e) = failed {
+                    self.start.error = Some(format!("Cannot make it start in the tray: {e}."));
+                }
             }
             Err(e) => {
                 self.start = StartAtSignIn {
@@ -665,6 +671,8 @@ pub struct MainWindow {
     bridge: Bridge,
     focus: FocusHandle,
     dialog_focus: FocusHandle,
+    /// Where the page is scrolled to; the pages share one scrolling element.
+    scroll: ScrollHandle,
     /// A theme forced for renders; `None`: the system's appearance.
     theme_override: Option<bool>,
     shown_prompt: Option<u64>,
@@ -742,6 +750,7 @@ impl MainWindow {
             bridge,
             focus,
             dialog_focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
             theme_override: None,
             shown_prompt: None,
             tick: None,
@@ -812,8 +821,10 @@ impl MainWindow {
         }
     }
 
+    /// Opens a page at its top.
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
+        self.scroll.set_offset(Point::default());
         self.confirm_unpair = false;
         self.confirm_delete = None;
         self.name = None;
@@ -1506,6 +1517,7 @@ impl Render for MainWindow {
             .min_w(px(0.))
             .h_full()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .px(px(26.))
             .py(px(22.))
             .children(self.banners(&ui, cx))
@@ -5038,4 +5050,44 @@ where
                 .enumerate()
                 .map(|(i, line)| ui.muted(eid(format!("{key}-stat-{i}")), line.clone())),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point};
+
+    use super::*;
+
+    /// The pages share one scrolling element, so its position must not carry over to another page.
+    #[gpui::test]
+    fn a_page_opens_at_its_top_and_keeps_its_place_while_it_refreshes(cx: &mut TestAppContext) {
+        let store = cx.new(|_| Store::new(Bridge::detached(), None, true));
+        // So low that every page is taller than the window, even without a service.
+        let window = cx.open_window(size(px(900.), px(100.)), |window, cx| {
+            MainWindow::new(store.clone(), window, cx)
+        });
+        let view = window.root(cx).unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let top = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| -v.scroll.offset().y);
+
+        cx.simulate_event(ScrollEvent {
+            position: point(px(500.), px(50.)),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-20.))),
+            ..Default::default()
+        });
+        assert_eq!(top(cx), px(20.));
+        store.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(top(cx), px(20.));
+
+        // The second tab of the rail.
+        cx.simulate_click(point(px(60.), px(62.)), Modifiers::none());
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.page.title(), Page::Arrangement.title());
+            // This page could have kept the old position.
+            assert!(v.scroll.max_offset().y >= px(20.));
+        });
+        assert_eq!(top(cx), px(0.));
+    }
 }

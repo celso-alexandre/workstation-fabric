@@ -275,8 +275,10 @@ client: they keep running while no client is connected.
 
 `wsf-app` is a client of the service (D38). It runs in the tray (Windows,
 Linux) or the menu bar (macOS) with GPUI's `QuitMode::Explicit`, so it keeps
-running with no window open; the main window is opened on demand and closed,
-not hidden, when the user closes it.
+running with no window open; the main window opens at start and on demand, and is
+closed, not hidden, when the user closes it. Started with `--tray`, which only
+the sign-in entries pass, the app opens it only when a pairing prompt waits or
+the service cannot be reached.
 
 Threads:
 
@@ -361,8 +363,9 @@ Inside the crate:
   pixels and only doubles the scale. Colours are the
   mockups', light or dark from `window.appearance()` and redrawn when it
   changes. The pairing countdown ticks locally with one 1 s timer while the
-  Devices page shows it. Every control has a role, an accessible name, a tab
-  stop, and Enter and Space activate it; Tab and Shift+Tab are bound to
+  Devices page shows it. The pages share one scrolling element, and opening a
+  page puts it back at the top. Every control has a role, an accessible name, a
+  tab stop, and Enter and Space activate it; Tab and Shift+Tab are bound to
   `focus_next` and `focus_prev`. The views need only a `Store`, so they can be
   drawn without a service.
 - `tray` (binary only): the native menu built from the model. Windows and
@@ -376,10 +379,14 @@ Inside the crate:
   on macOS it is a template image. Linux: a `ksni` tray with the same menu,
   updated through its handle; without a StatusNotifierWatcher the app logs it
   and opens its window instead.
-- `main`: arguments (`--home`, `--display`, `--show`, `--no-focus`), the
+- `main`: arguments (`--home`, `--display`, `--tray`, `--no-focus`), the
   single-instance lock `<home>/app.lock` (a second app sends `raise` through
-  the service and exits), and the glue between the bridge, the store and the
-  tray.
+  the service and exits; with `--tray` it only exits), and the glue between the
+  bridge, the store and the tray.
+
+On Windows `build.rs` puts `icons/workstation-fabric.ico` into `wsf-app.exe`
+as icon 1. GPUI loads that one for its windows, and Windows shows it on the
+taskbar and the shortcuts.
 
 `examples/render_pages.rs` (feature `render`, Linux) draws every page, light
 and dark, the Contexts page with its name field open, and the pairing dialog

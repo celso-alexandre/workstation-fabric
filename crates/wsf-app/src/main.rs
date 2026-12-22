@@ -1,9 +1,10 @@
 //! `wsf-app`: the tray or menu bar app of Workstation Fabric, a client of
 //! `wsf service`, which it starts if none runs.
 //!
-//! Usage: wsf-app [--home <dir>] [--display <n>] [--show] [--no-focus] | --version
+//! Usage: wsf-app [--home <dir>] [--display <n>] [--tray] [--no-focus] | --version
 
-#![windows_subsystem = "windows"]
+// Not in tests: without a console a failure would print nothing.
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod tray;
 
@@ -17,17 +18,18 @@ use gpui_platform::application;
 use wsf_app::bridge::{self, Bridge, FromService, ServiceState, ToService};
 use wsf_app::model::{self, ServiceView, TrayAction};
 use wsf_app::ui::{self, Notice, Store, open_main_window};
+use wsf_platform::autostart;
 
 use crate::tray::Tray;
 
 const USAGE: &str =
-    "usage: wsf-app [--home <dir>] [--display <n>] [--show] [--no-focus] | --version";
+    "usage: wsf-app [--home <dir>] [--display <n>] [--tray] [--no-focus] | --version";
 
 struct Args {
     home: Option<PathBuf>,
     /// Index into the displays GPUI lists.
     display: Option<usize>,
-    /// Open the main window at start even if paired devices exist.
+    /// Open the main window at start; off with `--tray`, which sign-in entries pass.
     show: bool,
     /// Open windows without taking the focus.
     no_focus: bool,
@@ -37,7 +39,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> 
     let mut parsed = Args {
         home: None,
         display: None,
-        show: false,
+        show: true,
         no_focus: false,
     };
     while let Some(arg) = args.next() {
@@ -47,6 +49,9 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Args, String> 
                 let n = args.next().and_then(|n| n.to_str()?.parse().ok());
                 parsed.display = Some(n.ok_or(USAGE)?);
             }
+            Some(autostart::TRAY) => parsed.show = false,
+            // The default. Older copies pass it on when they start this one after an
+            // update.
             Some("--show") => parsed.show = true,
             Some("--no-focus") => parsed.no_focus = true,
             _ => return Err(USAGE.into()),
@@ -78,8 +83,10 @@ fn main() -> ExitCode {
     let app_lock = match wsf_core::lock_app(&home) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
-            // Another app runs for this home: bring its window up instead.
-            if let Err(e) = bridge::raise_running(&home) {
+            // Another app runs for this home: bring its window up instead, but not at sign-in.
+            if args.show
+                && let Err(e) = bridge::raise_running(&home)
+            {
                 eprintln!("another wsf-app runs for {}: {e}", home.display());
             }
             return ExitCode::SUCCESS;
@@ -109,19 +116,20 @@ fn main() -> ExitCode {
             });
             let (actions, tray_actions) = async_channel::unbounded();
             let tray = Tray::start(actions);
-            if tray.is_none() {
-                // Without a tray the window is the only way in.
+            // Without a tray the window is the only way in.
+            let show = args.show || tray.is_none();
+            if show {
                 open_main_window(&store, cx);
             }
 
             let events_store = store.clone();
-            let show = args.show;
             cx.spawn(async move |cx| {
                 let mut tray = tray;
-                let mut first = true;
+                // In the tray, the service's first answer can still open the window.
+                let mut first = !show;
                 while let Ok(msg) = from_service.recv().await {
                     let quit = cx.update(|cx| {
-                        service_event(&events_store, tray.as_mut(), msg, &mut first, show, cx)
+                        service_event(&events_store, tray.as_mut(), msg, &mut first, cx)
                     });
                     if quit {
                         break;
@@ -149,7 +157,6 @@ fn service_event(
     tray: Option<&mut Tray>,
     msg: FromService,
     first: &mut bool,
-    show: bool,
     cx: &mut App,
 ) -> bool {
     if let FromService::StoppedForUpdate(result) = msg {
@@ -163,9 +170,7 @@ fn service_event(
         FromService::Quit => return true,
         FromService::Raise => true,
         FromService::Prompt(prompt) => prompt.is_some(),
-        FromService::Snapshot(s) => {
-            *first && (show || s.peers.is_empty() || s.pairing.prompt.is_some())
-        }
+        FromService::Snapshot(s) => *first && s.pairing.prompt.is_some(),
         // Nothing else would tell that the app could not reach the service.
         FromService::State(
             ServiceState::Stopped(_) | ServiceState::Mismatch(_) | ServiceState::KeyProblem(_),
@@ -240,5 +245,22 @@ fn tray_action(store: &Entity<Store>, action: TrayAction, cx: &mut App) {
             })
             .detach();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_sign_in_start_stays_in_the_tray() {
+        let shows = |args: &[&str]| parse_args(args.iter().map(OsString::from)).map(|a| a.show);
+        // The shortcuts and the setup's `/R` pass nothing.
+        assert_eq!(shows(&[]), Ok(true));
+        let entry = autostart::run_command(std::path::Path::new(r"C:\a b\wsf-app.exe")).unwrap();
+        let args = entry.strip_prefix(r#""C:\a b\wsf-app.exe" "#).unwrap();
+        assert_eq!(shows(&[args]), Ok(false));
+        // 0.2.0 passes its own options to the copy it starts after an update.
+        assert_eq!(shows(&["--show", "--no-focus"]), Ok(true));
     }
 }

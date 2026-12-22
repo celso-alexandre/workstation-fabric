@@ -39,11 +39,11 @@ impl Drop for Temp {
 }
 
 #[test]
-fn the_run_value_is_the_quoted_program() {
+fn the_run_value_is_the_quoted_program_in_the_tray() {
     let exe = Path::new(r"C:\Users\A B\AppData\Local\Workstation Fabric\wsf-app.exe");
     assert_eq!(
         run_command(exe).unwrap(),
-        r#""C:\Users\A B\AppData\Local\Workstation Fabric\wsf-app.exe""#
+        r#""C:\Users\A B\AppData\Local\Workstation Fabric\wsf-app.exe" --tray"#
     );
     // Windows paths cannot hold a quote; one would end the program early.
     assert!(run_command(Path::new(r#"C:\a"b\wsf-app.exe"#)).is_err());
@@ -63,6 +63,7 @@ fn the_launch_agent_starts_the_app_once_at_sign_in() {
 	<key>ProgramArguments</key>
 	<array>
 		<string>/Applications/Workstation Fabric.app/Contents/MacOS/wsf-app</string>
+		<string>--tray</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
@@ -101,7 +102,7 @@ fn exec_arguments_are_quoted_as_the_desktop_entry_specification_says() {
 fn the_desktop_entry_runs_the_command_in_the_tray() {
     assert_eq!(
         desktop_entry(Path::new("/home/a/Apps/Workstation Fabric.AppImage")).unwrap(),
-        "[Desktop Entry]\nType=Application\nName=Workstation Fabric\nComment=Runs in the tray.\nExec=\"/home/a/Apps/Workstation Fabric.AppImage\"\nIcon=wsf-app\nTerminal=false\n"
+        "[Desktop Entry]\nType=Application\nName=Workstation Fabric\nComment=Runs in the tray.\nExec=\"/home/a/Apps/Workstation Fabric.AppImage\" --tray\nIcon=wsf-app\nTerminal=false\n"
     );
 }
 
@@ -191,6 +192,60 @@ fn a_desktop_entry_is_written_and_removed_in_its_folder() {
     file_round_trip(&entry, &path, &desktop_entry(command).unwrap());
 }
 
+/// `found` in the entry's file, before and after an update.
+fn updated(entry: &Entry, path: &Path, found: &str) -> String {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, found).unwrap();
+    entry.update().unwrap();
+    fs::read_to_string(path).unwrap()
+}
+
+/// 0.2.0 wrote entries without an option, which now would open the window at
+/// every sign-in.
+#[test]
+fn an_older_entry_of_this_program_starts_in_the_tray_after_an_update() {
+    let temp = Temp::new();
+    let program = Path::new("/opt/wsf-app");
+
+    let entry = Entry::desktop(&temp.0, program).unwrap();
+    let path = temp.0.join(DESKTOP_FILE);
+    // A missing entry stays missing: the switch is off.
+    entry.update().unwrap();
+    assert!(!entry.is_set().unwrap());
+    let old = "[Desktop Entry]\nType=Application\nName=Workstation Fabric\nComment=Runs in the tray.\nExec=\"/opt/wsf-app\"\nIcon=wsf-app\nTerminal=false\n";
+    let new = old.replace("wsf-app\"\n", "wsf-app\" --tray\n");
+    assert_eq!(updated(&entry, &path, old), new);
+    assert_eq!(updated(&entry, &path, &new), new);
+    // Another copy's entry, and one the user changed.
+    for other in [
+        old.replace("/opt", "/home/a"),
+        format!("{old}X-GNOME-Autostart-enabled=false\n"),
+    ] {
+        assert_eq!(updated(&entry, &path, &other), other);
+    }
+
+    let entry = Entry::launch_agent(&temp.0, "test", program).unwrap();
+    let old = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
+<plist version=\"1.0\">
+<dict>
+	<key>Label</key>
+	<string>test</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/opt/wsf-app</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+</dict>
+</plist>
+";
+    assert_eq!(
+        updated(&entry, &temp.0.join("test.plist"), old),
+        old.replace("\t</array>", "\t\t<string>--tray</string>\n\t</array>")
+    );
+}
+
 /// A scratch subkey of `HKEY_CURRENT_USER\Software`, deleted when dropped.
 #[cfg(windows)]
 struct ScratchKey(String);
@@ -234,10 +289,36 @@ fn a_run_value_is_written_and_removed_under_its_subkey() {
     assert!(entry.is_set().unwrap());
     assert_eq!(
         reg_query(&key.0, RUN_VALUE).as_deref(),
-        Some(r#""C:\Program Files\Workstation Fabric Test\wsf-app.exe""#)
+        Some(r#""C:\Program Files\Workstation Fabric Test\wsf-app.exe" --tray"#)
     );
     entry.set(false).unwrap();
     assert!(!entry.is_set().unwrap());
     assert_eq!(reg_query(&key.0, RUN_VALUE), None);
     entry.set(false).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn an_older_run_value_of_this_program_starts_in_the_tray_after_an_update() {
+    let key = ScratchKey(format!(r"Software\{}", scratch_name()));
+    let entry = Entry::registry(&key.0, RUN_VALUE, Path::new(r"C:\a b\wsf-app.exe")).unwrap();
+    // A missing value stays missing: the switch is off.
+    entry.update().unwrap();
+    assert_eq!(reg_query(&key.0, RUN_VALUE), None);
+    let tray = r#""C:\a b\wsf-app.exe" --tray"#;
+    for (found, after) in [
+        (r#""C:\a b\wsf-app.exe""#, tray),
+        (tray, tray),
+        // Another copy's value, one with an option of the user, a shorter one.
+        (r#""D:\a b\wsf-app.exe""#, r#""D:\a b\wsf-app.exe""#),
+        (
+            r#""C:\a b\wsf-app.exe" --display 1"#,
+            r#""C:\a b\wsf-app.exe" --display 1"#,
+        ),
+        (r#""C:\a b\wsf-app.ex"#, r#""C:\a b\wsf-app.ex"#),
+    ] {
+        registry::write(&key.0, RUN_VALUE, found).unwrap();
+        entry.update().unwrap();
+        assert_eq!(reg_query(&key.0, RUN_VALUE).as_deref(), Some(after));
+    }
 }

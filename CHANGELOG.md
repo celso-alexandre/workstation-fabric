@@ -13,6 +13,18 @@ publish a version without a section in this file.
   visit to Settings. It stays off where a setting was changed before with
   this one off. A Mac asks for Input Monitoring and Accessibility at the next
   start.
+- Opening the app opens its window. "Start when I sign in" still starts it only
+  in the tray, also when an older version turned it on. After going back to
+  0.2.0, turn that switch off and on again, or the app does not start at
+  sign-in.
+
+### Fixed
+
+- After an update the app's window comes back instead of only the tray icon.
+- Windows: the taskbar, the window's title bar and the shortcuts show the app's
+  icon instead of a generic one.
+- Every page of the app opens at its top instead of where the last one was
+  scrolled to.
 
 ## [0.2.0] - 2026-12-22
 

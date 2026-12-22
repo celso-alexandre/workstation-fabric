@@ -96,9 +96,9 @@ need glibc 2.39 or newer (Ubuntu 24.04 or later). See
 [docs/RELEASING.md](docs/RELEASING.md).
 
 The app starts with the system only after "Start when I sign in" is turned
-on in its Settings. The Windows uninstaller removes that entry; on macOS and
-Linux removing the app leaves it behind, so turn the switch off first, or
-delete `~/Library/LaunchAgents/workstation-fabric.app.plist` (macOS) or
+on in its Settings, and then only in the tray. The Windows uninstaller removes
+that entry; on macOS and Linux removing the app leaves it behind, so turn the
+switch off first, or delete `~/Library/LaunchAgents/workstation-fabric.app.plist` (macOS) or
 `~/.config/autostart/wsf-app.desktop` (Linux).
 
 ## Build and check
@@ -145,9 +145,8 @@ Or start the app, which starts `wsf service` from its own directory if none
 runs (both binaries come from the same build):
 
 ```bash
-wsf-app                     # tray icon (menu bar on macOS); opens its window
-                            # at once only while nothing is paired
-wsf-app --show              # open the window at start anyway
+wsf-app                     # tray icon (menu bar on macOS) and its window
+wsf-app --tray              # tray icon only, as at sign-in
 ```
 
 Its tray menu lists the paired devices with their actions; Open shows the

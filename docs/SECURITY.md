@@ -1199,14 +1199,18 @@ or the pipe's integrity rules; neither has been tried.
 - The entry is per user and never needs administrator rights: the value
   `Workstation Fabric` under
   `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` holding the
-  quoted path of `wsf-app.exe`; the LaunchAgent
+  quoted path of `wsf-app.exe` and `--tray`; the LaunchAgent
   `~/Library/LaunchAgents/workstation-fabric.app.plist` that runs `wsf-app`
   once at sign-in, without `KeepAlive`; or
   `$XDG_CONFIG_HOME/autostart/wsf-app.desktop` (by default
-  `~/.config/autostart`). It starts the copy that wrote it, with no
-  arguments. Under an AppImage it starts the AppImage file, and only when
-  the running program lies inside that image's mount (`APPDIR`), since other
-  programs inherit `APPIMAGE`.
+  `~/.config/autostart`). It starts the copy that wrote it, with
+  `--tray` as its only argument, which keeps the window closed. Under an
+  AppImage it starts the AppImage file, and only when the running program lies
+  inside that image's mount (`APPDIR`), since other programs inherit
+  `APPIMAGE`.
+- Versions up to 0.2.0 wrote the entry without `--tray`. At each start the app
+  compares the entry with exactly what they wrote for the same program and
+  replaces only that; an entry of another copy or one changed by hand stays.
 - Whoever can write the user's profile can already change these entries;
   the switch shows only whether the entry exists, not what it starts.
 - The Windows uninstaller removes the Run value, except when the setup runs

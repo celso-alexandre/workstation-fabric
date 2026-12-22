@@ -2,14 +2,16 @@
 //! never one that needs administrator rights.
 //!
 //! - Windows: the value [`RUN_VALUE`] under [`RUN_KEY`] in `HKEY_CURRENT_USER`,
-//!   holding the quoted path of `wsf-app.exe` ([`run_command`]).
+//!   holding the quoted path of `wsf-app.exe` and [`TRAY`] ([`run_command`]).
 //! - macOS: the LaunchAgent `~/Library/LaunchAgents/<LABEL>.plist`
 //!   ([`launch_agent`]).
 //! - Linux: `$XDG_CONFIG_HOME/autostart/wsf-app.desktop`, by default
 //!   `~/.config/autostart` ([`desktop_entry`]).
 //!
-//! The switch is on when the entry exists. [`Entry`] takes its location, so
-//! tests use a scratch one; [`app_entry`] is the real one for the running app.
+//! Every entry passes [`TRAY`]; [`Entry::update`] adds it to the entries of
+//! 0.2.0 and older. The switch is on when the entry exists. [`Entry`] takes its
+//! location, so tests use a scratch one; [`app_entry`] is the real one for the
+//! running app.
 //! The texts are built by pure functions, compiled and tested on every OS.
 
 use std::io;
@@ -24,6 +26,8 @@ pub const RUN_VALUE: &str = "Workstation Fabric";
 pub const LABEL: &str = "workstation-fabric.app";
 /// The Linux autostart file, named after the desktop entry of the packages.
 pub const DESKTOP_FILE: &str = "wsf-app.desktop";
+/// The option an entry passes to the app: start in the tray, without the window.
+pub const TRAY: &str = "--tray";
 
 fn invalid(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, what.to_string())
@@ -36,13 +40,13 @@ fn text(path: &Path) -> io::Result<&str> {
 }
 
 /// The data of the Windows Run value: the program's path in double quotes,
-/// so that a path with spaces is one program.
+/// so that a path with spaces is one program, and [`TRAY`].
 pub fn run_command(exe: &Path) -> io::Result<String> {
     let exe = text(exe)?;
     if exe.contains('"') {
         return Err(invalid("the app's path contains a double quote"));
     }
-    Ok(format!("\"{exe}\""))
+    Ok(format!("\"{exe}\" {TRAY}"))
 }
 
 /// `text` with the five characters XML reserves escaped.
@@ -61,7 +65,8 @@ fn xml(text: &str) -> String {
     out
 }
 
-/// A LaunchAgent that starts `program` once at sign-in and never restarts it.
+/// A LaunchAgent that starts `program` in the tray once at sign-in and never
+/// restarts it.
 pub fn launch_agent(label: &str, program: &Path) -> io::Result<String> {
     Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -73,6 +78,7 @@ pub fn launch_agent(label: &str, program: &Path) -> io::Result<String> {
 	<key>ProgramArguments</key>
 	<array>
 		<string>{}</string>
+		<string>{TRAY}</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
@@ -112,12 +118,18 @@ pub fn exec_arg(arg: &str) -> String {
     out
 }
 
-/// The autostart desktop entry that runs `command` at sign-in.
+/// The autostart desktop entry that runs `command` in the tray at sign-in.
 pub fn desktop_entry(command: &Path) -> io::Result<String> {
     Ok(format!(
-        "[Desktop Entry]\nType=Application\nName=Workstation Fabric\nComment=Runs in the tray.\nExec={}\nIcon=wsf-app\nTerminal=false\n",
+        "[Desktop Entry]\nType=Application\nName=Workstation Fabric\nComment=Runs in the tray.\nExec={} {TRAY}\nIcon=wsf-app\nTerminal=false\n",
         exec_arg(text(command)?)
     ))
+}
+
+/// An entry's `text` as 0.2.0 and older wrote it, without [`TRAY`].
+fn without_tray(text: &str) -> String {
+    text.replace(&format!("\t\t<string>{TRAY}</string>\n"), "")
+        .replace(&format!(" {TRAY}"), "")
 }
 
 /// What a Linux sign-in should start: the AppImage file when the app runs
@@ -222,6 +234,23 @@ impl Entry {
         }
     }
 
+    /// Adds [`TRAY`] to an entry that 0.2.0 or older wrote for this program;
+    /// without it a sign-in would open the window. Any other entry stays as it
+    /// is: it belongs to another copy, or the user changed it.
+    pub fn update(&self) -> io::Result<()> {
+        let old = match &self.place {
+            Place::Registry { subkey, name, data } => {
+                registry::holds(subkey, name, &without_tray(data))?
+            }
+            Place::File { path, text } => match std::fs::read(path) {
+                Ok(found) => found == without_tray(text).as_bytes(),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+                Err(e) => return Err(e),
+            },
+        };
+        if old { self.set(true) } else { Ok(()) }
+    }
+
     /// Writes the entry for this copy (`on`) or removes it; removing a
     /// missing entry succeeds.
     pub fn set(&self, on: bool) -> io::Result<()> {
@@ -278,9 +307,12 @@ pub fn app_entry() -> io::Result<Entry> {
 mod registry {
     use std::io;
 
-    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
+    use windows::Win32::Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS, ERROR_UNSUPPORTED_TYPE, WIN32_ERROR,
+    };
     use windows::Win32::System::Registry::{
-        HKEY_CURRENT_USER, REG_SZ, RRF_RT_ANY, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+        HKEY_CURRENT_USER, REG_SZ, RRF_RT_ANY, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
+        RegSetKeyValueW,
     };
     use windows::core::HSTRING;
 
@@ -310,6 +342,31 @@ mod registry {
         match error {
             ERROR_FILE_NOT_FOUND => Ok(false),
             error => check(error).map(|()| true),
+        }
+    }
+
+    /// Whether the value is exactly the text `data`.
+    pub fn holds(subkey: &str, name: &str, data: &str) -> io::Result<bool> {
+        let want: Vec<u16> = data.encode_utf16().chain([0]).collect();
+        // A longer value does not fit, a shorter one leaves zeros.
+        let mut found = vec![0u16; want.len()];
+        let mut bytes = u32::try_from(found.len() * 2).map_err(io::Error::other)?;
+        // SAFETY: both strings are NUL-terminated HSTRINGs and `found` is a
+        // buffer of `bytes` bytes; all live through the call.
+        let error = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                &HSTRING::from(subkey),
+                &HSTRING::from(name),
+                RRF_RT_REG_SZ,
+                None,
+                Some(found.as_mut_ptr().cast()),
+                Some(&mut bytes),
+            )
+        };
+        match error {
+            ERROR_FILE_NOT_FOUND | ERROR_MORE_DATA | ERROR_UNSUPPORTED_TYPE => Ok(false),
+            error => check(error).map(|()| found == want),
         }
     }
 
@@ -375,6 +432,10 @@ mod registry {
     }
 
     pub fn exists(_: &str, _: &str) -> io::Result<bool> {
+        Err(none())
+    }
+
+    pub fn holds(_: &str, _: &str, _: &str) -> io::Result<bool> {
         Err(none())
     }
 

@@ -48,8 +48,9 @@ Windows PC, key maps, locking, pairing and reconnection.
 - The app on macOS and Linux (menu bar, tray, window); on Windows it ran
   with simulated peers only, never with a second machine.
 - The shared clipboard on any OS (D35).
-- Installing 0.1.1 on the Mac, and any update from one release to the next
-  (the setup, the AppImage, the app bundle swap), with the macOS grants kept.
+- Installing 0.1.1 on the Mac, and updates from one release to the next with
+  the AppImage or the app bundle swap, with the macOS grants kept. The Windows
+  setup updated the PC to 0.2.0.
 - Sound on every OS (D50): WASAPI process loopback, microphone and output on
   Windows; the process tap, microphone and output on macOS; PipeWire output,
   microphone and per-application system sound on Linux (D54). The playback
@@ -89,6 +90,18 @@ Windows PC, key maps, locking, pairing and reconnection.
   never ran, nor 0.57's Lua dispatch), placement on a real KDE Plasma.
 - Media keys (D69) on every OS: captured on Windows and macOS, performed on
   Windows, macOS and Linux.
+
+## The installed 0.2.0 in use on Windows (2026-12-21)
+
+Bugs seen in the installed app on the Windows PC, with devices paired. The
+update to 0.2.0 through the app itself had worked there. The fixes are not
+installed yet, and no window of them has been opened.
+
+| Bug | Cause and fix | Evidence |
+|---|---|---|
+| The app started only in the tray, also after an update | With a device paired, the window opened only with `--show`, and the setup's `/R` restarts the app without arguments. Now a start opens the window at once; sign-in entries pass `--tray`, and at start the app adds it to an entry of 0.2.0 or older for the same program. An update leaves `--tray` out, or the setup would not start the app again | Unit tests: the arguments of a sign-in entry against no arguments; older entries rewritten and others left alone (a scratch registry key, temporary folders); the arguments after an update. If the first start of the new version is the sign-in itself, the window opens that once |
+| A generic icon on the taskbar and in the title bar | The program held no icon (`ExtractIconEx`: 0). `build.rs` now embeds the `.ico` as icon 1 | A test finds every image of the icon in the built program. Release build: `ExtractIconEx` returns 1, the DPI manifest is still there, and a window class made like GPUI's, on a window never shown, gets the 32 pixel image and, for the title bar, exactly the 16 pixel one |
+| A page opened scrolled down | The pages share one scrolling element. Opening a page now puts it back at the top | A test in a GPUI test window scrolls, refreshes the page and clicks another tab; it fails without the fix |
 
 ## Phase 7 status (2026-12-21)
 
@@ -766,7 +779,7 @@ Logs of the local runs were kept outside the repository.
 | Linux ARM and macOS packages | Not built: only their runners can. The macOS archive's signing order (`wsf` in the bundle first) and the `.dmg` and `.app.tar.gz` checks are untested |
 | `check-assets` | On the 5 real files above and 4 empty stand-ins for the ARM and macOS assets: accepted; a stray `SHA256SUMS` and a missing `.dmg` each refused |
 | Icons | `crates/wsf-app/icons`, the tray's drawing at 16 to 1024 pixels: two leaning screens joined by a ribbon that turns over, on a dark rounded square (2026-12-20). The tray draws the same drawing at 32 pixels with smoothed edges, and the macOS menu bar a template of it. The `.deb` installs them as hicolor icons; the setup and the macOS app use the `.ico` and `.icns`. Checked as images at every size; the new icon has not been seen in a tray, the menu bar, an installer or a Linux desktop yet |
-| Start when I sign in (pass B) | Implemented: the Settings switch "Start when I sign in", "Runs in the tray.", off until the user turns it on, read from the OS at app start and after each change, a failure shown under the switch; `wsf_platform::autostart` writes the per-user entry (the Run value on Windows, a LaunchAgent on macOS, an autostart desktop entry on Linux, the AppImage file when the app runs from one). The switch has never been clicked: the app was not started for this pass. Windows: `scripts/check.sh` passed (a first run failed once in a Windows video test this change does not touch, which then passed three times alone and in the full rerun); the round-trip test wrote, read and removed the value under a scratch subkey of `HKCU\Software` and deleted the subkey; afterwards no scratch key was left and the real Run key had no `Workstation Fabric` value. The texts are tested against the specifications (the quoted Run value, the plist with its XML escapes, the `Exec` quoting of the Desktop Entry specification, the AppImage rule, the XDG folder). Linux (WSL, Ubuntu 26.04): clippy, these tests and the app's model tests passed, the release build too; the desktop entry and LaunchAgent round trips ran in temporary folders, and `~/.config/autostart` still did not exist afterwards. macOS: type-checked only (`scripts/macos-typecheck/run.sh`, both targets). The setup with the uninstaller's `un.RemoveSignIn` section was built again on the test PC and its checks passed; that section, compiled alone against a scratch key, removed the value without `/P` and kept it with `/P`. Never installed or uninstalled |
+| Start when I sign in (pass B) | Implemented: the Settings switch "Start when I sign in", "Runs in the tray.", off until the user turns it on, read from the OS at app start and after each change, a failure shown under the switch; `wsf_platform::autostart` writes the per-user entry (the Run value on Windows, a LaunchAgent on macOS, an autostart desktop entry on Linux, the AppImage file when the app runs from one), since 2026-12-21 with `--tray`. The switch has never been clicked: the app was not started for this pass. Windows: `scripts/check.sh` passed (a first run failed once in a Windows video test this change does not touch, which then passed three times alone and in the full rerun); the round-trip test wrote, read and removed the value under a scratch subkey of `HKCU\Software` and deleted the subkey; afterwards no scratch key was left and the real Run key had no `Workstation Fabric` value. The texts are tested against the specifications (the quoted Run value, the plist with its XML escapes, the `Exec` quoting of the Desktop Entry specification, the AppImage rule, the XDG folder). Linux (WSL, Ubuntu 26.04): clippy, these tests and the app's model tests passed, the release build too; the desktop entry and LaunchAgent round trips ran in temporary folders, and `~/.config/autostart` still did not exist afterwards. macOS: type-checked only (`scripts/macos-typecheck/run.sh`, both targets). The setup with the uninstaller's `un.RemoveSignIn` section was built again on the test PC and its checks passed; that section, compiled alone against a scratch key, removed the value without `/P` and kept it with `/P`. Never installed or uninstalled |
 | Third-party license texts | `THIRD_PARTY_LICENSES.md`, made by cargo-about 0.9.3 offline from `Cargo.lock` for the four targets (638 crate entries, 437 KB), is in every archive and installer and required by their checks. Made on the test PC and in WSL (Ubuntu 26.04) with the pinned Linux binary: byte-identical. `scripts/check.sh` and the Linux build job make it again and fail when it differs. The packages were not rebuilt with it on the test PC; the xtask tests cover the file lists |
 | First release, 0.1.0 (2026-12-18) | Published by the release workflow on GitHub's runners with all 9 assets, an annotated tag `v0.1.0` at the built commit (`824244a`) and the brief notes, as the latest release. Three attempts: the first failed on Windows, whose runner could not reach github.com while it downloaded the pinned NSIS (every Windows test had passed), and on macOS, where `packet_loss_does_not_reach_the_decoder` showed 163 of its 200 frames within the 15 s wait with no loss reaching the decoder; the test now waits for ten dropped packets and ten more frames instead. The second stopped at the plan, GitHub answering 503 to the checkout three times; its re-run passed every job: Linux (fmt, cargo deny, the license file check, clippy, tests, the archive, `.deb` and AppImage), ARM Linux (clippy and tests without the app, the archive), Windows (clippy, tests including the Windows video test, the zip and the setup) and macOS (clippy, tests, the archive, `.dmg` and `.app.tar.gz`, each unpacked and checked, signatures verified with `codesign --verify --strict`). The published Linux programs need glibc 2.39 (`wsf-app`) and 2.34 (`wsf`), measured on the downloaded archive. Nothing has been installed from it on any machine yet |
 | Open after the first release | No setup, `.deb`, AppImage or `.dmg` has been installed on any machine. A flaky test can fail the Windows build job: `windows::video_tests::play_shows_the_stream_and_resumes_at_a_keyframe` failed once on the test PC while another build ran (`failed` was `[0]`, frame 0 refused by the decoder, instead of `[4]`), then passed three times alone and in a full `scripts/check.sh`. Reproduced on 2026-12-18 with 24 busy loops on the test PC's 20 threads: 6 of 40 runs failed, each time because Media Foundation's H.264 decoder (software, on WARP) returned no picture for the first keyframe right after its input, so `MfDecoder` called frame 0 undecodable. Without load it passed every time. The same can happen in the viewer: a stream's first frame then counts as lost and costs a refresh. Fixed on 2026-12-20 (open problem 8 below, D42) |
@@ -833,9 +846,8 @@ input unless a step says so.
 1. Start `wsf-app` (PC: `target\release\wsf-app.exe`; Mac:
    `target/release/wsf-app`). Expected: a tray icon (PC, maybe under ^) or a
    menu bar icon (Mac) appears, and `wsf service` runs (Task Manager or
-   Activity Monitor). The main window opens at once only while nothing is
-   paired; otherwise use Open Workstation Fabric in the icon's menu, or start
-   with `--show`.
+   Activity Monitor). The main window opens too; with `--tray` it stays closed,
+   and Open Workstation Fabric in the icon's menu opens it.
 2. Close the main window. The icon stays; `wsf console status` in a terminal
    still answers. Reopen the window from the icon's menu (PC: a left click on
    the icon opens it too).
