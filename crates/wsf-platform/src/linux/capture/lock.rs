@@ -50,17 +50,11 @@ impl LockWatch {
                         news = listen() => news,
                         _ = &mut stopped => return,
                     };
+                    let mut is = false;
                     loop {
                         tokio::select! {
                             message = news.next() => match message.as_ref().map(locked) {
-                                Some(Some(News::Is(locked))) => tell(locked),
-                                // Whatever has the input gives it back, but
-                                // nothing says that a locker will come, nor
-                                // that it goes.
-                                Some(Some(News::Wanted)) => {
-                                    tell(true);
-                                    tell(false);
-                                }
+                                Some(Some(news)) => after(news, &mut is).iter().for_each(|&l| tell(l)),
                                 Some(None) => {}
                                 None => break,
                             },
@@ -93,6 +87,25 @@ enum News {
     Is(bool),
     /// Somebody asked for it to be locked.
     Wanted,
+}
+
+/// What to tell after that, where `is` holds what is known. The two buses may
+/// bring the wish to lock after the news that it was done.
+fn after(news: News, is: &mut bool) -> &'static [bool] {
+    match news {
+        News::Is(true) => {
+            *is = true;
+            &[true]
+        }
+        News::Is(false) => {
+            *is = false;
+            &[false]
+        }
+        News::Wanted if *is => &[],
+        // Whatever has the input gives it back, but nothing says that a locker
+        // will come, nor that it goes.
+        News::Wanted => &[true, false],
+    }
 }
 
 type Signals = SelectAll<BoxStream<'static, Message>>;
@@ -210,5 +223,15 @@ mod tests {
             locked(&signal!("org.gnome.ScreenSaver", "ActiveChanged", ("yes",))),
             None
         );
+    }
+
+    #[test]
+    fn a_wish_to_lock_that_comes_late_unlocks_nothing() {
+        let mut is = false;
+        assert_eq!(after(News::Wanted, &mut is), [true, false]);
+        assert_eq!(after(News::Is(true), &mut is), [true]);
+        assert!(after(News::Wanted, &mut is).is_empty());
+        assert_eq!(after(News::Is(false), &mut is), [false]);
+        assert_eq!(after(News::Wanted, &mut is), [true, false]);
     }
 }
