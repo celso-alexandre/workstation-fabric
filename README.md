@@ -134,6 +134,10 @@ one, open **Devices**, select the other computer and turn on what you want.
    choose where the other one sits: left, right, above or below.
 3. Push the pointer past that edge of the screen. Come back the same way.
 
+On Linux with Wayland, the desktop asks for permission when you choose the side,
+and control starts only at the edge of the screen or on a picture of the other
+computer, not with the **Control** button.
+
 To take the keyboard and mouse back at any time, press **Ctrl+Alt+Shift+F12**
 (**Control+Option+Shift+F12** on a Mac).
 
@@ -164,12 +168,12 @@ computer, turn on **Settings > Start when I sign in**.
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
-| Control other computers | Yes | Yes | No |
+| Control other computers | Yes | Yes | GNOME, KDE Plasma, sway, Hyprland, X11 |
 | Be controlled | Yes | Yes | GNOME, KDE Plasma, sway, Hyprland, X11 |
-| Show another computer's screens | Yes | Yes | Wayland with an NVIDIA GPU |
+| Show another computer's screens | Yes | Yes | Wayland |
 | Show its own screens on another | Yes | Yes | Wayland |
 | Use another computer's monitor as an extra one | No | Yes | GNOME and KDE Plasma on Wayland |
-| Shared clipboard: text, images, files | Yes | Yes | No |
+| Shared clipboard: text, images, files | Yes | Yes | Yes |
 | Play another computer's sound | Yes | Yes | PipeWire |
 | Send its own sound | Windows 11 | macOS 14.2 or later | PipeWire |
 | Virtual microphone for other apps | No | Yes | PipeWire |

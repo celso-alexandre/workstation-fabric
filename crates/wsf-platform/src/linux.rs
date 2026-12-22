@@ -15,11 +15,10 @@
 //!
 //! Controlling peers from Linux is in `capture`, the clipboard in `clipboard`.
 //!
-//! Verification: compiled, linted and unit-tested on Linux (WSL2) only; the
-//! PipeWire client ran against a private daemon, NVENC and NVDEC on a GPU
-//! through WSL2, all with generated pictures, and the viewer's renderer on
-//! the CPU. Never run on a desktop. See
-//! docs/PROGRESS.md for the manual test steps. Pure logic lives in
+//! Verification: input and the clipboard ran on five desktops in virtual
+//! machines; the PipeWire client ran against a private daemon, NVENC and
+//! NVDEC on a GPU through WSL2, all with generated pictures, and the viewer's
+//! window on the CPU. Never run on a real computer. See docs/PROGRESS.md. Pure logic lives in
 //! `linux_state`, `spa`, `convert` and `h264` and is tested on every OS.
 
 mod audio;

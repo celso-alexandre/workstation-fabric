@@ -276,8 +276,28 @@ cannot tell a mapped key from a pressed one.
   This is a property of X11, documented rather than worked around.
 - uinput is not used: it would let the process type into any session on the
   seat, including lock screens, without a dialog ([D23](DECISIONS.md)).
-- Linux capture (controlling peers from Linux) is not implemented, so a
-  Linux machine never swallows its own local input.
+
+### Linux capture (D80, controller side)
+
+- **InputCapture portal** (GNOME, KDE Plasma, Hyprland): the desktop asks the
+  user, and only once a peer is placed beside this device. The compositor holds
+  the barriers, gives input away only at them, and can take it back by itself:
+  its own shortcut (Super+Shift+Escape on GNOME and KDE), the lock screen. The
+  restore token is in `<home>/input-capture-token`, as sensitive as the one of
+  RemoteDesktop above and kept the same way.
+- **Edge strips** (sway, niri, labwc, river, Wayfire): the layer shell, pointer
+  lock and the keyboard of a window of its own. Nobody is asked and the
+  compositor has no way out of its own. The emergency hotkey is looked for before
+  anything else is done with a key, and the lease gives the input back when the
+  core stops answering. The strips lie only on edges that lead to a peer.
+- **X11**: any client sees all input (XInput 2 raw events) and can grab it. `wsf`
+  watches while capture is on, reports nothing of the keys unless a peer is
+  controlled, and grabs only then.
+- **A picture of a peer** on Wayland: its window gets input like every window.
+  While a peer is controlled through it, the compositor is asked not to act on
+  its own shortcuts, which some let the user refuse.
+- Input goes back when the peer does not accept within two seconds, refuses,
+  disconnects or stops answering.
 
 ## Shared clipboard
 
@@ -389,7 +409,21 @@ a file could not be read.
 
 ### Linux
 
-Linux has no clipboard adapter yet, so nothing is shared there.
+On KDE Plasma, sway, Hyprland and other compositors with it, `wsf` uses the
+data-control protocol, which lets a program without a window read and set the
+clipboard; the compositor asks nobody. In X11 sessions it is the `CLIPBOARD`
+selection. GNOME offers no data-control; there `wsf` uses the same X11 selection
+through Xwayland, which GNOME keeps equal to its own clipboard and which needs no
+permission either. The two permissions of the peers are the gate everywhere.
+
+Content with `x-kde-passwordManagerHint` set to `secret`, which KeePassXC and
+other password managers set, is not read; a hint that cannot be read counts as
+one. Password managers that set no hint cannot be told apart, on any desktop.
+
+What other programs offer is untrusted: every read stops one byte behind its
+limit and gives up after 3 s without data or 20 s altogether. Files are taken
+only from `file:` addresses of this computer. A program that asks for `wsf`'s
+content and does not take it for 3 s gets no more.
 
 ## Display streams (Phase 3b)
 
@@ -1099,8 +1133,8 @@ parsers of complicated formats.
   decoder, and an empty frame never reaches it.
 - No damaged input was given to NVDEC: on the test PC it runs in the driver
   of the GPU that the desktop uses.
-- With VA-API (AMD and Intel GPUs, D47; only with `WSF_VAAPI_DECODE=1`, never
-  run on a GPU) `wsf` parses the parameter sets and slice headers itself, in
+- With VA-API (AMD and Intel GPUs, D47 and D80; never run on a GPU of the
+  project) `wsf` parses the parameter sets and slice headers itself, in
   safe Rust in `wsf-platform/src/h264/`: every value is read with its range
   checked and never past the end of a unit; at most 4096 bytes of a slice are
   read for its header, 256 slices a frame, 16 reference frames, 36 memory

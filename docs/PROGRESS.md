@@ -40,10 +40,11 @@ Windows PC, key maps, locking, pairing and reconnection.
 - Windows as a source: Desktop Duplication, Media Foundation and NVENC
   encoding (3e).
 - The Windows display driver (3g): out of scope for now ([ROADMAP.md](ROADMAP.md)).
-- Linux, any desktop: the viewer with NVDEC and its Wayland window (D43),
-  VA-API decoding on AMD and Intel (D47, behind `WSF_VAAPI_DECODE=1`), Linux
-  as a source (3f), input injection (2c), keeping the display awake (D46),
-  the tray and the app.
+- Linux on a real computer: anything. In virtual machines since 2026-12-22 (next
+  section): input both ways, the clipboard, the app, the tray, the packages. Not
+  even there, for want of a GPU: the viewer with NVDEC (D43) or VA-API (D47,
+  D80), and Linux as a source (3f). Not looked at: keeping the display awake
+  (D46).
 - The Mac as a viewer: VideoToolbox decoding and the panel per monitor (D45).
 - The app on Linux (tray, window), and its menu bar menu on macOS; its window
   ran on both a Mac and a PC, paired with each other.
@@ -91,6 +92,39 @@ Windows PC, key maps, locking, pairing and reconnection.
   never ran, nor 0.57's Lua dispatch), placement on a real KDE Plasma.
 - Media keys (D69) on every OS: captured on Windows and macOS, performed on
   Windows, macOS and Linux.
+
+## Linux in virtual machines (2026-12-22)
+
+Two virtual machines on the Windows PC, joined by a private network: Fedora 45
+(GNOME 51.2, then KDE Plasma 6.8.4) and Arch (Xfce on X11, Hyprland 0.57.2, then
+sway). One monitor each, 1280x720 at 100 %, no GPU, so no screens of peers. The
+mouse and keyboard were the machine's virtual ones, driven from outside, which the
+desktops take for real ones. A debug build of `wsf`, and the release packages with
+the app.
+
+| Item | Status | Evidence |
+|---|---|---|
+| Control from GNOME, KDE Plasma and Hyprland (InputCapture portal) | Done in simulation | Crossed to the other machine at the right height, moved, clicked, typed text that appeared there, came back, crossed again; the emergency hotkey ended control. GNOME and KDE asked once a device was placed; GNOME did not ask again after a restart of `wsf` and a new login |
+| Control from Xfce (X11) and sway (edge strips) | Done in simulation | The same. The sway part also in `wlroots_sway_gives_its_input_away` on a private sway |
+| Control of each of the five | Done in simulation | Pointer, click, typed text: the RemoteDesktop portal on GNOME and KDE Plasma, XTest on Xfce, the wlroots devices on Hyprland and sway |
+| Control in turns | Done in simulation | GNOME and Xfce controlled each other alternately, twice |
+| Control through a picture | Done in simulation | Only on the private sway, with a made-up picture: no machine here decodes video |
+| Clipboard | Done in simulation | Text both ways, a PNG with the same checksum and a file with its content, Xfce with GNOME and with KDE Plasma. A copy with the password managers' mark stayed on its machine. `two_programs_share_the_clipboard` passed on GNOME, sway, and private sway, KWin and X servers |
+| The app | Done in simulation | Opened from its desktop entry on KDE Plasma and started on sway: the pages drew, both showed the other as connected. KDE named it "Workstation Fabric" when it asked. Quit in Settings ended the app and the service. Its tray icon showed on KDE |
+| Packages | Done in simulation | The `.rpm` installed with `dnf` on Fedora 45 and with `zypper` on openSUSE Tumbleweed and Leap 16 (unpacked images, both programs started), the Arch package with `pacman`; the updater named both kinds. The release files were built in an unpacked Ubuntu 24.04, as the release run does |
+
+Found there and fixed: Hyprland could not be controlled while its portal was
+installed (since D67); GNOME refused new barriers of an enabled session, so no edge
+was left after a change of side or after being controlled; an X server shows raw
+events to every client but the grabbing one; sway ignored a pointer lock asked for
+before the strip had the keyboard; `rpm -U` refuses an unsigned package on Fedora
+45.
+
+Not tried: several monitors, fractional scaling, a touchpad, layouts other than US,
+the lock screen while controlling, suspend, GNOME without the AppIndicator
+extension, GNOME before 51, KDE Plasma before 6.8, niri, labwc, river, Wayfire,
+COSMIC, sound, sending files from the app, contexts' actions, a Windows PC or a Mac
+at the other end.
 
 ## The installed 0.2.0 in use on Windows (2026-12-21)
 

@@ -1,9 +1,8 @@
 //! Decodes H.264 with VA-API on AMD and Intel GPUs (D47). VA-API decodes but
 //! does not parse: `h264::dpb` reads the headers of each frame and keeps the
 //! references, `h264::va` fills the buffers, and this hands them to the driver
-//! and copies each picture to host memory as NV12, as `nvdec` does. It has
-//! never run on a GPU: the viewer uses it only without NVDEC and with
-//! `WSF_VAAPI_DECODE=1`.
+//! and copies each picture to host memory as NV12, as `nvdec` does. The
+//! viewer uses it where there is no NVDEC. It has not run on a GPU yet (D80).
 
 use std::ffi::{c_int, c_uint};
 use std::path::{Path, PathBuf};

@@ -669,7 +669,7 @@ real hardware ask for it.
 - Text from a peer is written as an ordinary copy, without such marks. On
   Windows it can reach clipboard history and, if enabled, the cloud clipboard.
   Chosen over keeping it out of either.
-- Linux later: Wayland needs the Clipboard interface of the RemoteDesktop
+- Linux later (built otherwise in D81): Wayland needs the Clipboard interface of the RemoteDesktop
   portal inside a remote desktop session, or the data-control protocol of the
   compositor; X11 needs selection ownership with its own window.
 
@@ -807,7 +807,7 @@ in any diff, no key, certificate, token or log file.
 Would change: a dependency under a copyleft license that is wanted, or a
 reason to relicense.
 
-## D40. Release pipeline and updater modeled on steward (2026-12-18)
+## D40. Release pipeline and updater modeled on steward (2026-12-18, Linux packages extended by D82)
 
 Priority 2 of [ROADMAP.md](ROADMAP.md) follows the release pipeline and
 updater of the steward project, which published its first releases with them
@@ -1146,7 +1146,7 @@ Would change: a desktop without the portal's Inhibit interface (wlroots
 compositors without a backend that implements it), where `wsf` prints that it
 cannot keep the display awake, as before.
 
-## D47. VA-API decoding for AMD and Intel viewers (2026-12-20)
+## D47. VA-API decoding for AMD and Intel viewers (2026-12-20, point 5 amended by D80)
 
 Decided without review on 2026-12-20.
 
@@ -2519,7 +2519,7 @@ Amended on 2026-12-21 after a review:
 
 Would change: requests to keep names exactly.
 
-## D67. Linux input on wlroots compositors; capture and uinput wait (2026-12-21)
+## D67. Linux input on wlroots compositors; capture and uinput wait (2026-12-21, point 5 superseded by D80)
 
 Decided without review on 2026-12-21. Research in
 [research/production.md](research/production.md), section 3. Completes the
@@ -2737,7 +2737,7 @@ not waiting); fewer libraries at start (Direct3D is one of many).
 
 Would change: a step at exit that needs a library's own cleanup.
 
-## D72. The service captures the keyboard and mouse by default (2026-12-21)
+## D72. The service captures the keyboard and mouse by default (2026-12-21, on Linux too since D80)
 
 Without `service.json`, `wsf service` captures local input on Windows and
 macOS. "Control other devices from this keyboard and mouse" in Settings turns
@@ -2979,3 +2979,88 @@ console's settings (they are no business of the node).
 
 Would change: a wish to share the look between computers (then a context could
 carry it).
+
+## D80. Control from Linux: four ways in, one shape for the core (2026-12-22)
+
+Decided without review on 2026-12-22. Supersedes D67 point 5.
+
+1. **The core keeps its model.** D67 expected a second capture model, since the
+   InputCapture portal gives nothing until the pointer is pushed over an edge and
+   then only relative motion. Instead `linux_edge` turns that into what a hook
+   reports: a cursor at the edge, then positions around the point where the core
+   parked it. The core gained one question, `Node::crossings`: the sides beyond
+   which a peer can be controlled now.
+2. **The ways**, by session: X11 through XInput 2 raw events, and grabs while
+   the lease is active, on two connections, because the X server shows raw events
+   to every client but the one that holds the grab. Wayland through the
+   InputCapture portal where it answers; else through strips one pixel wide of
+   the layer shell with a pointer lock (sway, niri, labwc, river, Wayfire).
+   D67 held back from the strips for want of consent and of an escape of the
+   compositor's own. They are built because those desktops have nothing else and
+   because control starts from this keyboard, by its own user. The hotkey and the
+   lease carry the safety there ([SECURITY.md](SECURITY.md)).
+3. **Pictures of a peer** on Wayland give their own input: their window has the
+   pointer over it and, with the focus, the keyboard. No portal could, as it
+   starts only at outer edges.
+4. **The portal's question comes when a peer is placed**, not at the start, so
+   the user sees what it is for. After a refusal it comes again only for another
+   arrangement.
+5. **`control` and the Control button cannot start anything on Wayland**, and say
+   what to do instead.
+6. **On by default**, as D72 has it for the other systems. A `service.json`
+   written before keeps `kvm` off.
+7. **VA-API decoding is offered without a switch** (D47 point 5). Nobody can try
+   a release with a variable they do not know of, and without it such a computer
+   shows no screens at all.
+
+GNOME does not suspend a session when its barriers are set, as the portal's
+documentation says; it refuses the barriers. The session is disabled first.
+sway locks the pointer only for a surface that has the keyboard already, so the
+lock is asked for after that.
+
+Rejected: libei and libportal (D22); the RemoteDesktop portal's own session for
+capture (it has none); reading `/dev/input` (needs root or a group that reads
+every key).
+
+Would change: InputCapture in xdg-desktop-portal-wlr, which would then be used by
+itself; compositors that ask for consent before a pointer lock.
+
+## D81. The clipboard on Linux: data-control, else X11 (2026-12-22)
+
+Decided without review on 2026-12-22.
+
+- **data-control** (`ext-data-control-v1`, else the wlroots one) on KDE Plasma,
+  sway, Hyprland, niri and others. No window, no focus, no portal.
+- **X11's selection** in X11 sessions, and on GNOME through Xwayland. GNOME has
+  no data-control and does not plan it. The portal's Clipboard interface, which
+  D35 had in mind, lives only inside a RemoteDesktop session: sharing the
+  clipboard would then need the permission to be controlled, and end with it.
+  GNOME keeps X11's selection equal to its own in both directions, seen on
+  GNOME 51 with a GTK 4 program on the other side.
+- Files go as `text/uri-list` and `x-special/gnome-copied-files`, always as a
+  copy. HTML gets its character set in front, as on macOS.
+- A thread listens and counts changes; the core still polls the counter (D35).
+- No new crate: features of `x11rb`, `wayland-protocols` and
+  `wayland-protocols-wlr`, all in the tree.
+
+Would change: GNOME without Xwayland, which would leave the portal.
+
+## D82. Packages for Fedora, openSUSE and Arch (2026-12-22)
+
+- An `.rpm` and a `.pkg.tar.zst` beside the `.deb` and the AppImage, made by the
+  release tool from the files of the `.deb` ([RELEASING.md](RELEASING.md)). The
+  release run makes them; publishing stays one push.
+- **No AUR package and no package repository**: each needs an account, keys and
+  work per release that somebody has to do. People update with the command the app
+  shows, as with the `.deb`.
+- **Unsigned**, as the `.deb`. `dnf install` and `pacman -U` take a local file
+  without a signature, `zypper` with `--allow-unsigned-rpm`. `rpm -U` does not on
+  Fedora 45, so the app names `dnf` or `zypper`.
+- One `.rpm` for both families: it names what it needs by library.
+
+Rejected: Flatpak and Snap (a sandbox without the layer shell, data-control,
+`/dev/i2c` and other programs' windows); a second packaging tool (`rpmbuild` and
+`tar` are enough).
+
+Would change: a distribution that packages it itself; many users who ask for
+updates through their package manager.

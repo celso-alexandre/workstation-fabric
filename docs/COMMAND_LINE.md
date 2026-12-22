@@ -95,9 +95,7 @@ its existing screen 2 and needs `view`. `displays` lists what is shown and
 `unview 1` ends it.
 
 A Windows PC can only create virtual displays with the driver in
-[drivers/windows-display](../drivers/windows-display/README.md). On Linux with an
-AMD or Intel GPU, start the node with `WSF_VAAPI_DECODE=1` to try showing the
-screens of others.
+[drivers/windows-display](../drivers/windows-display/README.md).
 
 ## Clipboard
 

@@ -6,6 +6,33 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
+Linux catches up: a Linux computer can now control the others and share its
+clipboard, and there are packages for Fedora, openSUSE and Arch. This was tried
+on GNOME, KDE Plasma, Hyprland, sway and Xfce in virtual machines, not yet on a
+real computer. Showing screens on or from Linux still needs that.
+
+### Added
+
+- Control other computers from Linux: over the edge of the screen on GNOME 45,
+  KDE Plasma 6.1 and Hyprland 0.56 or later, on sway, niri and similar
+  compositors, and on any X11 desktop. On Wayland also over a picture of the
+  other computer. GNOME and KDE ask for permission when you choose the side.
+- The shared clipboard on Linux: text, formatted text, images and files, on the
+  same desktops. What a password manager marks as private is never sent.
+- An `.rpm` for Fedora and openSUSE and a `.pkg.tar.zst` for Arch.
+- Quit at the end of Settings, for desktops that show no tray icon.
+
+### Changed
+
+- Linux computers with an AMD or Intel GPU offer to show screens of other
+  computers. This has not run on such a GPU yet.
+- "Control other devices from this keyboard and mouse" is on by default on Linux
+  too.
+
+### Fixed
+
+- Hyprland could not be controlled where its desktop portal was installed.
+
 ## [0.3.0] - 2026-12-22
 
 The app has a new window with themes, and the clipboard now carries images,

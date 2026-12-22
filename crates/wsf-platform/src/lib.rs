@@ -9,10 +9,9 @@
 //! What has run where is in `docs/PLATFORM_SUPPORT.md`. In short: on hardware a
 //! Windows PC has captured its input to control a Mac and has shown a virtual
 //! display of that Mac. Input in the other direction, capturing a Windows screen
-//! and the client of the virtual display driver have not run. Linux has the receiver side (screens and injection on
-//! X11 and on GNOME or KDE Wayland) and the display host (Wayland); neither ran
-//! on a desktop. Its input capture and cursor warping return
-//! [`wsf_core::Error::Unsupported`].
+//! and the client of the virtual display driver have not run. On Linux input in both directions and the clipboard
+//! ran between virtual machines; the display host and viewer have not run on a
+//! desktop with a GPU.
 //!
 //! - [`screens`]: this device's screens in pointer units.
 //! - [`injector`]: an [`InputInjector`](wsf_core::kvm::InputInjector).
