@@ -253,8 +253,7 @@ The app is `target/release/wsf-app` and the command-line tool is
 Pull requests go to the `development` branch. [AGENTS.md](AGENTS.md) has the
 rules and the checks to run. To learn how it works, start with the
 [architecture](docs/ARCHITECTURE.md), the [protocol](docs/PROTOCOL.md) and the
-[security model](docs/SECURITY.md). The [roadmap](docs/ROADMAP.md) lists what
-comes next.
+[security model](docs/SECURITY.md).
 
 ## License
 
