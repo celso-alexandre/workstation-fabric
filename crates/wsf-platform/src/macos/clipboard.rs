@@ -249,17 +249,40 @@ mod tests {
                 png: Some(encode_png(&pixels).unwrap()),
                 ..Clip::default()
             },
-            Clip {
-                files: vec!["/tmp/a b.txt".into(), "/tmp/é#1.txt".into()],
-                ..Clip::default()
-            },
         ];
         for clip in clips {
             let before = clipboard.changes();
             clipboard.write(&clip).unwrap();
             assert_ne!(clipboard.changes(), before);
-            assert!(clipboard.read().unwrap() == Some(clip));
+            let back = clipboard.read().unwrap().unwrap_or_default();
+            assert_eq!(back.text, clip.text);
+            assert_eq!(back.html, clip.html);
+            assert_eq!(back.rtf, clip.rtf);
+            assert_eq!(back.png, clip.png);
+            assert!(back == clip, "files or a mark that were not there");
         }
+
+        // A file URL spells the é of a path as two characters, so the paths
+        // that come back are compared by the files they open.
+        let folder = std::env::temp_dir().join(format!("wsf-pasteboard-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let names = ["a b.txt", "é#1.txt"];
+        let files: Vec<PathBuf> = names.iter().map(|name| folder.join(name)).collect();
+        for (file, name) in files.iter().zip(names) {
+            std::fs::write(file, name).unwrap();
+        }
+        let clip = Clip {
+            files,
+            ..Clip::default()
+        };
+        clipboard.write(&clip).unwrap();
+        let back = clipboard.read().unwrap().unwrap_or_default();
+        let opened = back.files.iter().map(std::fs::read_to_string);
+        let opened: Vec<String> = opened.collect::<Result<_, _>>().unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(opened, names);
+        assert!(back.text.is_none() && back.png.is_none());
+
         own.clearContents();
         let secret = NSString::from_str("org.nspasteboard.ConcealedType");
         // SAFETY: an immutable static of AppKit.
