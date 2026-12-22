@@ -3101,6 +3101,11 @@ MATE, Xfce and older installs still use it, so it gets what it can have.
   offer no virtual source. wlr-screencopy gives its pictures. Their names are kept
   in `<home>/extra-outputs`, since they outlive a `wsf` that crashed, and the next
   start removes them.
+- **sway only from 1.12.** 1.11 (wlroots 0.19) crashes or hangs, and with it the
+  session and every open program, after an output was removed 3 to 130 times: 3
+  where its picture was being captured, 129 where it was only moved before. The
+  stacks end in freed objects of the output. 1.12 stood 590 rounds of the same,
+  Hyprland 0.57.2 about 340. The version is asked over the socket.
 - No new crate: features of `x11rb` and `rustix`, and crates already in the tree.
 
 Rejected: XComposite's overlay for the capture (the root window has the same

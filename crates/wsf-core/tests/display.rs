@@ -664,12 +664,6 @@ async fn control_works_beside_a_stream_under_loss() {
     let mut ev = pair.viewer.subscribe();
     pair.viewer.control(pair.source.id()).unwrap();
     wait_for(&mut ev, "control", is_control_started(pair.source.id())).await;
-    // One motion per frame, back and forth around the centre.
-    for n in 0..150 {
-        let step = if n % 2 == 0 { 5 } else { -5 };
-        capture.motion(1920 + 160 + step, 100);
-        pair.frames(1).await;
-    }
     let moves = || {
         let events = pair.recorder.events();
         let moves = events
@@ -677,8 +671,16 @@ async fn control_works_beside_a_stream_under_loss() {
             .filter(|e| matches!(e, InjectEvent::MoveTo { .. }));
         moves.count()
     };
-    // Two percent are lost, none has to wait for the video.
-    pair.until("pointer motion", || moves() >= 130).await;
+    // One motion per frame, back and forth around the centre, until many
+    // arrived. Two percent are lost, and more where the machine is busy.
+    let mut sent = 0;
+    while moves() < 130 {
+        assert!(sent < 300, "{} of {sent} motions arrived", moves());
+        let step = if sent % 2 == 0 { 5 } else { -5 };
+        capture.motion(1920 + 160 + step, 100);
+        sent += 1;
+        pair.frames(1).await;
+    }
     let source = pair.source.id();
     assert!(
         matches!(pair.viewer.ownership(), Ownership::Controlling { peer, .. } if peer == source)

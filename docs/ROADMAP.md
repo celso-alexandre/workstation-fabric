@@ -30,7 +30,7 @@ feature is reachable from the app.
    frame (D44). VA-API decoding for AMD and Intel viewers on Linux is built
    and offered since 2026-12-22 (D47, D80), untested on a GPU. Control and the
    clipboard from Linux came the same day (D80, D81), and so did screens and
-   window placement in X11 sessions and extra monitors on sway and Hyprland
+   window placement in X11 sessions and extra monitors on sway 1.12 and Hyprland
    (D83). Linux still lacks: extra monitors in X11 sessions, HEVC as a source,
    and the app on ARM.
    What is left needs real machines, through use of a release. The display

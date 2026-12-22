@@ -21,7 +21,8 @@ Showing screens to or from Linux has not run between two computers yet.
 - The shared clipboard on Linux: text, formatted text, images and files.
 - X11 sessions show screens of other computers, let others view theirs, and place
   app windows for contexts. Tried on Xfce only.
-- sway and Hyprland can use another computer's monitor as an extra one.
+- Hyprland and sway 1.12 or later can use another computer's monitor as an extra
+  one.
 - Packages for Fedora and openSUSE (`.rpm`) and for Arch (`.pkg.tar.zst`).
 - Quit at the end of Settings, for desktops without a tray.
 

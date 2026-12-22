@@ -1,4 +1,4 @@
-//! Extra monitors on sway and Hyprland, whose ScreenCast portals make none.
+//! Extra monitors on sway (1.12 or later) and Hyprland, whose ScreenCast portals make none.
 //! The compositor is asked over its own socket for an output without a
 //! screen, and its pictures come through wlr-screencopy, which asks nobody.
 //! Only the outputs made here are captured so: for the user's own screens the
@@ -36,9 +36,9 @@ use super::pipewire::{Picture, Pictures};
 use super::wayland::OutputState;
 use crate::convert::to_nv12;
 use crate::linux_place::{
-    GET_OUTPUTS, RUN_COMMAND, Rect, dispatch_order, hyprland_monitor, hyprland_monitors,
-    hyprland_ok, hyprland_version, sway_headless, sway_output, sway_outputs, sway_success,
-    valid_output,
+    GET_OUTPUTS, GET_VERSION, RUN_COMMAND, Rect, dispatch_order, hyprland_monitor,
+    hyprland_monitors, hyprland_ok, hyprland_version, sway_headless, sway_output, sway_outputs,
+    sway_removes_outputs, sway_success, valid_output,
 };
 
 /// The outputs made and not removed yet, for the next start after a crash:
@@ -70,6 +70,13 @@ impl Maker {
         };
         if !globals.contents().with_list(|l| l.iter().any(copies)) {
             return None;
+        }
+        if let Placer::Sway(socket) = &placer {
+            let version = sway_request(socket, GET_VERSION, "").ok()?;
+            if !sway_removes_outputs(&version) {
+                tracing::info!("no extra monitors: sway before 1.12 can crash when one is removed");
+                return None;
+            }
         }
         let left = home.join(LEFT_FILE);
         let maker = Maker { placer, left };

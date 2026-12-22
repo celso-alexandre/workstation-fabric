@@ -115,6 +115,16 @@ fn number(value: &Value, key: &str) -> Option<i64> {
     value.as_i64().or_else(|| value.as_f64().map(|v| v as i64))
 }
 
+pub const GET_VERSION: u32 = 7;
+
+/// Whether this sway (a GET_VERSION reply) survives that an output is removed.
+/// 1.11, with wlroots 0.19, crashes or hangs after 3 to 130 of them, and the
+/// whole session with it; 1.12 did not in 590.
+pub fn sway_removes_outputs(reply: &Value) -> bool {
+    let version = number(reply, "major").zip(number(reply, "minor"));
+    version.is_some_and(|version| version >= (1, 12))
+}
+
 /// Whether an output's name may enter a request.
 pub fn valid_output(name: &str) -> bool {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
@@ -389,6 +399,15 @@ mod tests {
         );
         assert!(sway_success(&json!([])).is_err());
         assert!(sway_success(&json!({"success": true})).is_err());
+    }
+
+    #[test]
+    fn only_a_sway_that_survives_it_gets_outputs() {
+        let version = |major, minor| json!({"major": major, "minor": minor, "patch": 1});
+        assert!(!sway_removes_outputs(&version(1, 11)));
+        assert!(sway_removes_outputs(&version(1, 12)));
+        assert!(sway_removes_outputs(&version(2, 0)));
+        assert!(!sway_removes_outputs(&json!({"human_readable": "1.12"})));
     }
 
     #[test]

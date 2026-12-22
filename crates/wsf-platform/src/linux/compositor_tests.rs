@@ -29,7 +29,9 @@ use wsf_core::kvm::{Captured, Crossings, InjectEvent, InputInjector as _, Lease,
 use wsf_core::protocol::{Button, ScreenInfo};
 use wsf_core::video::{Presented, Presenter as _};
 
-use crate::linux_place::{GET_TREE, RUN_COMMAND, sway_success, sway_windows};
+use crate::linux_place::{
+    GET_TREE, GET_VERSION, RUN_COMMAND, sway_removes_outputs, sway_success, sway_windows,
+};
 
 /// What the window saw.
 #[derive(Debug, Clone, PartialEq)]
@@ -349,7 +351,7 @@ fn key(usage: u16, down: bool) -> InjectEvent {
     InjectEvent::Key { usage, down }
 }
 
-/// An output that sway makes for a peer: its place, its pictures, its end, and
+/// An output that sway 1.12 or Hyprland makes for a peer: its place, its pictures, its end, and
 /// one that a crash left behind.
 #[test]
 #[ignore = "needs the private headless sway of scripts/linux-wlroots-test.sh"]
@@ -363,7 +365,18 @@ fn wlroots_sway_makes_an_output() {
     let home = temp_home("output");
     let screens = || super::screens().unwrap();
     assert_eq!(screens().len(), 1);
-    let maker = Maker::find(&home).expect("sway makes outputs");
+    let maker = Maker::find(&home);
+    if let Some(socket) = std::env::var_os("SWAYSOCK") {
+        let socket = PathBuf::from(socket);
+        let version = super::desktop::sway_request(&socket, GET_VERSION, "").unwrap();
+        if !sway_removes_outputs(&version) {
+            // Older ones crash with it, so they are not asked.
+            assert!(maker.is_none());
+            println!("no outputs on this sway: {version}");
+            return;
+        }
+    }
+    let maker = maker.expect("the compositor makes outputs");
     let mode = DisplayMode {
         width: 1600,
         height: 900,
