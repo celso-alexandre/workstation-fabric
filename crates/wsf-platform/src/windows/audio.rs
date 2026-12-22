@@ -4,8 +4,9 @@
 //! 48 kHz float (`AUTOCONVERTPCM`), on a thread of its own with COM and the
 //! MMCSS task "Pro Audio".
 //!
-//! Verification: compiled; the pure helpers are unit-tested. Nothing here has
-//! opened a device: the live test needs `WSF_LIVE_AUDIO_TESTS=1`.
+//! Verification: the output has played a peer's music (2026-12-21); the
+//! captures are compiled, never run. The pure helpers are unit-tested; the live
+//! test needs `WSF_LIVE_AUDIO_TESTS=1`.
 
 use std::mem::ManuallyDrop;
 use std::panic::{AssertUnwindSafe, catch_unwind};

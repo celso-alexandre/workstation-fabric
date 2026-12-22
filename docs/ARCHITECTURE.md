@@ -729,8 +729,8 @@ encoder is `NvEncoder` where NVENC can encode the stream, else `VaEncoder`
   (`audio::Playback`, D52) that every 5 ms tops up a ring (`audio::Ring`) to
   two of the device's requests and two polls, at least 20 ms: each track
   decodes the frames needed, resamples them with the current drift
-  correction and adds them, for the time they will play (now plus what the
-  ring holds). The device's callback only copies from the ring and counts a
+  correction and adds them, for the time of the refill: a frame that comes
+  later is late, whatever the ring still holds (D73). The device's callback only copies from the ring and counts a
   gap when it is short. The thread asks for its resampler table
   (`Mixer::prepare`, kept per pair of rates) before it takes the mixer's
   lock, and a panic in a decoder costs that track one frame and its decoder.

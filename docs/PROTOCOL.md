@@ -827,7 +827,8 @@ struct AudioFeedback {
   such difference of the last 2 s. The target delay is the 95th percentile of
   the lateness of the last 2 s plus 10 ms, within 20 to 200 ms.
 - The buffer delay is how long a frame of lateness 0 waits until the output
-  needs it (its next buffer and the resampler's look-ahead included). Playing
+  needs it (its next buffer and the resampler's look-ahead included), which is
+  when it is mixed: what waits mixed for the device comes on top (D73). Playing
   starts when the first frame held reaches the target. A missing frame is
   concealed when it is due; a frame that arrives later counts as late. Above
   the target by more than 100 ms, whole frames are dropped back to it.

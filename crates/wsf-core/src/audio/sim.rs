@@ -1,14 +1,16 @@
 //! An `AudioSender` and a `Mixer` joined by a simulated link in virtual time:
 //! the source's clock runs fast or slow against the listener's, datagrams
-//! are lost and delayed by seeded random amounts both ways, and the listener's
-//! output pulls 10 ms at a time. The same seed gives the same run.
+//! are lost and delayed by seeded random amounts both ways, and the listener
+//! plays as on a device: a [`Renderer`] tops up the ring every [`POLL`], and
+//! the output takes 10 ms at a time from it. The same seed gives the same run.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::{
     AudioConfig, AudioDatagram, AudioFormat, AudioSender, AudioSource, FEEDBACK_INTERVAL, FRAME,
-    FRAME_SAMPLES, Mixer, SAMPLE_RATE, sine_cycles, sine_snr_db,
+    FRAME_SAMPLES, Mixer, POLL, PlayRing, Renderer, SAMPLE_RATE, sine_cycles, sine_snr_db,
 };
 use crate::video::mix;
 
@@ -120,9 +122,12 @@ fn run(ppm: f64, compensate: bool, seed: u64, warm_up: Duration, upset: Upset) -
     let w = std::f64::consts::TAU * TONE_HZ / f64::from(SAMPLE_RATE);
     let mut chunk = vec![0.0; FRAME_SAMPLES * channels];
     let mut buffer = vec![0.0; OUTPUT.rate as usize / 100 * 2];
+    let mixer = Mutex::new(mixer);
+    let ring = Arc::new(PlayRing::default());
+    let mut renderer = Renderer::new(ring.clone());
 
     let end = Duration::from_secs(60);
-    let (mut captured, mut pulls) = (0u32, 0u32);
+    let (mut captured, mut polls) = (0u32, 0u32);
     // Frame times in which the capture gave nothing.
     let mut skipped = 0u32;
     let mut last_off = Duration::ZERO;
@@ -135,8 +140,8 @@ fn run(ppm: f64, compensate: bool, seed: u64, warm_up: Duration, upset: Upset) -
         // The source captures frame `captured` at `captured * 10 ms` of its
         // own clock.
         let capture_at = (FRAME * (captured + skipped)).div_f64(speed);
-        let pull_at = FRAME * pulls;
-        let now = [capture_at, pull_at, down.next(), up.next()]
+        let poll_at = POLL * polls;
+        let now = [capture_at, poll_at, down.next(), up.next()]
             .into_iter()
             .min()
             .unwrap();
@@ -168,14 +173,22 @@ fn run(ppm: f64, compensate: bool, seed: u64, warm_up: Duration, upset: Upset) -
                 first_after_warm_up = Some(captured);
             }
             captured += 1;
-        } else if now == pull_at {
-            mixer.fill(now, OUTPUT, &mut buffer);
-            if pulls % (FEEDBACK_INTERVAL.as_millis() as u32 / 10) == 0
+        } else if now == poll_at {
+            renderer.refill(now, &mixer);
+            polls += 1;
+            // The output calls every second time, just after a refill.
+            if polls.is_multiple_of(2) {
+                continue;
+            }
+            ring.play(OUTPUT, &mut buffer);
+            let mixer = mixer.lock().unwrap();
+            if now
+                .as_millis()
+                .is_multiple_of(FEEDBACK_INTERVAL.as_millis())
                 && let Some(feedback) = mixer.feedback(TRACK)
             {
                 up.send(now, AudioDatagram::Feedback(feedback).encode());
             }
-            pulls += 1;
             let stats = mixer.stats(TRACK).unwrap();
             let error = stats.delay.map(|d| d.abs_diff(stats.target));
             if now >= CONVERGED && error.is_none_or(|e| e > FRAME) {
@@ -196,7 +209,10 @@ fn run(ppm: f64, compensate: bool, seed: u64, warm_up: Duration, upset: Upset) -
                     seq,
                     current,
                     previous,
-                } => mixer.arrive(TRACK, now, seq, current, previous),
+                } => {
+                    let mut mixer = mixer.lock().unwrap();
+                    mixer.arrive(TRACK, now, seq, current, previous);
+                }
                 other => panic!("{other:?}"),
             }
         } else if let Some(datagram) = up.arrived(now) {
@@ -208,7 +224,7 @@ fn run(ppm: f64, compensate: bool, seed: u64, warm_up: Duration, upset: Upset) -
     }
     assert!(!sender.stats().paused);
 
-    let stats = mixer.stats(TRACK).unwrap();
+    let stats = mixer.lock().unwrap().stats(TRACK).unwrap();
     let before = at_warm_up.unwrap();
     // Frames played after the warm-up, give or take the buffer.
     let first = first_after_warm_up.unwrap();

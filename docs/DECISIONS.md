@@ -1446,7 +1446,8 @@ the synthetic host.
    needs a signed audio driver for one (D51).
 3. **macOS: Core Audio.** System audio is a process tap (macOS 14.2): a
    private stereo tap of all processes except `wsf`'s own process object,
-   unmuted, in a private aggregate device that holds only the tap, read with
+   unmuted (muted while it is read since D73), in a private aggregate device
+   that holds only the tap, read with
    an IOProc. Before 14.2 `wsf` offers no system audio. ScreenCaptureKit's
    audio (macOS 13) was not used: it needs the Screen Recording permission
    and a display stream to carry the sound. The microphone and the output
@@ -1605,7 +1606,8 @@ Decided without review on 2026-12-20. Words as in D49.
    wakes a poll late. For a device that asks 10 ms at once that is 30 ms,
    for PipeWire's 1024 frames 53 ms. The constants are named, to tune on
    hardware.
-3. **The mixer's clock is when the samples play.** The thread renders for
+3. **The mixer's clock is when the samples play.** Replaced by D73 on
+   2026-12-21: it left late frames no time at all. The thread renders for
    the time of the refill plus what the ring already holds, so the jitter
    buffer's delay and the drift loop measure what the listener hears. In a
    unit test in virtual time the tone starts after the jitter buffer's
@@ -2749,3 +2751,38 @@ appears as a side effect of another action).
 
 Would change: capture on Linux, which would then be on too; the prompts
 putting off people who only want their Mac controlled.
+
+## D73. Late frames through the playback ring, and the Mac's own speakers (2026-12-21)
+
+The first sound between two real machines (0.2.0, a MacBook on Wi-Fi heard on
+the wired Windows PC) was choppy. The counters said why: in 18 s, 547 of 1829
+frames (30 %) came too late and were concealed, at a buffer of 23.6 ms with a
+target of 23.8 ms, no gap in the output and pings of 2 to 4 ms.
+
+1. **The mixer renders for the time of the refill.** D52 rendered for when
+   the samples play, 20 to 30 ms later, so the jitter buffer counted the time
+   in the ring as its own delay. A frame has to be there when it is mixed:
+   with a target of 24 ms about nothing was left for a late one. Now the
+   delay is what a frame waits before it is mixed, and the ring comes on top.
+   The sound plays 20 to 25 ms later than before; it had been early by what
+   it dropped.
+2. **The simulation plays through the ring.** `audio/sim.rs` called the mixer
+   directly, so nothing covered jitter and the ring together. With the ring
+   and D52's clock it lost 1456 and 1622 of 5000 frames, the same 30 %; now
+   none. On the two machines, with only `wsf` on the PC replaced: 25,990
+   frames of music and pauses, none late, no gap, at the same target of 23 to
+   24 ms while music played.
+3. **A Mac that is heard is silent itself.** The process tap is
+   `MutedWhenTapped`: what it reads does not reach the Mac's speakers, and
+   macOS plays it there again when the tap is no longer read, also after a
+   crash. Before, the sound came out twice, the second time later. `wsf`'s own
+   output is not in the tap and stays audible. This holds while the listener
+   has it muted or at volume 0 too; stopping the listen gives the sound back.
+
+Not done: the same on Windows and Linux. Process loopback has no such mode,
+and muting the output device would also mute what `wsf` plays and stay muted
+after a crash. No setting for it on the Mac: nobody asked to hear both.
+
+Would change: real use that still counts late frames (then the target's 95th
+percentile, or its 10 ms of margin); the delay being noticed (then a smaller
+ring, with a playback thread of higher priority); a wish to hear both.

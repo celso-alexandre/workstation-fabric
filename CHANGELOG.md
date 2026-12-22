@@ -17,8 +17,15 @@ publish a version without a section in this file.
   in the tray, also when an older version turned it on. After going back to
   0.2.0, turn that switch off and on again, or the app does not start at
   sign-in.
+- A Mac no longer plays its sound on its own speakers while another computer
+  plays it. It plays there again as soon as the other computer stops. Needs
+  this version on the Mac.
 
 ### Fixed
+
+- Choppy sound from another computer: up to a third of it arrived too late to
+  be played, even on a good network. Needs this version on the computer that
+  plays the sound.
 
 - After an update the app's window comes back instead of only the tray icon.
 - Windows: the taskbar, the window's title bar and the shortcuts show the app's

@@ -545,6 +545,10 @@ pub fn permission_rows(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Vec<Pe
             what: Capability::Audio,
             title: format!("Hear this {kind}'s sound"),
             detail: match captures(AudioSource::System) {
+                // The tap takes it off the Mac's speakers (D73).
+                true if os == "macos" => {
+                    format!("Plays on {} instead of here while it listens", p.name)
+                }
                 true => format!("What this {kind} plays, played on {} when it asks", p.name),
                 false => "This device cannot capture its sound".into(),
             },

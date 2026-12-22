@@ -125,10 +125,10 @@ impl Renderer {
     }
 
     /// One step at `now`: drops what the ring holds if the device's format
-    /// changed, then renders the frames missing to the target. They play
-    /// after what the ring holds, so the mixer renders for `now` plus that:
-    /// the jitter buffer's delay and the drift loop keep measuring what the
-    /// listener hears.
+    /// changed, then renders the frames missing to the target. A frame must
+    /// have arrived by now to be in them, though they play only after what the
+    /// ring holds. So the mixer renders for `now`: rendering for when they
+    /// play counted the ring as time a late frame still had.
     pub fn refill(&mut self, now: Duration, mixer: &Mutex<Mixer>) {
         let wanted = self.ring.wanted.load(Ordering::Acquire);
         let Some(format) = format_of(wanted) else {
@@ -138,9 +138,9 @@ impl Renderer {
         let channels = usize::from(format.channels);
         if wanted != self.key {
             // As much silence in the new format replaces what the ring held, so
-            // the mixer goes on from the time it rendered up to. From the time
-            // of the refill it would ask for frames it already played, and
-            // conceal until the jitter buffer starts again.
+            // the mixer goes on from the time it rendered up to. Rendering a
+            // whole ring anew would ask for frames that have not arrived yet,
+            // and conceal until the jitter buffer starts again.
             let held = format_of(self.key).map_or(0.0, |old| {
                 let frames = ring.len() / usize::from(old.channels);
                 frames as f64 / f64::from(old.rate)
@@ -160,9 +160,8 @@ impl Renderer {
         if missing > 0 {
             Mixer::prepare(format);
             self.buffer.resize(missing * channels, 0.0);
-            let plays = now + Duration::from_secs_f64(queued as f64 / f64::from(format.rate));
             let mut mixer = mixer.lock().unwrap_or_else(|e| e.into_inner());
-            mixer.fill(plays, format, &mut self.buffer);
+            mixer.fill(now, format, &mut self.buffer);
             drop(mixer);
             ring.push(&self.buffer);
         }
@@ -325,16 +324,16 @@ mod tests {
         latency.as_secs_f64() - stats.delay.unwrap().as_secs_f64()
     }
 
-    /// The jitter buffer's delay and the drift loop keep measuring what the
-    /// listener hears: through the ring the tone starts as long after the
-    /// delay as when the callback mixed itself, within the 5 ms between a
-    /// refill and the next call. Rendering for the time of the refill instead
-    /// of after what the ring holds plays it 20 ms later than that.
+    /// The ring costs what it holds and no more: through it the tone starts
+    /// the 20 to 25 ms that wait in it at a refill later than when the
+    /// callback mixed itself. The jitter buffer's delay leaves the ring out: a
+    /// frame that arrives while the ring plays is too late for it.
     #[test]
-    fn the_ring_plays_when_the_mixer_says() {
+    fn the_ring_adds_only_what_it_holds() {
         let direct = late_onset(&mut Source::new(), Via::Direct);
         let ring = late_onset(&mut Source::new(), Via::Ring);
-        assert!((0.0..0.006).contains(&(ring - direct)), "{ring} {direct}");
+        let added = ring - direct;
+        assert!((0.019..0.026).contains(&added), "{ring} {direct}");
     }
 
     /// No gap at the start or while the thread keeps up; a gap for each call

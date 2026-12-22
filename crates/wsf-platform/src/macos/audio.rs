@@ -1,6 +1,7 @@
 //! Audio through the Core Audio HAL (D50): system audio from a process tap
 //! (macOS 14.2 and later) that leaves out this process, in a private
-//! aggregate device; the default input device (the microphone) and the default
+//! aggregate device, and keeps what it reads off the Mac's own speakers
+//! (D73); the default input device (the microphone) and the default
 //! output device. Each runs an IOProc on the HAL's thread, in the device's own
 //! format, which the core resamples.
 //!
@@ -15,8 +16,9 @@
 //! into like the default output. The microphone refuses to record while the
 //! default input is that device, so a peer never gets its own voice back.
 //!
-//! Verification: type-checked only, from Windows. Its pure parts
-//! (`macos_state`) are tested on every OS.
+//! Verification: the tap has sent a Mac's music to a peer (2026-12-21, before
+//! it kept the sound off the speakers); the rest is type-checked only, from
+//! Windows. Its pure parts (`macos_state`) are tested on every OS.
 
 use std::cell::UnsafeCell;
 use std::ffi::{CStr, c_void};
@@ -289,7 +291,9 @@ impl Tap {
                 &excluded,
             );
             description.setPrivate(true);
-            description.setMuteBehavior(CATapMuteBehavior::Unmuted);
+            // Only while the IOProc reads the tap: macOS plays the sound here
+            // again when it stops, also when this process dies.
+            description.setMuteBehavior(CATapMuteBehavior::MutedWhenTapped);
             let uuid = description.UUID().UUIDString().to_string();
             (description, uuid)
         };

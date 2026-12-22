@@ -43,8 +43,8 @@ and plays real sound: Windows 11 (compiled) and macOS 14.2 or later
 (type-checked) send what they play without `wsf`'s own sound, and their
 microphones; Linux (run against a private PipeWire without devices) plays
 sound and sends its microphone and what each application plays, without
-`wsf`'s own sound. None of them has made a
-sound on a real machine yet. The app has a Sound page (what plays here, who
+`wsf`'s own sound. A Mac's sound has played on a Windows PC; the rest has not
+run on a real machine yet. The app has a Sound page (what plays here, who
 hears this device, volume, mute, where it plays). A device never plays a
 peer's microphone while that peer hears its own, so two microphones cannot
 make an echo loop. Sounds can also play on a virtual microphone for other
