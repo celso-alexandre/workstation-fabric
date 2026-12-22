@@ -172,7 +172,7 @@ pub struct ServiceSettings {
 impl Default for ServiceSettings {
     fn default() -> ServiceSettings {
         ServiceSettings {
-            kvm: cfg!(any(windows, target_os = "macos")),
+            kvm: true,
             inject: true,
             discovery: true,
         }
@@ -793,7 +793,7 @@ mod tests {
     #[test]
     fn a_service_without_a_settings_file_captures_input_where_it_can() {
         let settings = ServiceSettings::load(Path::new("no-such-home")).unwrap();
-        assert_eq!(settings.kvm, !cfg!(target_os = "linux"));
+        assert!(settings.kvm);
         assert!(settings.inject && settings.discovery);
     }
 

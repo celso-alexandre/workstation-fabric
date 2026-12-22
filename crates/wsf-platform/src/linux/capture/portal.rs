@@ -47,7 +47,7 @@ fn failed(what: &str, e: impl std::fmt::Display) -> Error {
 }
 
 /// Whether the desktop has the portal, with a keyboard and a pointer.
-fn available() -> bool {
+pub fn available() -> bool {
     ask_portal(async || {
         let portal = InputCapture::with_connection(bus().await?).await?;
         portal.supported_capabilities().await
@@ -56,11 +56,6 @@ fn available() -> bool {
 }
 
 pub fn start(home: &Path, task: Task) -> Result<(Tell, JoinHandle<()>)> {
-    if !available() {
-        return Err(Error::Unsupported(
-            "this Wayland desktop gives no program the keyboard and mouse (GNOME 45, KDE Plasma 6.1 and Hyprland 0.56 or later do, through the InputCapture portal)".into(),
-        ));
-    }
     let (tell, asks) = mpsc::unbounded_channel();
     let home = home.to_path_buf();
     let runtime = runtime()?;

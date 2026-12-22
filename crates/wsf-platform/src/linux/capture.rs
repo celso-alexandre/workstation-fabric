@@ -1,8 +1,10 @@
 //! Input capture on Linux, for controlling peers from here. X11 shows a
 //! program all input, as the hooks of the other systems do (`x11`). Wayland
 //! shows it none until the compositor gives it away at an edge of the screen:
-//! through the InputCapture portal (`portal`; GNOME, KDE Plasma, Hyprland).
+//! through the InputCapture portal (`portal`; GNOME, KDE Plasma, Hyprland), or
+//! to a strip of this program on that edge (`layer`; sway, niri and others).
 
+mod layer;
 mod portal;
 mod x11;
 
@@ -82,7 +84,8 @@ impl Capture {
         };
         let (at_edges, (tell, thread)) = match session() {
             Some(SessionKind::X11) => (false, x11::start(task)?),
-            Some(SessionKind::Wayland) => (true, portal::start(home, task)?),
+            Some(SessionKind::Wayland) if portal::available() => (true, portal::start(home, task)?),
+            Some(SessionKind::Wayland) => (true, layer::start(task)?),
             None => return Err(no_session()),
         };
         let tell = Arc::new(tell);

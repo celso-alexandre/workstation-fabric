@@ -531,10 +531,10 @@ async fn remote_desktop(
                 )));
             }
         }
-        if ready.is_some() && ei.ready() {
-            if let Some(ready) = ready.take() {
-                let _ = ready.send(Ok(()));
-            }
+        if ei.ready()
+            && let Some(ready) = ready.take()
+        {
+            let _ = ready.send(Ok(()));
         }
     };
     match (ready, ended) {
