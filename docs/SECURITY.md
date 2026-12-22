@@ -984,7 +984,7 @@ line show the saved name and the full error.
 ### Visible on both ends
 
 Both ends print an event line when a transfer starts and when it ends, and
-list it with its progress on the device's Files card. While one runs the tray
+list it with its progress on the app's Clipboard page. While one runs the tray
 icon carries a dot and its tooltip names the transfer. Either end can cancel;
 the other end shows who did.
 
@@ -995,6 +995,12 @@ numbers and byte counts. Received files stay where they were saved; `wsf`
 keeps no copy. The receiving folder and the limit live in `files.json` in the
 node home; a folder that is not absolute or a limit that is not one of the
 four falls back to the default when it loads.
+
+The last 100 finished transfers stay in `transfers.json` in the node home over
+a restart: names, sizes, times, the peer's ID, where a received file was saved
+and this device's own error text, never content. "Clear finished" and `file
+clear` empty it. It is read with a bound on its size, and a file that does not
+parse counts as empty.
 
 ### Limits
 

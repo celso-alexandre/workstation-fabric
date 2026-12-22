@@ -1223,11 +1223,13 @@ operation started here that ended: per device what it did), `context_busy`
 `place`, `monitors` and `quiet`: null where this device can, otherwise why
 not), `monitors` (what the last `monitors` command found: key, name, the
 input values offered, the current one), `monitors_at` (when it ran, null
-before), `transfers` (running, waiting, then the last 20 finished file
+before), `transfers` (running, waiting, then the last 100 finished file
 transfers: number, peer, direction, display name, size, bytes done, state,
+when it came into that state (`at_ms`, Unix milliseconds),
 and for an incoming one its file in the receiving folder and this device's
 own error text), `files_folder` (null: no receiving folder),
-`files_limit_gb` and `files` (the service sends and receives files). While
+`files_limit_gb` and `files` (the service sends and receives files). The reply of a `run` with `file send` is `file <n>: queued for <name>`, with
+the transfer's number. While
 transfers run, `changed` comes at most four times a second. Fields are only
 added within a version.
 

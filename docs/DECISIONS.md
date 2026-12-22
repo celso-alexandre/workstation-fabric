@@ -2795,3 +2795,33 @@ after a crash. No setting for it on the Mac: nobody asked to hear both.
 Would change: real use that still counts late frames (then the target's 95th
 percentile, or its 10 ms of margin); the delay being noticed (then a smaller
 ring, with a playback thread of higher priority); a wish to hear both.
+
+## D74. A Clipboard page, and messages that end with what they are about (2026-12-22)
+
+After "Send a file…" the app showed the reply of the console line, "file 1:
+queued for MacBook", until someone dismissed it. The file had long arrived.
+Nothing tied the text to the transfer.
+
+1. **The message is made from the transfer, not from the reply.** The reply
+   gives the transfer's number (`files::queued_line` and `queued_id`, one test
+   for both). The store follows the numbers of one choice of files; files
+   chosen for the same device while it still sends join them. A result without
+   a failure goes away after 8 s, and so does every other message that is not
+   an error. A failure stays until it is dismissed. The times are kept in the
+   store, so a window that is opened again does not bring an old one back.
+2. **One page for what goes between devices**, second in the rail. It replaces
+   the "Files with" card of each device: with one place, a long send can be
+   found without knowing the device. "Send a file…" is at its top, where it
+   stays in reach however long the list gets.
+3. **The history survives a restart**: the last 100 finished transfers in
+   `transfers.json`. Without it an update, which restarts the service, would
+   empty the page. Numbers go on from the highest saved one, so a number a
+   client still follows never names another file.
+4. **Speed and time left are averages since the start**, from `done` and the
+   time the transfer started. Shown after 2 s.
+
+Rejected: a system notification for the result (each OS has its own permission
+for them); a history per device.
+
+Would change: averages that mislead on links whose speed changes a lot (then a
+window of the last seconds).

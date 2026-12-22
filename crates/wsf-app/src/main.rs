@@ -234,10 +234,7 @@ fn tray_action(store: &Entity<Store>, action: TrayAction, cx: &mut App) {
         // Stopping midway could leave a half-replaced copy.
         TrayAction::Quit if store.read(cx).updates.installing => {
             store.update(cx, |s, cx| {
-                s.notice = Some(Notice {
-                    error: true,
-                    text: model::QUIT_WHILE_INSTALLING.into(),
-                });
+                s.notice = Some(Notice::new(true, model::QUIT_WHILE_INSTALLING));
                 cx.notify();
             });
             open_main_window(store, cx);

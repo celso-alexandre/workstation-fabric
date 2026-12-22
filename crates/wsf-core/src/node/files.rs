@@ -20,7 +20,7 @@ use super::*;
 use crate::files::{
     Direction, FileSettings, KEEP_FREE, LIMITS_GB, MAX_FINISHED, MAX_INCOMING,
     MAX_INCOMING_PER_PEER, MAX_LEAF, MAX_NUMBER, MAX_WAITING, PART_SUFFIX, Problem, TransferInfo,
-    TransferState, leaf_name, numbered,
+    TransferState, leaf_name, load_history, numbered,
 };
 use crate::protocol::{
     FileDone, FileFailure, FileOffer, FileRefusal, FileReply, MAX_FILE_NAME, file_code,
@@ -103,18 +103,36 @@ struct Entry {
     conn: Option<quinn::Connection>,
 }
 
+impl Entry {
+    fn new(info: TransferInfo) -> Entry {
+        Entry {
+            done: Arc::new(AtomicU64::new(info.done)),
+            info,
+            stop: watch::channel(None).0,
+            source: None,
+            conn: None,
+        }
+    }
+
+    fn set_state(&mut self, state: TransferState) {
+        self.info.state = state;
+        self.info.at_ms = crate::unix_ms();
+    }
+}
+
 impl Files {
     pub(super) fn new(home: &Path, default_folder: Option<PathBuf>) -> Files {
         let settings = FileSettings::load(home).unwrap_or_else(|e| {
             warn!("using the default file settings: {e}");
             FileSettings::default()
         });
+        let history = load_history(home);
         Files {
             home: home.to_path_buf(),
             settings,
             default_folder,
-            next_id: 0,
-            list: Vec::new(),
+            next_id: history.iter().map(|t| t.id).max().unwrap_or(0),
+            list: history.into_iter().map(Entry::new).collect(),
         }
     }
 
@@ -133,7 +151,8 @@ impl Files {
     ) -> &mut Entry {
         self.next_id += 1;
         self.list.push(Entry {
-            info: TransferInfo {
+            source,
+            ..Entry::new(TransferInfo {
                 id: self.next_id,
                 peer,
                 direction,
@@ -141,13 +160,10 @@ impl Files {
                 size,
                 done: 0,
                 state,
+                at_ms: crate::unix_ms(),
                 file: None,
                 detail: None,
-            },
-            done: Arc::default(),
-            stop: watch::channel(None).0,
-            source,
-            conn: None,
+            })
         });
         self.trim();
         self.list.last_mut().expect("just pushed")
@@ -225,17 +241,11 @@ impl Node {
             _ => 2,
         };
         let mut list: Vec<&Entry> = st.files.list.iter().collect();
-        // Finished ones newest first; the others in the order they came.
-        list.sort_by_key(|e| {
-            let finished = order(e) == 2;
-            (
-                order(e),
-                if finished {
-                    u32::MAX - e.info.id
-                } else {
-                    e.info.id
-                },
-            )
+        // Finished ones by their end, newest first; the others in the order
+        // they came.
+        list.sort_by_key(|e| match order(e) {
+            2 => (2, u64::MAX - e.info.at_ms, u32::MAX - e.info.id),
+            order => (order, 0, e.info.id),
         });
         FilesStatus {
             transfers: list.into_iter().map(info).collect(),
@@ -305,10 +315,11 @@ impl Node {
         let entry = entry.ok_or_else(|| Error::Config(format!("no transfer {id}")))?;
         match entry.info.state {
             TransferState::Waiting => {
-                entry.info.state = TransferState::Cancelled { by_peer: false };
+                entry.set_state(TransferState::Cancelled { by_peer: false });
                 let info = entry.info.clone();
                 st.files.trim();
                 inner.emit(NodeEvent::Transfer(info));
+                inner.save_history();
             }
             TransferState::Running => {
                 entry.stop.send_replace(Some(Stop::Cancelled));
@@ -323,6 +334,7 @@ impl Node {
         let mut st = self.inner.lock();
         let before = st.files.list.len();
         st.files.list.retain(|e| !e.info.state.is_finished());
+        self.inner.save_history();
         before - st.files.list.len()
     }
 
@@ -367,7 +379,7 @@ impl Inner {
     /// Asks the running transfers that `which` picks to stop, and ends the
     /// waiting ones it picks.
     pub(super) fn stop_transfers(
-        &self,
+        self: &Arc<Self>,
         st: &mut State,
         which: impl Fn(&TransferInfo) -> bool,
         stop: Stop,
@@ -379,15 +391,47 @@ impl Inner {
                     entry.stop.send_replace(Some(stop));
                 }
                 TransferState::Waiting => {
-                    entry.info.state = stop.state();
+                    entry.set_state(stop.state());
                     ended.push(entry.info.clone());
                 }
                 _ => {}
             }
         }
+        if ended.is_empty() {
+            return;
+        }
         st.files.trim();
         for info in ended {
             self.emit(NodeEvent::Transfer(info));
+        }
+        self.save_history();
+    }
+
+    /// Saves the finished transfers soon, on a blocking thread: the callers
+    /// hold the state lock or run on the async runtime.
+    fn save_history(self: &Arc<Self>) {
+        let inner = self.clone();
+        self.rt.spawn_blocking(move || inner.write_history(false));
+    }
+
+    /// Writes the finished transfers. The writer's lock is taken before the
+    /// state lock, so an older list never replaces a newer one. `last`: nothing
+    /// is written after this, since the next node of this home may have begun.
+    /// Blocking.
+    pub(super) fn write_history(&self, last: bool) {
+        let mut path = lock(&self.history);
+        let Some(to) = path.as_deref() else { return };
+        let finished: Vec<TransferInfo> = {
+            let st = self.lock();
+            let done = |e: &&Entry| e.info.state.is_finished();
+            let list = st.files.list.iter().filter(done);
+            list.map(|e| e.info.clone()).collect()
+        };
+        if let Err(e) = write_unsynced(to, &finished) {
+            warn!("cannot save {}: {e}", crate::files::HISTORY_FILE);
+        }
+        if last {
+            *path = None;
         }
     }
 
@@ -440,7 +484,7 @@ impl Inner {
                 && e.info.state == TransferState::Waiting
         });
         let Some(entry) = next else { return };
-        entry.info.state = TransferState::Running;
+        entry.set_state(TransferState::Running);
         let id = entry.info.id;
         let path = entry.source.clone().unwrap_or_default();
         let (stop, done) = (entry.stop.subscribe(), entry.done.clone());
@@ -468,7 +512,7 @@ impl Inner {
             drop(st);
             return self.finish(id, stop.state(), None);
         }
-        entry.info.state = TransferState::Waiting;
+        entry.set_state(TransferState::Waiting);
         let (info, peer) = (entry.info.clone(), entry.info.peer);
         self.emit(NodeEvent::Transfer(info));
         self.start_next(&mut st, peer);
@@ -480,7 +524,7 @@ impl Inner {
         let Some(entry) = st.files.get_mut(id) else {
             return;
         };
-        entry.info.state = state;
+        entry.set_state(state);
         entry.info.done = entry.done.load(Ordering::Relaxed);
         entry.info.detail = detail;
         let info = entry.info.clone();
@@ -491,6 +535,7 @@ impl Inner {
             self.start_next(&mut st, info.peer);
         }
         drop(st);
+        self.save_history();
         self.files_settled.notify_waiters();
     }
 
@@ -1049,7 +1094,7 @@ impl Inner {
     /// cannot flood the list and the event lines. While the node stops,
     /// every offer is refused as busy.
     fn admit_file(
-        &self,
+        self: &Arc<Self>,
         peer: DeviceId,
         conn: &quinn::Connection,
         offer: &FileOffer,
@@ -1103,6 +1148,7 @@ impl Inner {
                 let info = entry.info.clone();
                 info!(peer = %peer.short(), transfer = info.id, ?refusal, "file refused");
                 self.emit(NodeEvent::Transfer(info));
+                self.save_history();
                 Err(refusal.unwrap_or(FileRefusal::NoFolder))
             }
         }

@@ -899,3 +899,75 @@ async fn queued_files_wait_for_the_connection() {
     ));
     pair.stop().await;
 }
+
+/// A node in `home` that a raw peer offers a file larger than it takes: the
+/// refused transfer it lists for that, with its whole list, once it stopped.
+async fn refuse_one(home: &Path, folder: &Path) -> (TransferInfo, Vec<TransferInfo>) {
+    let raw = Identity::generate().unwrap();
+    trust(home, raw.id());
+    let disk = Arc::new(StandInDisk::default());
+    let node = Node::start(file_config(home.to_path_buf(), "again", folder, &disk, &[]))
+        .await
+        .unwrap();
+    node.set_allow(raw.id(), Capability::Files, true).unwrap();
+    let endpoint = raw_endpoint();
+    let (conn, _send, _recv, _) = raw_session_minor(&endpoint, &raw, node.local_addr(), 3)
+        .await
+        .unwrap();
+    let (reply, ..) = Liar::offer_on(&conn, "huge.bin", u64::MAX).await;
+    assert_eq!(reply, FileReply::Rejected(FileRefusal::TooLarge));
+    conn.close(0u32.into(), b"");
+    node.shutdown().await;
+    let list = node.files().transfers;
+    let new = list.iter().find(|t| t.peer == raw.id()).unwrap().clone();
+    (new, list)
+}
+
+/// A client may still follow a number from before the restart: it must never
+/// name another file.
+#[tokio::test]
+async fn finished_transfers_survive_a_restart_and_the_numbers_go_on() {
+    let pair = Pair::new(true).await;
+    let (path, _) = pair.file("report.pdf", 1000, 1);
+    pair.a.send_file(pair.b.id(), &path).unwrap();
+    wait_transfer(&pair.a, Direction::Outgoing, "sent", finished).await;
+    let saved = wait_transfer(&pair.b, Direction::Incoming, "saved", finished).await;
+    assert!(saved.at_ms > 0);
+    let (home, folder) = (pair.b_home.clone(), pair.folder.clone());
+    pair.stop().await;
+
+    let (refused, list) = refuse_one(&home, &folder).await;
+    assert!(refused.id > saved.id, "{} after {}", refused.id, saved.id);
+    assert_eq!(list, [refused.clone(), saved.clone()]);
+
+    // Cleared ones do not come back.
+    let disk = Arc::new(StandInDisk::default());
+    let node = Node::start(file_config(home.clone(), "again", &folder, &disk, &[]))
+        .await
+        .unwrap();
+    assert_eq!(node.files().transfers, [refused, saved]);
+    assert_eq!(node.clear_transfers(), 2);
+    node.shutdown().await;
+    let (_, list) = refuse_one(&home, &folder).await;
+    assert_eq!(list.len(), 1);
+}
+
+#[tokio::test]
+async fn a_damaged_history_is_ignored_and_then_replaced() {
+    let (home, _) = new_home("damaged");
+    let folder = temp_home("folder");
+    let file = home.join("transfers.json");
+    let one = |id: u32, state: &str| {
+        serde_json::json!({"id": id, "peer": DeviceId([7; 32]), "direction": "incoming",
+            "name": "x", "size": 1, "done": 1, "state": state})
+    };
+    // Cut off, not a list, one still running, and a number with none after it.
+    let odd = serde_json::json!([one(1, "running"), one(u32::MAX, "saved")]).to_string();
+    for text in ["[{\"id\":1,", "{}", odd.as_str()] {
+        std::fs::write(&file, text).unwrap();
+        let (refused, list) = refuse_one(&home, &folder).await;
+        assert_eq!((refused.id, list.len()), (1, 1), "{text}");
+    }
+    let (second, list) = refuse_one(&home, &folder).await;
+    assert_eq!((second.id, list.len()), (2, 2), "the file was replaced");
+}

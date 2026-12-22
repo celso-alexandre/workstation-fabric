@@ -185,7 +185,7 @@ OS. Pass 3b: the app's part of the actions.
 | Send and receive files between nodes: the stream, the checks, names, no overwrite, caps, cancel, the queue (D65, D66) | 5 | 3 | 5 | Loopback integration tests on 127.0.0.1 with temporary receiving folders (`tests/files.rs`), a raw peer that lies about names and sizes, the impairment proxy for cancels and for control beside a transfer. Run on Windows and in WSL (Ubuntu 26.04) on 2026-12-21. macOS: type-checked only. Never between two machines |
 | Never executable, downloaded mark (D66) | 5 | 3 | 5 | Unix: mode 0644, checked in WSL. Windows: the `Zone.Identifier` stream (zone 3) written and kept across the rename, unit test on Windows. macOS: `com.apple.quarantine`, type-checked only. Linux has no mark |
 | Free space and the Downloads folder | 4 | 3 | 4 | Windows: `GetDiskFreeSpaceExW` read in a unit test; `SHGetKnownFolderPath` compiled only. Linux: `statvfs` in WSL; `XDG_DOWNLOAD_DIR` parser unit-tested. macOS: `statvfs`, `~/Downloads`, type-checked only |
-| App: "Send a file…", the Files card, "Send files here", Settings rows, the tray lines, tooltip and dot | 4 | 3 | 4 | Model unit tests on Windows; rendered offscreen in WSL. The file chooser, the tray and its icon never shown |
+| App: "Send a file…", the Clipboard page with progress and history, the message about sent files, "Send files here", Settings rows, the tray lines, tooltip and dot | 5 | 3 | 4 | Tests on Windows of the texts and of the message from the choice to its end, in a window without a screen; rendered offscreen in WSL. On 2026-12-22 one file sent from a PC arrived on a Mac, with installed builds based on 0.2.0; the Clipboard page is newer |
 
 ### Linux compositors
 

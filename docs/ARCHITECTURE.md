@@ -173,6 +173,7 @@ data directory (`%LOCALAPPDATA%\workstation-fabric`,
 | `peers.json` | Paired peers: id, name, paired time, last addresses, the permissions to control, view, extend, share the clipboard, hear the sound and hear the microphone, and save, switch, rename and delete this device's parts of contexts (`allow_contexts`) |
 | `layout.json` | Where peers sit relative to this device (left, right, above, below), and what local monitors show: slot, peer, monitor, and a virtual display mode or a screen of the peer; the key map for keys sent to each peer, by key name (`keys`); the sounds of peers played here, with volume and mute (`listens`) |
 | `contexts.json` | This device's parts of workstation contexts: per context its ID (32 hex digits), name, the other devices it names, the setup switching sets (what `layout.json` holds), the peers the clipboard is paused with while it is active (`clipboard_off`) and when it was saved; and the active context (`active`). Never another device's part |
+| `transfers.json` | The last 100 finished file transfers, sent and received, without the files: what the Clipboard page lists. Written without a sync after each one ends; a damaged one is ignored (D74) |
 | `wsf.lock` | Exclusive lock held by the running node (`std::fs::File::try_lock`) |
 | `service.json` | What `wsf service` starts with: `kvm`, `inject`, `discovery` (`settings` changes it). Missing: all on, `kvm` only where capture exists (Windows and macOS). `wsf run` ignores it |
 | `control.sock` | macOS and Linux only: the local control socket of the running node, mode 0600, removed when it stops and replaced when a node starts. On Windows the channel is a named pipe instead (see [SECURITY.md](SECURITY.md#local-control-channel)) |
@@ -333,8 +334,9 @@ Inside the crate:
   marked (composing) range that input methods use, adapted from GPUI's
   `examples/input.rs`.
 - `ui`: the `Store` entity (the last snapshot, the connection state, the
-  bridge, the open window, at most 200 event lines), and the `MainWindow`
-  view: the left rail, the banners, the pages (Devices, Arrangement,
+  bridge, the open window, at most 200 event lines, the files sent from here
+  until their result was shown), and the `MainWindow`
+  view: the left rail, the banners, the pages (Devices, Clipboard, Arrangement,
   Displays, Sound, Key maps, Contexts, Diagnostics, Settings) and the pairing
   dialog as a modal layer. The Contexts page's name field (save and rename)
   is a focusable element whose canvas registers `MainWindow` as GPUI's input
@@ -362,8 +364,12 @@ Inside the crate:
   60 Hz becomes `5120x2880@60x2`), while the console's own `x2` keeps the
   pixels and only doubles the scale. Colours are the
   mockups', light or dark from `window.appearance()` and redrawn when it
-  changes. The pairing countdown ticks locally with one 1 s timer while the
-  Devices page shows it. The pages share one scrolling element, and opening a
+  changes. One 1 s timer runs while something on screen changes with time alone:
+  the pairing countdown on the Devices page, the speed of a file on the
+  Clipboard page, a message that goes away after 8 s. The store never shows the
+  reply of `file send`; it takes the transfer's number from it
+  (`files::queued_id`) and `model::SentFiles` makes the message from the
+  snapshots (D74). The pages share one scrolling element, and opening a
   page puts it back at the top. Every control has a role, an accessible name, a
   tab stop, and Enter and Space activate it; Tab and Shift+Tab are bound to
   `focus_next` and `focus_prev`. The views need only a `Store`, so they can be
@@ -392,7 +398,7 @@ as icon 1. GPUI loads that one for its windows, and Windows shows it on the
 taskbar and the shortcuts.
 
 `examples/render_pages.rs` (feature `render`, Linux) draws every page, light
-and dark, the Contexts page with its name field open, and the pairing dialog
+and dark, the Clipboard page empty, the messages about sent files, the Contexts page with its name field open, and the pairing dialog
 from a fixture snapshot into PNG files with
 GPUI's headless renderer, for review without a window or a screen.
 

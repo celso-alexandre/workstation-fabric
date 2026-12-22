@@ -128,7 +128,7 @@ To take the keyboard and mouse back at any time, press **Ctrl+Alt+Shift+F12**
 | Share the clipboard | Share the clipboard, on both computers | Copy on one, paste on the other |
 | Hear the other computer | Hear this PC's sound | **Devices > Play its sound here**; volume and mute are on **Sound** |
 | Use the other computer's microphone | Hear this PC's microphone | Turn it on under **Sound** |
-| Send a file | Send files here | **Devices > Send a file…**; it lands in Downloads |
+| Send a file | Send files here | **Clipboard > Send a file…**; it lands in Downloads. The page shows the progress and what became of each file |
 | Switch whole setups | May switch contexts here | **Contexts > Save current setup…**, then switch there or from the tray |
 
 When you control a Mac from a PC, open **Key maps** and turn on **Ctrl is

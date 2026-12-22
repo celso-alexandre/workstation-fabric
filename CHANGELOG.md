@@ -6,6 +6,13 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
+### Added
+
+- A Clipboard page in the app. It shows files on their way with a progress
+  bar, the speed and the time left, and the last 100 files sent and received,
+  also after a restart. "Clear finished" empties that list. It replaces the
+  "Files with" card on the Devices page.
+
 ### Changed
 
 - "Control other devices from this keyboard and mouse" is on by default on
@@ -22,6 +29,12 @@ publish a version without a section in this file.
   this version on the Mac.
 
 ### Fixed
+
+- After "Send a file…" the message "queued for" stayed on the screen although
+  the file had arrived. One message now follows the files to their end: the
+  percent sent, then "Sent", which goes away by itself, or why a file was not
+  sent, which stays until it is dismissed. Other messages that are not errors
+  go away by themselves too.
 
 - Choppy sound from another computer: up to a third of it arrived too late to
   be played, even on a good network. Needs this version on the computer that

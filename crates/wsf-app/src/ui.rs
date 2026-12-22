@@ -22,6 +22,7 @@ use wsf_core::DeviceId;
 use wsf_core::audio::{AudioSource, Destination};
 use wsf_core::control::{MAX_LINES, OwnershipInfo, PairingPrompt, PeerInfo, Snapshot};
 use wsf_core::desktop::Area;
+use wsf_core::files::queued_id;
 
 use wsf_update::install::{self, Done, Installed, Ready};
 use wsf_update::{Https, Report};
@@ -29,7 +30,8 @@ use wsf_update::{Https, Report};
 use crate::bridge::{Bridge, FromService, ServiceState, ToService};
 use crate::field::NameText;
 use crate::model::{
-    self, Command, DisplayRow, LineFilter, NameFor, ShowWhat, StartAtSignIn, Status,
+    self, Command, DisplayRow, FileRow, LineFilter, NameFor, SendNotice, SentFiles, ShowWhat,
+    StartAtSignIn, Status,
 };
 
 /// The widest a page gets, the same for all of them: a page sets no width of its own.
@@ -122,11 +124,27 @@ fn is_dark(appearance: WindowAppearance) -> bool {
     )
 }
 
-/// A message about the last action, shown under the banners.
+/// A message about the last action, shown under the banners: an error until
+/// it is dismissed, any other one for [`model::NOTICE_TIME`].
 #[derive(Clone)]
 pub struct Notice {
-    pub error: bool,
-    pub text: String,
+    error: bool,
+    text: String,
+    since: Instant,
+}
+
+impl Notice {
+    pub fn new(error: bool, text: impl Into<String>) -> Notice {
+        Notice {
+            error,
+            text: text.into(),
+            since: Instant::now(),
+        }
+    }
+
+    fn expired(&self, now: Instant) -> bool {
+        !self.error && now >= self.since + model::NOTICE_TIME
+    }
 }
 
 /// What the app knows about the service, shared by the window and the tray.
@@ -137,6 +155,9 @@ pub struct Store {
     pub state: ServiceState,
     pub bridge: Bridge,
     pub notice: Option<Notice>,
+    /// The files sent from the app or the tray, one entry for each choice of
+    /// files, until their result was shown.
+    sent: Vec<SentFiles>,
     pub window: Option<WindowHandle<MainWindow>>,
     opening: bool,
     /// Index into `cx.displays()` for the window; `None`: the primary one.
@@ -177,6 +198,7 @@ impl Store {
             state: ServiceState::Connecting,
             bridge,
             notice: None,
+            sent: Vec::new(),
             window: None,
             opening: false,
             display,
@@ -448,11 +470,20 @@ impl Store {
                 if state != ServiceState::Connected {
                     self.finding_monitors = false;
                 }
+                // Nor a "file send". While it connects, lines still wait.
+                if !matches!(state, ServiceState::Connected | ServiceState::Connecting) {
+                    self.sent.iter_mut().for_each(SentFiles::forget_unanswered);
+                }
                 self.state = state;
             }
             FromService::Snapshot(snapshot) => {
-                self.snapshot = Some(*snapshot);
                 self.received = Instant::now();
+                self.sent
+                    .iter_mut()
+                    .for_each(|sent| sent.update(&snapshot, self.received));
+                self.snapshot = Some(*snapshot);
+                self.sent
+                    .retain(|sent| !sent.is_empty() && !sent.expired(self.received));
             }
             FromService::Line(line) => {
                 if let Some(s) = self.snapshot.as_mut() {
@@ -472,19 +503,69 @@ impl Store {
                 self.finding_monitors = false;
                 self.monitors_error = result.err();
             }
+            // What a queued file does next comes from the snapshots.
+            FromService::Reply { line, result } if line.starts_with(model::FILE_SEND) => {
+                let id = result.as_deref().ok().and_then(queued_id);
+                let _ = self.sent.iter_mut().any(|sent| sent.answered(&line, id));
+                self.sent.retain(|sent| !sent.is_empty());
+                if let Err(why) = result {
+                    self.notice = Some(Notice::new(true, why));
+                }
+            }
             FromService::Reply { result, .. } => {
                 self.notice = match result {
                     Ok(text) if text.trim().is_empty() => None,
-                    Ok(text) => Some(Notice {
-                        error: false,
-                        text: text.trim().to_string(),
-                    }),
-                    Err(text) => Some(Notice { error: true, text }),
+                    Ok(text) => Some(Notice::new(false, text.trim())),
+                    Err(text) => Some(Notice::new(true, text)),
                 };
             }
             // `Raise` and `Quit` are the caller's; `StoppedForUpdate` goes to `stopped_for_update`.
             FromService::Raise | FromService::Quit | FromService::StoppedForUpdate(_) => {}
         }
+    }
+
+    /// Sends each of `paths` to `peer`, one `file send` line each, and follows
+    /// them to their end, together with files still on their way there.
+    pub fn send_files(&mut self, peer: DeviceId, paths: &[PathBuf]) {
+        let same = |sent: &SentFiles| sent.peer == peer && sent.is_running();
+        let mut sent = match self.sent.iter().position(same) {
+            Some(at) => self.sent.remove(at),
+            None => SentFiles::new(peer),
+        };
+        for path in paths {
+            match model::send_file_command(peer, path) {
+                Ok(command) => {
+                    sent.add(&command);
+                    self.run(&command);
+                }
+                Err(why) => self.notice = Some(Notice::new(true, why)),
+            }
+        }
+        if !sent.is_empty() {
+            self.sent.push(sent);
+        }
+    }
+
+    /// What the followed files say at `now` above `page`, each with its place
+    /// in `sent`. The Clipboard page itself shows the ones on their way, and
+    /// without the service nobody knows about those.
+    fn send_notices(&self, page: Page, now: Instant) -> Vec<(usize, SendNotice)> {
+        let Some(s) = &self.snapshot else {
+            return Vec::new();
+        };
+        let quiet = page == Page::Clipboard || self.live().is_none();
+        (self.sent.iter().enumerate())
+            .filter(|(_, sent)| !sent.expired(now))
+            .filter_map(|(i, sent)| Some((i, sent.notice(s, std::env::consts::OS)?)))
+            .filter(|(_, notice)| !(notice.running && quiet))
+            .collect()
+    }
+
+    /// A message on screen at `now` goes away by itself.
+    fn message_fades(&self, now: Instant) -> bool {
+        let notice = self.notice.as_ref();
+        notice.is_some_and(|n| !n.error && !n.expired(now))
+            || self.sent.iter().any(|sent| sent.fades(now))
     }
 
     /// The snapshot while the service is connected.
@@ -567,8 +648,7 @@ pub fn open_main_window(store: &Entity<Store>, cx: &mut App) {
 }
 
 /// Asks for files with the OS chooser (files only, several allowed) and sends
-/// each to `peer`, one `file send` line each. Works with the window closed
-/// (the tray).
+/// them to `peer`. Works with the window closed (the tray).
 pub fn send_files(store: &Entity<Store>, peer: DeviceId, cx: &mut App) {
     let chosen = cx.prompt_for_paths(PathPromptOptions {
         files: true,
@@ -583,17 +663,7 @@ pub fn send_files(store: &Entity<Store>, peer: DeviceId, cx: &mut App) {
         };
         cx.update(|cx| {
             store.update(cx, |s, cx| {
-                for path in paths {
-                    match model::send_file_command(peer, &path) {
-                        Ok(command) => s.run(&command),
-                        Err(why) => {
-                            s.notice = Some(Notice {
-                                error: true,
-                                text: why.into(),
-                            })
-                        }
-                    }
-                }
+                s.send_files(peer, &paths);
                 cx.notify();
             });
         });
@@ -605,6 +675,7 @@ pub fn send_files(store: &Entity<Store>, peer: DeviceId, cx: &mut App) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Devices,
+    Clipboard,
     Arrangement,
     Displays,
     Sound,
@@ -615,8 +686,9 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 8] = [
+    pub const ALL: [Page; 9] = [
         Page::Devices,
+        Page::Clipboard,
         Page::Arrangement,
         Page::Displays,
         Page::Sound,
@@ -629,6 +701,7 @@ impl Page {
     pub fn title(self) -> &'static str {
         match self {
             Page::Devices => "Devices",
+            Page::Clipboard => "Clipboard",
             Page::Arrangement => "Arrangement",
             Page::Displays => "Displays",
             Page::Sound => "Sound",
@@ -642,6 +715,7 @@ impl Page {
     pub fn slug(self) -> &'static str {
         match self {
             Page::Devices => "devices",
+            Page::Clipboard => "clipboard",
             Page::Arrangement => "arrangement",
             Page::Displays => "displays",
             Page::Sound => "sound",
@@ -906,10 +980,7 @@ impl MainWindow {
         match command {
             Ok(command) => self.send(command, cx),
             Err(why) => self.store.update(cx, |s, cx| {
-                s.notice = Some(Notice {
-                    error: true,
-                    text: why.into(),
-                });
+                s.notice = Some(Notice::new(true, why));
                 cx.notify();
             }),
         }
@@ -985,7 +1056,8 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Keeps one 1 s timer while the Devices page shows a pairing countdown.
+    /// Keeps one 1 s timer while something on screen changes with time alone:
+    /// a pairing countdown, a message that goes away, the speed of a file.
     fn tick_if_needed(&mut self, cx: &mut Context<Self>) {
         if self.tick.is_some() || !self.needs_tick(cx) {
             return;
@@ -1009,7 +1081,13 @@ impl MainWindow {
     }
 
     fn needs_tick(&self, cx: &App) -> bool {
-        self.page == Page::Devices && self.store.read(cx).window_secs_left().is_some()
+        let store = self.store.read(cx);
+        let page = match self.page {
+            Page::Devices => store.window_secs_left().is_some(),
+            Page::Clipboard => store.live().is_some_and(model::files_running),
+            _ => false,
+        };
+        page || store.message_fades(Instant::now())
     }
 
     /// Asks the bridge for a snapshot every second while the Displays or the
@@ -1506,6 +1584,7 @@ impl Render for MainWindow {
         let prompt = store.prompt().cloned();
         let page = match self.page {
             Page::Devices => self.devices(&ui, cx).into_any_element(),
+            Page::Clipboard => self.clipboard(&ui, cx),
             Page::Arrangement => self.arrangement(&ui, window, cx),
             Page::Displays => self.displays(&ui, cx),
             Page::Sound => self.sound(&ui, cx),
@@ -1711,7 +1790,37 @@ impl MainWindow {
                 .into_any_element(),
             );
         }
-        if let Some(notice) = store.notice.clone() {
+        let now = Instant::now();
+        for (i, notice) in store.send_notices(self.page, now) {
+            let show = notice.running.then(|| {
+                ui.button(eid(format!("sent-{i}-show")), "Show", Kind::Normal)
+                    .aria_description("Opens the Clipboard page")
+                    .on_click(cx.listener(|this, _, _, cx| this.go(Page::Clipboard, cx)))
+            });
+            let dismiss = ui
+                .button(eid(format!("sent-{i}-close")), "Dismiss", Kind::Normal)
+                .debug_selector(|| format!("sent-{i}-close"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store.update(cx, |s, cx| {
+                        if i < s.sent.len() {
+                            s.sent.remove(i);
+                        }
+                        cx.notify();
+                    });
+                }));
+            banners.push(
+                ui.banner(
+                    &format!("sent-{i}"),
+                    notice.text,
+                    notice.detail,
+                    notice.error,
+                )
+                .children(show)
+                .child(dismiss)
+                .into_any_element(),
+            );
+        }
+        if let Some(notice) = store.notice.clone().filter(|n| !n.expired(now)) {
             banners.push(
                 ui.banner("notice", notice.text, None, notice.error)
                     .child(ui.button("notice-close", "Dismiss", Kind::Normal).on_click(
@@ -2167,91 +2276,10 @@ impl MainWindow {
             })
             .child(actions);
 
-        let file_rows = model::file_rows(s, &id, os);
-        let files = (!file_rows.is_empty()).then(|| {
-            let clear = model::finished_files(s, &id).then(|| {
-                ui.button("clear-files", "Clear finished", Kind::Normal)
-                    .mb(px(4.))
-                    .when(live, |b| b.on_click(run(Command::ClearTransfers)))
-            });
-            let heading = div()
-                .flex()
-                .items_end()
-                .justify_between()
-                .child(ui.label("files-label", format!("Files with {}", p.name)))
-                .children(clear);
-            let rows = file_rows.into_iter().enumerate().map(|(i, row)| {
-                let key = row.id;
-                let detail = ui
-                    .muted(eid(format!("file-detail-{key}")), row.detail.clone())
-                    .when(row.warn, |d| d.text_color(t.warn));
-                let action = match (&row.cancel, &row.reveal) {
-                    (Some(cancel), _) => Some(
-                        ui.button(eid(format!("file-cancel-{key}")), "Cancel", Kind::Normal)
-                            .aria_label(SharedString::from(format!("Cancel {}", row.title)))
-                            .when(live, |b| b.on_click(run(cancel.clone())))
-                            .into_any_element(),
-                    ),
-                    (None, Some(path)) => {
-                        let path = path.clone();
-                        Some(
-                            ui.button(
-                                eid(format!("file-reveal-{key}")),
-                                "Show in folder",
-                                Kind::Normal,
-                            )
-                            .on_click(move |_, _, cx| cx.reveal_path(&path))
-                            .into_any_element(),
-                        )
-                    }
-                    (None, None) => None,
-                };
-                let bar = row.progress.map(|done| {
-                    div().mt(px(8.)).h(px(6.)).rounded_full().bg(t.side).child(
-                        div()
-                            .h_full()
-                            .rounded_full()
-                            .bg(t.accent)
-                            .w(gpui::relative(done.clamp(0.0, 1.0))),
-                    )
-                });
-                div()
-                    .px(px(16.))
-                    .py(px(11.))
-                    .when(i > 0, |d| d.border_t_1().border_color(t.line))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(16.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .child(
-                                        ui.text(
-                                            eid(format!("file-title-{key}")),
-                                            row.title.clone(),
-                                        )
-                                        .font_weight(FontWeight::SEMIBOLD),
-                                    )
-                                    .child(detail),
-                            )
-                            .children(action),
-                    )
-                    .children(bar)
-            });
-            div().child(heading).child(ui.card().children(rows))
-        });
-
         div()
             .flex()
             .flex_col()
             .child(top)
-            .children(files)
             .child(ui.label(
                 "permissions-label",
                 format!("What {} may do on this {kind}", p.name),
@@ -2261,6 +2289,86 @@ impl MainWindow {
             .child(here)
             .child(ui.label("connection-label", "Connection"))
             .child(connection)
+    }
+
+    /// The Clipboard page: files on their way, then the ones that ended.
+    fn clipboard(&self, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
+        let store = self.store.read(cx);
+        let Some(s) = &store.snapshot else {
+            return self.waiting(ui, Page::Clipboard);
+        };
+        let live = store.live().is_some();
+        let bridge = &store.bridge;
+        let os = std::env::consts::OS;
+        let rows = model::file_rows(s, &model::Now::read(), os);
+        let (running, ended): (Vec<FileRow>, Vec<FileRow>) =
+            rows.into_iter().partition(|row| row.cancel.is_some());
+
+        let (targets, none) = match model::send_targets(s) {
+            Ok(targets) => (targets, None),
+            Err(why) => (Vec::new(), Some(why)),
+        };
+        let send = targets.into_iter().map(|(peer, label)| {
+            let store = self.store.clone();
+            ui.button(eid(format!("send-file-{peer}")), label, Kind::Primary)
+                .when(live, |b| {
+                    b.on_click(move |_, _, cx| send_files(&store, peer, cx))
+                })
+        });
+        let header = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(10.))
+            .child(
+                ui.heading("page-title", Page::Clipboard.title(), 1)
+                    .flex_1(),
+            )
+            .children(send);
+
+        let in_progress = (!running.is_empty()).then(|| {
+            div()
+                .child(ui.label("running-label", "In progress"))
+                .child(file_card(ui, "In progress", running, bridge, live))
+        });
+        let files = (!ended.is_empty()).then(|| {
+            let clear = ui
+                .button("clear-files", "Clear finished", Kind::Normal)
+                .mb(px(4.))
+                .when(live, |b| {
+                    let bridge = bridge.clone();
+                    b.on_click(move |_, _, _| bridge.run(&Command::ClearTransfers))
+                });
+            let heading = div()
+                .flex()
+                .items_end()
+                .mt(px(8.))
+                .justify_between()
+                .child(ui.label("files-label", "Files"))
+                .child(clear);
+            div()
+                .child(heading)
+                .child(file_card(ui, "Files", ended, bridge, live))
+        });
+        let empty = (in_progress.is_none() && files.is_none()).then(|| {
+            let kind = model::device_kind(os);
+            ui.card().p(px(16.)).mt(px(18.)).child(ui.text(
+                "no-files",
+                format!(
+                    "Files that go to or come from another device appear here, first with \
+                         their progress, then with their result. Choose \u{201c}{}\u{201d}, or \
+                         send one to this {kind} from the other device.",
+                    model::SEND_FILE
+                ),
+            ))
+        });
+        div()
+            .child(header)
+            .children(none.map(|why| ui.muted("no-target", why).mt(px(4.))))
+            .children(in_progress)
+            .children(files)
+            .children(empty)
+            .into_any_element()
     }
 
     fn settings(&self, ui: &Ui, cx: &mut Context<Self>) -> impl IntoElement {
@@ -4739,13 +4847,109 @@ impl MainWindow {
         };
         cx.write_to_clipboard(ClipboardItem::new_string(report));
         self.store.update(cx, |s, cx| {
-            s.notice = Some(Notice {
-                error: false,
-                text: "Copied a report to the clipboard.".into(),
-            });
+            s.notice = Some(Notice::new(false, "Copied a report to the clipboard."));
             cx.notify();
         });
     }
+}
+
+/// Files of the Clipboard page, one row each: what happened, how far it is, and
+/// Cancel or "Show in folder".
+fn file_card(ui: &Ui, label: &'static str, rows: Vec<FileRow>, bridge: &Bridge, live: bool) -> Div {
+    let t = ui.t;
+    let count = rows.len();
+    let rows = rows.into_iter().enumerate().map(|(i, row)| {
+        let key = row.id;
+        let action = match (row.cancel, row.reveal) {
+            (Some(cancel), _) => Some(
+                ui.button(eid(format!("file-cancel-{key}")), "Cancel", Kind::Normal)
+                    .aria_label(SharedString::from(format!("Cancel {}", row.title)))
+                    .when(live, |b| {
+                        let bridge = bridge.clone();
+                        b.on_click(move |_, _, _| bridge.run(&cancel))
+                    }),
+            ),
+            (None, Some(path)) => Some(
+                ui.button(
+                    eid(format!("file-reveal-{key}")),
+                    "Show in folder",
+                    Kind::Normal,
+                )
+                .on_click(move |_, _, cx| cx.reveal_path(&path)),
+            ),
+            (None, None) => None,
+        };
+        let bar = row
+            .progress
+            .map(|done| progress_bar(ui, format!("file-bar-{key}"), &row.title, done));
+        div()
+            .id(eid(format!("file-{key}")))
+            .role(Role::ListItem)
+            .aria_position_in_set(i + 1)
+            .aria_size_of_set(count)
+            .px(px(16.))
+            .py(px(11.))
+            .when(i > 0, |d| d.border_t_1().border_color(t.line))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(
+                                ui.text(eid(format!("file-title-{key}")), row.title)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(
+                                ui.muted(eid(format!("file-detail-{key}")), row.detail)
+                                    .when(row.warn, |d| d.text_color(t.warn)),
+                            ),
+                    )
+                    .when(!row.when.is_empty(), |d| {
+                        d.child(
+                            ui.muted(eid(format!("file-when-{key}")), row.when)
+                                .flex_none(),
+                        )
+                    })
+                    .children(action),
+            )
+            .children(bar)
+    });
+    ui.card().child(
+        div()
+            .id(eid(format!("list-{label}")))
+            .role(Role::List)
+            .aria_label(label)
+            .children(rows),
+    )
+}
+
+/// How far something is, `done` from 0 to 1.
+fn progress_bar(ui: &Ui, id: String, label: &str, done: f32) -> Stateful<Div> {
+    let done = done.clamp(0.0, 1.0);
+    div()
+        .id(eid(id))
+        .role(Role::ProgressIndicator)
+        .aria_label(SharedString::from(label.to_string()))
+        .aria_min_numeric_value(0.0)
+        .aria_max_numeric_value(100.0)
+        .aria_numeric_value(f64::from((done * 100.0).round()))
+        .mt(px(8.))
+        .h(px(6.))
+        .rounded_full()
+        .bg(ui.t.side)
+        .child(
+            div()
+                .h_full()
+                .rounded_full()
+                .bg(ui.t.accent)
+                .w(gpui::relative(done)),
+        )
 }
 
 /// A display of the Displays page: what it is, its state, its configuration
@@ -5089,11 +5293,90 @@ mod tests {
         // The second tab of the rail.
         cx.simulate_click(point(px(60.), px(62.)), Modifiers::none());
         view.read_with(cx, |v, _| {
-            assert_eq!(v.page.title(), Page::Arrangement.title());
+            assert_eq!(v.page.title(), Page::Clipboard.title());
             // This page could have kept the old position.
             assert!(v.scroll.max_offset().y >= px(20.));
         });
         assert_eq!(top(cx), px(0.));
+    }
+
+    /// The message about a sent file must never outlive the file: not the text
+    /// of the service's reply, and not a result that went well.
+    #[gpui::test]
+    fn a_sent_file_is_followed_and_its_message_goes_away(cx: &mut TestAppContext) {
+        use wsf_core::files::{Direction, Problem, TransferState, queued_line};
+
+        use crate::model::tests::{online_mac, snapshot, transfer};
+
+        let mut store = Store::new(Bridge::detached(), None, true);
+        let peer = online_mac().peer.id;
+        let with = |files: &[(u32, TransferState)]| {
+            let mut s = snapshot(vec![online_mac()]);
+            let one = |(id, state): &(u32, TransferState)| {
+                transfer(*id, Direction::Outgoing, "holiday.mov", *state)
+            };
+            s.transfers = files.iter().map(one).collect();
+            FromService::Snapshot(Box::new(s))
+        };
+        let reply = |path: &str, result: Result<String, String>| {
+            let command = model::send_file_command(peer, Path::new(path)).unwrap();
+            FromService::Reply {
+                line: command.line(),
+                result,
+            }
+        };
+        let texts = |store: &Store, page, after: u64| {
+            let now = Instant::now() + Duration::from_secs(after);
+            let notices = store.send_notices(page, now).into_iter();
+            notices.map(|(_, n)| n.text).collect::<Vec<_>>()
+        };
+        store.apply(with(&[]));
+        store.apply(FromService::State(ServiceState::Connected));
+
+        store.send_files(peer, &["/tmp/a".into()]);
+        store.apply(reply("/tmp/a", Ok(queued_line(4, "Mac"))));
+        assert!(store.notice.is_none(), "the reply is no message");
+        store.apply(with(&[(4, TransferState::Running)]));
+        let sending = ["Sending holiday.mov to Mac: 35%"];
+        assert_eq!(texts(&store, Page::Devices, 60), sending);
+        assert!(texts(&store, Page::Clipboard, 0).is_empty());
+        // A second choice joins the running one; one of its files fails at once.
+        store.send_files(peer, &["/tmp/b".into(), "/tmp/c".into()]);
+        store.apply(reply("/tmp/b", Ok(queued_line(5, "Mac"))));
+        store.apply(reply("/tmp/c", Err("not a file".into())));
+        assert!(store.notice.as_ref().is_some_and(|n| n.error));
+        let (sent, waits) = (TransferState::Sent, TransferState::Waiting);
+        store.apply(with(&[(4, sent), (5, waits)]));
+        let two = ["Sending 2 files to Mac: 1 of 2 sent"];
+        assert_eq!(texts(&store, Page::Devices, 0), two);
+        store.apply(with(&[(4, sent), (5, sent)]));
+        assert_eq!(
+            texts(&store, Page::Clipboard, 0),
+            ["Sent 2 files to Mac"],
+            "the result shows on every page"
+        );
+        assert!(texts(&store, Page::Devices, 9).is_empty());
+
+        // A new choice after that is a message of its own; a failure stays.
+        store.send_files(peer, &["/tmp/d".into()]);
+        store.apply(reply("/tmp/d", Ok(queued_line(6, "Mac"))));
+        let failed = TransferState::Failed(Problem::Disconnected);
+        store.apply(with(&[(4, sent), (5, sent), (6, failed)]));
+        assert_eq!(
+            texts(&store, Page::Devices, 3600),
+            ["holiday.mov was not sent"]
+        );
+
+        // Its button removes it.
+        let store = cx.new(|_| store);
+        let window = cx.open_window(size(px(900.), px(600.)), |window, cx| {
+            MainWindow::new(store.clone(), window, cx)
+        });
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let button = cx.debug_bounds("sent-1-close").unwrap();
+        cx.simulate_click(button.center(), Modifiers::none());
+        store.read_with(cx, |s, _| assert_eq!(texts(s, Page::Devices, 9).len(), 0));
     }
 
     /// The drawing of the monitors computes its own width in pixels: it must end

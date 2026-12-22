@@ -124,7 +124,7 @@ file send <id-prefix> "D:\Docs\report.pdf"
 
 Files land in the receiver's Downloads folder unless `file folder "<path>"` names
 another. They never replace a file and are never opened. `files` lists the
-transfers, `file cancel <n>` stops one from either end and `file limit 16` raises
+transfers, the last 100 finished ones also after a restart until `file clear`, `file cancel <n>` stops one from either end and `file limit 16` raises
 the largest file accepted to 16 GB.
 
 ## Contexts

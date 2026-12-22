@@ -149,7 +149,7 @@ another) or with `file send`; the receiver saves them in its receiving folder
 only while it allows the sender `files`, under a name it makes itself, never
 over an existing file, never executable, marked as downloaded on Windows and
 macOS, never opened. Protocol minor 3. Progress, cancel on both ends, the
-device's Files card, "Send files here", the Settings rows for the folder and
+device's Files card (since 2026-12-22 the Clipboard page, D74), "Send files here", the Settings rows for the folder and
 the largest file, a dot on the tray icon and the tooltip. The tests below ran
 on Windows and in WSL (Ubuntu 26.04) on 2026-12-21, between nodes on
 127.0.0.1 and with temporary receiving folders only; nothing was clicked and
@@ -169,6 +169,12 @@ no file chooser was opened.
 | Mark of the Web, free space, Downloads (wsf-platform) | Tested on Windows | `files.rs` unit test on Windows: the `Zone.Identifier` stream written on a new part file is there after the hard link and a rename; free space read with `GetDiskFreeSpaceExW`. The `user-dirs.dirs` parser unit-tested everywhere. macOS `com.apple.quarantine` and `statvfs`: type-checked only |
 | Console (`file send`, `cancel`, `folder`, `limit`, `clear`, `files`, `allow … files`) and event lines | Compiled | Lines built from the node's state; not run in a console test |
 | App: "Send a file…" on the card and in the tray, the Files card, "Send files here", Settings (folder, largest file), the tray's transfer lines, tooltip and dot | Unit-tested | Model tests on Windows: every row of the Files mockup and its Cancel or Show in folder, sizes in units of 1000, why "Send a file…" is off, the quoted `file send` line and a path with a double quote refused, the permission row's text, the limit choices, the tray's transfer lines with Cancel unchanged while only the byte count changes, the tooltip within 127 characters. The dot drawn on the icon (unit test). Rendered offscreen in WSL (lavapipe, no window) light and dark: the Devices page with the Files card and the Settings page. Never clicked |
+| History over a restart, numbers that go on (D74) | Done in simulation | `tests/files.rs`: after a restart both ends' finished transfers are there and a new one gets a higher number; cleared ones stay away; a file cut off, one that is not a list, one still running and a number at the end of the range are ignored, and the next save replaces the file |
+| App: the Clipboard page, the message that follows sent files (D74) | Unit-tested | Tests on Windows: speed and time left, times of today and dates, one file and several from waiting to sent, refused, failed and cancelled, a second choice that joins, a file that fails at once, a service that was killed, the 8 s, the Dismiss button in a window without a screen. Rendered offscreen in WSL at 1100 and 900 px. Never clicked |
+
+One file sent from the PC to the Mac on 2026-12-22 with builds based on 0.2.0
+arrived. The app's "queued for" message stayed on the screen afterwards, which
+is why D74 exists.
 
 ### Linux compositors
 

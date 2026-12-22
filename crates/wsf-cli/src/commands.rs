@@ -15,7 +15,7 @@ use wsf_core::context::{
 use wsf_core::control::{LineKind, PairingPrompt, ServiceSettings};
 use wsf_core::ddc;
 use wsf_core::desktop::Area;
-use wsf_core::files::{Direction, TransferInfo, TransferState};
+use wsf_core::files::{Direction, TransferInfo, TransferState, queued_line};
 use wsf_core::keymap::{FKeys, KeyMap, PRESETS, key_name, parse_key};
 use wsf_core::kvm::{Ownership, Side};
 use wsf_core::protocol::ScreenInfo;
@@ -417,7 +417,7 @@ fn file(out: &mut String, node: &Node, args: &[&str]) -> Result<()> {
         ["send", prefix, path] => {
             let peer = node.resolve(prefix)?;
             let id = node.send_file(peer, std::path::Path::new(path))?;
-            say!(out, "file {id}: queued for {}", peer_name(node, peer));
+            say!(out, "{}", queued_line(id, &peer_name(node, peer)));
         }
         ["cancel", n] => {
             let id = n.parse().context(FILE_USAGE)?;
@@ -1224,7 +1224,8 @@ pub const HELP: &str = "commands:
                             Actions run only here, after the setup, also on a
                             switch from a device allowed `contexts`; nothing
                             about them crosses the network
-  files                     file transfers, the receiving folder and the limit
+  files                     file transfers (the last 100 finished ones stay
+                            over a restart), the receiving folder and the limit
   file send <id-prefix> \"<path>\"  send a file (its full path; \"quotes\" for
                             spaces). Files to one device go one at a time; the
                             device saves it only if it allows `files` here

@@ -13,6 +13,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 
 use crate::protocol::{FileFailure, FileRefusal};
 use crate::{DeviceId, Result, read_json, write_json};
@@ -36,10 +37,14 @@ pub const MAX_INCOMING_PER_PEER: usize = 1;
 pub const MAX_INCOMING: usize = 4;
 /// Files waiting to be sent, to all peers together.
 pub const MAX_WAITING: usize = 32;
-/// Finished transfers kept for clients until cleared.
-pub const MAX_FINISHED: usize = 20;
+/// Finished transfers kept for clients until cleared, also across a restart.
+pub const MAX_FINISHED: usize = 100;
 /// The settings file in the node home.
 pub const SETTINGS_FILE: &str = "files.json";
+/// The finished transfers in the node home.
+pub const HISTORY_FILE: &str = "transfers.json";
+/// A larger history file is not read.
+const MAX_HISTORY_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The leaf name a received file gets from `name`, the peer's: control,
 /// bidi and other format characters dropped; `/ \ : * ? " < > |` replaced
@@ -252,6 +257,38 @@ impl FileSettings {
     }
 }
 
+/// The finished transfers an earlier run saved in `home`, oldest first. A file
+/// that is missing, too large or damaged gives none.
+pub fn load_history(home: &Path) -> Vec<TransferInfo> {
+    let path = home.join(HISTORY_FILE);
+    let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+    if size > MAX_HISTORY_BYTES {
+        warn!("ignoring {HISTORY_FILE}: {size} bytes");
+        return Vec::new();
+    }
+    let read: Option<Vec<TransferInfo>> = read_json(&path).unwrap_or_else(|e| {
+        warn!("ignoring {HISTORY_FILE}: {e}");
+        None
+    });
+    let mut list = read.unwrap_or_default();
+    // The next transfers count on from the highest number: one near the end of
+    // the range is not from here.
+    list.retain(|t| t.state.is_finished() && t.id < u32::MAX / 2);
+    list.drain(..list.len().saturating_sub(MAX_FINISHED));
+    list
+}
+
+/// What `file send` prints for a file it queued.
+pub fn queued_line(id: u32, peer: &str) -> String {
+    format!("file {id}: queued for {peer}")
+}
+
+/// The transfer number in a text made by [`queued_line`].
+pub fn queued_id(text: &str) -> Option<u32> {
+    let (id, _) = text.strip_prefix("file ")?.split_once(": queued for ")?;
+    id.parse().ok()
+}
+
 /// Which way a transfer goes, seen from this device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -369,7 +406,8 @@ impl TransferState {
 /// One transfer for clients.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransferInfo {
-    /// Counted from 1 in each run of the service; `file cancel` takes it.
+    /// Counted from 1, and on from the saved history after a restart; `file
+    /// cancel` takes it.
     pub id: u32,
     pub peer: DeviceId,
     pub direction: Direction,
@@ -380,6 +418,10 @@ pub struct TransferInfo {
     /// Bytes sent or received so far.
     pub done: u64,
     pub state: TransferState,
+    /// When it came into this state, in Unix milliseconds: for a running one
+    /// its start. 0 from a service that predates it.
+    #[serde(default)]
+    pub at_ms: u64,
     /// Incoming: the file in the receiving folder, the name it is saved
     /// under (reserved while it runs).
     #[serde(default)]
@@ -505,6 +547,14 @@ mod tests {
         assert_eq!(numbered("report.pdf", 1), "report (1).pdf");
         assert_eq!(numbered("archive.tar.gz", 2), "archive.tar (2).gz");
         assert_eq!(numbered("README", 999), "README (999)");
+    }
+
+    #[test]
+    fn a_queued_line_gives_its_number_back() {
+        assert_eq!(queued_id(&queued_line(41, "Mac: queued for 7")), Some(41));
+        for other in ["cleared 3 finished transfers", "file 7: sent", ""] {
+            assert_eq!(queued_id(other), None, "{other}");
+        }
     }
 
     #[test]

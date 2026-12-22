@@ -23,7 +23,7 @@ mod linux {
 
     use gpui::{AppContext, HeadlessAppContext, px, size};
     use wsf_app::bridge::{Bridge, FromService, ServiceState};
-    use wsf_app::model::Updates;
+    use wsf_app::model::{self, Now, Updates};
     use wsf_app::ui::{MainWindow, Page, Store};
     use wsf_core::audio::{AudioSource, Destination, VirtualMicrophone};
     use wsf_core::context::{
@@ -36,7 +36,7 @@ mod linux {
         ServiceSettings, SessionView, Snapshot,
     };
     use wsf_core::desktop::{Area, DesktopAbilities, Monitor};
-    use wsf_core::files::{Direction, Problem, TransferInfo, TransferState};
+    use wsf_core::files::{Direction, Problem, TransferInfo, TransferState, queued_line};
     use wsf_core::kvm::Side;
     use wsf_core::protocol::ScreenInfo;
     use wsf_core::video::{DisplayMode, DisplayTarget};
@@ -285,7 +285,8 @@ mod linux {
         }
     }
 
-    /// The transfers of the Files mockup (screen 12) with the MacBook.
+    /// A 10 GB file on its way to the MacBook, one that waits, one that
+    /// arrives, and a file for every way one can end.
     fn transfers(mac: DeviceId) -> Vec<TransferInfo> {
         let downloads = std::path::PathBuf::from("/home/user/Downloads");
         let one = |id, direction, name: &str, size, done, state| TransferInfo {
@@ -296,11 +297,20 @@ mod linux {
             size,
             done,
             state,
+            at_ms: Now::read().ms - 26_000,
             file: None,
             detail: None,
         };
         use Direction::{Incoming, Outgoing};
         vec![
+            one(
+                9,
+                Outgoing,
+                "Footage of the whole trip.mov",
+                10_000_000_000,
+                1_200_000_000,
+                TransferState::Running,
+            ),
             TransferInfo {
                 file: Some(downloads.join("holiday.mov")),
                 ..one(
@@ -356,6 +366,17 @@ mod linux {
                 700_000_000,
                 TransferState::Cancelled { by_peer: true },
             ),
+            TransferInfo {
+                at_ms: 1_797_379_200_000,
+                ..one(
+                    1,
+                    Outgoing,
+                    "archive.tar",
+                    2_000_000_000,
+                    700_000_000,
+                    TransferState::Failed(Problem::Disconnected),
+                )
+            },
         ]
     }
 
@@ -558,6 +579,22 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
         .collect()
     }
 
+    /// Sends one choice of files whose transfers are `ids` of the fixture.
+    fn follow(store: &mut Store, ids: &[u32]) {
+        let mac = DeviceId([0xaa; 32]);
+        let paths: Vec<PathBuf> = ids.iter().map(|id| format!("/tmp/{id}").into()).collect();
+        store.send_files(mac, &paths);
+        for (id, path) in ids.iter().zip(&paths) {
+            let command = model::send_file_command(mac, path).expect("a plain path");
+            store.apply(FromService::Reply {
+                line: command.line(),
+                result: Ok(queued_line(*id, "MacBook Pro")),
+            });
+        }
+        let snapshot = store.snapshot.clone().expect("a snapshot");
+        store.apply(FromService::Snapshot(Box::new(snapshot)));
+    }
+
     fn render(
         cx: &mut HeadlessAppContext,
         snapshot: Snapshot,
@@ -627,6 +664,26 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 let path = dir.join(format!("{}-{theme}.png", page.slug()));
                 render(&mut cx, fixture(false), page, dark, |_| {}, 720., &path);
             }
+            // The Clipboard page with nothing on it, and on another page the
+            // messages of files on their way, sent and failed.
+            let path = dir.join(format!("clipboard-empty-{theme}.png"));
+            let mut empty = fixture(false);
+            empty.transfers.clear();
+            render(&mut cx, empty, Page::Clipboard, dark, |_| {}, 720., &path);
+            let path = dir.join(format!("notices-{theme}.png"));
+            render(
+                &mut cx,
+                fixture(false),
+                Page::Displays,
+                dark,
+                |s| {
+                    follow(s, &[5]);
+                    follow(s, &[5, 4, 1]);
+                    follow(s, &[9]);
+                },
+                720.,
+                &path,
+            );
             // The whole Sound page.
             let path = dir.join(format!("sound-full-{theme}.png"));
             render(
@@ -715,8 +772,18 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 1100.,
                 &path,
             );
-            // The Devices page with the Files card, down to the contexts
-            // permission.
+            // The whole Clipboard page.
+            let path = dir.join(format!("clipboard-full-{theme}.png"));
+            render(
+                &mut cx,
+                fixture(false),
+                Page::Clipboard,
+                dark,
+                |_| {},
+                1100.,
+                &path,
+            );
+            // The Devices page down to the contexts permission.
             let path = dir.join(format!("devices-full-{theme}.png"));
             render(
                 &mut cx,

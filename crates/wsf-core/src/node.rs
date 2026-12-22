@@ -511,6 +511,9 @@ struct Inner {
     files_settled: Notify,
     /// The files of running incoming transfers, recorded for the next start.
     leftovers: Arc<files::Leftovers>,
+    /// Where the finished transfers are saved, locked while they are written;
+    /// `None` once the node stopped.
+    history: Mutex<Option<PathBuf>>,
 }
 
 /// A running node. Call [`shutdown`](Node::shutdown) to stop it gracefully;
@@ -633,6 +636,7 @@ impl Node {
             progress_at: Mutex::new(Instant::now()),
             files_settled: Notify::new(),
             leftovers: Arc::new(files::Leftovers::clean(&cfg.home)),
+            history: Mutex::new(Some(cfg.home.join(crate::files::HISTORY_FILE))),
         });
         info!(id = %inner.identity.id(), name = %inner.name, %local_addr, "node started");
         {
@@ -920,6 +924,12 @@ impl Node {
         self.inner
             .transfers_ended(self.inner.timeouts.handshake)
             .await;
+        let inner = self.inner.clone();
+        let saved = self
+            .inner
+            .rt
+            .spawn_blocking(move || inner.write_history(true));
+        let _ = saved.await;
         let sessions: Vec<Session> = {
             let mut st = self.inner.lock();
             for (_, (_, task)) in st.supervisors.drain() {
@@ -960,6 +970,7 @@ impl Node {
             endpoint.close(close::SHUTDOWN, b"");
         }
         self.accept_task.abort();
+        lock(&self.inner.history).take();
         let mut st = self.inner.lock();
         st.closing = true;
         st.clipboard.stop_watching();

@@ -3,6 +3,7 @@
 //! rows. No GPUI types here, so another toolkit could reuse it (D11).
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -214,6 +215,9 @@ pub enum Command {
     FilesLimit(u32),
 }
 
+/// How the line of [`Command::SendFile`] begins.
+pub const FILE_SEND: &str = "file send ";
+
 /// A switch of `service.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Setting {
@@ -348,7 +352,7 @@ impl Command {
             }
             Command::ContextRemoveAction { id, number } => format!("context {id} remove {number}"),
             Command::FindMonitors => "monitors".into(),
-            Command::SendFile { peer, path } => format!("file send {peer} \"{path}\""),
+            Command::SendFile { peer, path } => format!("{FILE_SEND}{peer} \"{path}\""),
             Command::CancelTransfer(id) => format!("file cancel {id}"),
             Command::ClearTransfers => "file clear".into(),
             Command::FilesFolder(path) => format!("file folder \"{path}\""),
@@ -3063,13 +3067,49 @@ pub fn folder_command(folder: &Path) -> Result<Command, &'static str> {
     Ok(Command::FilesFolder(console_path(folder)?))
 }
 
-/// A transfer on the device's Files card.
+/// The moment a page is drawn at, and the time zone its times are in (the
+/// system's in the app).
+pub struct Now {
+    pub ms: u64,
+    pub tz: TimeZone,
+}
+
+impl Now {
+    pub fn read() -> Now {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        Now {
+            ms: since.map_or(0, |d| d.as_millis() as u64),
+            tz: TimeZone::system(),
+        }
+    }
+
+    /// `14:32` for a time of the same day, else `21 Dec 2026`. Empty for 0:
+    /// an older service gives no time.
+    fn label(&self, at_ms: u64) -> String {
+        let local = |ms: u64| {
+            let ms = i64::try_from(ms).ok()?;
+            let time = Timestamp::from_millisecond(ms).ok()?;
+            Some(time.to_zoned(self.tz.clone()))
+        };
+        let (Some(at), Some(now)) = (local(at_ms).filter(|_| at_ms > 0), local(self.ms)) else {
+            return String::new();
+        };
+        let today = at.date() == now.date();
+        let format = if today { "%H:%M" } else { "%-d %b %Y" };
+        at.strftime(format).to_string()
+    }
+}
+
+/// A transfer on the Clipboard page.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileRow {
     pub id: u32,
-    /// "Receiving holiday.mov", "budget.xlsx was not sent".
+    /// "Receiving holiday.mov from MacBook", "budget.xlsx was not sent to
+    /// MacBook".
     pub title: String,
     pub detail: String,
+    /// When it ended: `14:32` today, else the date. Empty while it runs.
+    pub when: String,
     /// The detail says what went wrong.
     pub warn: bool,
     /// While it runs: how far, 0 to 1.
@@ -3080,20 +3120,55 @@ pub struct FileRow {
     pub reveal: Option<std::path::PathBuf>,
 }
 
-/// The transfers with `peer`: running, then waiting, then finished ones,
-/// newest first, as the service lists them.
-pub fn file_rows(snapshot: &Snapshot, peer: &DeviceId, os: &str) -> Vec<FileRow> {
-    let with = snapshot.transfers.iter().filter(|t| t.peer == *peer);
-    with.map(|t| file_row(snapshot, t, os)).collect()
+/// The transfers with all devices: running, then waiting, then finished ones,
+/// newest first, as the service lists them. The first two can be cancelled.
+pub fn file_rows(snapshot: &Snapshot, now: &Now, os: &str) -> Vec<FileRow> {
+    let list = snapshot.transfers.iter();
+    list.map(|t| file_row(snapshot, t, now, os)).collect()
 }
 
-/// Whether "Clear finished" has something to clear.
-pub fn finished_files(snapshot: &Snapshot, peer: &DeviceId) -> bool {
-    let mut with = snapshot.transfers.iter().filter(|t| t.peer == *peer);
-    with.any(|t| t.state.is_finished())
+/// Whether a file runs, so that its speed changes with time.
+pub fn files_running(snapshot: &Snapshot) -> bool {
+    let mut list = snapshot.transfers.iter();
+    list.any(|t| t.state == TransferState::Running)
 }
 
-fn file_row(s: &Snapshot, t: &TransferInfo, os: &str) -> FileRow {
+fn percent(done: u64, size: u64) -> u64 {
+    let percent = u128::from(done.min(size)) * 100 / u128::from(size.max(1));
+    percent as u64
+}
+
+/// How long a transfer runs before its speed says anything.
+const SPEED_AFTER_MS: u64 = 2_000;
+
+/// `1.2 of 10 GB · 12% · 45 MB/s · 3 min left`. The speed is the average since
+/// `since_ms`, shown once that is more than a moment ago.
+fn running_text(done: u64, size: u64, since_ms: u64, now: &Now) -> String {
+    let text = format!("{} · {}%", progress_text(done, size), percent(done, size));
+    let ran = now.ms.saturating_sub(since_ms);
+    if since_ms == 0 || ran < SPEED_AFTER_MS || done == 0 {
+        return text;
+    }
+    let speed = u128::from(done) * 1000 / u128::from(ran);
+    if speed == 0 {
+        return text;
+    }
+    let left = u128::from(size.saturating_sub(done)) / speed;
+    let speed = size_text(u64::try_from(speed).unwrap_or(u64::MAX));
+    format!("{text} · {speed}/s · {} left", duration_text(left))
+}
+
+/// `40 s`, `3 min`, `1 h 20 min`.
+fn duration_text(secs: u128) -> String {
+    let minutes = secs.div_ceil(60);
+    match secs {
+        0..60 => format!("{secs} s"),
+        60..3600 => format!("{minutes} min"),
+        _ => format!("{} h {} min", minutes / 60, minutes % 60),
+    }
+}
+
+fn file_row(s: &Snapshot, t: &TransferInfo, now: &Now, os: &str) -> FileRow {
     let peer = peer_name(s, &t.peer);
     let (name, outgoing) = (&t.name, t.direction == Direction::Outgoing);
     let saved = t.file.as_deref();
@@ -3104,23 +3179,27 @@ fn file_row(s: &Snapshot, t: &TransferInfo, os: &str) -> FileRow {
         id: t.id,
         title: String::new(),
         detail: String::new(),
+        when: match t.state.is_finished() {
+            true => now.label(t.at_ms),
+            false => String::new(),
+        },
         warn: false,
         progress: None,
         cancel: None,
         reveal: None,
     };
     let gone = if outgoing {
-        "was not sent"
+        format!("was not sent to {peer}")
     } else {
-        "was not received"
+        format!("was not received from {peer}")
     };
     match t.state {
         TransferState::Running => {
             row.title = match outgoing {
-                true => format!("Sending {name}"),
-                false => format!("Receiving {name}"),
+                true => format!("Sending {name} to {peer}"),
+                false => format!("Receiving {name} from {peer}"),
             };
-            let done = progress_text(t.done, t.size);
+            let done = running_text(t.done, t.size, t.at_ms, now);
             row.detail = match outgoing {
                 true => done,
                 false => format!("{done} · saved as {saved_name} in {in_folder} when complete"),
@@ -3132,12 +3211,12 @@ fn file_row(s: &Snapshot, t: &TransferInfo, os: &str) -> FileRow {
             row.cancel = Some(Command::CancelTransfer(t.id));
         }
         TransferState::Waiting => {
-            row.title = format!("Sending {name}");
+            row.title = format!("Sending {name} to {peer}");
             row.detail = "Waiting: one file at a time to each device".into();
             row.cancel = Some(Command::CancelTransfer(t.id));
         }
         TransferState::Saved => {
-            row.title = format!("Received {name}");
+            row.title = format!("Received {name} from {peer}");
             let leaf = wsf_core::files::leaf_name(name);
             row.detail = if saved_name == *name {
                 format!("Saved in {in_folder}")
@@ -3149,7 +3228,7 @@ fn file_row(s: &Snapshot, t: &TransferInfo, os: &str) -> FileRow {
             row.reveal = saved.map(Path::to_path_buf);
         }
         TransferState::Sent => {
-            row.title = format!("Sent {name}");
+            row.title = format!("Sent {name} to {peer}");
             row.detail = format!("Saved on {peer}, in its receiving folder");
         }
         TransferState::Cancelled { by_peer } => {
@@ -3253,7 +3332,219 @@ fn failure_text(why: Problem, outgoing: bool, peer: &str, detail: Option<&str>) 
     }
 }
 
-/// The most characters of a file name in the tray's lines and tooltip.
+/// Which devices "Send a file…" of the Clipboard page can send to: the label
+/// of each one's button. `Err`: why there is none.
+pub fn send_targets(snapshot: &Snapshot) -> Result<Vec<(DeviceId, String)>, String> {
+    let paired = paired_in_order(snapshot);
+    let can: Vec<&&PeerInfo> = (paired.iter())
+        .filter(|p| send_file_block(snapshot, p).is_none())
+        .collect();
+    match (can.as_slice(), paired.as_slice()) {
+        ([], []) => Err("To send files, pair a device on the Devices page.".into()),
+        ([], [only]) => {
+            let why = send_file_block(snapshot, only).unwrap_or_default();
+            Err(format!("Cannot send to {} now. {why}.", only.peer.name))
+        }
+        ([], _) => Err("No paired device can receive a file now.".into()),
+        ([only], _) => Ok(vec![(only.peer.id, SEND_FILE.into())]),
+        (many, _) => {
+            let label = |p: &&&PeerInfo| {
+                let name = short_name(&p.peer.name, SHORT_NAME);
+                (p.peer.id, format!("Send a file to {name}…"))
+            };
+            Ok(many.iter().map(label).collect())
+        }
+    }
+}
+
+/// How long a message stays that says that something went well.
+pub const NOTICE_TIME: Duration = Duration::from_secs(8);
+/// Files a message names with why they were not sent; the page has them all.
+const NOTICE_FILES: usize = 5;
+
+/// The files of one choice sent to a device, followed from their `file send`
+/// lines to their end (D74).
+pub struct SentFiles {
+    pub peer: DeviceId,
+    files: Vec<SentFile>,
+    ended: Option<Instant>,
+}
+
+struct SentFile {
+    /// Its `file send` line, which the reply names.
+    line: String,
+    /// The transfer, once the service answered.
+    id: Option<u32>,
+    /// The transfer in the last snapshot; kept when it ended, since the list
+    /// can be cleared.
+    last: Option<TransferInfo>,
+}
+
+/// What a followed send says now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendNotice {
+    pub text: String,
+    /// Why files were not sent.
+    pub detail: Option<String>,
+    pub error: bool,
+    pub running: bool,
+}
+
+impl SentFiles {
+    pub fn new(peer: DeviceId) -> SentFiles {
+        SentFiles {
+            peer,
+            files: Vec::new(),
+            ended: None,
+        }
+    }
+
+    pub fn add(&mut self, send: &Command) {
+        self.files.push(SentFile {
+            line: send.line(),
+            id: None,
+            last: None,
+        });
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    pub fn is_running(&self) -> bool {
+        let ended = |f: &SentFile| f.last.as_ref().is_some_and(|t| t.state.is_finished());
+        !self.files.iter().all(ended)
+    }
+
+    /// The reply to a `file send` line: the number of its transfer, `None` if
+    /// there is none. `false`: the line is not one of these files.
+    pub fn answered(&mut self, line: &str, id: Option<u32>) -> bool {
+        let open = |f: &SentFile| f.id.is_none() && f.line == line;
+        let Some(at) = self.files.iter().position(open) else {
+            return false;
+        };
+        match id {
+            Some(id) => self.files[at].id = Some(id),
+            None => drop(self.files.remove(at)),
+        }
+        true
+    }
+
+    /// The connection is gone, and with it the replies still due.
+    pub fn forget_unanswered(&mut self) {
+        self.files.retain(|f| f.id.is_some());
+    }
+
+    /// Takes in the transfers of a snapshot that arrived at `now`.
+    pub fn update(&mut self, snapshot: &Snapshot, now: Instant) {
+        let mine = |t: &&TransferInfo| t.peer == self.peer && t.direction == Direction::Outgoing;
+        self.files.retain_mut(|f| {
+            let Some(id) = f.id else { return true };
+            let found = (snapshot.transfers.iter().filter(mine)).find(|t| t.id == id);
+            match (&mut f.last, found) {
+                (Some(last), _) if last.state.is_finished() => {}
+                (last, Some(t)) => *last = Some(t.clone()),
+                // The service ended without saving it.
+                (Some(last), None) => last.state = TransferState::Failed(Problem::Shutdown),
+                (None, None) => return false,
+            }
+            true
+        });
+        if self.ended.is_none() && !self.is_running() {
+            self.ended = Some(now);
+        }
+    }
+
+    /// Its result went well and was there long enough.
+    pub fn expired(&self, now: Instant) -> bool {
+        self.goes_away() && self.ended.is_some_and(|at| now >= at + NOTICE_TIME)
+    }
+
+    /// Its result is on screen and goes away by itself.
+    pub fn fades(&self, now: Instant) -> bool {
+        self.ended.is_some() && self.goes_away() && !self.expired(now)
+    }
+
+    fn goes_away(&self) -> bool {
+        !self.files.iter().any(SentFile::failed)
+    }
+
+    /// The message about them, or `None` before the first snapshot that has
+    /// them.
+    pub fn notice(&self, s: &Snapshot, os: &str) -> Option<SendNotice> {
+        let peer = peer_name(s, &self.peer);
+        let count = self.files.len();
+        let known = || self.files.iter().filter_map(|f| f.last.as_ref());
+        let sent = known().filter(|t| t.state == TransferState::Sent).count();
+        let running = self.is_running();
+        // As its row on the page says it.
+        let why = |t: &TransferInfo| {
+            let now = Now {
+                ms: 0,
+                tz: TimeZone::UTC,
+            };
+            file_row(s, t, &now, os).detail
+        };
+        let first = known().next()?;
+        let name = short_name(&first.name, SHORT_NAME);
+        let (text, detail) = match first.state {
+            _ if count > 1 && running => {
+                let text = format!("Sending {count} files to {peer}: {sent} of {count} sent");
+                (text, None)
+            }
+            _ if count > 1 && sent == count => (format!("Sent {count} files to {peer}"), None),
+            _ if count > 1 => {
+                let mut lines: Vec<String> = known()
+                    .filter(|t| t.state != TransferState::Sent)
+                    .map(|t| format!("{}: {}", short_name(&t.name, SHORT_NAME), why(t)))
+                    .collect();
+                let more = lines.len().saturating_sub(NOTICE_FILES);
+                if more > 0 {
+                    lines.truncate(NOTICE_FILES);
+                    lines.push(format!("and {more} more"));
+                }
+                let text = format!("{sent} of {count} files were sent to {peer}");
+                (text, Some(lines.join("\n")))
+            }
+            TransferState::Running => {
+                let percent = percent(first.done, first.size);
+                (format!("Sending {name} to {peer}: {percent}%"), None)
+            }
+            TransferState::Waiting => {
+                let why = why(first).replacen("Waiting", "waits", 1);
+                (format!("{name} {why}"), None)
+            }
+            TransferState::Sent | TransferState::Saved => (format!("Sent {name} to {peer}"), None),
+            TransferState::Cancelled { .. } => (format!("{name} was cancelled"), Some(why(first))),
+            TransferState::Refused(_) | TransferState::Failed(_) => {
+                (format!("{name} was not sent"), Some(why(first)))
+            }
+        };
+        Some(SendNotice {
+            text,
+            detail,
+            error: !running && self.files.iter().any(SentFile::failed),
+            running,
+        })
+    }
+}
+
+impl SentFile {
+    /// It ended without arriving, and not because it was cancelled here.
+    fn failed(&self) -> bool {
+        self.last.as_ref().is_some_and(|t| {
+            matches!(
+                t.state,
+                TransferState::Refused(_)
+                    | TransferState::Failed(_)
+                    | TransferState::Cancelled { by_peer: true }
+            )
+        })
+    }
+}
+
+/// The most characters of a file name in the tray's lines and tooltip and in
+/// messages.
 const SHORT_NAME: usize = 40;
 
 /// `name` in at most `max` characters (`max` at least 3): cut in the middle
@@ -3654,6 +3945,10 @@ pub(crate) mod tests {
                 protocol_minor: 3,
             }),
         }
+    }
+
+    pub(crate) fn online_mac() -> PeerInfo {
+        peer(MAC, "Mac", true)
     }
 
     pub(crate) fn snapshot(peers: Vec<PeerInfo>) -> Snapshot {
@@ -5487,7 +5782,22 @@ pub(crate) mod tests {
         assert_eq!(last_line(" \n"), None);
     }
 
-    fn transfer(id: u32, direction: Direction, name: &str, state: TransferState) -> TransferInfo {
+    /// 22 Dec 2026, 12:00 UTC.
+    const NOON: u64 = 1_797_940_800_000;
+
+    fn noon() -> Now {
+        Now {
+            ms: NOON,
+            tz: TimeZone::UTC,
+        }
+    }
+
+    pub(crate) fn transfer(
+        id: u32,
+        direction: Direction,
+        name: &str,
+        state: TransferState,
+    ) -> TransferInfo {
         TransferInfo {
             id,
             peer: DeviceId([MAC; 32]),
@@ -5496,12 +5806,13 @@ pub(crate) mod tests {
             size: 3_400_000_000,
             done: 1_200_000_000,
             state,
+            at_ms: NOON - 3_600_000,
             file: None,
             detail: None,
         }
     }
 
-    /// The Files card of the mockup (screen 12), each row from its state.
+    /// The files of the Clipboard page, each row from its state.
     #[test]
     fn file_rows_say_what_happened_on_each_end() {
         use Direction::{Incoming, Outgoing};
@@ -5510,6 +5821,7 @@ pub(crate) mod tests {
         let downloads = std::path::PathBuf::from("/home/user/Downloads");
         let mut receiving = transfer(7, Incoming, "holiday.mov", Running);
         receiving.file = Some(downloads.join("holiday.mov"));
+        receiving.at_ms = NOON - 1_000;
         let mut received = transfer(5, Incoming, "report.pdf", Saved);
         received.file = Some(downloads.join("report (1).pdf"));
         let mut wrote = transfer(4, Incoming, "data.bin", Failed(Problem::WriteFailed));
@@ -5525,7 +5837,7 @@ pub(crate) mod tests {
             wrote,
             transfer(9, Outgoing, "old.txt", Failed(Problem::OlderVersion)),
         ];
-        let rows = file_rows(&s, &DeviceId([MAC; 32]), "windows");
+        let rows = file_rows(&s, &noon(), "windows");
         let text: Vec<(&str, &str, bool)> = rows
             .iter()
             .map(|r| (r.title.as_str(), r.detail.as_str(), r.warn))
@@ -5534,32 +5846,32 @@ pub(crate) mod tests {
             text,
             [
                 (
-                    "Receiving holiday.mov",
-                    "1.2 of 3.4 GB · saved as holiday.mov in Downloads when complete",
+                    "Receiving holiday.mov from MacBook Pro",
+                    "1.2 of 3.4 GB · 35% · saved as holiday.mov in Downloads when complete",
                     false
                 ),
                 (
-                    "Sending slides.key",
+                    "Sending slides.key to MacBook Pro",
                     "Waiting: one file at a time to each device",
                     false
                 ),
                 (
-                    "Received report.pdf",
+                    "Received report.pdf from MacBook Pro",
                     "Saved as report (1).pdf: a file named report.pdf was already there",
                     false
                 ),
                 (
-                    "Sent notes.txt",
+                    "Sent notes.txt to MacBook Pro",
                     "Saved on MacBook Pro, in its receiving folder",
                     false
                 ),
                 (
-                    "budget.xlsx was not sent",
+                    "budget.xlsx was not sent to MacBook Pro",
                     "Not allowed: on MacBook Pro, allow Desktop PC to send files",
                     true
                 ),
                 (
-                    "backup.zip was not received",
+                    "backup.zip was not received from MacBook Pro",
                     "Larger than the 4 GB this PC takes (Settings)",
                     true
                 ),
@@ -5569,12 +5881,12 @@ pub(crate) mod tests {
                     false
                 ),
                 (
-                    "data.bin was not received",
+                    "data.bin was not received from MacBook Pro",
                     "It could not be written: disk full; the partial file was deleted",
                     true
                 ),
                 (
-                    "old.txt was not sent",
+                    "old.txt was not sent to MacBook Pro",
                     "MacBook Pro's version cannot receive files",
                     true
                 ),
@@ -5591,14 +5903,190 @@ pub(crate) mod tests {
         assert_eq!(rows[2].reveal, Some(downloads.join("report (1).pdf")));
         assert!(rows[2..].iter().all(|r| r.cancel.is_none()));
         assert!(rows.iter().filter(|r| r.reveal.is_some()).count() == 1);
-        assert!(finished_files(&s, &DeviceId([MAC; 32])));
-        assert!(file_rows(&s, &DeviceId([LINUX; 32]), "windows").is_empty());
+        assert!(rows[..2].iter().all(|r| r.when.is_empty()));
+        assert!(rows[2..].iter().all(|r| r.when == "11:00"));
         // A name the receiver had to change is saved under its own leaf.
         let mut renamed = transfer(1, Incoming, "CON", Saved);
         renamed.file = Some(downloads.join("_CON"));
         s.transfers = vec![renamed];
-        let row = &file_rows(&s, &DeviceId([MAC; 32]), "macos")[0];
+        let row = &file_rows(&s, &noon(), "macos")[0];
         assert_eq!(row.detail, "Saved in Downloads as _CON");
+    }
+
+    #[test]
+    fn a_long_send_says_its_speed_and_the_time_left() {
+        let mut s = snapshot(vec![peer(MAC, "Mac", true)]);
+        let mut detail = |done, size, ran_ms| {
+            let mut t = transfer(1, Direction::Outgoing, "a", TransferState::Running);
+            (t.done, t.size, t.at_ms) = (done, size, NOON - ran_ms);
+            s.transfers = vec![t];
+            file_rows(&s, &noon(), "windows")[0].detail.clone()
+        };
+        let gb = 1_000_000_000;
+        assert_eq!(
+            detail(1_200_000_000, 10 * gb, 26_667),
+            "1.2 of 10 GB · 12% · 45 MB/s · 4 min left"
+        );
+        assert_eq!(
+            detail(9 * gb, 10 * gb, 90_000),
+            "9.0 of 10 GB · 90% · 100 MB/s · 10 s left"
+        );
+        assert_eq!(
+            detail(gb, 61 * gb, 100_000),
+            "1.0 of 61 GB · 1% · 10 MB/s · 1 h 40 min left"
+        );
+        // Too soon to say, nothing moved yet, and an older service.
+        assert_eq!(detail(gb, 10 * gb, 1_999), "1.0 of 10 GB · 10%");
+        assert_eq!(detail(0, 10 * gb, 9_000), "0 B of 10 GB · 0%");
+        assert_eq!(detail(gb, 10 * gb, NOON), "1.0 of 10 GB · 10%");
+    }
+
+    #[test]
+    fn times_of_today_are_clock_times_in_the_zone_of_the_reader() {
+        let at = |ms: u64, hours| {
+            let tz = TimeZone::fixed(jiff::tz::offset(hours));
+            Now { ms: NOON, tz }.label(ms)
+        };
+        assert_eq!(at(NOON - 3_600_000, 0), "11:00");
+        assert_eq!(at(NOON - 13 * 3_600_000, 0), "21 Dec 2026");
+        assert_eq!(at(NOON - 13 * 3_600_000, 2), "01:00");
+        assert_eq!(at(0, 0), "");
+    }
+
+    /// The numbers of a followed send and what its message says.
+    #[test]
+    fn a_followed_send_ends_with_its_result() {
+        use Direction::Outgoing;
+        use TransferState::*;
+        let mut s = snapshot(vec![peer(MAC, "MacBook", true)]);
+        let mac = DeviceId([MAC; 32]);
+        let begun = Instant::now();
+        let send = |names: &[&str]| {
+            let mut sent = SentFiles::new(mac);
+            for (i, name) in names.iter().enumerate() {
+                let path = format!("/tmp/{name}");
+                let command = send_file_command(mac, Path::new(&path)).unwrap();
+                sent.add(&command);
+                assert!(sent.answered(&command.line(), Some(i as u32 + 1)));
+            }
+            sent
+        };
+        let mut say = |sent: &mut SentFiles, states: &[(&str, TransferState)]| {
+            let list = states.iter().enumerate();
+            s.transfers = list
+                .map(|(i, (name, state))| transfer(i as u32 + 1, Outgoing, name, *state))
+                .collect();
+            sent.update(&s, begun);
+            let n = sent.notice(&s, "windows").unwrap();
+            assert_eq!(n.running, sent.is_running());
+            (n.text, n.detail.unwrap_or_default(), n.error)
+        };
+        let ok = |text: &str| (text.to_string(), String::new(), false);
+        let later = begun + Duration::from_secs(8);
+
+        let mut one = send(&["holiday.mov"]);
+        assert!(one.notice(&snapshot(Vec::new()), "windows").is_none());
+        assert_eq!(
+            say(&mut one, &[("holiday.mov", Waiting)]),
+            ok("holiday.mov waits: one file at a time to each device")
+        );
+        assert_eq!(
+            say(&mut one, &[("holiday.mov", Running)]),
+            ok("Sending holiday.mov to MacBook: 35%")
+        );
+        assert!(!one.expired(later));
+        assert_eq!(
+            say(&mut one, &[("holiday.mov", Sent)]),
+            ok("Sent holiday.mov to MacBook")
+        );
+        // "Clear finished" takes the row, not the message; its time does.
+        assert_eq!(say(&mut one, &[]), ok("Sent holiday.mov to MacBook"));
+        assert!(!one.expired(later - Duration::from_millis(1)));
+        assert!(one.expired(later));
+
+        for (state, why) in [
+            (
+                Refused(Problem::NotAllowed),
+                "Not allowed: on MacBook, allow Desktop PC to send files",
+            ),
+            (Failed(Problem::Disconnected), "The connection ended"),
+        ] {
+            let mut failed = send(&["holiday.mov"]);
+            assert_eq!(
+                say(&mut failed, &[("holiday.mov", state)]),
+                ("holiday.mov was not sent".into(), why.into(), true)
+            );
+            assert!(!failed.expired(later), "it stays");
+        }
+        let mut cancelled = send(&["holiday.mov"]);
+        let here = Cancelled { by_peer: false };
+        assert_eq!(
+            say(&mut cancelled, &[("holiday.mov", here)]),
+            (
+                "holiday.mov was cancelled".into(),
+                "Cancelled here".into(),
+                false
+            )
+        );
+        assert!(cancelled.expired(later));
+
+        let mut three = send(&["a", "b", "c"]);
+        assert_eq!(
+            say(&mut three, &[("a", Sent), ("b", Running), ("c", Waiting)]),
+            ok("Sending 3 files to MacBook: 1 of 3 sent")
+        );
+        assert_eq!(
+            say(
+                &mut three,
+                &[("a", Sent), ("b", Failed(Problem::ReadFailed)), ("c", Sent)]
+            ),
+            (
+                "2 of 3 files were sent to MacBook".into(),
+                "b: The file changed or could not be read".into(),
+                true
+            )
+        );
+        let mut three = send(&["a", "b", "c"]);
+        assert_eq!(
+            say(&mut three, &[("a", Sent), ("b", Sent), ("c", Sent)]),
+            ok("Sent 3 files to MacBook")
+        );
+
+        // A service that was killed knows nothing of a running file.
+        let mut lost = send(&["holiday.mov"]);
+        say(&mut lost, &[("holiday.mov", Running)]);
+        assert_eq!(
+            say(&mut lost, &[]),
+            (
+                "holiday.mov was not sent".into(),
+                "The background service stopped".into(),
+                true
+            )
+        );
+    }
+
+    #[test]
+    fn the_page_offers_each_device_that_can_receive_or_says_why_none() {
+        let labels = |s: &Snapshot| {
+            send_targets(s).map(|list| list.into_iter().map(|(_, l)| l).collect::<Vec<_>>())
+        };
+        let mac = |online| peer(MAC, "Mac", online);
+        assert_eq!(
+            labels(&snapshot(vec![mac(true), peer(LINUX, "Linux", false)])),
+            Ok(vec!["Send a file…".to_string()])
+        );
+        assert_eq!(
+            labels(&snapshot(vec![mac(true), peer(LINUX, "Linux", true)])),
+            Ok(vec![
+                "Send a file to Linux…".to_string(),
+                "Send a file to Mac…".to_string()
+            ])
+        );
+        assert_eq!(
+            labels(&snapshot(vec![mac(false)])),
+            Err("Cannot send to Mac now. The device is offline.".to_string())
+        );
+        assert!(labels(&snapshot(Vec::new())).unwrap_err().contains("pair"));
     }
 
     #[test]
@@ -5752,7 +6240,7 @@ pub(crate) mod tests {
         assert!(!tray_status(ServiceView::Stopped).1);
     }
     /// The review's cases: a name made to hide its real extension keeps it
-    /// wherever the app shortens it, and the Files card shows it whole.
+    /// wherever the app shortens it, and the Clipboard page shows it whole.
     #[test]
     fn shortened_names_keep_their_extension() {
         let padded = format!("{}.pdf.exe", "a".repeat(60));
@@ -5797,7 +6285,7 @@ pub(crate) mod tests {
             line.is_some_and(|l| l.contains(".pdf.exe from Mac")),
             "{line:?}"
         );
-        let row = &file_rows(&s, &DeviceId([MAC; 32]), "windows")[0];
-        assert_eq!(row.title, format!("Receiving {padded}"));
+        let row = &file_rows(&s, &noon(), "windows")[0];
+        assert_eq!(row.title, format!("Receiving {padded} from Mac"));
     }
 }
