@@ -538,6 +538,7 @@ impl Inner {
         let Some(injector) = injector.as_mut() else {
             return;
         };
+        self.note_own_input();
         if let Err(e) = injector.inject(&event) {
             if self.inject_warned.swap(true, Ordering::Relaxed) {
                 debug!("input injection failed: {e}");

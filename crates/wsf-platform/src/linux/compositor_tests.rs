@@ -700,6 +700,98 @@ fn x11_places_windows() {
     let _ = std::fs::remove_dir_all(home);
 }
 
+/// The output goes on again, the inhibitor holds off what counts as idle, and
+/// how long nobody touched anything is told all the same.
+#[test]
+#[ignore = "needs the private headless sway of scripts/linux-wlroots-test.sh"]
+fn wlroots_sway_wakes_and_stays_awake() {
+    use super::wlroots::{ANSWER, bind, open, roundtrip};
+    use crate::linux_place::GET_OUTPUTS;
+    use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1::ExtIdleNotifierV1;
+
+    if !gate("WSF_WLROOTS_TESTS") {
+        return;
+    }
+    let until = |what: &str, done: &mut dyn FnMut() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    let awake = super::keep_awake("a test").unwrap();
+    // What an idle daemon sees, such as swayidle.
+    let (connection, mut queue, mut state) = open().unwrap();
+    let notifier = bind::<ExtIdleNotifierV1>(&queue, &state, 1..=2).unwrap();
+    let seat = bind::<WlSeat>(&queue, &state, 1..=7).unwrap();
+    notifier.get_idle_notification(100, &seat, &queue.handle(), ());
+    let mut daemon_idle = || {
+        roundtrip(&connection, &mut queue, &mut state, ANSWER).unwrap();
+        state.quiet_since.is_some()
+    };
+
+    // Our own inhibitor is no input: two devices would keep each other awake
+    // for ever.
+    let presence = super::Presence::new();
+    let quiet = Duration::from_secs(5);
+    if notifier.version() >= 2 {
+        until("a quiet seat", &mut || {
+            presence.idle().is_some_and(|idle| idle >= quiet)
+        });
+        assert!(!daemon_idle(), "the inhibitor holds nothing off");
+        let mut injector = super::wlroots::Wlroots::connect().unwrap().unwrap();
+        injector
+            .inject(&InjectEvent::MoveTo { x: 30, y: 20 })
+            .unwrap();
+        until("input", &mut || presence.idle() == Some(Duration::ZERO));
+    } else {
+        println!("no idle time on this sway: ext-idle-notify version 1");
+        assert_eq!(presence.idle(), None);
+    }
+    drop(awake);
+    until("idle", &mut daemon_idle);
+
+    let socket = PathBuf::from(std::env::var_os("SWAYSOCK").unwrap());
+    let ask = |kind, text: &str| super::desktop::sway_request(&socket, kind, text).unwrap();
+    let on = || ask(GET_OUTPUTS, "")[0]["power"].as_bool().unwrap();
+    sway_success(&ask(RUN_COMMAND, "output * power off")).unwrap();
+    until("the output to go off", &mut || !on());
+    super::wake_display().unwrap();
+    until("the output to go on", &mut || on());
+}
+
+/// The X server's screen saver ends, and it tells since when nobody touched
+/// anything.
+#[test]
+#[ignore = "needs the private X server of scripts/linux-wlroots-test.sh"]
+fn x11_wakes() {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::screensaver::{ConnectionExt as _, State};
+    use x11rb::protocol::xproto::{ConnectionExt as _, ScreenSaver};
+
+    if !gate("WSF_X11_TESTS") {
+        return;
+    }
+    let (conn, screen) = x11rb::connect(None).unwrap();
+    let root = conn.setup().roots[screen].root;
+    let state = || {
+        let info = conn.screensaver_query_info(root).unwrap();
+        State::from(info.reply().unwrap().state)
+    };
+    conn.force_screen_saver(ScreenSaver::ACTIVE)
+        .unwrap()
+        .check()
+        .unwrap();
+    assert_eq!(state(), State::ON);
+    let presence = super::Presence::new();
+    std::thread::sleep(Duration::from_millis(50));
+    let idle = presence.idle().unwrap();
+    assert!(idle >= Duration::from_millis(50), "{idle:?}");
+    super::wake_display().unwrap();
+    assert_ne!(state(), State::ON);
+}
+
 /// Injection through the wlroots devices into a window of this test, then
 /// placement of it, on the private sway.
 #[test]

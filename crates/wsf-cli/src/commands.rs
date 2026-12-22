@@ -86,7 +86,7 @@ fn describe_ownership(node: &Node) -> String {
 fn describe_permissions(peer: &PairedPeer) -> String {
     let word = |allowed| if allowed { "allowed" } else { "denied" };
     format!(
-        "control {} view {} extend {} clipboard {} audio {} microphone {} contexts {} files {}",
+        "control {} view {} extend {} clipboard {} audio {} microphone {} contexts {} files {} awake {}",
         word(peer.allow_control),
         word(peer.allow_view),
         word(peer.allow_extend),
@@ -94,7 +94,8 @@ fn describe_permissions(peer: &PairedPeer) -> String {
         word(peer.allow_audio),
         word(peer.allow_microphone),
         word(peer.allow_contexts),
-        word(peer.allow_files)
+        word(peer.allow_files),
+        word(peer.allow_awake)
     )
 }
 
@@ -333,6 +334,10 @@ pub fn describe_event(node: &Node, event: &NodeEvent) -> (LineKind, String) {
                 Some(peer) => format!("clipboard: {kind} not sent to {peer}: {why}"),
             });
             (Clipboard, text.unwrap_or_default())
+        }
+        NodeEvent::WakeRequested { id } => {
+            let peer = describe_peer(node, *id);
+            (Displays, format!("{peer} woke the display of this device"))
         }
     }
 }
@@ -1214,7 +1219,8 @@ pub const HELP: &str = "commands:
   accept [secs]             open the pairing window (default 120 s)
   unpair <id-prefix>        remove a paired device
   ping <id-prefix> [count]  measure round-trip time
-  allow <id-prefix> [control|view|extend|clipboard|audio|microphone|contexts|files]
+  allow <id-prefix> [control|view|extend|clipboard|audio|microphone|contexts|
+                            files|awake]
                             let the device control this keyboard and mouse
                             (default), view the screens, add virtual displays
                             and view those, share the clipboard (text with its
@@ -1224,8 +1230,13 @@ pub const HELP: &str = "commands:
                             or save, switch, rename and delete this device's
                             parts of contexts that name it (and run the
                             actions this device saved in them), or send files,
-                            saved in the receiving folder without a question
-  deny <id-prefix> [control|view|extend|clipboard|audio|microphone|contexts|files]
+                            saved in the receiving folder without a question,
+                            or stay awake together: this device does not lock
+                            from inactivity while the other is in use, and tells
+                            it when it is in use itself (both ways, only while
+                            the device allows this one too)
+  deny <id-prefix> [control|view|extend|clipboard|audio|microphone|contexts|
+                            files|awake]
                             withdraw that (takes effect at once)
   place <id-prefix> left|right|above|below  where the device sits
   unplace <id-prefix>       remove the placement
@@ -1244,6 +1255,8 @@ pub const HELP: &str = "commands:
   control <id-prefix>       control the device (needs its permission)
   stop                      stop controlling
   release                   end the control of this device by a peer
+  wake <id-prefix>          turn the device's display on (needs its `control` or
+                            `awake` permission; it says nothing back)
   view <id-prefix> on <n> [WxH[@Hz][x2]]  show a new virtual display of the
                             device on local screen n, by default of its size at
                             60 Hz; x2: HiDPI (needs its `extend` permission)
@@ -1439,6 +1452,7 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
         ("control", [prefix]) => node.control(node.resolve(prefix)?)?,
         ("stop", []) => node.stop_control()?,
         ("release", []) => node.release()?,
+        ("wake", [prefix]) => node.wake(node.resolve(prefix)?).await?,
         ("view", [prefix, "on", number, what @ ..]) => view(svc, prefix, number, what)?,
         ("unview", [number]) => node.unview(&screen_number(&node.screens().0, number)?)?,
         ("displays", []) => print_displays(&mut out, node),

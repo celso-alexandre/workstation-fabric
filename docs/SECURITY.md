@@ -71,6 +71,7 @@ has not been audited by a third party.
 | A paired peer filling the disk or lying about a file | A largest file setting (4 GB by default), at least 2 GB left free after the files still arriving, one file at a time per peer and 4 in all, 30 s without data fails; more or fewer bytes than offered fail; partial files are always deleted |
 | A peer probing the receiving folder | Replies carry a small reason, never the saved name, a path or an error text |
 | A paired peer listening to this device | Hearing its system audio needs the per-peer `allow_audio` permission, its microphone `allow_microphone`. Both are off by default, never granted by pairing and independent of each other and of the rest. Requests without them are rejected `NotAllowed` |
+| A paired peer keeping this device unlocked, or learning when it is used | Both need the per-peer `allow_awake` permission, off by default, never granted by pairing, and nothing is sent unless both devices allow each other. A message holds for 60 s; it holds nothing while the screen is locked and stops no lock by hand or policy. See "Staying awake together" |
 | A device pushing sound onto a speaker | Only the listener starts a stream; a media connection is taken only for a stream number it waits for, from the peer it asked, once |
 | Hostile audio datagrams from a paired peer | Datagrams of at most 2568 bytes, nothing after the message, packets of 1 to 1276 bytes; a packet is decoded only after its TOC byte says one 10 ms frame, and the output is bounded (see "Audio streams") |
 | Sound relayed or looping between devices | Received audio is only played, never sent on; system audio capture must leave out what `wsf` plays, and a device that cannot does not offer it |
@@ -174,7 +175,10 @@ cannot tell a mapped key from a pressed one.
 - `SendInput` cannot inject into elevated windows (UIPI) or the secure
   desktop (UAC prompts, lock and login screens). UIPI failures are silent,
   so the injector reports `SendInput` accepting fewer events than sent as an
-  error, logged once per episode. A signed UIAccess build or a service would
+  error, logged once per episode. On the lock screen's password page it reports
+  success and nothing arrives (Windows 11, 26100.1742, in a virtual machine); the
+  picture before that page is on the user's desktop, so input reaches it and
+  dismisses it. A signed UIAccess build or a service would
   be needed and is out of scope.
 - AltGr arrives as a fake left Ctrl (scan code bit 0x200) plus right Alt.
   The fake Ctrl is never forwarded; its release is swallowed exactly when its
@@ -214,7 +218,12 @@ cannot tell a mapped key from a pressed one.
   bindings do not expose `IsSecureEventInputEnabled`, so the adapter cannot
   say which app holds it. Whether posted keys reach secure fields on a
   controlled Mac is untested.
-- Nothing reaches the login window or lock screen (assumed; untested).
+- The lock screen: keys typed by a peer with the `control` permission do reach it,
+  by reports of others on macOS 26 and 27. Not tested with `wsf`. They reported too
+  that a right password is refused while macOS sees no active user, so `wsf` declares
+  one while it injects (`IOPMAssertionDeclareUserActivity`). Whoever may control this
+  Mac can then unlock it, if they know the password. Whether anything reaches the
+  login window after a start is not known.
 
 ### macOS display streaming (Phase 3d)
 
@@ -490,12 +499,35 @@ picture. The request ends with the last stream and episode, and when `wsf`
 quits or dies. It is visible: on Windows `powercfg /requests`, run from an
 administrator prompt (it refuses otherwise), lists a display and a system
 request of `wsf.exe` with the reason "Workstation Fabric is showing or
-streaming a display, or a device is controlled", and on macOS
+streaming a display, or a device is controlled or in use", and on macOS
 `pmset -g assertions` lists a `PreventUserIdleDisplaySleep` assertion with
 that name. On Linux it is an Inhibit request through the desktop portal
-(D46). It does not stop the user from locking the screen or putting the
-device to sleep. Compiled on Windows and Linux and type-checked on macOS; not
-tried in a session.
+(D46), or on sway, Hyprland and other wlroots compositors an idle inhibitor
+(D84), which they do not show anywhere. It does not stop the user from locking the
+screen or putting the device to sleep. Compiled on Windows and Linux and
+type-checked on macOS; the inhibitor tested on a private sway, the rest not tried
+in a session.
+
+### Staying awake together, and waking a display (D84)
+
+- **What a peer can do with `awake`**: keep this device from locking and blanking by
+  inactivity for as long as it says that it is in use, and turn its display on. Off
+  by default and never granted by pairing. A device that is trusted with it and lies
+  can hold this one unlocked while nobody is there, so give it only to devices whose
+  user you trust with an open screen.
+- **What it cannot do**: nothing stops a lock by hand, by a lid, by a policy, or
+  Windows' machine inactivity limit. A device that is locked is not held awake, and
+  nothing unlocks one. `deny` and unpairing end it at once; a peer that goes away is
+  forgotten within a minute.
+- **What this device tells**: a peer it allows `awake` hears every 20 s that this
+  device is in use, and nothing while it is not. So it can tell when somebody works
+  here. No keys, times or programs are sent. While no peer is allowed, nothing about
+  the lock or the idle time is even read.
+- **Waking** is also open to peers with `control`, whose input would do it anyway. It
+  turns the display on and shows what is there, the lock screen if it is locked.
+  Every request is a line in the console and the app's event list.
+- On Linux a locker that tells neither its desktop nor logind (swaylock started by
+  hand, for instance) is not noticed. What a peer in use holds awake there may be a lock screen.
 
 ### Screens of X11 sessions, extra outputs (D83)
 

@@ -8,7 +8,8 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use clap::{ArgAction, Args, Parser, Subcommand};
@@ -21,8 +22,8 @@ use wsf_core::kvm::Ownership;
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{DisplayHost, DisplayViewer, SyntheticHost, SyntheticViewer};
 use wsf_core::{
-    DEFAULT_PORT, DeviceId, DisplayState, Identity, Node, NodeConfig, TrustStore, discovery,
-    lock_home,
+    ControlRole, DEFAULT_PORT, DeviceId, DisplayState, Identity, Node, NodeConfig, NodeEvent,
+    TrustStore, discovery, lock_home,
 };
 
 use crate::commands::{describe_discovered, list, prompt_line};
@@ -30,6 +31,12 @@ use crate::service::Service;
 
 /// How often the screen layout is re-read.
 const SCREEN_POLL: Duration = Duration::from_secs(2);
+/// How often this device looks whether it is in use, for the devices that stay
+/// awake together with it.
+const PRESENCE_POLL: Duration = Duration::from_secs(5);
+/// How often it says so while it is, and tells the OS again that a user is
+/// active while such a device is. A third of what one announcement lasts.
+const PRESENCE_REPEAT: Duration = Duration::from_secs(20);
 
 #[derive(Parser)]
 #[command(name = "wsf", version, about = "Workstation Fabric node")]
@@ -417,6 +424,7 @@ async fn serve(
     let forward = tokio::spawn(svc.clone().forward_node_events(node.subscribe()));
     let poll = needs_screens.then(|| tokio::spawn(poll_screens(svc.clone(), args.test_display)));
     let awake = tokio::spawn(keep_awake(svc.clone()));
+    let wake = tokio::spawn(wake_display(svc.clone(), node.subscribe()));
     let control = tokio::spawn(accept_clients(listener, svc.clone()));
     println!("listening {}", node.local_addr());
     println!("id {} {}", node.id(), node.name());
@@ -439,6 +447,7 @@ async fn serve(
     println!("stopped");
     forward.abort();
     awake.abort();
+    wake.abort();
     if let Some(poll) = poll {
         poll.abort();
     }
@@ -652,6 +661,11 @@ async fn poll_screens(svc: Service, test: bool) {
     loop {
         tick.tick().await;
         let problem = match wsf_platform::screens() {
+            // macOS may list no screen while its displays sleep. The last known
+            // ones stay, so that the pointer can still cross and wake them.
+            Ok(screens) if screens.is_empty() && !test && !svc.node.screens().0.is_empty() => {
+                continue;
+            }
             Ok(screens) if !screens.is_empty() || !test => {
                 svc.node.set_local_screens(screens.clone());
                 // Asking the viewer can wait for a window that opens.
@@ -685,10 +699,100 @@ async fn poll_screens(svc: Service, test: bool) {
     }
 }
 
+/// Turns the display on when a peer takes control of this device or its user
+/// asks for it, one at a time.
+async fn wake_display(svc: Service, mut events: broadcast::Receiver<NodeEvent>) {
+    let mut waking: Option<tokio::task::JoinHandle<()>> = None;
+    let warned = Arc::new(AtomicBool::new(false));
+    loop {
+        match events.recv().await {
+            Ok(
+                NodeEvent::WakeRequested { .. }
+                | NodeEvent::ControlStarted {
+                    role: ControlRole::Controlled,
+                    ..
+                },
+            ) => {}
+            Err(broadcast::error::RecvError::Closed) => return,
+            _ => continue,
+        }
+        if waking.as_ref().is_some_and(|w| !w.is_finished()) {
+            continue;
+        }
+        let (svc, warned) = (svc.clone(), warned.clone());
+        waking = Some(tokio::task::spawn_blocking(move || {
+            svc.node.note_own_input();
+            if let Err(e) = wsf_platform::wake_display()
+                && !warned.swap(true, Ordering::Relaxed)
+            {
+                svc.line(
+                    LineKind::Displays,
+                    format!("cannot turn the display on: {e}"),
+                );
+            }
+        }));
+    }
+}
+
+/// Whether this device is in use, for the peers allowed `awake`. Nothing is
+/// read while there is none.
+#[derive(Default)]
+struct Watch {
+    presence: Option<wsf_platform::Presence>,
+    checked: Option<Instant>,
+    locked: bool,
+    /// When it last said that it is in use; `None` while it is not.
+    announced: Option<Instant>,
+}
+
+impl Watch {
+    async fn check(&mut self, node: &Node) {
+        if self.checked.is_some_and(|at| at.elapsed() < PRESENCE_POLL) {
+            return;
+        }
+        self.checked = Some(Instant::now());
+        let wanted = node.peers().iter().any(|p| p.peer.allow_awake);
+        if !wanted && self.presence.is_none() {
+            return;
+        }
+        // Each step may wait for the desktop on Linux.
+        let presence = self.presence.take();
+        let read = tokio::task::spawn_blocking(move || {
+            // Dropped here if nobody wants it any more.
+            let presence = presence.filter(|_| wanted);
+            let presence = presence.or_else(|| wanted.then(wsf_platform::Presence::new))?;
+            Some((presence.locked(), presence.idle(), presence))
+        });
+        let Ok(Some((locked, idle, presence))) = read.await else {
+            *self = Watch {
+                checked: self.checked,
+                ..Watch::default()
+            };
+            return;
+        };
+        self.presence = Some(presence);
+        self.locked = locked;
+        if !node.in_use(locked, idle) {
+            self.announced = None;
+        } else if self
+            .announced
+            .is_none_or(|at| at.elapsed() >= PRESENCE_REPEAT)
+        {
+            node.announce_use();
+            self.announced = Some(Instant::now());
+        }
+    }
+}
+
 /// Keeps the screen saver and the display timeout away while a display stream
-/// runs here, as viewer or source, or while a device is controlled.
+/// runs here, as viewer or source, while a device is controlled, or while a
+/// peer that this device stays awake together with is in use. That last one
+/// holds nothing at a lock screen: it would only burn the display. Tells those
+/// peers when this device is in use.
 // ponytail: polled once a second; node events if the delay matters.
 async fn keep_awake(svc: Service) {
+    let mut watch = Watch::default();
+    let mut renewed = Instant::now();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut held = None;
     let mut warned = false;
@@ -698,11 +802,13 @@ async fn keep_awake(svc: Service) {
     loop {
         tick.tick().await;
         let node = &svc.node;
+        watch.check(node).await;
+        let together = node.kept_awake() && !watch.locked;
         let streaming = node
             .displays()
             .iter()
             .any(|d| d.state == DisplayState::Running);
-        let busy = streaming || node.ownership() != Ownership::Local;
+        let busy = streaming || node.ownership() != Ownership::Local || together;
         if !busy {
             asked = false;
             // Taking and dropping it can wait for the desktop portal on Linux.
@@ -713,7 +819,10 @@ async fn keep_awake(svc: Service) {
             asked = true;
             let take = || wsf_platform::keep_awake(KEEP_AWAKE_REASON);
             match tokio::task::spawn_blocking(take).await {
-                Ok(Ok(guard)) => held = Some(guard),
+                Ok(Ok(guard)) => {
+                    held = Some(guard);
+                    renewed = Instant::now();
+                }
                 Ok(Err(e)) if !warned => {
                     svc.line(
                         LineKind::Other,
@@ -724,12 +833,23 @@ async fn keep_awake(svc: Service) {
                 _ => {}
             }
         }
+        if let Some(guard) = &held
+            && together
+            && renewed.elapsed() >= PRESENCE_REPEAT
+        {
+            // Else two Macs could take it for a person's input, each because of
+            // the other, and never lock.
+            if guard.renew() {
+                node.note_own_input();
+            }
+            renewed = Instant::now();
+        }
     }
 }
 
 /// What the OS shows as the reason, for example in `powercfg /requests`.
 const KEEP_AWAKE_REASON: &str =
-    "Workstation Fabric is showing or streaming a display, or a device is controlled";
+    "Workstation Fabric is showing or streaming a display, or a device is controlled or in use";
 
 /// Prints OS permissions the adapters lack (macOS and Linux) and returns the
 /// whole report.

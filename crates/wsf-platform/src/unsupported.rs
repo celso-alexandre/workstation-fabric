@@ -5,6 +5,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::mpsc;
 use wsf_core::audio::AudioHost;
@@ -79,6 +80,37 @@ pub struct KeepAwake {
 /// during a stream or control.
 pub fn keep_awake(_reason: &str) -> Result<KeepAwake> {
     Err(unsupported("keeping the display awake"))
+}
+
+impl KeepAwake {
+    pub fn renew(&self) -> bool {
+        false
+    }
+}
+
+/// Turns the display on.
+pub fn wake_display() -> Result<()> {
+    Err(unsupported("waking the display"))
+}
+
+/// Whether somebody is at this device: nothing says so here.
+pub struct Presence {
+    _private: (),
+}
+
+impl Presence {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Presence {
+        Presence { _private: () }
+    }
+
+    pub fn locked(&self) -> bool {
+        false
+    }
+
+    pub fn idle(&self) -> Option<Duration> {
+        None
+    }
 }
 
 /// Local actions of contexts: nothing on this OS.

@@ -69,7 +69,7 @@ mod protocol {
 }
 
 /// How long the compositor may take to answer.
-const ANSWER: Duration = Duration::from_secs(2);
+pub(super) const ANSWER: Duration = Duration::from_secs(2);
 /// Largest seat keymap taken; real ones are tens of kilobytes.
 const MAX_KEYMAP: usize = 1 << 20;
 /// `wl_pointer` axis units per wheel step, as wayvnc sends them.
@@ -78,11 +78,11 @@ const STEP: f64 = 15.0;
 /// What this connection knows: the globals, the outputs and the seat's
 /// keyboard as it was at start.
 #[derive(Debug, Default)]
-struct State {
+pub(super) struct State {
     /// Name, interface and version of the globals other than outputs.
     registry: Option<WlRegistry>,
     globals: Vec<(u32, String, u32)>,
-    outputs: Vec<OutputState>,
+    pub(super) outputs: Vec<OutputState>,
     /// The xdg-output manager and its global's name.
     xdg_outputs: Option<(u32, ZxdgOutputManagerV1)>,
     keyboard_capable: bool,
@@ -90,10 +90,16 @@ struct State {
     /// The seat keyboard's locked modifiers, if it said.
     locked: Option<u32>,
     synced: u32,
+    /// For [`super::awake`]: outputs that refused to change their power, since
+    /// when the compositor said that there was no input for a while, and when
+    /// it was last listened to.
+    pub(super) power_refused: usize,
+    pub(super) quiet_since: Option<Instant>,
+    pub(super) read_at: Option<Instant>,
 }
 
 impl State {
-    fn global(&self, interface: &str) -> Option<(u32, u32)> {
+    pub(super) fn global(&self, interface: &str) -> Option<(u32, u32)> {
         let found = self.globals.iter().find(|g| g.1 == interface);
         found.map(|g| (g.0, g.2))
     }
@@ -265,7 +271,11 @@ fn lost(e: impl std::fmt::Display) -> Error {
 
 /// Sends what is queued and handles what the compositor sent, without
 /// waiting for more.
-fn pump(connection: &Connection, queue: &mut EventQueue<State>, state: &mut State) -> Result<()> {
+pub(super) fn pump(
+    connection: &Connection,
+    queue: &mut EventQueue<State>,
+    state: &mut State,
+) -> Result<()> {
     use wayland_client::backend::WaylandError;
     let would_block = |e: &WaylandError| matches!(e, WaylandError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock);
     match connection.flush() {
@@ -283,7 +293,7 @@ fn pump(connection: &Connection, queue: &mut EventQueue<State>, state: &mut Stat
 }
 
 /// A round trip that gives up after `limit`.
-fn roundtrip(
+pub(super) fn roundtrip(
     connection: &Connection,
     queue: &mut EventQueue<State>,
     state: &mut State,
@@ -316,7 +326,7 @@ fn roundtrip(
 
 /// A connection with its globals and outputs, each wait bounded. The
 /// registry stays bound, so later outputs arrive with [`pump`].
-fn open() -> Result<(Connection, EventQueue<State>, State)> {
+pub(super) fn open() -> Result<(Connection, EventQueue<State>, State)> {
     let connection = Connection::connect_to_env()
         .map_err(|e| Error::Unsupported(format!("Wayland: no connection: {e}")))?;
     let mut queue = connection.new_event_queue();
@@ -331,7 +341,7 @@ fn open() -> Result<(Connection, EventQueue<State>, State)> {
 }
 
 /// Binds the global `interface` in `versions`.
-fn bind<I: Proxy + 'static>(
+pub(super) fn bind<I: Proxy + 'static>(
     queue: &EventQueue<State>,
     state: &State,
     versions: std::ops::RangeInclusive<u32>,

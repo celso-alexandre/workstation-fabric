@@ -22,6 +22,7 @@
 //! `linux_state`, `spa`, `convert` and `h264` and is tested on every OS.
 
 mod audio;
+mod awake;
 mod capture;
 mod clipboard;
 #[cfg(test)]
@@ -48,6 +49,7 @@ mod x11_window;
 mod x11_windows;
 
 pub use audio::audio_host;
+pub use awake::{Presence, wake_display};
 pub use capture::{Capture, warp_cursor};
 pub use clipboard::clipboard;
 pub use desktop::desktop;
@@ -452,16 +454,25 @@ fn ask_portal<T: Send>(question: impl AsyncFnOnce() -> ashpd::Result<T> + Send) 
     std::thread::scope(|s| s.spawn(ask).join().ok().flatten())
 }
 
-/// Keeps the screen saver, the display timeout and suspend away through the
-/// Inhibit portal (GNOME, KDE; D46) until it is dropped.
+/// Keeps the screen saver and the display timeout away until it is dropped:
+/// on wlroots compositors with an idle inhibitor, elsewhere, and suspend too,
+/// through the Inhibit portal (GNOME, KDE; D46).
 pub struct KeepAwake {
     request: Option<Request<()>>,
-    /// The portal ends the inhibition when this connection closes.
-    _bus: ashpd::zbus::Connection,
+    /// Either inhibition ends when its connection closes.
+    _bus: Option<ashpd::zbus::Connection>,
+    _inhibitor: Option<wayland_client::Connection>,
 }
 
 /// Keeps the display on and the system awake while the result lives.
 pub fn keep_awake(reason: &str) -> Result<KeepAwake> {
+    if let Some(inhibitor) = awake::inhibitor() {
+        return Ok(KeepAwake {
+            request: None,
+            _bus: None,
+            _inhibitor: Some(inhibitor),
+        });
+    }
     let reason = reason.to_owned();
     let held = ask_portal(async move || {
         let bus = bus().await?;
@@ -475,8 +486,16 @@ pub fn keep_awake(reason: &str) -> Result<KeepAwake> {
     })?;
     Ok(KeepAwake {
         request: Some(request),
-        _bus: bus,
+        _bus: Some(bus),
+        _inhibitor: None,
     })
+}
+
+impl KeepAwake {
+    /// Nothing to repeat here: the inhibition holds by itself.
+    pub fn renew(&self) -> bool {
+        false
+    }
 }
 
 impl Drop for KeepAwake {

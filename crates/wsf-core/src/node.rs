@@ -7,9 +7,11 @@
 //!
 //! Control episodes (input stream, pointer datagrams) live in `input`,
 //! display streams in `display`, audio streams in `audio`, the shared clipboard
-//! in `clipboard` with its history in `history`, workstation contexts in `context`, file transfer in `files`.
+//! in `clipboard` with its history in `history`, workstation contexts in `context`, file transfer in `files`,
+//! staying awake together and waking a display in `awake`.
 
 mod audio;
+mod awake;
 mod clipboard;
 mod context;
 mod desktop;
@@ -337,6 +339,10 @@ pub enum NodeEvent {
         /// Why it did not get to the other clipboard.
         problem: Option<ClipProblem>,
     },
+    /// The user of a peer asks for this device's display to be turned on.
+    WakeRequested {
+        id: DeviceId,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -448,6 +454,9 @@ struct State {
     monitors: Option<(Vec<Monitor>, u64)>,
     /// File transfers and the receiving folder.
     files: files::Files,
+    /// Until when this device stays awake for each peer that said it is in
+    /// use. Counts only while the peer is allowed.
+    awake_until: HashMap<DeviceId, Instant>,
 }
 
 impl State {
@@ -488,6 +497,8 @@ struct Inner {
     can_inject: bool,
     /// An injection failure was logged in this episode.
     inject_warned: AtomicBool,
+    /// When the app last made input here itself. See [`Node::note_own_input`].
+    own_input: Mutex<Option<Instant>>,
     /// Moves the local cursor; set by `attach_capture`.
     warp: Mutex<Option<input::Warp>>,
     /// See [`Node::set_starts_at_edges`].
@@ -622,6 +633,7 @@ impl Node {
                 quiet_wanted: false,
                 monitors: None,
                 files: files::Files::new(&cfg.home, cfg.default_folder),
+                awake_until: HashMap::new(),
             }),
             unauthenticated: Arc::new(Semaphore::new(MAX_UNAUTHENTICATED)),
             next_id: AtomicU64::new(1),
@@ -630,6 +642,7 @@ impl Node {
             can_inject: cfg.injector.is_some(),
             injector: Mutex::new(cfg.injector),
             inject_warned: AtomicBool::new(false),
+            own_input: Mutex::new(None),
             warp: Mutex::new(None),
             starts_at_edges: AtomicBool::new(false),
             can_stream: cfg.display_host.is_some(),
@@ -1820,6 +1833,7 @@ async fn run_session(
             }
             Ok(Control::Screens { screens }) => inner.peer_screens(peer, valid_screens(screens)),
             Ok(Control::Clipboard { share }) => inner.clipboard_offer(peer, share),
+            Ok(Control::Awake { wake }) => inner.on_awake(peer, wake),
             Ok(Control::Goodbye {
                 reason: GoodbyeReason::Shutdown,
             }) => {

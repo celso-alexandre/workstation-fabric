@@ -32,6 +32,8 @@ them. Then you can:
 - **Copy on one, paste on the other**: text, images and files.
 - **Hear one computer on the other's speakers**, or use its microphone.
 - **Send files** between them.
+- **Keep one from locking while you work on the other**, and turn its display on
+  from here.
 - **Save setups as contexts**, such as Work and Gaming, and switch all the
   computers at once.
 
@@ -151,6 +153,8 @@ To take the keyboard and mouse back at any time, press **Ctrl+Alt+Shift+F12**
 | Hear the other computer | Hear this PC's sound | **Sound > System sound**, with its volume and mute |
 | Use the other computer's microphone in a call | Hear this PC's microphone | Under **Sound**, on a Mac first **Install** the virtual microphone. Turn on **Microphone**, change **Speakers** to **Virtual microphone**, then pick **Workstation Fabric Microphone** in the call app. Not on Windows |
 | Send a file | Send files here | **Clipboard > Send a file…**; it lands in Downloads. The page shows the progress and what became of each file |
+| Keep both awake while you use one | Stay awake together, on both computers | Nothing: neither locks from inactivity while the other is in use |
+| Turn its display on | Keyboard & mouse, or Stay awake together | **Devices > Wake**, or push the pointer across |
 | Switch whole setups | May switch contexts here | **Contexts > Save current setup**, then switch there or from the tray |
 
 When you control a Mac from a PC, open **Key maps** and turn on **Ctrl is

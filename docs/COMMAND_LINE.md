@@ -74,6 +74,7 @@ this one, and `deny` takes it back at once:
 | `audio`, `microphone` | Hear this device's sound or its microphone |
 | `files` | Send files here |
 | `contexts` | Switch contexts here |
+| `awake` | Keep this device from locking by inactivity while it is in use, and know when this one is, while it allows this device too |
 
 ## Keyboard and mouse
 
@@ -86,6 +87,16 @@ Keys arrive as the same physical keys. A key map on the controlling device
 changes that for one device: `keymap presets` lists the ready-made ones, `keymap
 <id-prefix> use ctrl-is-command` makes Ctrl copy and paste on a Mac, and `keymap
 <id-prefix> fkeys mac` turns F1 to F12 into the Mac's top-row functions.
+
+## Staying awake together
+
+`allow <id-prefix> awake` on both devices. While somebody uses one of them, the other
+does not lock or turn its display off from inactivity. Locking by hand still works,
+and a locked screen stays locked and may go dark.
+
+`wake <id-prefix>` turns the device's display on. It needs the `awake` or `control`
+permission there and a version newer than 0.4.0 on it, and says nothing back. Taking
+control of a device turns its display on too.
 
 ## Displays
 

@@ -1,6 +1,6 @@
 # Wire protocol
 
-Protocol major version 1, minor version 4. This document describes what is
+Protocol major version 1, minor version 5. This document describes what is
 implemented; change it in the same commit as the code.
 
 Until the first release (0.1.0) the protocol stays at 1.0 even when it
@@ -9,7 +9,8 @@ changes: there are no deployed peers to stay compatible with. Phase 2a added
 requests and media connections, without bumping the minor version. From the
 first release on, the minor version rules below apply: minor version 1 added
 audio streams, minor version 2 workstation contexts, minor version 3 file
-transfer, minor version 4 formatted text, images and files on the clipboard.
+transfer, minor version 4 formatted text, images and files on the clipboard,
+minor version 5 staying awake together and waking a display.
 
 ## Transport
 
@@ -118,6 +119,7 @@ enum Control {
     Goodbye { reason: GoodbyeReason },
     Screens { screens: Vec<ScreenInfo> },   // see "Input"
     Clipboard { share: bool },              // see "Clipboard"
+    Awake { wake: bool },                   // minor 5, see "Awake"
 }
 enum GoodbyeReason { Shutdown, Revoked }
 ```
@@ -149,12 +151,13 @@ in minor version N is sent only when the effective minor version is at least
 N. Variants are only ever appended, never reordered or removed within a major
 version. Receiving an unknown variant is a `PROTOCOL_ERROR`.
 
-The minor version is 4. Minor version 1 added `StreamOpen::Audio`, minor
+The minor version is 5. Minor version 1 added `StreamOpen::Audio`, minor
 version 2 `StreamOpen::Context`, minor version 3 `StreamOpen::File` and minor
 version 4 `StreamOpen::Clip`; a node
 opens such a stream only on a session whose peer announced at least that minor
 version in its `Hello`, and otherwise reports that the peer's version cannot
 stream audio, does not know contexts, cannot receive files or shares only text.
+Minor version 5 added `Control::Awake`, which goes only to such a session too.
 A 0.1.1 build (minor 0) would close the whole session on either, and a
 development build that had audio but not contexts (it said 1) on a context
 request; contexts were moved to minor 2 for that reason (amended on
@@ -789,6 +792,31 @@ for that.
 
 Line ends go as the sender's adapter gives them. The Windows adapter sends LF
 and writes CRLF.
+
+## Awake
+
+`Control::Awake { wake }` on the control stream, minor version 5, says that the
+sender's user is at work: stay awake for the next 60 s. With `wake: true` it also
+asks to turn the display on now. There is no answer. Implemented in
+`node/awake.rs`; decision D84 in [DECISIONS.md](DECISIONS.md).
+
+- **`wake: false`** needs the `awake` permission on both ends. A node sends it to
+  every connected peer it allows, at once when it comes into use and then every
+  20 s while it is. The receiver keeps a time per peer and forgets it when the
+  permission or the pairing goes. From a peer it does not allow it does nothing.
+- **`wake: true`** is sent only because a user asked for it, never by itself. The
+  receiver obeys a peer it allows `awake` or `control`, and ignores others. From
+  one it allows `awake` it counts as `wake: false` as well.
+- A node never sends either to a peer below minor version 5.
+
+A device is in use when it is not locked and either controls a peer or had input
+in the last 5 minutes that did not come from the app. The input of a controlling
+peer looks like local input to the OS, so the node notes when it last injected, and
+the last input counts as a person's only if it is more than 10 s newer. Turning the
+display on resets that time in X11 sessions, so it is noted the same way. Being
+controlled is therefore no use: two devices that keep each other awake both go
+quiet once nobody is there. Where the OS does not say when the last input was, the
+device counts as not in use.
 
 ## Audio streams
 

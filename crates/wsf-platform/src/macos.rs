@@ -33,10 +33,10 @@ use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::path::Path;
 use std::ptr::{self, NonNull};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
@@ -48,13 +48,13 @@ use objc2_core_foundation::{
     kCFRunLoopCommonModes, kCFRunLoopDefaultMode,
 };
 use objc2_core_graphics::{
-    CGAssociateMouseAndMouseCursorPosition, CGDirectDisplayID, CGDisplayBounds, CGError, CGEvent,
-    CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapCallBack,
-    CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType,
-    CGGetActiveDisplayList, CGMainDisplayID, CGMouseButton, CGPreflightListenEventAccess,
-    CGPreflightPostEventAccess, CGPreflightScreenCaptureAccess, CGRequestListenEventAccess,
-    CGRequestPostEventAccess, CGScrollEventUnit, CGSessionCopyCurrentDictionary,
-    CGWarpMouseCursorPosition,
+    CGAssociateMouseAndMouseCursorPosition, CGDirectDisplayID, CGDisplayBounds, CGDisplayIsAsleep,
+    CGError, CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID,
+    CGEventTapCallBack, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
+    CGEventTapProxy, CGEventType, CGGetActiveDisplayList, CGMainDisplayID, CGMouseButton,
+    CGPreflightListenEventAccess, CGPreflightPostEventAccess, CGPreflightScreenCaptureAccess,
+    CGRequestListenEventAccess, CGRequestPostEventAccess, CGScrollEventUnit,
+    CGSessionCopyCurrentDictionary, CGWarpMouseCursorPosition,
 };
 use tokio::sync::mpsc;
 use wsf_core::keymap;
@@ -142,7 +142,7 @@ pub fn warp_cursor(x: i32, y: i32) -> Result<()> {
     Ok(())
 }
 
-// Two IOKit functions; not worth a crate.
+// Three IOKit functions; not worth a crate.
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
     fn IOPMAssertionCreateWithName(
@@ -152,10 +152,15 @@ unsafe extern "C" {
         id: &mut u32,
     ) -> i32;
     fn IOPMAssertionRelease(id: u32) -> i32;
+    fn IOPMAssertionDeclareUserActivity(name: &CFString, user_type: u32, id: &mut u32) -> i32;
 }
 
 /// `kIOPMAssertionLevelOn`.
 const ASSERTION_ON: u32 = 255;
+/// `kIOPMUserActiveRemote`: the user is active, but not at this Mac.
+const USER_ACTIVE_REMOTE: u32 = 1;
+/// How often the injector says that a user is active.
+const ACTIVITY: Duration = Duration::from_secs(2);
 
 /// A power assertion that keeps the display on, and so the Mac awake, until
 /// it is dropped. `pmset -g assertions` lists it with its reason.
@@ -177,10 +182,74 @@ pub fn keep_awake(reason: &str) -> Result<KeepAwake> {
     Ok(KeepAwake(id))
 }
 
+impl KeepAwake {
+    /// Says again that a user is active, which the assertion does not. Not to
+    /// a dark display: that would turn it on, which only a user may ask for.
+    /// Returns whether it did: macOS may count it as input.
+    pub fn renew(&self) -> bool {
+        if CGDisplayIsAsleep(CGMainDisplayID()) {
+            return false;
+        }
+        declare_activity()
+            .inspect_err(|e| tracing::debug!("{e}"))
+            .is_ok()
+    }
+}
+
 impl Drop for KeepAwake {
     fn drop(&mut self) {
         // SAFETY: an assertion created by `keep_awake`, released only here.
         let _ = unsafe { IOPMAssertionRelease(self.0) };
+    }
+}
+
+/// Tells macOS that a user is active. It turns the display on, and the lock
+/// screen takes a password typed by a peer only while a user is active.
+fn declare_activity() -> Result<()> {
+    /// One assertion for the whole process, used again by every call. 0: none.
+    static ASSERTION: Mutex<u32> = Mutex::new(0);
+    let name =
+        CFString::from_static_str("A user of Workstation Fabric is active on another device");
+    let mut id = ASSERTION.lock().unwrap_or_else(PoisonError::into_inner);
+    // SAFETY: the string is valid for the call and `id` is a writable u32
+    // with 0 or what an earlier call wrote there.
+    let status = unsafe { IOPMAssertionDeclareUserActivity(&name, USER_ACTIVE_REMOTE, &mut id) };
+    if status != 0 {
+        *id = 0;
+        return Err(os_error(
+            "IOPMAssertionDeclareUserActivity",
+            format!("{status:#x}"),
+        ));
+    }
+    Ok(())
+}
+
+/// Turns the display on.
+pub fn wake_display() -> Result<()> {
+    declare_activity()
+}
+
+/// Whether somebody is at this Mac.
+pub struct Presence(());
+
+impl Presence {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Presence {
+        Presence(())
+    }
+
+    /// Whether the screen is locked, or shows another user's session.
+    pub fn locked(&self) -> bool {
+        session_is_away()
+    }
+
+    /// Since the last input of any kind, injected at the HID tap or not.
+    pub fn idle(&self) -> Option<Duration> {
+        // `kCGAnyInputEventType`, which the bindings leave out.
+        let any = CGEventType(!0);
+        let state = CGEventSourceStateID::HIDSystemState;
+        let secs = CGEventSource::seconds_since_last_event_type(state, any);
+        Duration::try_from_secs_f64(secs).ok()
     }
 }
 
@@ -268,6 +337,7 @@ pub fn injector(_home: &Path) -> Result<Box<dyn InputInjector>> {
         buttons: BTreeSet::new(),
         epoch: Instant::now(),
         allowed: false,
+        declared: None,
     }))
 }
 
@@ -290,6 +360,8 @@ struct MacInjector {
     epoch: Instant,
     /// Post Event was granted when last checked.
     allowed: bool,
+    /// When it last said that a user is active.
+    declared: Option<Instant>,
 }
 
 fn created(event: Option<CFRetained<CGEvent>>, what: &str) -> Result<CFRetained<CGEvent>> {
@@ -485,6 +557,12 @@ impl InputInjector for MacInjector {
                 return Err(Error::Injection(
                     "macOS has not granted this process the Post Event right (Accessibility or System & App Protection Override; see the lines `wsf run` printed at start)".into(),
                 ));
+            }
+        }
+        if self.declared.is_none_or(|at| at.elapsed() >= ACTIVITY) {
+            self.declared = Some(Instant::now());
+            if let Err(e) = declare_activity() {
+                tracing::debug!("{e}");
             }
         }
         match *event {

@@ -147,6 +147,8 @@ pub enum Command {
     Accept(u64),
     Unpair(DeviceId),
     Ping(DeviceId),
+    /// Turn the display of the device on.
+    Wake(DeviceId),
     Setting {
         what: Setting,
         on: bool,
@@ -244,6 +246,7 @@ fn capability_word(what: Capability) -> &'static str {
         Capability::Microphone => "microphone",
         Capability::Contexts => "contexts",
         Capability::Files => "files",
+        Capability::Awake => "awake",
     }
 }
 
@@ -334,6 +337,7 @@ impl Command {
             Command::Accept(secs) => format!("accept {secs}"),
             Command::Unpair(id) => format!("unpair {id}"),
             Command::Ping(id) => format!("ping {id}"),
+            Command::Wake(id) => format!("wake {id}"),
             Command::Setting { what, on } => {
                 let what = match what {
                     Setting::Kvm => "kvm",
@@ -740,6 +744,17 @@ pub fn permission_rows(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Vec<Pe
                 p.name
             ),
             on: p.allow_contexts,
+            locked: false,
+        },
+        PermissionRow {
+            what: Capability::Awake,
+            title: STAY_AWAKE.into(),
+            detail: format!(
+                "This {kind} does not lock from inactivity while {0} is in use, and tells {0} \
+                 when it is in use itself. Only while {0} allows it too",
+                p.name
+            ),
+            on: p.allow_awake,
             locked: false,
         },
     ]
@@ -1746,6 +1761,8 @@ fn device_submenu(s: &Snapshot, peer: &PeerInfo, os: &str) -> MenuEntry {
     for (label, command) in monitor_actions(s, peer) {
         entries.push(item(label, run(command)));
     }
+    let wake = wake_block(peer).is_none().then_some(Command::Wake(id));
+    entries.push(item("Wake", wake.and_then(run)));
     let send = send_file_block(s, peer).is_none();
     entries.push(item(SEND_FILE, send.then_some(TrayAction::SendFile(id))));
     let check = |label: String, what: Capability, on: bool, locked: bool| MenuEntry::Check {
@@ -1761,6 +1778,12 @@ fn device_submenu(s: &Snapshot, peer: &PeerInfo, os: &str) -> MenuEntry {
         "Share the clipboard".into(),
         Capability::Clipboard,
         p.allow_clipboard,
+        false,
+    ));
+    entries.push(check(
+        STAY_AWAKE.into(),
+        Capability::Awake,
+        p.allow_awake,
         false,
     ));
     for source in [AudioSource::System, AudioSource::Microphone] {
@@ -3294,6 +3317,20 @@ fn files_permission(snapshot: &Snapshot, peer: &PeerInfo) -> PermissionRow {
     }
 }
 
+/// The permission `awake`.
+const STAY_AWAKE: &str = "Stay awake together";
+
+/// Why "Wake" is off for `peer`, or `None` when it is on.
+pub fn wake_block(peer: &PeerInfo) -> Option<&'static str> {
+    match &peer.session {
+        None => Some("The device is offline"),
+        Some(s) if !wsf_core::protocol::awake_supported(s.protocol_minor) => {
+            Some("Its version cannot be woken")
+        }
+        Some(_) => None,
+    }
+}
+
 /// Why "Send a file…" is off for `peer`, or `None` when it is on.
 pub fn send_file_block(snapshot: &Snapshot, peer: &PeerInfo) -> Option<String> {
     let session = peer.session.as_ref();
@@ -4564,6 +4601,7 @@ pub(crate) mod tests {
             (Command::Pair(id), format!("pair {full}")),
             (Command::Unpair(id), format!("unpair {full}")),
             (Command::Ping(id), format!("ping {full}")),
+            (Command::Wake(id), format!("wake {full}")),
             (Command::Accept(120), "accept 120".into()),
             (
                 Command::Setting {
@@ -5423,6 +5461,10 @@ pub(crate) mod tests {
         assert_eq!(
             line_of(find(entries, "Share the clipboard")),
             Some(format!("deny {full} clipboard"))
+        );
+        assert_eq!(
+            line_of(find(entries, "Stay awake together")),
+            Some(format!("allow {full} awake"))
         );
         // The clipboard permission appears once, in the main group.
         assert!(find(entries, "May share the clipboard").is_none());
@@ -6787,6 +6829,24 @@ pub(crate) mod tests {
         );
         assert_eq!(Command::ClearTransfers.line(), "file clear");
         assert_eq!(Command::FilesLimit(16).line(), "file limit 16");
+    }
+
+    #[test]
+    fn wake_needs_an_online_device_that_knows_it() {
+        let mut s = snapshot(vec![peer(MAC, "Mac", true), peer(LINUX, "Linux", false)]);
+        let wake = |s: &Snapshot, label| {
+            let menu = tray_menu(ServiceView::Connected(s), "windows");
+            line_of(find(submenu(&menu, label), "Wake"))
+        };
+        s.peers[0].session.as_mut().unwrap().protocol_minor = 4;
+        assert_eq!(wake_block(&s.peers[0]), Some("Its version cannot be woken"));
+        assert_eq!(wake(&s, "Mac ·"), None);
+        s.peers[0].session.as_mut().unwrap().protocol_minor = 5;
+        assert_eq!(wake_block(&s.peers[0]), None);
+        let id = DeviceId([MAC; 32]);
+        assert_eq!(wake(&s, "Mac ·"), Some(format!("wake {id}")));
+        assert_eq!(wake_block(&s.peers[1]), Some("The device is offline"));
+        assert_eq!(wake(&s, "Linux ·"), None);
     }
 
     #[test]

@@ -6,14 +6,29 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
+Install this version on each computer: waking a display and staying awake together
+need it on both ends. Neither has been used between two computers yet.
+
 ### Added
 
+- **Wake** on the Devices page, in the tray and as `wake` in the console: turns on
+  the display of another computer that lets this one control it, or that stays awake
+  together with it. Taking control of a computer turns its display on too.
+- "Stay awake together", a permission that is off until both computers allow each
+  other: while you use one, the other does not lock or go dark from inactivity.
+  Locking by hand and company policies still apply.
 - A Guide in the sidebar: short topics with pictures, such as using this
   computer's microphone in a call on the other one, and what to do when something
   does not work. Each step says on which computer it is done and opens the page.
 
 ### Fixed
 
+- On sway, Hyprland and similar desktops the display could go dark during a stream or
+  while the computer was controlled.
+- A password typed from another computer could be refused at a Mac's lock screen.
+  Found in reports about a similar program and not tested on a Mac.
+- The pointer could not cross to a Mac whose displays sleep, if macOS then lists no
+  screen.
 - Pages, dialogs, menus and the sidebar show a scroll bar while there is more than
   fits. Drag it, or click beside it to go there.
 

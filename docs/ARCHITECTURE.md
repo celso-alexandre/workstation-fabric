@@ -36,7 +36,7 @@ describes what exists today and the boundaries later phases build on.
 | Crate | Kind | Responsibility |
 |---|---|---|
 | `crates/wsf-core` | library | Identity, trust store, protocol, TLS, pairing, discovery, node and connection lifecycle, platform detection, KVM and display streaming logic (no I/O) |
-| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays, capturing and playing audio, the clipboard, the desktop adapter of contexts' local actions (`desktop`: launching, placing windows, DDC/CI, holding notifications), the transport of the local control channel (`ipc`), the per-user sign-in entry of the app (`autostart`), the install of the macOS virtual microphone's plug-in through the administrator prompt (`mac_microphone`). With `wsf-microphone`, the only crates with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb` on Linux; `libc` on macOS and Linux) |
+| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays, capturing and playing audio, the clipboard, turning the display on and keeping it on, whether somebody is there (`Presence`: locked, and since when there was no input), the desktop adapter of contexts' local actions (`desktop`: launching, placing windows, DDC/CI, holding notifications), the transport of the local control channel (`ipc`), the per-user sign-in entry of the app (`autostart`), the install of the macOS virtual microphone's plug-in through the administrator prompt (`mac_microphone`). With `wsf-microphone`, the only crates with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb` on Linux; `libc` on macOS and Linux) |
 | `crates/wsf-microphone` | `cdylib`, macOS only | The macOS virtual microphone (D56): an AudioServerPlugIn that `coreaudiod` loads, one loopback device whose output `wsf` plays into and whose input applications record. Its ring, clock and property table (`model`) are tested on every OS; elsewhere the library is empty. Links CoreFoundation only (`objc2-core-foundation`, `objc2-core-audio-types`); the app carries the bundle and installs it |
 | `crates/wsf-cli` | binary `wsf` | Command-line front end: the background service (`wsf service`), its client (`wsf console`), the console grammar both share, the interactive test console (`wsf run`) and the update check (`wsf update`) |
 | `crates/wsf-app` | binary `wsf-app` and a library | The app: a client of the service with a tray icon or menu bar item and a main window (GPUI, `tray-icon` on Windows and macOS, `ksni` on Linux). Uses `wsf-platform` for the control channel, the sign-in entry and the install of the macOS virtual microphone's plug-in |
@@ -100,7 +100,7 @@ which `block2` does not.
 | `context` | Workstation contexts without network I/O: `ContextId`, this device's parts in `contexts.json` (`ContextStore`, with the bounds of a file edited by hand and name lookup), `changes` (the steps from one setup to another), the reports and the plain-word descriptions of their items |
 | `ddc` | DDC/CI and EDID without I/O (D63): the Get VCP, Set VCP and capabilities requests, replies with their checksum, capability fragments, the `vcp(...)` list of a capabilities string, MCCS input names, the EDID base block and the monitor key made from it |
 | `desktop` | The `Desktop` adapter trait for the local actions of contexts and their notification policy (launch, place, monitors, set an input, hold notifications), what an OS can do (`DesktopAbilities`) and the monitor type |
-| `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events; `node/input.rs`: control episodes; `node/display.rs`: display streams and assignments; `node/audio.rs`: audio streams, listens, destinations with their mixers and outputs, captures, the echo guard; `node/clipboard.rs`: the shared clipboard and its `Clipboard` adapter trait; `node/history.rs`: the clipboard history; `node/context.rs`: workstation contexts, applying this device's part through the per-item functions, the requests to the devices of a context and the handler of a peer's request |
+| `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events; `node/input.rs`: control episodes; `node/display.rs`: display streams and assignments; `node/audio.rs`: audio streams, listens, destinations with their mixers and outputs, captures, the echo guard; `node/clipboard.rs`: the shared clipboard and its `Clipboard` adapter trait; `node/history.rs`: the clipboard history; `node/context.rs`: workstation contexts, applying this device's part through the per-item functions, the requests to the devices of a context and the handler of a peer's request; `node/awake.rs`: staying awake together, whether this device is in use, and waking a peer |
 | `platform` | `PlatformInfo` detection |
 | `keymap` | USB HID usage to Windows scan code, macOS `kVK` and Linux evdev tables, generated once from Chromium, with W3C key names; the twelve Mac functions as HID usages; `keymap/map.rs`: the key map a controller applies per peer (`KeyMap`, presets, name parsing, the per-episode `Mapping`) |
 | `kvm` | Input types, the `InputInjector` trait, the suppression lease, the capture filter run inside hooks, held-input tracking, the ownership state machine, the persisted layout |
@@ -271,6 +271,14 @@ Inside the process (`crates/wsf-cli`):
 - `update`: `wsf update`: the report as text or JSON, the consent, the
   service stop and the install.
 - `main`: flags, adapters, startup and shutdown, and the two consoles.
+
+  Two tasks there look after the display. `keep_awake` ticks every second: it holds
+  the OS's request while a stream runs, a device is controlled, or a peer that is in
+  use keeps this device awake and its screen is not locked; every 5 s it reads
+  `Presence` on a blocking thread, if any peer is allowed `awake`, and lets the node
+  say when this device is in use. `wake_display` turns the display on when a peer
+  takes control or asks for it, one at a time on a blocking thread. The rules are in
+  the node (`Node::in_use`, `Node::kept_awake`) and run on every OS in tests (D84).
 
 Established peer sessions, control and streams belong to the node, not to a
 client: they keep running while no client is connected.

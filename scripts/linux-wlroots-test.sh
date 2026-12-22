@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Runs the compositor tests of wsf-platform against private headless
 # compositors: sway for the wlroots virtual pointer and keyboard, window
-# placement and the clipboard, an X server without a screen (Xvfb) for the
-# clipboard, the viewer's window, the capture of its screen and, with openbox,
+# placement, waking the display and keeping it awake and the clipboard, an X
+# server without a screen (Xvfb) for the clipboard, the viewer's window, the
+# capture of its screen, its screen saver and, with openbox,
 # window placement, then, if WSF_KWIN_PREFIX is set, KWin for placement through its
 # scripts and the clipboard. Each compositor gets a runtime folder of its own,
 # the headless backend, no input devices and no Xwayland; WAYLAND_DISPLAY,
@@ -89,6 +90,8 @@ WAYLAND_DISPLAY=$display XDG_SESSION_TYPE=wayland WSF_WLROOTS_TESTS=1 VK_LOADER_
   run linux::compositor_tests::wlroots_sway_gives_its_input_away
 WAYLAND_DISPLAY=$display SWAYSOCK=$socket XDG_SESSION_TYPE=wayland WSF_WLROOTS_TESTS=1 \
   VK_LOADER_DRIVERS_SELECT='*lvp*' run linux::compositor_tests::wlroots_sway_makes_an_output
+WAYLAND_DISPLAY=$display SWAYSOCK=$socket XDG_SESSION_TYPE=wayland WSF_WLROOTS_TESTS=1 \
+  run linux::compositor_tests::wlroots_sway_wakes_and_stays_awake
 WAYLAND_DISPLAY=$display XDG_SESSION_TYPE=wayland WSF_CLIPBOARD_TESTS=1 \
   run linux::clipboard::tests::two_programs_share_the_clipboard
 stop
@@ -122,7 +125,7 @@ status=0
 DISPLAY=:$(cat "$XDG_RUNTIME_DIR/display") XDG_SESSION_TYPE=x11 WSF_CLIPBOARD_TESTS=1 LD_LIBRARY_PATH= \
   timeout 120 "$TEST" --ignored --exact --nocapture \
   linux::clipboard::tests::two_programs_share_the_clipboard || status=$?
-for name in x11_shows_a_picture x11_captures_the_screen; do
+for name in x11_shows_a_picture x11_captures_the_screen x11_wakes; do
   XDG_SESSION_TYPE=x11 WSF_X11_TESTS=1 LD_LIBRARY_PATH= DISPLAY=:$(cat "$XDG_RUNTIME_DIR/display") \
     timeout 60 "$TEST" --ignored --exact --nocapture "linux::compositor_tests::$name" || status=$?
 done

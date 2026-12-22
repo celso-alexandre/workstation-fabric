@@ -1146,6 +1146,9 @@ Would change: a desktop without the portal's Inhibit interface (wlroots
 compositors without a backend that implements it), where `wsf` prints that it
 cannot keep the display awake, as before.
 
+Amended by D84: on wlroots compositors an idle inhibitor is held instead, on a
+surface that sway and Hyprland count as visible.
+
 ## D47. VA-API decoding for AMD and Intel viewers (2026-12-20, point 5 amended by D80)
 
 Decided without review on 2026-12-20.
@@ -3115,3 +3118,52 @@ nothing should go around that).
 
 Would change: a measurement on real hardware that shows the copy to be too slow
 (then DMA-BUF through DRI3, or NVFBC).
+
+## D84. Waking a display, and staying awake together (2026-12-22)
+
+Decided on 2026-12-22. Two things people with two computers on one desk asked
+similar tools for: turning the other's display on from here, and not having one
+computer lock while its user works on the other.
+
+- **One message**, `Control::Awake { wake }`, minor version 5. It holds for 60 s and
+  is repeated every 20 s, so a device that disconnects, sleeps or crashes is
+  forgotten without a word.
+- **One permission**, `awake`, off by default and mutual like the clipboard: each
+  device tells only peers it allows when it is in use, and obeys only those. With
+  `control` alone a peer may wake the display, since its first keystroke would.
+- **In use** is not locked, and controlling a peer or input in the last 5 minutes
+  that the app did not make itself. Without that last part two devices would keep
+  each other awake for ever: input a peer sends resets the OS's idle time like a
+  person's. The same reason rules out what cannot tell idle time apart from a held
+  inhibitor (ext-idle-notify version 1): then the device counts as not in use.
+- **Being controlled wakes the display** by itself, so an older controller gains it
+  too. Input alone does not do it on sway, Hyprland and an Xfce session on X11 (seen
+  in virtual machines).
+- **A locked screen is not held awake** by a peer in use. The display would only
+  burn, and nobody works there.
+- **Each OS's own way** to turn a display on: a declared user activity on macOS, a
+  display request (`SetThreadExecutionState`) on Windows, and on
+  Linux Mutter's `PowerSaveMode`, `kscreen-doctor --dpms on` for KDE Plasma,
+  wlr-output-power-management for sway and Hyprland, and DPMS on X11.
+- **macOS hears of the user** too while keys are injected, at most every 2 s: others
+  found that its lock screen refuses a right password while no user is active. A
+  repeated announcement says it as well, but not to a display that is dark: that
+  would wake it without anybody having asked. Whether macOS counts either as input is
+  not known, so the node takes both for its own.
+- **An idle inhibitor on wlroots compositors**, on a `wl_surface` without a role,
+  which sway and Hyprland count as visible. Their portals' `Inhibit`, used since D46,
+  usually answers and does nothing.
+- **No screens is not news.** macOS may list none while its displays sleep. The last
+  known ones stay, so that the pointer can still cross and wake them.
+- No new crate: features of `windows`, `objc2-core-graphics` and `x11rb`.
+
+Rejected:
+
+- Holding the display on while the receiver is locked, for the reason above.
+- Waking by itself, for instance when a peer comes into use: a display that somebody
+  turned off would come on again and again.
+- A permission on one side only: either a peer would learn when this device is used
+  without being allowed to, or it could keep this device unlocked unasked.
+- Unlocking the other device by itself: that would take a stored password.
+
+Would change: a desktop that locks in spite of the inhibitor.

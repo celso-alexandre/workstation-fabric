@@ -12,7 +12,7 @@ use crate::{DeviceId, Error, Result};
 pub const ALPN_SESSION: &[u8] = b"wsf/1";
 pub const ALPN_PAIR: &[u8] = b"wsf-pair/1";
 pub const ALPN_MEDIA: &[u8] = b"wsf-media/1";
-pub const PROTOCOL_MINOR: u16 = 4;
+pub const PROTOCOL_MINOR: u16 = 5;
 /// The minor version that added audio streams (`StreamOpen::Audio`).
 pub const AUDIO_MINOR: u16 = 1;
 /// The minor version that added workstation contexts (`StreamOpen::Context`).
@@ -24,6 +24,9 @@ pub const FILES_MINOR: u16 = 3;
 /// The minor version that added formatted text, images and files on the shared
 /// clipboard (`StreamOpen::Clip`).
 pub const CLIPS_MINOR: u16 = 4;
+/// The minor version that added staying awake together and waking a display
+/// (`Control::Awake`).
+pub const AWAKE_MINOR: u16 = 5;
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Largest accepted frame payload.
@@ -110,6 +113,12 @@ pub enum Control {
     /// closes the session on it.
     Clipboard {
         share: bool,
+    },
+    /// Minor version 5: sent only to a peer for which [`awake_supported`]
+    /// holds. The sender's user is at work: stay awake for the next 60 s.
+    /// `wake`: also turn the display on now, because that user asked for it.
+    Awake {
+        wake: bool,
     },
 }
 
@@ -234,6 +243,12 @@ pub fn files_supported(peer_minor: u16) -> bool {
 /// `StreamOpen::Clip`.
 pub fn clips_supported(peer_minor: u16) -> bool {
     peer_minor.min(PROTOCOL_MINOR) >= CLIPS_MINOR
+}
+
+/// Whether a peer that announced `peer_minor` in its `Hello` understands
+/// [`Control::Awake`].
+pub fn awake_supported(peer_minor: u16) -> bool {
+    peer_minor.min(PROTOCOL_MINOR) >= AWAKE_MINOR
 }
 
 /// Longest file name accepted in an offer, in UTF-8 bytes. A longer one is
@@ -1190,6 +1205,8 @@ mod tests {
         assert!(files_supported(9));
         assert!(!clips_supported(3));
         assert!(clips_supported(4));
+        assert!(!awake_supported(4));
+        assert!(awake_supported(5));
     }
 
     #[test]

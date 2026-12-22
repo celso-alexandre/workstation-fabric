@@ -45,6 +45,8 @@ Windows PC, key maps, locking, pairing and reconnection.
   even there, for want of a GPU: the viewer with NVDEC (D43) or VA-API (D47,
   D80), and Linux as a source (3f). Not looked at: keeping the display awake
   (D46).
+- Waking a display and staying awake together (D84), on any OS and between any two
+  machines: see "Waking and staying awake together" below.
 - The Mac as a viewer: VideoToolbox decoding and the panel per monitor (D45).
 - The app on Linux (tray, window), and its menu bar menu on macOS; its window
   ran on both a Mac and a PC, paired with each other.
@@ -148,6 +150,28 @@ X11, Cinnamon, MATE, GNOME without the AppIndicator
 extension, GNOME before 51, KDE Plasma before 6.8, niri, labwc, river, Wayfire,
 COSMIC, sound, sending files from the app, contexts' actions, a Windows PC or a Mac
 at the other end.
+
+## Waking and staying awake together (2026-12-22)
+
+Built: `wake`, the permission `awake`, protocol minor version 5, the adapters of the
+three OSes, the app's row, button and tray entries (D84). Tested without a second
+machine: the rules on loopback, the adapters for wlroots compositors and X11 on a
+private sway and X server, reading the lock and the idle time on Windows. Type-checked
+for macOS. [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md) has the levels.
+
+What the desktops do was looked at first, in the virtual machines of the section above
+with the 0.3.0 build, and in one with Windows 11 (26100.1742) with a probe that is not
+part of `wsf`:
+
+| Question | Observed |
+|---|---|
+| Does a password typed from a peer unlock the screen? | Yes on KDE Plasma 6.8.4, Hyprland 0.57.2 (hyprlock), sway 1.12 (swaylock) and Xfce (xfce4-screensaver). GNOME 51.2 ends the control session when it locks |
+| Does injected input turn a dark display on? | On KDE Plasma yes. On sway, Hyprland and Xfce no |
+| What turns it on? | GNOME: `PowerSaveMode` 0 on Mutter's `DisplayConfig`, also while locked. KDE Plasma: `kscreen-doctor --dpms on`, not `SimulateUserActivity`. sway and Hyprland: their own power commands. Xfce: DPMS on. Windows: `SetThreadExecutionState` from the user's process, also at the lock screen |
+| The Windows password page | `SendInput` of a user's process reports success and does nothing. The lock picture before it still belongs to the user's desktop, and input dismisses it. `WTSSessionInfoEx` said locked and unlocked right in every state |
+
+Not known: whether macOS lists no screen while its displays sleep, and how macOS 27
+treats typed passwords.
 
 ## The installed 0.2.0 in use on Windows (2026-12-21)
 

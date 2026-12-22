@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Once};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use tokio::sync::mpsc;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, LPARAM, LRESULT, RECT, WPARAM};
@@ -20,13 +21,19 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{
-    POWER_REQUEST_TYPE, PowerClearRequest, PowerCreateRequest, PowerRequestDisplayRequired,
-    PowerRequestSystemRequired, PowerSetRequest,
+    ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, POWER_REQUEST_TYPE, PowerClearRequest,
+    PowerCreateRequest, PowerRequestDisplayRequired, PowerRequestSystemRequired, PowerSetRequest,
+    SetThreadExecutionState,
+};
+use windows::Win32::System::RemoteDesktop::{
+    WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTSFreeMemory,
+    WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
 };
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, GetThreadDesktop,
     GetUserObjectInformationW, HDESK, OpenInputDesktop, UOI_NAME,
 };
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{
     GetCurrentThreadId, POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0,
 };
@@ -35,8 +42,8 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSE_EVENT_FLAGS,
+    GetLastInputInfo, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, LASTINPUTINFO, MOUSE_EVENT_FLAGS,
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
@@ -221,6 +228,13 @@ pub fn keep_awake(reason: &str) -> Result<KeepAwake> {
     Ok(awake)
 }
 
+impl KeepAwake {
+    /// Nothing to repeat here: the request holds by itself.
+    pub fn renew(&self) -> bool {
+        false
+    }
+}
+
 impl Drop for KeepAwake {
     fn drop(&mut self) {
         for kind in KEEP_AWAKE {
@@ -230,6 +244,82 @@ impl Drop for KeepAwake {
         }
         // SAFETY: the handle is owned here and not used after.
         let _ = unsafe { CloseHandle(self.request) };
+    }
+}
+
+/// Turns the display on, at the lock screen too. It makes no input.
+pub fn wake_display() -> Result<()> {
+    // SAFETY: plain call with constant flags; without ES_CONTINUOUS nothing
+    // lasts beyond it.
+    let before = unsafe { SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
+    if before.0 == 0 {
+        return Err(os_error(
+            "SetThreadExecutionState",
+            windows::core::Error::from_thread(),
+        ));
+    }
+    Ok(())
+}
+
+/// Whether the screen of `session` is locked, `None` if Windows does not say.
+fn session_locked(session: u32) -> Option<bool> {
+    let mut buffer = PWSTR::null();
+    let mut len = 0;
+    // SAFETY: both out pointers are valid; the buffer is freed below.
+    unsafe {
+        WTSQuerySessionInformationW(
+            Some(WTS_CURRENT_SERVER_HANDLE),
+            session,
+            WTSSessionInfoEx,
+            &mut buffer,
+            &mut len,
+        )
+    }
+    .ok()?;
+    let flags = (len as usize >= size_of::<WTSINFOEXW>()).then(|| {
+        // SAFETY: Windows filled the buffer with a WTSINFOEXW, whose size was
+        // checked. It is copied out, whatever its alignment.
+        let info = unsafe { buffer.0.cast::<WTSINFOEXW>().read_unaligned() };
+        // SAFETY: every bit pattern of level 1, the only level there is, is
+        // valid for its plain integers.
+        (info.Level == 1).then_some(unsafe { info.Data.WTSInfoExLevel1.SessionFlags })
+    });
+    // SAFETY: allocated by the call above and not used after.
+    unsafe { WTSFreeMemory(buffer.0.cast()) };
+    // 0 is locked and 1 is not (Windows 8 and later); -1 is unknown.
+    match flags.flatten()? {
+        -1 => None,
+        flags => Some(flags == WTS_SESSIONSTATE_LOCK as i32),
+    }
+}
+
+/// Whether somebody is at this PC.
+pub struct Presence(());
+
+impl Presence {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Presence {
+        Presence(())
+    }
+
+    pub fn locked(&self) -> bool {
+        session_locked(WTS_CURRENT_SESSION) == Some(true)
+    }
+
+    /// Since the last input of this session, injected or not.
+    pub fn idle(&self) -> Option<Duration> {
+        let mut last = LASTINPUTINFO {
+            cbSize: size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        // SAFETY: `last` is writable and `cbSize` says its size.
+        if !unsafe { GetLastInputInfo(&mut last) }.as_bool() {
+            return None;
+        }
+        // SAFETY: plain call.
+        let now = unsafe { GetTickCount() };
+        // Both are milliseconds that start again at 0 after 49.7 days.
+        Some(Duration::from_millis(now.wrapping_sub(last.dwTime).into()))
     }
 }
 
@@ -859,6 +949,15 @@ mod tests {
     fn keep_awake_request_is_created_and_dropped() {
         let awake = keep_awake("wsf-platform unit test").unwrap();
         drop(awake);
+    }
+
+    /// Only reads. Whoever runs this may have locked the screen, so only that
+    /// Windows answers is checked, and that no other session does.
+    #[test]
+    fn windows_says_whether_the_session_is_locked() {
+        assert!(session_locked(WTS_CURRENT_SESSION).is_some());
+        assert_eq!(session_locked(0x7fff_fff0), None, "no such session");
+        assert!(Presence::new().idle().is_some());
     }
 
     #[test]

@@ -124,7 +124,7 @@ mod linux {
                         dialed_by_self: false,
                         platform: "macos/aarch64".into(),
                         os: "macos".into(),
-                        protocol_minor: 4,
+                        protocol_minor: 5,
                     }),
                 },
                 PeerInfo {

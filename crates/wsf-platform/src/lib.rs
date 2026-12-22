@@ -27,8 +27,12 @@
 //! - [`permissions`]: OS permissions the adapters need and whether they are
 //!   granted (macOS and Linux; empty on Windows).
 //! - [`keep_awake`]: keeps the display on and the system awake while a
-//!   display is streamed or a device is controlled (Windows, macOS, and
-//!   Linux through the Inhibit portal).
+//!   display is streamed, a device is controlled or a paired device is in use
+//!   (Windows, macOS, and Linux through the Inhibit portal, or an idle
+//!   inhibitor on wlroots compositors).
+//! - [`wake_display`]: turns a display on that went dark.
+//! - [`Presence`]: whether the screen is locked and since when there was no
+//!   input.
 //! - [`clipboard`]: the local clipboard as text with its formatting, images
 //!   and files, for sharing it with peers. Content an app
 //!   marked as private reads as nothing.
@@ -63,16 +67,16 @@ pub use leave::leave;
 mod windows;
 #[cfg(windows)]
 pub use windows::{
-    Capture, KeepAwake, audio_host, clipboard, desktop, display_host, display_viewer, injector,
-    keep_awake, key_store, screens, warp_cursor,
+    Capture, KeepAwake, Presence, audio_host, clipboard, desktop, display_host, display_viewer,
+    injector, keep_awake, key_store, screens, wake_display, warp_cursor,
 };
 
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{
-    Capture, KeepAwake, audio_host, clipboard, desktop, display_host, display_viewer, injector,
-    keep_awake, key_store, permissions, screens, warp_cursor, with_app,
+    Capture, KeepAwake, Presence, audio_host, clipboard, desktop, display_host, display_viewer,
+    injector, keep_awake, key_store, permissions, screens, wake_display, warp_cursor, with_app,
 };
 // For `tests/macos_window.rs`, which needs the main thread.
 #[cfg(target_os = "macos")]
@@ -83,8 +87,8 @@ pub use macos::show_test_pictures;
 mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{
-    Capture, KeepAwake, audio_host, clipboard, desktop, display_host, display_viewer, injector,
-    keep_awake, key_store, permissions, screens, warp_cursor,
+    Capture, KeepAwake, Presence, audio_host, clipboard, desktop, display_host, display_viewer,
+    injector, keep_awake, key_store, permissions, screens, wake_display, warp_cursor,
 };
 
 mod unsupported;
@@ -103,7 +107,7 @@ pub use unsupported::key_store;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::{Capture, warp_cursor};
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-pub use unsupported::{KeepAwake, keep_awake};
+pub use unsupported::{KeepAwake, Presence, keep_awake, wake_display};
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::{injector, screens};
 

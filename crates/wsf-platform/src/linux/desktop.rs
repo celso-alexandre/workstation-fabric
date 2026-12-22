@@ -64,6 +64,10 @@ fn notifications() -> Notifications {
     }
 }
 
+pub(super) fn is_kde() -> bool {
+    notifications() == Notifications::Kde
+}
+
 /// A compositor `wsf` can place windows on (D68), found by its environment
 /// when the adapter is made.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,7 +103,7 @@ pub(super) fn placer() -> Option<Placer> {
     // Plasma 6 only: the script uses its API (`windowList`), and Plasma 5
     // never ran here.
     let plasma6 = std::env::var("KDE_SESSION_VERSION").as_deref() == Ok("6");
-    (wayland && plasma6 && notifications() == Notifications::Kde).then_some(Placer::Kwin)
+    (wayland && plasma6 && is_kde()).then_some(Placer::Kwin)
 }
 
 fn ipc_error(what: &str) -> impl Fn(std::io::Error) -> Error + '_ {

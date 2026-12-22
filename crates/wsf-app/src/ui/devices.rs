@@ -27,6 +27,7 @@ pub fn permission_icon(what: Capability) -> Icon {
         Capability::Microphone => Icon::Microphone,
         Capability::Files => Icon::Receive,
         Capability::Contexts => Icon::Layers,
+        Capability::Awake => Icon::Sun,
     }
 }
 
@@ -246,6 +247,16 @@ impl MainWindow {
                 send.on_click(move |_, _, cx| send_files(&store, id, cx))
             }
         };
+        let wake = ui
+            .action("wake", Icon::Sun, "Wake", Kind::Normal)
+            .aria_label(format!("Turn the display of {name} on"));
+        let wake = match model::wake_block(peer) {
+            Some(why) => ui.off(wake, why),
+            None => wake.on_click(on_run(&self.store, Command::Wake(id))),
+        };
+        // Control has its display on already.
+        let wake = (link == Link::None).then_some(wake);
+        let tight = ui.narrow() || wake.is_some();
         let show = ui
             .action("show-display", Icon::Display, "Show display", Kind::Normal)
             .aria_label(format!("Show a display of {name}"));
@@ -330,10 +341,10 @@ impl MainWindow {
                             .flex_wrap()
                             .gap(px(8.))
                             .mt(px(if low { 14. } else { 21. }))
-                            .children([control, send, show].map(|button| {
-                                // Three in a line in the smallest window too.
-                                button.when(ui.narrow(), |b| b.px(px(9.)).gap(px(6.)))
-                            })),
+                            .children([control, send, show].into_iter().chain(wake).map(
+                                // In one line where they fit.
+                                |button| button.when(tight, |b| b.px(px(9.)).gap(px(6.))),
+                            )),
                     )
                     .children(hint),
             )
