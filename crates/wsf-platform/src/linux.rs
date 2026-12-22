@@ -94,6 +94,11 @@ const INJECT_QUEUE: usize = 1024;
 /// permission is granted.
 const EI_READY: Duration = Duration::from_secs(10);
 
+/// Between the releases of keys. KDE Plasma 6.8 kept Shift down in 7 of 300
+/// tries when Ctrl, Shift and Alt went up within half a millisecond, as they do
+/// after the emergency hotkey, and in none of 300 with this.
+const KEY_UP: Duration = Duration::from_millis(3);
+
 /// How long a portal may take to answer where no user is asked.
 const PORTAL_CHECK: Duration = Duration::from_secs(5);
 
@@ -621,6 +626,7 @@ async fn remote_desktop(
     let (_proxy, session, mut ei) = started?;
     let _clear = ClearScreensOnExit;
     let mut ready = Some(ready);
+    let mut released = tokio::time::Instant::now();
     let deadline = tokio::time::sleep(EI_READY);
     tokio::pin!(deadline);
     let ended = loop {
@@ -635,7 +641,13 @@ async fn remote_desktop(
                 None => break Some(Error::Injection("the compositor closed the EI connection".into())),
             },
             event = rx.recv() => match event {
-                Some(event) => ei.inject(&event),
+                Some(event) => {
+                    if matches!(event, InjectEvent::Key { down: false, .. }) {
+                        tokio::time::sleep_until(released + KEY_UP).await;
+                        released = tokio::time::Instant::now();
+                    }
+                    ei.inject(&event);
+                }
                 // The injector was dropped.
                 None => break None,
             },

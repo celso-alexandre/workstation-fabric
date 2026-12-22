@@ -37,6 +37,8 @@ no GPU for it.
 ### Fixed
 
 - Hyprland could not be controlled where its desktop portal was installed.
+- On a controlled KDE Plasma, Shift sometimes stayed held after the emergency
+  hotkey.
 - After GNOME locked its screen, that computer could not be controlled until the
   app was started again.
 

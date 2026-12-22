@@ -112,7 +112,7 @@ the app.
 | Control in turns | Done in simulation | GNOME and Xfce controlled each other alternately, twice |
 | Control through a picture | Done in simulation | Only on the private sway, with a made-up picture: no machine here decodes video |
 | Clipboard | Done in simulation | Text both ways, a PNG with the same checksum and a file with its content, Xfce with GNOME and with KDE Plasma. A copy with the password managers' mark stayed on its machine. `two_programs_share_the_clipboard` passed on GNOME, sway, and private sway, KWin and X servers |
-| The app | Done in simulation | Opened from its desktop entry on KDE Plasma and started on sway: the pages drew, both showed the other as connected. KDE named it "Workstation Fabric" when it asked. Quit in Settings ended the app and the service. Its tray icon showed on KDE |
+| The app | Done in simulation | Opened from its desktop entry on KDE Plasma and started on sway: the pages drew, both showed the other as connected. KDE named it "Workstation Fabric" when it asked. Quit in Settings ended the app and the service. Its tray icon showed on KDE. On Xfce the packaged app drew the same, with its tray icon, and its Control button started control |
 | Screens in X11 sessions (D83) | Done in simulation | `x11_shows_a_picture`: a generated picture over the whole monitor, read back from the screen, the focus unchanged. `x11_captures_the_screen`: colours and place of a window, the pointer, nothing while nothing changes. Both on a private X server and on Xfce, drawn on the CPU. No encoder or decoder took part, and no picture went to another machine |
 | Window placement on X11 (D83) | Done in simulation | `x11_places_windows`: a window that starts maximized, to both halves and the whole work area, frame included, on Xfce and on Openbox |
 | Extra outputs on sway and Hyprland (D83) | Done in simulation | `wlroots_sway_makes_an_output`: made at 1600x900 and scale 2, in its place, its pictures, gone at the end, and one left behind by a crash removed at the next start. On a private sway and on Hyprland 0.57.2 |
@@ -126,7 +126,9 @@ before the strip had the keyboard; `rpm -U` refuses an unsigned package on Fedor
 45; KDE Plasma left the input with the peer when it locked; GNOME ended being
 controlled with its lock until `wsf` was started again (since Phase 2c), and forgot
 the permission when it was asked during the lock; Hyprland lost all keys of a
-crossing after another keyboard was used; X11 told of a held key once.
+crossing after another keyboard was used; X11 told of a held key once; KDE Plasma
+kept Shift down after 7 of 300 emergency hotkeys, whose three releases came within
+half a millisecond, and after none of 300 with 3 ms between them.
 
 Two reviews with a fresh context read the code. Fixed after the first: the desktop
 waited for the node's lock, buttons stuck after a drag, a strip that took a pointer
