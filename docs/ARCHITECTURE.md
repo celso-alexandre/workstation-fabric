@@ -354,6 +354,10 @@ Inside the crate:
   `contexts`, `diagnostics`, `settings`, `look` (Settings > Appearance): a page
   each. `ui/dialogs` has the dialogs and the pairing question, `ui/text` the
   one-line text field.
+- `ui/guide`: the Guide page, a table of topics. Its pictures are drawn from the
+  looks the controls themselves use (`Ui::face`, `track`, `option`), without
+  roles or clicks, so they follow the theme. A control named in a text stands in
+  curly quotes; a test fails when the app has none of that name.
 - `ui`: the `Store` entity (the last snapshot, the connection state, the
   bridge, the open window, at most 200 event lines, the files sent from here
   until their result was shown, the look, and the lines of access, control and

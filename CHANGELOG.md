@@ -6,6 +6,12 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
+### Added
+
+- A Guide in the sidebar: short topics with pictures, such as using this
+  computer's microphone in a call on the other one, and what to do when something
+  does not work. Each step says on which computer it is done and opens the page.
+
 ### Fixed
 
 - Pages, dialogs, menus and the sidebar show a scroll bar while there is more than

@@ -624,13 +624,20 @@ impl Ui {
     }
 
     fn frame(&self, id: impl Into<ElementId>, kind: Kind) -> Stateful<Div> {
-        let t = self.t;
-        let clear = gpui::transparent_black();
-        div()
+        self.face(kind)
             .id(id)
             .role(Role::Button)
             .focusable()
             .tab_stop(!self.modal)
+            .active(|s| s.opacity(0.8))
+            .focus_visible(self.ring())
+    }
+
+    /// How a button looks, for the button and for pictures of it.
+    pub fn face(&self, kind: Kind) -> Div {
+        let t = self.t;
+        let clear = gpui::transparent_black();
+        div()
             .flex()
             .flex_none()
             .items_center()
@@ -660,8 +667,6 @@ impl Ui {
                     d.px(px(8.)).border_color(clear).hover(|s| s.bg(t.hover))
                 }
             })
-            .active(|s| s.opacity(0.8))
-            .focus_visible(self.ring())
     }
 
     /// A control that cannot be used now, with the reason for screen readers.
@@ -679,20 +684,15 @@ impl Ui {
         on: bool,
         locked: bool,
     ) -> Stateful<Div> {
-        let t = self.t;
         // The knob keeps its place when the switch is drawn again, and moves
         // only when the value changed. With reduced motion it jumps.
-        let knob = div()
-            .absolute()
-            .top(px(3.))
-            .size(px(14.))
-            .rounded_full()
-            .bg(if on { t.accent_fg } else { t.knob })
-            .with_spring(
+        let track = self.track(on, |knob| {
+            knob.with_spring(
                 "knob",
                 SpringAnimation::new(SpringConfig::new(1400., 56., 1.)).to(on),
                 |knob, at| knob.left(px(at.interpolate(3., 19.))),
-            );
+            )
+        });
         div()
             .id(id)
             .role(Role::Switch)
@@ -711,15 +711,27 @@ impl Ui {
             .when(locked, |d| d.opacity(0.5))
             .when(!locked, |d| d.cursor_pointer())
             .focus_visible(self.ring())
-            .child(
-                div()
-                    .relative()
-                    .w(px(36.))
-                    .h(px(20.))
-                    .rounded_full()
-                    .bg(if on { t.accent } else { t.off })
-                    .child(knob),
-            )
+            .child(track)
+    }
+
+    /// How a switch looks, for the switch and for pictures of it. `place` puts
+    /// the knob at 3 for off and 19 for on.
+    pub fn track<E: IntoElement>(&self, on: bool, place: impl FnOnce(Div) -> E) -> Div {
+        let t = self.t;
+        let knob = div()
+            .absolute()
+            .top(px(3.))
+            .size(px(14.))
+            .rounded_full()
+            .bg(if on { t.accent_fg } else { t.knob });
+        div()
+            .relative()
+            .flex_none()
+            .w(px(36.))
+            .h(px(20.))
+            .rounded_full()
+            .bg(if on { t.accent } else { t.off })
+            .child(place(knob))
     }
 
     /// The frame of a segmented control, a radio group.
@@ -728,10 +740,12 @@ impl Ui {
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
     ) -> Stateful<Div> {
+        self.well().id(id).role(Role::RadioGroup).aria_label(label)
+    }
+
+    /// How the frame of a segmented control looks.
+    pub fn well(&self) -> Div {
         div()
-            .id(id)
-            .role(Role::RadioGroup)
-            .aria_label(label)
             .flex()
             .flex_wrap()
             .flex_shrink_1()
@@ -750,14 +764,21 @@ impl Ui {
         on: bool,
     ) -> Stateful<Div> {
         let label = label.into();
-        let t = self.t;
-        div()
+        self.option(on)
             .id(id)
             .role(Role::RadioButton)
             .aria_label(label.clone())
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
             .focusable()
             .tab_stop(!self.modal)
+            .focus_visible(self.ring())
+            .child(label)
+    }
+
+    /// How a choice of a segmented control looks.
+    pub fn option(&self, on: bool) -> Div {
+        let t = self.t;
+        div()
             .flex()
             .items_center()
             .justify_center()
@@ -778,8 +799,6 @@ impl Ui {
                     d.border_color(t.side).hover(|s| s.bg(t.hover))
                 }
             })
-            .focus_visible(self.ring())
-            .child(label)
     }
 
     /// A slider with a pointer, the arrow keys (Shift for the smallest step),

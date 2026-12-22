@@ -43,6 +43,18 @@ pub fn devices(link: Link) -> Img {
     img(IMAGES[link as usize].clone())
 }
 
+/// The mouse pointer, for pictures of what to click.
+pub fn pointer() -> Img {
+    static IMAGE: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        let source = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='72' height='88' \
+             viewBox='245.5 81 21 25' fill='none'>{POINTER}</svg>"
+        );
+        Arc::new(Image::from_bytes(ImageFormat::Svg, source.into_bytes()))
+    });
+    img(IMAGE.clone())
+}
+
 const DEVICES: &str = r##"<defs>
 <linearGradient id="bezel" x2=".3" y2="1">
 <stop stop-color="#a9bfd9"/>

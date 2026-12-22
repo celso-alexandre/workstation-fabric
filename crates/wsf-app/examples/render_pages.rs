@@ -1061,6 +1061,20 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                     &path,
                 );
             }
+            // Every topic of the Guide page.
+            for topic in 0..wsf_app::ui::TOPICS {
+                let path = dir.join(format!("guide-topic-{topic}-{theme}.png"));
+                render_with(
+                    &mut cx,
+                    fixture(false),
+                    Page::Guide,
+                    dark,
+                    |_| {},
+                    |view, cx| view.open_topic(topic, cx),
+                    1000.,
+                    &path,
+                );
+            }
             // The Clipboard page with nothing on it, its list of files, and on
             // another page the
             // messages of files on their way, sent and failed.

@@ -40,6 +40,7 @@ mod devices;
 mod diagnostics;
 mod dialogs;
 mod displays;
+mod guide;
 mod icons;
 mod keymaps;
 mod kit;
@@ -807,6 +808,7 @@ pub enum Page {
     Sound,
     KeyMaps,
     Contexts,
+    Guide,
     Diagnostics,
     Settings,
     /// Opened from Settings, so not in the sidebar.
@@ -815,7 +817,7 @@ pub enum Page {
 
 impl Page {
     /// The pages in the sidebar.
-    pub const ALL: [Page; 9] = [
+    pub const ALL: [Page; 10] = [
         Page::Devices,
         Page::Clipboard,
         Page::Arrangement,
@@ -823,6 +825,7 @@ impl Page {
         Page::Sound,
         Page::KeyMaps,
         Page::Contexts,
+        Page::Guide,
         Page::Diagnostics,
         Page::Settings,
     ];
@@ -836,6 +839,7 @@ impl Page {
             Page::Sound => "Sound",
             Page::KeyMaps => "Key maps",
             Page::Contexts => "Contexts",
+            Page::Guide => "Guide",
             Page::Diagnostics => "Diagnostics",
             Page::Settings => "Settings",
             Page::Appearance => "Appearance",
@@ -851,12 +855,16 @@ impl Page {
             Page::Sound => "sound",
             Page::KeyMaps => "keymaps",
             Page::Contexts => "contexts",
+            Page::Guide => "guide",
             Page::Diagnostics => "diagnostics",
             Page::Settings => "settings",
             Page::Appearance => "appearance",
         }
     }
 }
+
+/// For renders: how many topics the Guide page has.
+pub const TOPICS: usize = guide::TOPICS.len();
 
 /// The open "Show a display…" chooser of the Displays page.
 #[derive(Clone, Copy)]
@@ -919,6 +927,8 @@ pub struct MainWindow {
     /// What the Clipboard page lists: `Some(true)`, the files. `None` until it
     /// was chosen: the files if nothing was copied yet.
     list_files: Option<bool>,
+    /// The open topic of the Guide page.
+    topic: Option<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1066,6 +1076,7 @@ impl MainWindow {
             confirm_delete: None,
             action_chooser: None,
             list_files: None,
+            topic: None,
             _subscriptions: subscriptions,
         };
         view.read_system(cx);
@@ -1215,6 +1226,9 @@ impl MainWindow {
 
     /// Opens a page at its top.
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page == Page::Guide && self.page == page {
+            self.topic = None;
+        }
         self.page = page;
         self.scroll.handle.set_offset(Point::default());
         self.menu = None;
@@ -1821,6 +1835,30 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The guide is followed on other pages: coming back must show the same
+    /// topic, and one more click all of them.
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "GPUI records element bounds only in debug builds"
+    )]
+    fn a_guide_topic_stays_open_while_one_follows_it(cx: &mut TestAppContext) {
+        let mac = crate::model::tests::online_mac();
+        let (_, view, _, cx) = connected(cx, vec![mac], Page::Devices);
+        let page = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.page.title());
+        click(cx, "rail-guide");
+        click(cx, "topic-4");
+        click(cx, "step-0-open");
+        assert_eq!(page(cx), "Sound");
+        click(cx, "rail-guide");
+        assert!(cx.debug_bounds("step-0-open").is_some());
+        click(cx, "guide-back");
+        assert!(cx.debug_bounds("step-0-open").is_none());
+        click(cx, "topic-0");
+        click(cx, "rail-guide");
+        assert!(cx.debug_bounds("topic-0").is_some());
     }
 
     /// Access must never look changed before the service changed it: the switch

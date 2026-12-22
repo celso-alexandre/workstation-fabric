@@ -161,9 +161,8 @@ impl MainWindow {
                 )
                 .into_any_element(),
             None => {
-                let label = format!("Accept requests for {} min", ACCEPT_SECS / 60);
                 let button = ui
-                    .button("pair-accept-window", label, Kind::Normal)
+                    .button("pair-accept-window", accept_label(), Kind::Normal)
                     .debug_selector(|| "pair-accept-window".into());
                 match snapshot {
                     Some(_) => button.on_click(on_run(&self.store, Command::Accept(ACCEPT_SECS))),
@@ -320,4 +319,9 @@ impl MainWindow {
             .child(self.dialog_buttons().child(reject).child(accept));
         self.over_page(ui, format!("pairing-{}", prompt.id), sheet)
     }
+}
+
+/// The button that lets the other computer ask to pair.
+pub fn accept_label() -> String {
+    format!("Accept requests for {} min", ACCEPT_SECS / 60)
 }

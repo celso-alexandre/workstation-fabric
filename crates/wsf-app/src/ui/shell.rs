@@ -77,6 +77,7 @@ fn page_icon(page: Page) -> Icon {
         Page::Sound => Icon::Sound,
         Page::KeyMaps => Icon::Keyboard,
         Page::Contexts => Icon::Layers,
+        Page::Guide => Icon::Help,
         Page::Diagnostics => Icon::Pulse,
         Page::Settings | Page::Appearance => Icon::Sliders,
     }
@@ -120,6 +121,7 @@ impl Render for MainWindow {
             Page::Sound => self.sound(&ui, cx),
             Page::KeyMaps => self.keymaps(&ui, cx),
             Page::Contexts => self.contexts(&ui, window, cx),
+            Page::Guide => self.guide(&ui, cx),
             Page::Diagnostics => self.diagnostics(&ui, cx),
             Page::Settings => self.settings(&ui, cx),
             Page::Appearance => self.appearance(&ui, window, cx),
@@ -247,8 +249,8 @@ impl MainWindow {
                         .child(ui.dot(true))
                 })
         };
-        let (system, workspace): (Vec<Page>, Vec<Page>) =
-            (Page::ALL.into_iter()).partition(|p| matches!(p, Page::Diagnostics | Page::Settings));
+        let (system, workspace): (Vec<Page>, Vec<Page>) = (Page::ALL.into_iter())
+            .partition(|p| matches!(p, Page::Guide | Page::Diagnostics | Page::Settings));
         let group = |title: &str| {
             ui.cap(title)
                 .mx(px(12.))

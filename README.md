@@ -149,7 +149,7 @@ To take the keyboard and mouse back at any time, press **Ctrl+Alt+Shift+F12**
 | See a screen the other computer already has | View this PC's screens | **Devices > Show display**, then pick the screen |
 | Share the clipboard | Share the clipboard, on both computers. For files also Send files here | Copy text, an image or files (up to 200 MB) on one, paste on the other. **Clipboard** lists the last copies |
 | Hear the other computer | Hear this PC's sound | **Sound > System sound**, with its volume and mute |
-| Use the other computer's microphone | Hear this PC's microphone | Turn it on under **Sound** |
+| Use the other computer's microphone in a call | Hear this PC's microphone | Under **Sound**, on a Mac first **Install** the virtual microphone. Turn on **Microphone**, change **Speakers** to **Virtual microphone**, then pick **Workstation Fabric Microphone** in the call app. Not on Windows |
 | Send a file | Send files here | **Clipboard > Send a file…**; it lands in Downloads. The page shows the progress and what became of each file |
 | Switch whole setups | May switch contexts here | **Contexts > Save current setup**, then switch there or from the tray |
 
@@ -205,6 +205,9 @@ Turn off **Start when I sign in** and quit the app from its icon first.
 - **AppImage:** delete the file.
 
 ## Troubleshooting
+
+**Guide** in the app shows the common tasks and problems step by step, with
+pictures.
 
 - **The other computer does not appear.** Check that both are on the same
   network, that the app runs on both, and that **Settings > Find devices on this
