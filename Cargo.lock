@@ -7541,7 +7541,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "wsf-app"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "async-channel",
  "embed-resource",
@@ -7562,7 +7562,7 @@ dependencies = [
 
 [[package]]
 name = "wsf-cli"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -7577,7 +7577,7 @@ dependencies = [
 
 [[package]]
 name = "wsf-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "bytes",
  "gethostname",
@@ -7601,7 +7601,7 @@ dependencies = [
 
 [[package]]
 name = "wsf-microphone"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "objc2-core-audio",
  "objc2-core-audio-types",
@@ -7610,7 +7610,7 @@ dependencies = [
 
 [[package]]
 name = "wsf-platform"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "ashpd 0.14.3",
  "block2 0.6.2",
@@ -7653,7 +7653,7 @@ dependencies = [
 
 [[package]]
 name = "wsf-update"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "minisign-verify",
  "rustls",
@@ -7783,7 +7783,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "y4m"

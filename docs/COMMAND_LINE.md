@@ -95,7 +95,7 @@ does not lock or turn its display off from inactivity. Locking by hand still wor
 and a locked screen stays locked and may go dark.
 
 `wake <id-prefix>` turns the device's display on. It needs the `awake` or `control`
-permission there and a version newer than 0.4.0 on it, and says nothing back. Taking
+permission there and version 0.5.0 or later on it, and says nothing back. Taking
 control of a device turns its display on too.
 
 ## The lock screen of a Windows PC

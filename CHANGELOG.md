@@ -6,44 +6,45 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
-Install this version on each computer: waking a display and staying awake together
-need it on both ends. They ran between a Windows and a Linux virtual machine, not yet
-on a Mac or between two real computers.
+## [0.5.0] - 2026-12-22
+
+Wake another computer's display from here, and keep it from locking while you work.
+Install this version on each computer, because both need it on both ends. They ran
+between a Windows and a Linux virtual machine, not yet on a Mac or between two real
+computers.
 
 ### Added
 
-- **Wake** on the Devices page, in the tray and as `wake` in the console: turns on
-  the display of another computer that lets this one control it, or that stays awake
-  together with it. Taking control of a computer turns its display on too.
-- "Stay awake together", a permission that is off until both computers allow each
-  other: while you use one, the other does not lock or go dark from inactivity.
-  Locking by hand and company policies still apply.
-- A Guide in the sidebar: short topics with pictures, such as using this
-  computer's microphone in a call on the other one, and what to do when something
-  does not work. Each step says on which computer it is done and opens the page.
-- "Type on this PC's lock screen" in the Settings of a Windows PC: installs a service,
-  with an administrator's yes, through which computers that may control the PC can
-  type its password. It never answers when Windows asks for an administrator.
+- **Wake** on the Devices page and in the tray turns on the display of another
+  computer. That computer must let this one control it or stay awake together with it.
+  Taking control turns the display on too.
+- "Stay awake together", off until both computers allow it: while you use one, the
+  other does not lock or go dark from inactivity. Locking by hand and company policies
+  still apply.
+- "Type on this PC's lock screen" in the Settings of a Windows PC: computers that may
+  control it can type its password. Turning it on takes an administrator's yes. It never
+  answers when Windows asks for an administrator.
+- A Guide in the sidebar: short topics with pictures for common tasks and problems,
+  such as using this computer's microphone in a call on the other one.
 
 ### Changed
 
-- Settings no longer says that another device never types into the lock screen. On
-  KDE Plasma, Hyprland, sway and Xfce it could.
+- Settings no longer says that another device never types into the lock screen. On KDE
+  Plasma, Hyprland, sway and Xfce it could.
 
 ### Fixed
 
 - The app did not start on a PC without Microsoft's Visual C++ runtime, such as a
-  freshly installed Windows. Nothing has to be installed for it any more.
-- A Windows screen saver that asks for the password kept other computers out
-  altogether. Taking control or **Wake** now ends it, and the lock screen comes.
+  freshly installed Windows.
+- Pages, dialogs, menus and the sidebar show a scroll bar when not everything fits.
+- A Windows screen saver that asks for the password kept other computers out. Taking
+  control or **Wake** now ends it, and the lock screen comes.
 - On sway, Hyprland and similar desktops the display could go dark during a stream or
   while the computer was controlled.
-- A password typed from another computer could be refused at a Mac's lock screen.
-  Found in reports about a similar program and not tested on a Mac.
 - The pointer could not cross to a Mac whose displays sleep, if macOS then lists no
-  screen.
-- Pages, dialogs, menus and the sidebar show a scroll bar while there is more than
-  fits. Drag it, or click beside it to go there.
+  screen. Not tested on a Mac.
+- A Mac's lock screen could refuse a password typed from another computer. Not tested
+  on a Mac.
 
 ## [0.4.0] - 2026-12-22
 
