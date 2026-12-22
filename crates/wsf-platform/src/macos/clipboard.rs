@@ -6,7 +6,7 @@
 //! content, so it never asks the user on macOS 15.4 and later; reading the
 //! content may.
 //!
-//! Verification: type-checked only. The test uses a pasteboard of its own.
+//! Verification: the test, on a pasteboard of its own, passed on a macOS runner.
 
 use std::path::PathBuf;
 
