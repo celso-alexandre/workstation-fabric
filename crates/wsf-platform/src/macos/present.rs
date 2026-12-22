@@ -13,12 +13,12 @@ use std::time::{Duration, Instant};
 
 use dispatch2::{DispatchQueue, MainThreadBound, run_on_main};
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEvent,
-    NSEventModifierFlags, NSEventType, NSPanel, NSScreen, NSStatusWindowLevel, NSView,
-    NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSBackingStoreType,
+    NSColor, NSEvent, NSEventModifierFlags, NSEventType, NSPanel, NSScreen, NSStatusWindowLevel,
+    NSView, NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CFDictionary, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGSessionCopyCurrentDictionary;
@@ -46,17 +46,48 @@ pub fn app_runs() -> bool {
     APP.load(Ordering::SeqCst)
 }
 
+define_class!(
+    // SAFETY: NSObject has no rules for subclasses, and this one has no `Drop`.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Box<dyn Fn()>]
+    struct Delegate;
+
+    unsafe impl NSObjectProtocol for Delegate {}
+
+    unsafe impl NSApplicationDelegate for Delegate {
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn reopened(&self, app: &NSApplication, _visible: bool) -> bool {
+            // macOS has just given this process a Dock icon.
+            app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+            (self.ivars())();
+            false
+        }
+    }
+);
+
 /// Runs `work` on a thread of its own and AppKit's loop on this one, until
 /// `work` returns, and returns what it returned. This process becomes an app
 /// without a Dock icon or a menu bar. Not on the main thread, or outside a
 /// login session (over SSH), `work` just runs here.
-pub fn with_app<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+///
+/// `reopen` runs when macOS opens this process instead of the app whose
+/// bundle it is in: it takes any running process of a bundle for its app.
+pub fn with_app<T: Send + 'static>(
+    reopen: impl Fn() + 'static,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
     let main = MainThreadMarker::new().filter(|_| CGSessionCopyCurrentDictionary().is_some());
     let Some(mtm) = main else {
         return work();
     };
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    let delegate = Delegate::alloc(mtm).set_ivars(Box::new(reopen));
+    // SAFETY: `init` of NSObject takes nothing and returns the object.
+    let delegate: Retained<Delegate> = unsafe { msg_send![super(delegate), init] };
+    // The app does not keep it alive; this function does.
+    app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     // macOS naps apps of which nothing shows, slowing their timers. This one
     // streams displays.
     let _streams = NSProcessInfo::processInfo().beginActivityWithOptions_reason(

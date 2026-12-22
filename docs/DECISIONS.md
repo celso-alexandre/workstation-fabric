@@ -750,6 +750,15 @@ and Linux and in the menu bar on macOS.
 - It starts the service: when nothing listens on the control channel and no
   node holds the home lock, it starts `wsf service` from its own directory,
   detached and without a console window, its stderr in `<home>/service.log`.
+  Not before the app has registered with the OS (amended 2026-12-21): macOS
+  takes the first process of a bundle that registers for the app it launched,
+  and opening the app again then opened the service, which has no window and
+  got a Dock icon.
+- On macOS, opening a running app again starts no second process. The app
+  opens its window when macOS tells it so. If only `wsf service` or `wsf run`
+  of the bundle runs, macOS opens that instead; it gives up the Dock icon it
+  got and starts `wsf-app`, which raises a running app or becomes it
+  (amended 2026-12-21).
 - The tray menu is native: `tray-icon` with `muda` menus on Windows and macOS,
   created on GPUI's main thread, and a StatusNotifierItem through `ksni` on
   Linux. It is rebuilt from the model when its entries change.

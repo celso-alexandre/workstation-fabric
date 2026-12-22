@@ -184,7 +184,8 @@ fn main() {
     // thread. Only the node's commands start it.
     #[cfg(target_os = "macos")]
     let result = if matches!(cli.command, Command::Run(_) | Command::Service(_)) {
-        wsf_platform::with_app(move || on_runtime(cli))
+        let home = cli.home.clone();
+        wsf_platform::with_app(move || open_app(home.as_deref()), move || on_runtime(cli))
     } else {
         on_runtime(cli)
     };
@@ -204,6 +205,28 @@ fn main() {
     };
     // Threads of the runtime and the adapters may still run.
     wsf_platform::leave(code)
+}
+
+/// Opens the window of the app beside this program, starting the app if it
+/// does not run.
+#[cfg(target_os = "macos")]
+fn open_app(home: Option<&Path>) {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let mut app = Command::new(exe.with_file_name("wsf-app"));
+    if let Some(home) = home {
+        app.arg("--home").arg(home);
+    }
+    app.stdin(Stdio::null()).process_group(0);
+    // It may run as long as this process: wait for it elsewhere.
+    std::thread::spawn(move || {
+        if let Err(e) = app.status() {
+            tracing::warn!("cannot open the app: {e}");
+        }
+    });
 }
 
 fn is_key_problem(e: &anyhow::Error) -> bool {

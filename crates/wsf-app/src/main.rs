@@ -96,57 +96,63 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (bridge, from_service) = match Bridge::start(home.clone()) {
-        Ok(started) => started,
-        Err(e) => {
-            eprintln!("cannot start the service client: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    application()
-        .with_quit_mode(QuitMode::Explicit)
-        .run(move |cx: &mut App| {
-            ui::bind_keys(cx);
-            let store = cx.new(|_| {
-                let mut store = Store::new(bridge, args.display, !args.no_focus);
-                store.check_start_at_sign_in();
-                store.read_microphone();
-                store.updater(home, app_lock);
-                store
-            });
-            let (actions, tray_actions) = async_channel::unbounded();
-            let tray = Tray::start(actions);
-            // Without a tray the window is the only way in.
-            let show = args.show || tray.is_none();
-            if show {
-                open_main_window(&store, cx);
+    let (actions, tray_actions) = async_channel::unbounded();
+    let app = application().with_quit_mode(QuitMode::Explicit);
+    // macOS: opened again from the Dock, Finder or Spotlight without a visible window.
+    let reopen = actions.clone();
+    app.on_reopen(move |_| {
+        let _ = reopen.try_send(TrayAction::Open);
+    });
+    app.run(move |cx: &mut App| {
+        // Not before `run`: macOS takes the first process of the bundle that registers for
+        // the app it launched. If that is the service, opening the app again opens the
+        // service, which gets a second Dock icon and has no window.
+        let (bridge, from_service) = match Bridge::start(home.clone()) {
+            Ok(started) => started,
+            Err(e) => {
+                eprintln!("cannot start the service client: {e}");
+                wsf_platform::leave(1)
             }
-
-            let events_store = store.clone();
-            cx.spawn(async move |cx| {
-                let mut tray = tray;
-                // In the tray, the service's first answer can still open the window.
-                let mut first = !show;
-                while let Ok(msg) = from_service.recv().await {
-                    let quit = cx.update(|cx| {
-                        service_event(&events_store, tray.as_mut(), msg, &mut first, cx)
-                    });
-                    if quit {
-                        break;
-                    }
-                }
-                drop(tray);
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
-
-            cx.spawn(async move |cx| {
-                while let Ok(action) = tray_actions.recv().await {
-                    cx.update(|cx| tray_action(&store, action, cx));
-                }
-            })
-            .detach();
+        };
+        ui::bind_keys(cx);
+        let store = cx.new(|_| {
+            let mut store = Store::new(bridge, args.display, !args.no_focus);
+            store.check_start_at_sign_in();
+            store.read_microphone();
+            store.updater(home, app_lock);
+            store
         });
+        let tray = Tray::start(actions);
+        // Without a tray the window is the only way in.
+        let show = args.show || tray.is_none();
+        if show {
+            open_main_window(&store, cx);
+        }
+
+        let events_store = store.clone();
+        cx.spawn(async move |cx| {
+            let mut tray = tray;
+            // In the tray, the service's first answer can still open the window.
+            let mut first = !show;
+            while let Ok(msg) = from_service.recv().await {
+                let quit = cx
+                    .update(|cx| service_event(&events_store, tray.as_mut(), msg, &mut first, cx));
+                if quit {
+                    break;
+                }
+            }
+            drop(tray);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+
+        cx.spawn(async move |cx| {
+            while let Ok(action) = tray_actions.recv().await {
+                cx.update(|cx| tray_action(&store, action, cx));
+            }
+        })
+        .detach();
+    });
     // The bridge's and GPUI's threads still run.
     wsf_platform::leave(0)
 }

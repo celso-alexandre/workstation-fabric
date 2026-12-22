@@ -17,16 +17,19 @@ fn main() {
         println!("skipped: set WSF_LIVE_GPU_TESTS=1 to cover a screen for 3 s");
         return;
     }
-    let shown = wsf_platform::with_app(|| {
-        let screens = wsf_platform::screens()?;
-        let secondary = screens.iter().find(|screen| !screen.primary);
-        let monitor = *secondary.or(screens.first()).expect("a screen");
-        let viewer = wsf_platform::display_viewer()?;
-        let mode = viewer.native_mode(&monitor);
-        println!("decoders {:?}", viewer.decoders());
-        println!("{monitor:?}: {}x{} pixels", mode.width, mode.height);
-        wsf_platform::show_test_pictures(&monitor, (mode.width, mode.height), 3)
-    });
+    let shown = wsf_platform::with_app(
+        || {},
+        || {
+            let screens = wsf_platform::screens()?;
+            let secondary = screens.iter().find(|screen| !screen.primary);
+            let monitor = *secondary.or(screens.first()).expect("a screen");
+            let viewer = wsf_platform::display_viewer()?;
+            let mode = viewer.native_mode(&monitor);
+            println!("decoders {:?}", viewer.decoders());
+            println!("{monitor:?}: {}x{} pixels", mode.width, mode.height);
+            wsf_platform::show_test_pictures(&monitor, (mode.width, mode.height), 3)
+        },
+    );
     if let Err(e) = shown {
         eprintln!("failed: {e}");
         std::process::exit(1);

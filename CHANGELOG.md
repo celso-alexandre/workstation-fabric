@@ -32,6 +32,8 @@ publish a version without a section in this file.
   icon instead of a generic one.
 - Every page of the app opens at its top instead of where the last one was
   scrolled to.
+- macOS: opening the app again while it runs shows its window, and no longer
+  adds a second Dock icon for the background service.
 - macOS: the app's icon no longer shows as colored noise at small sizes, for
   example in System Settings.
 
