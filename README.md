@@ -77,7 +77,7 @@ Windows PC and in WSL; nothing of it has run between two real machines.
 
 ## Install
 
-Version 0.1.1 (2026-12-20) is on the
+Version 0.2.0 (2026-12-22) is on the
 [Releases page](https://github.com/gabaeba/workstation-fabric/releases). Each
 release carries, for the app (`wsf-app`) with the command-line tool (`wsf`)
 beside it:

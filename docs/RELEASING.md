@@ -3,8 +3,8 @@
 How Workstation Fabric versions are released. The pipeline follows the one of
 the steward project, which published its first releases with it on 2026-12-18
 (D40); this repository's differences are listed under "What differs from
-steward". Nothing of it has run on GitHub's runners yet: see
-[PROGRESS.md](PROGRESS.md), "Release pipeline (R1)".
+steward". What each release run did is in [PROGRESS.md](PROGRESS.md),
+"Release pipeline (R1)" and "Updater (R2)".
 
 ## Branches
 
@@ -23,8 +23,7 @@ version.
 no `development`, feature branches, pull requests, tags, schedules or manual
 runs ([AGENTS.md](../AGENTS.md), "CI"). It has six jobs: plan, build, sign-macos,
 sign, verify and release. sign-macos, sign and verify, and the release job's
-need for them, were added on 2026-12-18 and first run on GitHub with the next
-release.
+need for them, were added on 2026-12-18 and first ran on GitHub for 0.1.1.
 
 - **plan** (`ubuntu-24.04`, 10 min, only on `main`):
   `cargo run -p xtask --locked -- plan` reads the version, the repository's
@@ -475,7 +474,7 @@ repository.
 
 The commands were tried on a Mac (macOS 27.2.1) on 2026-12-20 with a throwaway
 certificate ([PROGRESS.md](PROGRESS.md), "Release 0.1.1"); the job itself first
-runs on GitHub with the next release, and only the first update between two
+ran on GitHub for 0.1.1, and only the first update between two
 releases shows whether macOS keeps the grants and what the first open of a
 downloaded copy shows. If the grants are lost, the fallback is allowing the app
 again after each update. Packages made locally with `xtask package` and
