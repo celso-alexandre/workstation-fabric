@@ -261,6 +261,12 @@ last change of the partial-file record; a file can arrive twice (the second
 as " (1)") when a simultaneous reconnect replaces the session exactly as the
 receiver saves it, since the sender then sends it again.
 
+On 2026-12-22 a cause of failures of `queued_files_wait_for_the_connection`
+(about 2 in 100 runs) was fixed: a file on the losing one of two sessions was
+reported as failed. After that it ran 2,184 times on Windows, up to 24 at a
+time. One of them timed out after 15 s; the cause of that one is not known, and
+the 1,872 runs that would have recorded it all passed, each within 15 s.
+
 Seen once, on 2026-12-21, and closed by D71: a `wsf console shutdown` that the
 CLI demo test started did not end. It had done its work and left `main`; a
 memory dump shows its last thread in Windows' process exit, in the cleanup of
@@ -1295,8 +1301,15 @@ in [PERFORMANCE.md](PERFORMANCE.md).
 On 2026-12-22 sharing plain text between the test PC and the test Mac was
 reported to work, with installed builds based on 0.2.0 (the apps, and whether
 both directions were tried, were not recorded). D75 to D77 build on that: formatted text, images, files and
-a history. All of it below ran on Windows only, between nodes on 127.0.0.1 with
-fake clipboards and temporary folders.
+a history. The tests below ran on Windows and in WSL (Ubuntu 26.04), between
+nodes on 127.0.0.1 with fake clipboards and temporary folders.
+
+Two `wsf run` programs also ran against each other on Windows on 2026-12-22,
+in a window station that is not the user's. Both used its one clipboard, so
+each copy was seen by both, the worst case for an echo: a text and a bitmap of
+1920x1080 set by another program were in both histories, the clipboard's change
+counter then stood still, and no received file was left at the end. A file of
+300 MB was sent, and it was still listed after the sender restarted.
 
 | Item | Status | Evidence |
 |---|---|---|
@@ -1311,7 +1324,7 @@ fake clipboards and temporary folders.
 | Windows adapter | Tested on Windows | `tests/windows_clipboard.rs`, in a window station that is not the user's. CF_HTML and DROPFILES also unit-tested |
 | macOS adapter | Type-checked | Its test, on a pasteboard of its own, has not run |
 | Peers below minor version 4 | Done in simulation | They get the text on the old stream, and nothing for an image |
-| App: "Copied" on the Clipboard page, console `clipboard` | Unit-tested | Model tests of the rows; rendered offscreen in WSL at 1100 and 900 px. Never clicked; the console commands were compiled only |
+| App: "Copied" on the Clipboard page, console `clipboard` | Unit-tested | Model tests of the rows; rendered offscreen in WSL at 1100 and 900 px. Never clicked. `clipboard` ran in the two programs above, `copy`, `cancel` and `clear` were compiled only |
 
 ## Phase 2 clipboard status (2026-12-17)
 
