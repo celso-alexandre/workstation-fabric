@@ -1221,6 +1221,10 @@ fn json(text: &str) -> String {
 /// `/P` as the setup runs the old uninstaller before it installs another
 /// version: then the user's choice stays.
 ///
+/// The uninstaller also removes the lock screen service (`wsf lock-screen remove`, D85), which
+/// runs from Program Files and so takes Windows' question for an administrator; not with `/P`
+/// either. Answered with No, the service stays, and `wsf` of any copy can remove it later.
+///
 /// Then the user's `Path`: the install folder is appended to the current user's `Path` (HKCU,
 /// no administrator rights needed) unless it is there, and the uninstaller removes it after a
 /// successful uninstall. NSIS strings hold at most 1023 characters, so a longer `Path` is
@@ -1262,6 +1266,15 @@ Section un.RemoveSignIn
   IfErrors 0 sign_in_kept
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Workstation Fabric"
   sign_in_kept:
+SectionEnd
+
+Section un.RemoveLockScreen
+  ClearErrors
+  ${GetOptions} $CMDLINE "/P" $0
+  IfErrors 0 lock_screen_kept
+  IfFileExists "$PROGRAMFILES64\Workstation Fabric Lock Screen\wsf.exe" 0 lock_screen_kept
+  ExecShellWait "runas" "$INSTDIR\wsf.exe" "lock-screen remove" SW_HIDE
+  lock_screen_kept:
 SectionEnd
 
 Section -AddToUserPath

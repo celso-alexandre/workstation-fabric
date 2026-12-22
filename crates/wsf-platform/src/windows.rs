@@ -15,7 +15,9 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use tokio::sync::mpsc;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
 };
@@ -30,8 +32,9 @@ use windows::Win32::System::RemoteDesktop::{
     WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
 };
 use windows::Win32::System::StationsAndDesktops::{
-    CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, GetThreadDesktop,
-    GetUserObjectInformationW, HDESK, OpenInputDesktop, UOI_NAME,
+    CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS,
+    EnumDesktopWindows, GetThreadDesktop, GetUserObjectInformationW, HDESK, OpenDesktopW,
+    OpenInputDesktop, UOI_NAME,
 };
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{
@@ -42,24 +45,27 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetLastInputInfo, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, LASTINPUTINFO, MOUSE_EVENT_FLAGS,
-    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
-    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
-    MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_RSHIFT,
+    GetAsyncKeyState, GetLastInputInfo, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
+    KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
+    LASTINPUTINFO, MAPVK_VSC_TO_VK_EX, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
+    MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, MapVirtualKeyW, SendInput,
+    VIRTUAL_KEY, VK_DECIMAL, VK_LBUTTON, VK_MBUTTON, VK_NUMPAD0, VK_NUMPAD1, VK_RBUTTON, VK_RSHIFT,
+    VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, GetSystemMetrics, HC_ACTION, KBDLLHOOKSTRUCT, KillTimer,
-    LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED, MONITORINFOF_PRIMARY, MSG,
-    MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetCursorPos, SetTimer,
-    SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WM_USER, WM_XBUTTONDOWN, WM_XBUTTONUP,
-    XBUTTON1, XBUTTON2,
+    CallNextHookEx, GetMessageW, GetSystemMetrics, HC_ACTION, IsWindowVisible, KBDLLHOOKSTRUCT,
+    KillTimer, LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, LLMHF_INJECTED, MONITORINFOF_PRIMARY, MSG,
+    MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SPI_GETSCREENSAVERRUNNING, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCursorPos, SetTimer,
+    SetWindowsHookExW, SystemParametersInfoW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
+    WM_CLOSE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WM_USER,
+    WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
 };
-use windows::core::{BOOL, PCWSTR, PWSTR};
+use windows::core::{BOOL, PCWSTR, PWSTR, w};
 use wsf_core::keymap;
 use wsf_core::kvm::{
     CaptureFilter, Captured, Crossings, InjectEvent, InputInjector, Lease, Verdict,
@@ -79,6 +85,7 @@ mod encode;
 mod gpu;
 mod host;
 mod keys;
+pub(crate) mod lock_screen;
 mod mf;
 mod present;
 #[cfg(test)]
@@ -247,7 +254,7 @@ impl Drop for KeepAwake {
     }
 }
 
-/// Turns the display on, at the lock screen too. It makes no input.
+/// Turns the display on, at the lock screen too, and ends a screen saver.
 pub fn wake_display() -> Result<()> {
     // SAFETY: plain call with constant flags; without ES_CONTINUOUS nothing
     // lasts beyond it.
@@ -258,7 +265,53 @@ pub fn wake_display() -> Result<()> {
             windows::core::Error::from_thread(),
         ));
     }
+    end_screen_saver()
+}
+
+/// One that asks for the password runs on a desktop of its own, which input of
+/// this process does not reach: its windows are closed, and the lock screen
+/// comes. Any other ends when the pointer moves.
+fn end_screen_saver() -> Result<()> {
+    let mut runs = BOOL::default();
+    // SAFETY: this question writes one BOOL.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETSCREENSAVERRUNNING,
+            0,
+            Some((&raw mut runs).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .map_err(|e| os_error("SystemParametersInfoW", e))?;
+    if !runs.as_bool() {
+        return Ok(());
+    }
+    let access = DESKTOP_READOBJECTS.0 | DESKTOP_WRITEOBJECTS.0;
+    // SAFETY: a constant name; the handle is closed below.
+    let own = unsafe { OpenDesktopW(w!("Screen-saver"), DESKTOP_CONTROL_FLAGS(0), false, access) };
+    let Ok(desktop) = own else {
+        for by in [16, -16] {
+            send(&[mouse(by, by, 0, MOUSEEVENTF_MOVE)])?;
+        }
+        return Ok(());
+    };
+    // SAFETY: an open desktop and a plain function; closed right after.
+    unsafe {
+        let _ = EnumDesktopWindows(Some(desktop), Some(close_window), LPARAM(0));
+        let _ = CloseDesktop(desktop);
+    }
     Ok(())
+}
+
+unsafe extern "system" fn close_window(window: HWND, _: LPARAM) -> BOOL {
+    // SAFETY: a window handle from the enumeration; one that is gone by now
+    // makes both calls fail harmlessly.
+    unsafe {
+        if IsWindowVisible(window).as_bool() {
+            let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+    true.into()
 }
 
 /// Whether the screen of `session` is locked, `None` if Windows does not say.
@@ -326,88 +379,147 @@ impl Presence {
 /// Injects with `SendInput`. `home` is unused (Linux keeps state there).
 pub fn injector(_home: &Path) -> Result<Box<dyn InputInjector>> {
     dpi_aware();
-    Ok(Box::new(WindowsInjector))
+    Ok(Box::new(WindowsInjector::default()))
 }
 
-#[derive(Debug)]
-struct WindowsInjector;
+/// The desktop of the user's programs, this one included.
+const DESKTOP: &str = "Default";
+
+#[derive(Debug, Default)]
+struct WindowsInjector {
+    lock: lock_screen::Client,
+}
 
 impl InputInjector for WindowsInjector {
     fn inject(&mut self, event: &InjectEvent) -> Result<()> {
-        let inputs: Vec<INPUT> = match *event {
-            // Media keys by their virtual key, as keyboards send them.
-            InjectEvent::Key { usage, down } if let Some(vk) = media_vk(usage) => {
-                let mut flags = KEYEVENTF_EXTENDEDKEY;
-                if !down {
-                    flags |= KEYEVENTF_KEYUP;
-                }
-                vec![keyboard(vk, 0, flags)]
+        // While another desktop has the input, `SendInput` says that it worked
+        // and does nothing.
+        if !same_desktop(input_desktop().as_deref(), DESKTOP) {
+            return self.lock.send(event);
+        }
+        for release in self.lock.back() {
+            // The release of a key that is not down would tell every program
+            // that listens what was typed at the lock screen.
+            if is_down(&release) {
+                let _ = inject(&release);
             }
-            InjectEvent::Key { usage, .. } if keymap::is_function(usage) => {
-                tracing::debug!("Mac function {usage:#x} skipped: Windows has none");
-                return Ok(());
+        }
+        inject(event)
+    }
+}
+
+/// Makes one event on the desktop that has the input, if this process may.
+fn inject(event: &InjectEvent) -> Result<()> {
+    let inputs: Vec<INPUT> = match *event {
+        // Media keys by their virtual key, as keyboards send them.
+        InjectEvent::Key { usage, down } if let Some(vk) = media_vk(usage) => {
+            let mut flags = KEYEVENTF_EXTENDEDKEY;
+            if !down {
+                flags |= KEYEVENTF_KEYUP;
             }
-            InjectEvent::Key { usage, down } => {
-                let native = keymap::hid_to_windows(usage).ok_or_else(|| {
-                    Error::Injection(format!("no Windows scan code for HID usage {usage:#x}"))
-                })?;
-                let (scan, extended) = scan_parts(native);
-                let mut flags = KEYEVENTF_SCANCODE;
-                if extended {
-                    flags |= KEYEVENTF_EXTENDEDKEY;
-                }
-                if !down {
-                    flags |= KEYEVENTF_KEYUP;
-                }
-                vec![keyboard(0, scan, flags)]
-            }
-            InjectEvent::Button { button, down } => {
-                let (flags, data) = button_flags(button, down);
-                vec![mouse(0, 0, data, flags)]
-            }
-            InjectEvent::Scroll { dx, dy } => {
-                let mut list = Vec::new();
-                if dy != 0 {
-                    list.push(mouse(0, 0, dy as u32, MOUSEEVENTF_WHEEL));
-                }
-                if dx != 0 {
-                    list.push(mouse(0, 0, dx as u32, MOUSEEVENTF_HWHEEL));
-                }
-                list
-            }
-            InjectEvent::MoveTo { x, y } => {
-                // SAFETY: plain calls with constant indices.
-                let (left, top, width, height) = unsafe {
-                    (
-                        GetSystemMetrics(SM_XVIRTUALSCREEN),
-                        GetSystemMetrics(SM_YVIRTUALSCREEN),
-                        GetSystemMetrics(SM_CXVIRTUALSCREEN),
-                        GetSystemMetrics(SM_CYVIRTUALSCREEN),
-                    )
-                };
-                vec![mouse(
-                    normalize(x, left, width),
-                    normalize(y, top, height),
-                    0,
-                    MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-                )]
-            }
-        };
-        if inputs.is_empty() {
+            vec![keyboard(vk, 0, flags)]
+        }
+        InjectEvent::Key { usage, .. } if keymap::is_function(usage) => {
+            tracing::debug!("Mac function {usage:#x} skipped: Windows has none");
             return Ok(());
         }
-        // SAFETY: `inputs` is a slice of fully initialized INPUT structs and
-        // `cbsize` is the size of one.
-        let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
-        if sent as usize != inputs.len() {
-            // UIPI blocks silently (elevated window or secure desktop).
-            return Err(Error::Injection(format!(
-                "SendInput accepted {sent} of {} events (blocked by an elevated window or the secure desktop?)",
-                inputs.len()
-            )));
+        InjectEvent::Key { usage, down } => {
+            let native = keymap::hid_to_windows(usage).ok_or_else(|| {
+                Error::Injection(format!("no Windows scan code for HID usage {usage:#x}"))
+            })?;
+            let (scan, extended) = scan_parts(native);
+            let mut flags = KEYEVENTF_SCANCODE;
+            if extended {
+                flags |= KEYEVENTF_EXTENDEDKEY;
+            }
+            if !down {
+                flags |= KEYEVENTF_KEYUP;
+            }
+            vec![keyboard(0, scan, flags)]
         }
-        Ok(())
+        InjectEvent::Button { button, down } => {
+            let (flags, data) = button_flags(button, down);
+            vec![mouse(0, 0, data, flags)]
+        }
+        InjectEvent::Scroll { dx, dy } => {
+            let mut list = Vec::new();
+            if dy != 0 {
+                list.push(mouse(0, 0, dy as u32, MOUSEEVENTF_WHEEL));
+            }
+            if dx != 0 {
+                list.push(mouse(0, 0, dx as u32, MOUSEEVENTF_HWHEEL));
+            }
+            list
+        }
+        InjectEvent::MoveTo { x, y } => {
+            // SAFETY: plain calls with constant indices.
+            let (left, top, width, height) = unsafe {
+                (
+                    GetSystemMetrics(SM_XVIRTUALSCREEN),
+                    GetSystemMetrics(SM_YVIRTUALSCREEN),
+                    GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                    GetSystemMetrics(SM_CYVIRTUALSCREEN),
+                )
+            };
+            vec![mouse(
+                normalize(x, left, width),
+                normalize(y, top, height),
+                0,
+                MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            )]
+        }
+    };
+    send(&inputs)
+}
+
+fn send(inputs: &[INPUT]) -> Result<()> {
+    if inputs.is_empty() {
+        return Ok(());
     }
+    // SAFETY: `inputs` is a slice of fully initialized INPUT structs and
+    // `cbsize` is the size of one.
+    let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
+    if sent as usize != inputs.len() {
+        // UIPI blocks silently (elevated window).
+        return Err(Error::Injection(format!(
+            "SendInput accepted {sent} of {} events (blocked by an elevated window?)",
+            inputs.len()
+        )));
+    }
+    Ok(())
+}
+
+/// Whether Windows takes the key or button of `event` for pressed.
+fn is_down(event: &InjectEvent) -> bool {
+    let keys = match *event {
+        InjectEvent::Key { usage, .. } => {
+            let scan = keymap::hid_to_windows(usage).unwrap_or(0);
+            // SAFETY: plain call; 0 for a code without a key.
+            let vk = unsafe { MapVirtualKeyW(scan.into(), MAPVK_VSC_TO_VK_EX) } as u16;
+            // The keypad's digits have keys of their own with Num Lock.
+            let digit = match usage {
+                0x59..=0x61 => VK_NUMPAD1.0 + (usage - 0x59),
+                0x62 => VK_NUMPAD0.0,
+                0x63 => VK_DECIMAL.0,
+                _ => 0,
+            };
+            [media_vk(usage).unwrap_or(vk), digit]
+        }
+        InjectEvent::Button { button, .. } => {
+            let vk = match button {
+                Button::Left => VK_LBUTTON,
+                Button::Right => VK_RBUTTON,
+                Button::Middle => VK_MBUTTON,
+                Button::Back => VK_XBUTTON1,
+                Button::Forward => VK_XBUTTON2,
+            };
+            [vk.0, 0]
+        }
+        _ => return false,
+    };
+    // SAFETY: plain call; the sign bit says pressed.
+    let down = |vk: u16| vk != 0 && unsafe { GetAsyncKeyState(vk.into()) } < 0;
+    keys.into_iter().any(down)
 }
 
 fn keyboard(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {

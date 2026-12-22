@@ -7,7 +7,8 @@ publish a version without a section in this file.
 ## [Unreleased]
 
 Install this version on each computer: waking a display and staying awake together
-need it on both ends. Neither has been used between two computers yet.
+need it on both ends. They ran between a Windows and a Linux virtual machine, not yet
+on a Mac or between two real computers.
 
 ### Added
 
@@ -20,9 +21,19 @@ need it on both ends. Neither has been used between two computers yet.
 - A Guide in the sidebar: short topics with pictures, such as using this
   computer's microphone in a call on the other one, and what to do when something
   does not work. Each step says on which computer it is done and opens the page.
+- "Type on this PC's lock screen" in the Settings of a Windows PC: installs a service,
+  with an administrator's yes, through which computers that may control the PC can
+  type its password. It never answers when Windows asks for an administrator.
+
+### Changed
+
+- Settings no longer says that another device never types into the lock screen. On
+  KDE Plasma, Hyprland, sway and Xfce it could.
 
 ### Fixed
 
+- A Windows screen saver that asks for the password kept other computers out
+  altogether. Taking control or **Wake** now ends it, and the lock screen comes.
 - On sway, Hyprland and similar desktops the display could go dark during a stream or
   while the computer was controlled.
 - A password typed from another computer could be refused at a Mac's lock screen.

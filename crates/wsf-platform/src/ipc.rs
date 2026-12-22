@@ -14,6 +14,8 @@
 //! takes it), so a socket left in the home is stale.
 
 pub use imp::{ClientStream, Listener, ServerStream, connect, listen};
+#[cfg(windows)]
+pub(crate) use imp::{Descriptor, Owned, ProcessUser};
 
 #[cfg(unix)]
 mod imp {
@@ -142,7 +144,7 @@ mod imp {
     pub type ClientStream = NamedPipeClient;
 
     /// A handle closed on drop.
-    struct Owned(HANDLE);
+    pub(crate) struct Owned(pub(crate) HANDLE);
 
     impl Drop for Owned {
         fn drop(&mut self) {
@@ -153,7 +155,7 @@ mod imp {
 
     /// The user a process runs as: its token's `TOKEN_USER`, which holds the
     /// SID. `u64`s keep the buffer aligned for the structure.
-    struct ProcessUser(Vec<u64>);
+    pub(crate) struct ProcessUser(Vec<u64>);
 
     impl ProcessUser {
         /// `None`: this process.
@@ -173,15 +175,20 @@ mod imp {
             // SAFETY: `handle` is a valid process handle, `token` a valid out pointer.
             unsafe { OpenProcessToken(handle, TOKEN_QUERY, &mut token) }?;
             let token = Owned(token);
+            ProcessUser::of_token(token.0)
+        }
+
+        /// The user of an open token.
+        pub(crate) fn of_token(token: HANDLE) -> io::Result<ProcessUser> {
             let mut len = 0u32;
             // SAFETY: a size query without a buffer; it fails with
             // ERROR_INSUFFICIENT_BUFFER and sets `len`.
-            let _ = unsafe { GetTokenInformation(token.0, TokenUser, None, 0, &mut len) };
+            let _ = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut len) };
             let mut buf = vec![0u64; (len as usize).div_ceil(8).max(1)];
             // SAFETY: `buf` holds at least `len` bytes, aligned for TOKEN_USER.
             unsafe {
                 GetTokenInformation(
-                    token.0,
+                    token,
                     TokenUser,
                     Some(buf.as_mut_ptr().cast()),
                     len,
@@ -202,7 +209,7 @@ mod imp {
             unsafe { EqualSid(self.sid(), other.sid()) }.is_ok()
         }
 
-        fn sid_string(&self) -> io::Result<String> {
+        pub(crate) fn sid_string(&self) -> io::Result<String> {
             let mut text = PWSTR::null();
             // SAFETY: a valid SID and out pointer; the string is freed below.
             unsafe { ConvertSidToStringSidW(self.sid(), &mut text) }?;
@@ -230,13 +237,36 @@ mod imp {
     }
 
     /// A security descriptor built from SDDL, freed on drop.
-    struct Descriptor(PSECURITY_DESCRIPTOR);
+    pub(crate) struct Descriptor(PSECURITY_DESCRIPTOR);
 
     // SAFETY: the descriptor is a LocalAlloc block that is only read (by
     // CreateNamedPipe) after it is built, and freed once on drop.
     unsafe impl Send for Descriptor {}
     // SAFETY: as for `Send`: nothing writes to it.
     unsafe impl Sync for Descriptor {}
+
+    impl Descriptor {
+        pub(crate) fn new(sddl: &str) -> io::Result<Descriptor> {
+            let wide: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
+            let mut sd = PSECURITY_DESCRIPTOR::default();
+            // SAFETY: a NUL-terminated SDDL string and a valid out pointer;
+            // the descriptor is freed on drop.
+            unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    PCWSTR(wide.as_ptr()),
+                    SDDL_REVISION_1,
+                    &mut sd,
+                    None,
+                )
+            }?;
+            Ok(Descriptor(sd))
+        }
+
+        /// Valid while this lives.
+        pub(crate) fn as_ptr(&self) -> *mut core::ffi::c_void {
+            self.0.0
+        }
+    }
 
     impl Drop for Descriptor {
         fn drop(&mut self) {
@@ -273,19 +303,7 @@ mod imp {
         let name = pipe_name(home)?;
         let user = ProcessUser::of(None)?;
         let sddl = format!("D:P(A;;GA;;;{})", user.sid_string()?);
-        let wide: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
-        let mut sd = PSECURITY_DESCRIPTOR::default();
-        // SAFETY: a NUL-terminated SDDL string and a valid out pointer; the
-        // descriptor is freed by `Descriptor`.
-        unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                PCWSTR(wide.as_ptr()),
-                SDDL_REVISION_1,
-                &mut sd,
-                None,
-            )
-        }?;
-        let descriptor = Descriptor(sd);
+        let descriptor = Descriptor::new(&sddl)?;
         let next = create(&name, &descriptor, true).map_err(|e| {
             if e.raw_os_error() == Some(ERROR_ACCESS_DENIED.0 as i32) {
                 io::Error::new(

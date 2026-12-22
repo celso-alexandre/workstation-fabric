@@ -1182,6 +1182,10 @@ fn cargo_packager_gets_the_app_as_main_binary_the_cli_licenses_and_icons() {
         r#"${GetOptions} $CMDLINE \"/P\" $0
   IfErrors 0 sign_in_kept
   DeleteRegValue HKCU \"Software\\Microsoft\\Windows\\CurrentVersion\\Run\" \"Workstation Fabric\""#,
+        // And the lock screen service, which takes an administrator, with the same exception.
+        "Section un.RemoveLockScreen",
+        r#"IfErrors 0 lock_screen_kept"#,
+        r#"ExecShellWait \"runas\" \"$INSTDIR\\wsf.exe\" \"lock-screen remove\" SW_HIDE"#,
         // The user's Path, the folder appended after a ";".
         r#"ReadRegStr $0 HKCU \"Environment\" \"Path\""#,
         r#"StrCpy $0 \"$0;$INSTDIR\""#,

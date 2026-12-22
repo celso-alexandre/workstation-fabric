@@ -178,8 +178,9 @@ cannot tell a mapped key from a pressed one.
   error, logged once per episode. On the lock screen's password page it reports
   success and nothing arrives (Windows 11, 26100.1742, in a virtual machine); the
   picture before that page is on the user's desktop, so input reaches it and
-  dismisses it. A signed UIAccess build or a service would
-  be needed and is out of scope.
+  dismisses it. For the password page alone there is a service that a user can
+  install ("The Windows lock screen service" below). Elevated windows and the
+  questions of Windows for an administrator stay out of reach.
 - AltGr arrives as a fake left Ctrl (scan code bit 0x200) plus right Alt.
   The fake Ctrl is never forwarded; its release is swallowed exactly when its
   press was, so AltGr held across the start or end of control cannot leave
@@ -319,6 +320,60 @@ cannot tell a mapped key from a pressed one.
   stored. One that ended without a lock, for instance with the button in GNOME's
   top bar, stays ended until `wsf` starts again (InputCapture: or until the
   peer's place changes).
+
+### The Windows lock screen service (D85)
+
+Windows gives the password page to the system alone. **Settings > Type on this PC's
+lock screen** installs a service that types there what a peer with the `control`
+permission types. It is not part of the setup, and nothing installs it unasked.
+
+- **What it adds for a peer**: whoever may control this PC can also unlock it, if
+  they know the password or PIN, and use what else is on that page, such as the power
+  button. Nothing is stored: the password travels as key presses inside the
+  encrypted session, like any other text.
+- **What runs as the system**: `wsf.exe lock-screen serve`, a LocalSystem service
+  with three privileges (`SeTcb`, `SeAssignPrimaryToken`, `SeIncreaseQuota`), and the
+  helper it starts in the session at the PC's own screen while a user is signed in.
+  The helper has lost every privilege but the one each process has
+  (`SeChangeNotify`) and ends with the service. Neither touches the network,
+  the node's home or its keys.
+- **What they run from**: a copy in Program Files, where only administrators write.
+  The installed app is in the user's own folder, which any program of the user can
+  change, so the system never starts that one.
+- **Where that ends**: the copy comes from the installed app, through a program that
+  starts there with the rights of an administrator. A hostile program that already
+  runs as the user can change the app's folder beforehand and wait for somebody to
+  click Install, Update or Remove, and would get those rights with that yes. That is so
+  for every app installed for one user that asks for an administrator, and nothing
+  here changes it. Do not install the service on a PC you do not trust.
+- **Who may use it**: the helper reads from a pipe of its session that only the
+  system and the user signed in there can open, from that session, on this PC, and not
+  from below the user's own integrity level. It takes one client and frames of 9 bytes
+  that say key, button, scroll or position; anything else ends the connection.
+- **What it can be made to do by other programs of the user**: they can write to that
+  pipe as well, so it is made for that. It types only while Windows says that the
+  session is locked, its password page has the input, and no `consent.exe` runs in the
+  session, asked again for every key and button. So no program answers a question of Windows
+  for an administrator through it, neither one shown while the PC is in use nor one
+  that waits behind the lock screen. If Windows does not answer one of these, nothing
+  is typed. The pointer alone may move while such a question waits behind the lock
+  screen. A program can do on that page what a person at the PC could: try passwords,
+  within Windows' own limits, choose another user, or turn the PC off.
+- **Where the keys go**: `wsf` writes to the pipe only if its owner is the system, which
+  a program of the user cannot fake, and only while the PC is locked and its own
+  desktop does not have the input. After the unlock it releases what is still down and
+  nothing else, so that no program learns there which keys were typed.
+- **What it cannot do**: sign in after a start or a sign-out (nobody is signed in), a
+  session over Remote Desktop, Ctrl+Alt+Del. While a question for an administrator
+  waits behind the lock screen, the password has to be typed at the PC.
+- **Updates**: the copy has a version of its own and stays when the app updates. A
+  security fix in it raises that version, and the app then offers **Update**, which
+  asks for an administrator.
+- **Removing**: the same row, `wsf lock-screen remove` in a terminal of an
+  administrator, or the app's uninstaller, which asks for one.
+
+Tried in a virtual machine with Windows 11 (26100.1742); see
+[PROGRESS.md](PROGRESS.md), "The Windows lock screen service".
 
 ## Shared clipboard
 
@@ -524,7 +579,9 @@ in a session.
   here. No keys, times or programs are sent. While no peer is allowed, nothing about
   the lock or the idle time is even read.
 - **Waking** is also open to peers with `control`, whose input would do it anyway. It
-  turns the display on and shows what is there, the lock screen if it is locked.
+  turns the display on and shows what is there, the lock screen if it is locked. On
+  Windows it also ends a screen saver, as a key press would: Windows then asks for the
+  password if it is set to, except in its own first seconds of grace.
   Every request is a line in the console and the app's event list.
 - On Linux a locker that tells neither its desktop nor logind (swaylock started by
   hand, for instance) is not noticed. What a peer in use holds awake there may be a lock screen.
@@ -1752,8 +1809,12 @@ device again.
 - Show a visible indicator whenever input forwarding, screen capture,
   microphone forwarding or clipboard sync is active, and while a file
   transfer runs (the tray dot, Phase 7).
-- Respect OS permission systems. Never bypass secure input, UAC or the
-  secure desktop, login screens, protected content or anti-cheat.
+- Respect OS permission systems. Never bypass secure input, UAC, protected
+  content or anti-cheat, and never pass a lock or login screen without its
+  password. Typing that password from a peer that the user allows to control the
+  device is not a bypass. Where only the system may type it (Windows), an
+  administrator has to install that on purpose, and it reaches nothing else on the
+  secure desktop (D85).
 - Run unprivileged. Isolate anything that needs elevation (drivers,
   installers) in a narrow component.
 - An emergency local hotkey must restore local input regardless of network

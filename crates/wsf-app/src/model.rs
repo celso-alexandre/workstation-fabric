@@ -27,8 +27,8 @@ use wsf_core::kvm::Side;
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{DisplayMode, DisplayTarget};
 use wsf_core::{AudioRole, Capability, DeviceId, DiscoveredPeer, DisplayRole};
-use wsf_platform::mac_microphone;
 pub use wsf_platform::mac_microphone::Change;
+use wsf_platform::{lock_screen, mac_microphone};
 
 /// The emergency hotkey as people press it on this OS (D16).
 pub fn hotkey(os: &str) -> &'static str {
@@ -1038,10 +1038,10 @@ pub struct MicrophonePlugIn {
     pub settle_until: Option<std::time::Instant>,
 }
 
-/// What the virtual microphone's row adds on macOS: a sentence and the
+/// The row of something that an administrator installs: a sentence and the
 /// changes it offers, each with whether it can be clicked now.
 #[derive(Debug, PartialEq, Eq)]
-pub struct MicrophoneRow {
+pub struct InstallRow {
     pub detail: String,
     pub actions: Vec<(Change, bool)>,
 }
@@ -1051,7 +1051,7 @@ pub fn microphone_row(
     plugin: &MicrophonePlugIn,
     status: &VirtualMicrophone,
     os: &str,
-) -> Option<MicrophoneRow> {
+) -> Option<InstallRow> {
     if os != "macos" {
         return None;
     }
@@ -1084,7 +1084,7 @@ pub fn microphone_row(
         detail.push_str(error);
     }
     let offers = mac_microphone::offers(plugin.bundled.as_deref(), plugin.installed.as_deref());
-    Some(MicrophoneRow {
+    Some(InstallRow {
         detail,
         actions: offers.into_iter().map(|c| (c, !plugin.busy)).collect(),
     })
@@ -2042,6 +2042,50 @@ pub fn settings_rows(snapshot: &Snapshot, os: &str) -> Vec<SettingRow> {
             restart: saved.discovery != running.discovery,
         },
     ]
+}
+
+/// The Settings row of the Windows lock screen service (D85).
+pub const LOCK_SCREEN: &str = "Type on this PC's lock screen";
+
+/// The Windows lock screen service as the app finds it on disk.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LockScreenService {
+    /// Its version, empty if unreadable; `None`: not installed.
+    pub installed: Option<String>,
+    /// A change waits for Windows' question for an administrator.
+    pub busy: bool,
+    /// Why the last change failed or was cancelled.
+    pub error: Option<String>,
+}
+
+/// The lock screen service's row on Windows; `None` elsewhere.
+pub fn lock_screen_row(service: &LockScreenService, os: &str) -> Option<InstallRow> {
+    if os != "windows" {
+        return None;
+    }
+    let offers = lock_screen::offers(service.installed.as_deref());
+    let mut detail = match service.installed {
+        None => {
+            "Lets devices that may control this PC type your password when it is locked. \
+             Installs a Windows service; Windows asks for an administrator."
+        }
+        Some(_) if offers.contains(&Change::Update) => {
+            "Installed, but this app needs another version of it."
+        }
+        Some(_) => "Installed. It never answers when Windows asks for an administrator.",
+    }
+    .to_string();
+    if service.busy {
+        detail.push_str(" Waiting for the administrator prompt.");
+    }
+    if let Some(error) = &service.error {
+        detail.push(' ');
+        detail.push_str(error);
+    }
+    Some(InstallRow {
+        detail,
+        actions: offers.into_iter().map(|c| (c, !service.busy)).collect(),
+    })
 }
 
 /// The Settings switch that starts the app at sign-in.
@@ -5272,6 +5316,23 @@ pub(crate) mod tests {
         // Without an audio host nothing can be switched.
         s.running.audio = false;
         assert!(sound_rows(&s).iter().all(|r| r.locked));
+    }
+
+    /// The lock screen service's row (D85): on Windows only, and nothing to
+    /// click while Windows asks for an administrator.
+    #[test]
+    fn the_lock_screen_row_offers_install_update_and_remove_on_windows() {
+        use Change::*;
+        let mut service = LockScreenService::default();
+        let row = |s: &LockScreenService| lock_screen_row(s, "windows").unwrap();
+        assert_eq!(row(&service).actions, [(Install, true)]);
+        service.installed = Some(lock_screen::VERSION.into());
+        assert_eq!(row(&service).actions, [(Remove, true)]);
+        service.installed = Some("0".into());
+        service.busy = true;
+        assert_eq!(row(&service).actions, [(Update, false), (Remove, false)]);
+        assert!(lock_screen_row(&service, "macos").is_none());
+        assert!(lock_screen_row(&service, "linux").is_none());
     }
 
     /// The macOS plug-in's row: Install, Update when the versions differ,

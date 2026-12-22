@@ -134,6 +134,8 @@ pub struct Store {
     pub updates: model::Updates,
     /// The macOS virtual microphone's plug-in (D56).
     pub microphone: model::MicrophonePlugIn,
+    /// The Windows lock screen service (D85).
+    pub lock_screen: model::LockScreenService,
     /// The node home, for installing; `None` in views drawn without one.
     home: Option<PathBuf>,
     /// The app's single-instance lock, released just before the new version starts.
@@ -188,6 +190,7 @@ impl Store {
             autostart: None,
             updates: model::Updates::default(),
             microphone: model::MicrophonePlugIn::default(),
+            lock_screen: model::LockScreenService::default(),
             home: None,
             app_lock: None,
             app_args: Vec::new(),
@@ -378,6 +381,31 @@ impl Store {
                 s.microphone.error = result.err();
                 s.microphone.settle_until = Some(Instant::now() + Duration::from_secs(10));
                 s.read_microphone();
+            },
+        );
+    }
+
+    /// Reads whether the lock screen service is installed (Windows, at start
+    /// and after each change).
+    pub fn read_lock_screen(&mut self) {
+        self.lock_screen.installed = wsf_platform::lock_screen::installed();
+    }
+
+    /// Installs, updates or removes it through Windows' question for an
+    /// administrator, on a thread of its own: the question waits for the user.
+    pub fn change_lock_screen(&mut self, change: model::Change, cx: &mut Context<Store>) {
+        if self.lock_screen.busy {
+            return;
+        }
+        self.lock_screen.busy = true;
+        self.lock_screen.error = None;
+        in_background(
+            cx,
+            move || wsf_platform::lock_screen::change(change),
+            |s, result: Result<(), String>, _| {
+                s.lock_screen.busy = false;
+                s.lock_screen.error = result.err();
+                s.read_lock_screen();
             },
         );
     }
@@ -1563,6 +1591,36 @@ fn on_run(
             cx.notify();
         })
     }
+}
+
+/// The buttons of something that an administrator installs, updates or
+/// removes. `change` does it.
+fn install_buttons(
+    ui: &kit::Ui,
+    id: &str,
+    row: &model::InstallRow,
+    change: fn(&mut Store, model::Change, &mut Context<Store>),
+    cx: &Context<MainWindow>,
+) -> Vec<gpui::Stateful<gpui::Div>> {
+    use kit::{Kind, eid};
+    let button = |&(what, enabled): &(model::Change, bool)| {
+        let kind = match what {
+            model::Change::Install => Kind::Primary,
+            model::Change::Update => Kind::Normal,
+            model::Change::Remove => Kind::Danger,
+        };
+        let button = ui.button(eid(format!("{id}-{}", what.label())), what.label(), kind);
+        match enabled {
+            false => ui.off(button, "Waiting for the administrator prompt"),
+            true => button.on_click(cx.listener(move |this, _, _, cx| {
+                this.store.update(cx, |s, cx| {
+                    change(s, what, cx);
+                    cx.notify();
+                });
+            })),
+        }
+    };
+    row.actions.iter().map(button).collect()
 }
 
 /// Runs `work` on a thread of its own, never on GPUI's, then `then` with its result on the

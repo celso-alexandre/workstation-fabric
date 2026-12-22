@@ -6,7 +6,7 @@ use gpui::{AnyElement, Context, Div, SharedString, Stateful, div, prelude::*, re
 use super::devices::WAITING;
 use super::icons::Icon;
 use super::kit::{Kind, Tone, Type, Ui, eid, px};
-use super::{MainWindow, Page, on_run};
+use super::{MainWindow, Page, Store, install_buttons, on_run};
 use crate::appearance::Mode;
 use crate::bridge::ToService;
 use crate::model;
@@ -93,6 +93,28 @@ impl MainWindow {
                     .child(switch),
             );
         }
+        if let Some(row) = model::lock_screen_row(&store.lock_screen, os) {
+            this_pc = this_pc.child(
+                ui.item(false)
+                    .flex_wrap()
+                    .child(
+                        ui.words(
+                            "lock-screen",
+                            model::LOCK_SCREEN,
+                            row.detail.clone(),
+                            Tone::Muted,
+                        )
+                        .min_w(px(220.)),
+                    )
+                    .children(install_buttons(
+                        ui,
+                        "lock-screen",
+                        &row,
+                        Store::change_lock_screen,
+                        cx,
+                    )),
+            );
+        }
         let restart = restart.then(|| {
             let button = ui.action(
                 "restart-service",
@@ -139,8 +161,8 @@ impl MainWindow {
             ))
             .child(safe(
                 1,
-                "End control on the security screen and lock screen",
-                "Another device never types into them".into(),
+                "End control when the lock or security screen opens",
+                "What is typed there stays on this device".into(),
                 always("secure-screen"),
             ))
             .child(safe(

@@ -47,6 +47,8 @@
 //!   same OS user.
 //! - [`accessibility`]: whether the OS asks for reduced motion or high
 //!   contrast, for the app's window.
+//! - [`lock_screen`]: the Windows service through which a peer types on the lock
+//!   screen, and installing it.
 //! - [`leave`]: ends the program; the last step of both `main`s.
 
 mod accessibility;
@@ -54,6 +56,8 @@ pub mod autostart;
 pub mod files;
 pub mod ipc;
 mod leave;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod lock_screen;
 pub mod mac_microphone;
 /// The names the macOS virtual microphone's plug-in (`crates/wsf-microphone`)
 /// and `wsf` share; the plug-in's own file.

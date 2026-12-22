@@ -88,6 +88,14 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
+    /// Typing on this PC's lock screen from a device that may control it:
+    /// install or remove the Windows service that takes. Needs a terminal of an
+    /// administrator; the app's settings do the same.
+    #[cfg(windows)]
+    LockScreen {
+        #[command(subcommand)]
+        command: LockScreenCommand,
+    },
     /// Check GitHub for a newer release and install it, after a yes on
     /// the terminal or with --yes. Stops the background service while it
     /// replaces files; refused while the app is open. Contacts GitHub
@@ -103,6 +111,21 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[cfg(windows)]
+#[derive(Subcommand)]
+enum LockScreenCommand {
+    /// Install the service, or replace an older one.
+    Install,
+    /// Stop the service and delete it with its files.
+    Remove,
+    /// Run as the service. Windows does this.
+    #[command(hide = true)]
+    Serve,
+    /// Type for the user with this SID. The service does this.
+    #[command(hide = true)]
+    Helper { user: String },
 }
 
 #[derive(Subcommand)]
@@ -196,7 +219,13 @@ fn main() {
     } else {
         on_runtime(cli)
     };
-    #[cfg(not(target_os = "macos"))]
+    // What runs as the system does without the runtime and everything else.
+    #[cfg(windows)]
+    let result = match &cli.command {
+        Command::LockScreen { command } => lock_screen(command),
+        _ => on_runtime(cli),
+    };
+    #[cfg(not(any(windows, target_os = "macos")))]
     let result = on_runtime(cli);
     let code = match result {
         Ok(()) => 0,
@@ -234,6 +263,25 @@ fn open_app(home: Option<&Path>) {
             tracing::warn!("cannot open the app: {e}");
         }
     });
+}
+
+#[cfg(windows)]
+fn lock_screen(command: &LockScreenCommand) -> Result<()> {
+    use wsf_platform::lock_screen::{self, Change};
+    const ADMINISTRATOR: &str = "this takes a terminal of an administrator";
+    match command {
+        LockScreenCommand::Install => {
+            lock_screen::apply(Change::Install).context(ADMINISTRATOR)?;
+            println!("installed: devices that may control this PC can type on its lock screen");
+        }
+        LockScreenCommand::Remove => {
+            lock_screen::apply(Change::Remove).context(ADMINISTRATOR)?;
+            println!("removed: no other device types on the lock screen of this PC");
+        }
+        LockScreenCommand::Serve => lock_screen::serve()?,
+        LockScreenCommand::Helper { user } => lock_screen::helper(user)?,
+    }
+    Ok(())
 }
 
 fn is_key_problem(e: &anyhow::Error) -> bool {
@@ -320,6 +368,8 @@ async fn run(cli: Cli) -> Result<()> {
             serve(home, effective(Some(file), &args), args, false).await?;
         }
         Command::Console { command } => console_client(&home, &command.join(" ")).await?,
+        #[cfg(windows)]
+        Command::LockScreen { .. } => unreachable!("`main` runs it"),
         Command::Update { check, yes, json } => update::run(&home, check, yes, json).await?,
     }
     Ok(())

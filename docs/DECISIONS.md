@@ -3142,7 +3142,8 @@ computer lock while its user works on the other.
 - **A locked screen is not held awake** by a peer in use. The display would only
   burn, and nobody works there.
 - **Each OS's own way** to turn a display on: a declared user activity on macOS, a
-  display request (`SetThreadExecutionState`) on Windows, and on
+  display request (`SetThreadExecutionState`) on Windows, which also closes a screen
+  saver that asks for the password, since input of a peer does not reach it, and on
   Linux Mutter's `PowerSaveMode`, `kscreen-doctor --dpms on` for KDE Plasma,
   wlr-output-power-management for sway and Hyprland, and DPMS on X11.
 - **macOS hears of the user** too while keys are injected, at most every 2 s: others
@@ -3167,3 +3168,47 @@ Rejected:
 - Unlocking the other device by itself: that would take a stored password.
 
 Would change: a desktop that locks in spite of the inhibitor.
+
+## D85. A Windows service that types on the lock screen (2026-12-22)
+
+Decided on 2026-12-22. Staying awake together (D84) keeps a PC from locking, but one
+that is locked can be unlocked only at its own keyboard. macOS and most Linux desktops
+let a peer type the password. Windows does so for the system alone.
+
+- **A service, installed on purpose** from Settings or with `wsf lock-screen install`,
+  never by the setup. The setup needs no administrator, and most people do not need
+  this.
+- **`wsf.exe` itself, copied to Program Files**, not a program of its own: one binary
+  to build, ship and update. What matters is who can replace the file and what it is
+  told, not what else is linked into it.
+- **A version of its own** (`lock_screen::VERSION`) beside the copy, so that app
+  updates do not ask for an administrator each time. It goes up when the copy has to
+  be replaced.
+- **Service and helper apart.** A service cannot type into a user's session. The
+  helper runs there, on the desktop of the password page, with a token that has lost
+  the system's privileges, in a job that ends with the service.
+- **Only the password page.** Questions for an administrator stand on the same desktop.
+  A probe without the check answered one with two keys. The helper asks
+  Windows for every key: is the session locked, does that desktop have the input, does
+  no `consent.exe` run.
+- **`wsf` looks at which desktop has the input** and hands over only what its own would
+  not get. The result of `SendInput` cannot tell: at the password page it reports
+  success and does nothing.
+- **What is still down is released on the user's desktop** once it has the input
+  again: the release of the Enter that unlocks may come when the helper types no more.
+  Only that, by asking Windows: releasing every key that was typed there would tell each
+  program that listens the characters of the password.
+- **The rule in [SECURITY.md](SECURITY.md)** said never to bypass login screens. It
+  now says what that meant: never without the password.
+
+Rejected:
+
+- A UIAccess build: it needs a signature and does not reach that desktop.
+- A credential provider that signs in for the user: it would have to keep the password.
+- Running all of `wsf` as the system, as similar programs do: the network, the parsers
+  and the files of peers would run with every right.
+- Also answering questions for an administrator from a peer: any program of the user
+  could then answer its own.
+
+Would change: a Windows interface for input at the lock screen; a way of asking for an
+administrator that does not run as `consent.exe`, which the helper would have to know.

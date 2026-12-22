@@ -155,6 +155,7 @@ To take the keyboard and mouse back at any time, press **Ctrl+Alt+Shift+F12**
 | Send a file | Send files here | **Clipboard > Send a file…**; it lands in Downloads. The page shows the progress and what became of each file |
 | Keep both awake while you use one | Stay awake together, on both computers | Nothing: neither locks from inactivity while the other is in use |
 | Turn its display on | Keyboard & mouse, or Stay awake together | **Devices > Wake**, or push the pointer across |
+| Type the password when a Windows PC is locked | Keyboard & mouse, and **Settings > Type on this PC's lock screen** on that PC | Push the pointer across and type |
 | Switch whole setups | May switch contexts here | **Contexts > Save current setup**, then switch there or from the tray |
 
 When you control a Mac from a PC, open **Key maps** and turn on **Ctrl is

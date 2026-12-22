@@ -159,6 +159,20 @@ machine: the rules on loopback, the adapters for wlroots compositors and X11 on 
 private sway and X server, reading the lock and the idle time on Windows. Type-checked
 for macOS. [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md) has the levels.
 
+Then between two virtual machines, Fedora 45 with KDE Plasma 6.8.4 or GNOME 51.2 and
+Windows 11 (26100.1742), with debug builds:
+
+| Check | Observed |
+|---|---|
+| `wake` from Fedora, the Windows display off | On within a second; stayed off without a permission |
+| `wake` while Windows showed a screen saver that asks for the password | The lock screen came, and the password was asked for. Within Windows' own five seconds of grace the desktop came, as with a key press. Before, neither `wake` nor control ended such a screen saver |
+| Both allow `awake`; Windows locks after 10 s and goes dark after 5 s; only Fedora is used | Neither in 64 s; `powercfg /requests` listed the request |
+| Then nobody uses either | Windows went dark and locked 5 min 50 s after the last input on Fedora |
+| `wake` from Windows, KDE's display off | On |
+| GNOME 51.2 locks after 20 s; both allow `awake`; only Windows is used | Not in 82 s. Locked 77 s after the permission was withdrawn |
+| `wake` from Windows, GNOME locked and dark | The display came on, still locked |
+| KDE Plasma 6.8.4 locks after 1 min; both allow `awake`; only Windows is used | Not in 112 s. Without the permission it locked after 65 s |
+
 What the desktops do was looked at first, in the virtual machines of the section above
 with the 0.3.0 build, and in one with Windows 11 (26100.1742) with a probe that is not
 part of `wsf`:
@@ -172,6 +186,32 @@ part of `wsf`:
 
 Not known: whether macOS lists no screen while its displays sleep, and how macOS 27
 treats typed passwords.
+
+## The Windows lock screen service (2026-12-22)
+
+Built: `wsf lock-screen install` and `remove`, the service and its helper, the hand-over
+in the injector, the row in Settings, the step in the uninstaller (D85). Tried with a
+debug build in a virtual machine with Windows 11 (26100.1742), controlled from Fedora
+45 with KDE Plasma 6.8.4 in another one, over a private network. The keys came from the
+Fedora machine's virtual keyboard.
+
+| Check | Observed |
+|---|---|
+| Install from an elevated terminal | A LocalSystem service with three privileges, one helper in the user's session, the copy in Program Files writable by administrators only |
+| Install again over a running one | Replaced and running |
+| Remove | Service, processes and folder gone |
+| The same from Settings in the app (release build) | After No in Windows' question the row says so; after Yes it was installed, and Remove took it away |
+| Lock, cross over from Fedora, a key for the picture, the password, Enter | Unlocked; control went on; no key left down |
+| What programs on the unlocked desktop see of it (a low-level keyboard hook) | The key that dismissed the picture, nothing of the password |
+| A question for an administrator while unlocked: Left and Enter, Alt+Y, a click on Yes through the pipe | Nothing arrived, not approved. The same two keys from a system process without the check approved it |
+| Such a question asked for while locked | Nothing typed, not approved; the password has to be typed at the PC |
+| The pipe from another session of the same user; from another user | Disconnected at once; access denied |
+| A pipe of that name made by a program of the user | Refused (unit test) |
+
+The rows about questions ran again with the last build and a program that writes to the
+pipe itself; those about its callers and the approving process ran with a test program
+around an earlier state of the same code. Not tried: the uninstaller's step, a PIN or a
+fingerprint reader, two users signed in at once, a real PC.
 
 ## The installed 0.2.0 in use on Windows (2026-12-21)
 

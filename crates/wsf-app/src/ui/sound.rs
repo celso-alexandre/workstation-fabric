@@ -10,7 +10,7 @@ use super::devices::{WAITING, permission_icon};
 use super::icons::Icon;
 use super::kit::{Kind, Slide, Tone, Ui, eid, px};
 use super::shell::Choice;
-use super::{Dialog, MainWindow, Page, on_run};
+use super::{Dialog, MainWindow, Page, Store, install_buttons, on_run};
 use crate::model::{self, SoundRow};
 
 impl MainWindow {
@@ -311,27 +311,7 @@ impl MainWindow {
                 wsf_core::audio::VirtualMicrophone::Ready => "Ready",
                 _ => "Not ready",
             };
-            let actions = row.actions.iter().map(|&(change, enabled)| {
-                let kind = match change {
-                    model::Change::Install => Kind::Primary,
-                    model::Change::Update => Kind::Normal,
-                    model::Change::Remove => Kind::Danger,
-                };
-                let button = ui.button(
-                    eid(format!("microphone-{}", change.label())),
-                    change.label(),
-                    kind,
-                );
-                match enabled {
-                    false => ui.off(button, "Waiting for the administrator prompt"),
-                    true => button.on_click(cx.listener(move |this, _, _, cx| {
-                        this.store.update(cx, |s, cx| {
-                            s.change_microphone(change, cx);
-                            cx.notify();
-                        });
-                    })),
-                }
-            });
+            let actions = install_buttons(ui, "microphone", &row, Store::change_microphone, cx);
             let detail = format!("{state}. {}", row.detail);
             ui.group().mt(px(26.)).child(
                 ui.item(true)

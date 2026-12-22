@@ -321,6 +321,11 @@ or Linux can reach the user's home when it is removed: deleting the app or
 `~/.config/autostart/wsf-app.desktop` behind. Turn the switch off first, or
 delete that file.
 
+A last section, `un.RemoveLockScreen`, removes the lock screen service (D85) when it is
+installed. That runs from Program Files, so Windows asks for an administrator; after a
+No the service stays, and `wsf lock-screen remove` of another copy takes it away. It
+does nothing with `/P` either.
+
 ### Install kind markers
 
 Each package carries a one-line file `install-kind` that says how the copy was

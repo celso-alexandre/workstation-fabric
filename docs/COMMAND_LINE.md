@@ -98,6 +98,13 @@ and a locked screen stays locked and may go dark.
 permission there and a version newer than 0.4.0 on it, and says nothing back. Taking
 control of a device turns its display on too.
 
+## The lock screen of a Windows PC
+
+`wsf lock-screen install`, in a terminal of an administrator, lets devices with the
+`control` permission type the password when this PC is locked. `wsf lock-screen remove`
+takes it away. **Settings > Type on this PC's lock screen** does the same and asks for
+the administrator itself. What it can and cannot do is in [SECURITY.md](SECURITY.md).
+
 ## Displays
 
 `view <id-prefix> on 1` shows a new virtual display of the device on monitor 1
