@@ -279,13 +279,13 @@ cannot tell a mapped key from a pressed one.
 
 ### Linux capture (D80, controller side)
 
-- **InputCapture portal** (GNOME, KDE Plasma, Hyprland): the desktop asks the
+- **InputCapture portal** (GNOME, KDE Plasma): the desktop asks the
   user, and only once a peer is placed beside this device. The compositor holds
   the barriers, gives input away only at them, and can take it back by itself:
   its own shortcut (Super+Shift+Escape on GNOME and KDE), the lock screen. The
   restore token is in `<home>/input-capture-token`, as sensitive as the one of
   RemoteDesktop above and kept the same way.
-- **Edge strips** (sway, niri, labwc, river, Wayfire): the layer shell, pointer
+- **Edge strips** (Hyprland, sway, niri, labwc, river, Wayfire): the layer shell, pointer
   lock and the keyboard of a window of its own. Nobody is asked and the
   compositor has no way out of its own. The emergency hotkey is looked for before
   anything else is done with a key, and the lease gives the input back when the
@@ -298,6 +298,18 @@ cannot tell a mapped key from a pressed one.
   its own shortcuts, which some let the user refuse.
 - Input goes back when the peer does not accept within two seconds, refuses,
   disconnects or stops answering.
+- **The lock screen**: KDE Plasma locks and leaves the input with whoever has
+  it, so a password would have gone to the peer. `wsf` listens for the lock on
+  the session bus (`ActiveChanged` of the desktop's locker) and at logind
+  (`LockedHint`, `Lock`), ends control at once and starts none until the screen
+  is unlocked. A locker that tells neither (swaylock or i3lock started by
+  hand) is not noticed that way; the compositor or the X server gives it the
+  keyboard or refuses to lock.
+- **After an unlock** the sessions of the RemoteDesktop and InputCapture portals
+  that GNOME ended with the lock are started again, with the permission that was
+  stored. One that ended without a lock, for instance with the button in GNOME's
+  top bar, stays ended until `wsf` starts again (InputCapture: or until the
+  peer's place changes).
 
 ## Shared clipboard
 
@@ -484,6 +496,18 @@ that name. On Linux it is an Inhibit request through the desktop portal
 (D46). It does not stop the user from locking the screen or putting the
 device to sleep. Compiled on Windows and Linux and type-checked on macOS; not
 tried in a session.
+
+### Screens of X11 sessions, extra outputs (D83)
+
+- X11 gives the picture of the screen to every program and asks nobody. The
+  peer's `view` permission is the only gate and nothing on the screen says that
+  it is watched, as on Windows. A lock screen is in the picture like anything
+  else: what it shows, not what is typed.
+- On sway and Hyprland `wsf` captures through wlr-screencopy, which asks nobody
+  either, but only the outputs it made for a peer with the `extend` permission.
+  For the user's own screens there it uses the portal, which asks.
+- Requests to the compositor hold numbers, names `wsf` made up and names the
+  compositor reported, the latter only of letters, digits, `-` and `_`.
 
 ### Windows display streaming (Phase 3e)
 
@@ -864,7 +888,8 @@ characters, at most 32 arguments, a valid screen, an input from 1 to 255).
 - On Linux, placing windows goes through the compositor's own interface
   (D68): sway's IPC socket (`$SWAYSOCK`), Hyprland's request socket in
   the user's runtime folder, or on KDE Plasma 6 a KWin script loaded over
-  the session bus.
+  the session bus. In an X11 session it is the window manager, asked with the
+  messages every pager sends (`_NET_MOVERESIZE_WINDOW`).
   These are open to every process of the user anyway, and `wsf` adds no
   rights. What goes into a request is numbers and process IDs, and Hyprland
   window addresses only in the form `0x` and hex digits; a window title or

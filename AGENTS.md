@@ -74,13 +74,15 @@ private session bus and gnome-keyring in a temporary folder
 nor its keyring.
 
 On Linux, `scripts/linux-wlroots-test.sh` runs the wlroots input, capture, window
-placement and clipboard tests against a private headless sway, the clipboard test
-against a private X server without a screen and, with `WSF_KWIN_PREFIX`, placement
+placement, extra output and clipboard tests against a private headless sway, the
+clipboard, the viewer's window, screen capture and (with openbox) placement against
+a private X server without a screen and, with `WSF_KWIN_PREFIX`, placement
 and the clipboard against a private headless KWin on its own session bus
 (`WSF_SWAY_PREFIX`, `WSF_XVFB_PREFIX` and `WSF_KWIN_PREFIX` name unpacked packages).
 The clipboard test replaces what is on the clipboard: never set
-`WSF_CLIPBOARD_TESTS=1` on a desktop someone uses. The script sets
-`WSF_WLROOTS_TESTS=1`, `WSF_CLIPBOARD_TESTS=1` and `WSF_KWIN_TESTS=1` itself, unsets the session's display variables, gives each
+`WSF_CLIPBOARD_TESTS=1` on a desktop someone uses, nor `WSF_X11_TESTS=1`, whose
+tests cover and record the screen. The script sets
+`WSF_WLROOTS_TESTS=1`, `WSF_CLIPBOARD_TESTS=1`, `WSF_X11_TESTS=1` and `WSF_KWIN_TESTS=1` itself, unsets the session's display variables, gives each
 compositor a runtime folder of its own and stops if the socket it would use is
 outside that folder, so it never reaches the desktop's compositor (WSLg's
 included).

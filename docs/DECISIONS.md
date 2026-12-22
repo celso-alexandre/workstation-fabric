@@ -2995,6 +2995,10 @@ Decided without review on 2026-12-22. Supersedes D67 point 5.
    to every client but the one that holds the grab. Wayland through the
    InputCapture portal where it answers; else through strips one pixel wide of
    the layer shell with a pointer lock (sway, niri, labwc, river, Wayfire).
+   Hyprland gets the strips although it has the portal: whenever another keyboard
+   is used, `wsf`'s virtual one included, it makes a new EI keyboard and does not
+   start it before the next capture, so that every key is lost until then, the
+   emergency hotkey too (`CEis::resetKeyboard`, seen on 0.57.2).
    D67 held back from the strips for want of consent and of an escape of the
    compositor's own. They are built because those desktops have nothing else and
    because control starts from this keyboard, by its own user. The hotkey and the
@@ -3013,6 +3017,17 @@ Decided without review on 2026-12-22. Supersedes D67 point 5.
    a release with a variable they do not know of, and without it such a computer
    shows no screens at all.
 
+8. **A locked screen ends control** and keeps the edges closed, by what lockers
+   and logind say on the buses: KDE Plasma does not take the input back by itself.
+   GNOME ends its portal sessions with the lock, refuses new ones until the
+   unlock and forgets the stored permission when it is asked meanwhile. So `wsf`
+   asks a second after the unlock, and only for sessions that the lock ended.
+9. **Held keys repeat here** (400 ms, then every 33 ms): neither Wayland nor X11's
+   raw events tell of repeats, and Windows and macOS do not repeat what is
+   injected. A Linux desktop repeats by itself, so the injector there drops them.
+10. **Strips take the pointer only when it is pushed outwards**, not when they
+   appear under one that rests at the edge.
+
 GNOME does not suspend a session when its barriers are set, as the portal's
 documentation says; it refuses the barriers. The session is disabled first.
 sway locks the pointer only for a surface that has the keyboard already, so the
@@ -3023,7 +3038,7 @@ capture (it has none); reading `/dev/input` (needs root or a group that reads
 every key).
 
 Would change: InputCapture in xdg-desktop-portal-wlr, which would then be used by
-itself; compositors that ask for consent before a pointer lock.
+itself; a Hyprland that starts its new EI keyboards; compositors that ask for consent before a pointer lock.
 
 ## D81. The clipboard on Linux: data-control, else X11 (2026-12-22)
 
@@ -3064,3 +3079,34 @@ Rejected: Flatpak and Snap (a sandbox without the layer shell, data-control,
 
 Would change: a distribution that packages it itself; many users who ask for
 updates through their package manager.
+
+## D83. Screens in X11 sessions, extra outputs on sway and Hyprland (2026-12-22)
+
+Decided without review on 2026-12-22. X11 was left out in D34 and D68. Cinnamon,
+MATE, Xfce and older installs still use it, so it gets what it can have.
+
+- **Shown** in a window without the window manager over exactly one monitor, as on
+  Windows, drawn by the same wgpu renderer. Vulkan wants libxcb's connection, so
+  `x11rb` opens libxcb at run time for this window alone.
+- **Captured** with MIT-SHM when DAMAGE reports a change, at most at the stream's
+  rate, with the pointer drawn in from XFixes. The pictures take the path of
+  PipeWire's: NV12 on the CPU, then the encoder.
+- **No extra monitors**: X11 has no way to add one without a driver or a
+  configuration of its own.
+- **Windows are placed** by `_NET_MOVERESIZE_WINDOW`, in the work area, as on
+  Windows. The frame is measured again after the move, since a window that was
+  maximized gets another one.
+- **sway and Hyprland** make an output without a screen when asked over their
+  sockets (`create_output`; `output create headless`). Their ScreenCast portals
+  offer no virtual source. wlr-screencopy gives its pictures. Their names are kept
+  in `<home>/extra-outputs`, since they outlive a `wsf` that crashed, and the next
+  start removes them.
+- No new crate: features of `x11rb` and `rustix`, and crates already in the tree.
+
+Rejected: XComposite's overlay for the capture (the root window has the same
+picture); xf86-video-dummy for extra monitors (a configuration file and a restart
+of the X server); wlr-screencopy for the user's own screens (the portal asks, and
+nothing should go around that).
+
+Would change: a measurement on real hardware that shows the copy to be too slow
+(then DMA-BUF through DRI3, or NVFBC).

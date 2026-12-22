@@ -96,21 +96,26 @@ Windows PC, key maps, locking, pairing and reconnection.
 ## Linux in virtual machines (2026-12-22)
 
 Two virtual machines on the Windows PC, joined by a private network: Fedora 45
-(GNOME 51.2, then KDE Plasma 6.8.4) and Arch (Xfce on X11, Hyprland 0.57.2, then
-sway). One monitor each, 1280x720 at 100 %, no GPU, so no screens of peers. The
+(GNOME 51.2, KDE Plasma 6.8.4) and Arch (Xfce on X11, Hyprland 0.57.2,
+sway). One monitor each, 1280x720 at 100 %, no GPU, so no video between them. The
 mouse and keyboard were the machine's virtual ones, driven from outside, which the
 desktops take for real ones. A debug build of `wsf`, and the release packages with
 the app.
 
 | Item | Status | Evidence |
 |---|---|---|
-| Control from GNOME, KDE Plasma and Hyprland (InputCapture portal) | Done in simulation | Crossed to the other machine at the right height, moved, clicked, typed text that appeared there, came back, crossed again; the emergency hotkey ended control. GNOME and KDE asked once a device was placed; GNOME did not ask again after a restart of `wsf` and a new login |
-| Control from Xfce (X11) and sway (edge strips) | Done in simulation | The same. The sway part also in `wlroots_sway_gives_its_input_away` on a private sway |
+| Control from GNOME and KDE Plasma (InputCapture portal) | Done in simulation | Crossed to the other machine at the right height, moved, clicked, typed text that appeared there, came back, crossed again; the emergency hotkey ended control. GNOME and KDE asked once a device was placed; GNOME did not ask again after a restart of `wsf` and a new login |
+| Control from Xfce (X11), Hyprland and sway (edge strips) | Done in simulation | The same. The sway part also in `wlroots_sway_gives_its_input_away` on a private sway |
+| A round of ten steps | Done in simulation | Crossing, typing there, a key held for a second, the way back, typing here, the hotkey, crossing after a drag, a peer stopped with SIGSTOP (control ended within 1.5 s), crossing again, `wsf` killed while controlling (input back at once). KDE Plasma and sway, GNOME and Xfce, GNOME and Hyprland, each in both directions |
+| The lock screen | Done in simulation | Locked while controlling, on KDE Plasma and GNOME: control ended, what was typed then did not reach the peer, the edge stayed closed, and worked again after the unlock. GNOME: being controlled worked again after the unlock too, without a question; after the Stop button in its top bar it stayed off, also over a lock and an unlock |
 | Control of each of the five | Done in simulation | Pointer, click, typed text: the RemoteDesktop portal on GNOME and KDE Plasma, XTest on Xfce, the wlroots devices on Hyprland and sway |
 | Control in turns | Done in simulation | GNOME and Xfce controlled each other alternately, twice |
 | Control through a picture | Done in simulation | Only on the private sway, with a made-up picture: no machine here decodes video |
 | Clipboard | Done in simulation | Text both ways, a PNG with the same checksum and a file with its content, Xfce with GNOME and with KDE Plasma. A copy with the password managers' mark stayed on its machine. `two_programs_share_the_clipboard` passed on GNOME, sway, and private sway, KWin and X servers |
 | The app | Done in simulation | Opened from its desktop entry on KDE Plasma and started on sway: the pages drew, both showed the other as connected. KDE named it "Workstation Fabric" when it asked. Quit in Settings ended the app and the service. Its tray icon showed on KDE |
+| Screens in X11 sessions (D83) | Done in simulation | `x11_shows_a_picture`: a generated picture over the whole monitor, read back from the screen, the focus unchanged. `x11_captures_the_screen`: colours and place of a window, the pointer, nothing while nothing changes. Both on a private X server and on Xfce, drawn on the CPU. No encoder or decoder took part, and no picture went to another machine |
+| Window placement on X11 (D83) | Done in simulation | `x11_places_windows`: a window that starts maximized, to both halves and the whole work area, frame included, on Xfce and on Openbox |
+| Extra outputs on sway and Hyprland (D83) | Done in simulation | `wlroots_sway_makes_an_output`: made at 1600x900 and scale 2, in its place, its pictures, gone at the end, and one left behind by a crash removed at the next start. On a private sway and on Hyprland 0.57.2 |
 | Packages | Done in simulation | The `.rpm` installed with `dnf` on Fedora 45 and with `zypper` on openSUSE Tumbleweed and Leap 16 (unpacked images, both programs started), the Arch package with `pacman`; the updater named both kinds. The release files were built in an unpacked Ubuntu 24.04, as the release run does |
 
 Found there and fixed: Hyprland could not be controlled while its portal was
@@ -118,10 +123,20 @@ installed (since D67); GNOME refused new barriers of an enabled session, so no e
 was left after a change of side or after being controlled; an X server shows raw
 events to every client but the grabbing one; sway ignored a pointer lock asked for
 before the strip had the keyboard; `rpm -U` refuses an unsigned package on Fedora
-45.
+45; KDE Plasma left the input with the peer when it locked; GNOME ended being
+controlled with its lock until `wsf` was started again (since Phase 2c), and forgot
+the permission when it was asked during the lock; Hyprland lost all keys of a
+crossing after another keyboard was used; X11 told of a held key once.
 
-Not tried: several monitors, fractional scaling, a touchpad, layouts other than US,
-the lock screen while controlling, suspend, GNOME without the AppIndicator
+Two reviews with a fresh context read the code. Fixed after the first: the desktop
+waited for the node's lock, buttons stuck after a drag, a strip that took a pointer
+at rest, a peer picked by a made-up position, a late accept, the program could not
+be stopped while a question was open, questions that repeated, no key repeat,
+pictures side by side, and limits on what other programs send through the clipboard.
+
+Not tried: any video from or to these machines, several monitors, fractional
+scaling, a touchpad, layouts other than US, suspend, lockers of sway, Hyprland and
+X11, Cinnamon, MATE, GNOME without the AppIndicator
 extension, GNOME before 51, KDE Plasma before 6.8, niri, labwc, river, Wayfire,
 COSMIC, sound, sending files from the app, contexts' actions, a Windows PC or a Mac
 at the other end.
@@ -1814,7 +1829,7 @@ properties that it refuses are only logged. Record numbers in
 | Encoding (NVENC, HEVC) | Encodes, not offered | The same test encodes HEVC. Its keyframe after the bitrate cut comes out coarse: 24.7 and 23.8 dB. Since D44 a refresh after a loss is no keyframe: 11060 bytes and at least 41.7 dB at 1278x720, 20753 bytes and 41.5 dB at 1920x1080, decoded by NVDEC without frame 39. A keyframe after the cut is still coarse. Presets, two-pass, the keyframe scale and adaptive quantization do not change that; a cap on the intra quantizer does, with keyframes 3.5 times the size of H.264's, and HEVC's P frames were no better. Kept off by decision. See [DECISIONS.md](DECISIONS.md) D34 and [PERFORMANCE.md](PERFORMANCE.md) |
 | ScreenCast portal, tokens, refusals | Compiled, never run on a desktop | Ran once against a stand-in portal on a private bus (not in the repository): session, restored token, refusal, the end by the portal, the fd to the PipeWire client |
 | Virtual displays and existing screens | Compiled, never run | `live_virtual_display` in `linux/host.rs`, ignored and gated by `WSF_LIVE_DISPLAY_TESTS=1`. Matching a stream with a pointer region is unit-tested |
-| DMA-BUF, HEVC, choice of references, X11 | Not started | [DECISIONS.md](DECISIONS.md) D34 |
+| DMA-BUF, HEVC, choice of references | Not started | [DECISIONS.md](DECISIONS.md) D34 |
 
 The permission check at the start of `wsf run` used to open the D-Bus connection
 that all portal calls share, on a runtime that ended right after. Every later

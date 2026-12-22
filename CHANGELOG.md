@@ -7,18 +7,23 @@ publish a version without a section in this file.
 ## [Unreleased]
 
 Linux catches up: a Linux computer can now control the others and share its
-clipboard, and there are packages for Fedora, openSUSE and Arch. This was tried
-on GNOME, KDE Plasma, Hyprland, sway and Xfce in virtual machines, not yet on a
-real computer. Showing screens on or from Linux still needs that.
+clipboard, X11 desktops can show and share screens, and there are packages for
+Fedora, openSUSE and Arch. This was tried on GNOME, KDE Plasma, Hyprland, sway
+and Xfce in virtual machines, not yet on a real computer. Screens on or from
+Linux have not run from one computer to another yet: the virtual machines have
+no GPU for it.
 
 ### Added
 
-- Control other computers from Linux: over the edge of the screen on GNOME 45,
-  KDE Plasma 6.1 and Hyprland 0.56 or later, on sway, niri and similar
-  compositors, and on any X11 desktop. On Wayland also over a picture of the
-  other computer. GNOME and KDE ask for permission when you choose the side.
+- Control other computers from Linux: over the edge of the screen on GNOME 45
+  and KDE Plasma 6.1 or later, on Hyprland, sway, niri and similar compositors,
+  and on any X11 desktop, and over a picture of the other computer. GNOME and
+  KDE ask for permission when you choose the side.
 - The shared clipboard on Linux: text, formatted text, images and files, on the
   same desktops. What a password manager marks as private is never sent.
+- X11 desktops such as Cinnamon, MATE and Xfce show screens of other computers,
+  let others show theirs, and place app windows for contexts.
+- sway and Hyprland can be extended with a monitor of another computer.
 - An `.rpm` for Fedora and openSUSE and a `.pkg.tar.zst` for Arch.
 - Quit at the end of Settings, for desktops that show no tray icon.
 
@@ -32,6 +37,8 @@ real computer. Showing screens on or from Linux still needs that.
 ### Fixed
 
 - Hyprland could not be controlled where its desktop portal was installed.
+- After GNOME locked its screen, that computer could not be controlled until the
+  app was started again.
 
 ## [0.3.0] - 2026-12-22
 

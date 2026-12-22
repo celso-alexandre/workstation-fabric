@@ -170,9 +170,9 @@ computer, turn on **Settings > Start when I sign in**.
 |---|---|---|---|
 | Control other computers | Yes | Yes | GNOME, KDE Plasma, sway, Hyprland, X11 |
 | Be controlled | Yes | Yes | GNOME, KDE Plasma, sway, Hyprland, X11 |
-| Show another computer's screens | Yes | Yes | Wayland |
-| Show its own screens on another | Yes | Yes | Wayland |
-| Use another computer's monitor as an extra one | No | Yes | GNOME and KDE Plasma on Wayland |
+| Show another computer's screens | Yes | Yes | Yes |
+| Show its own screens on another | Yes | Yes | Yes |
+| Use another computer's monitor as an extra one | No | Yes | GNOME, KDE Plasma, sway, Hyprland, not on X11 |
 | Shared clipboard: text, images, files | Yes | Yes | Yes |
 | Play another computer's sound | Yes | Yes | PipeWire |
 | Send its own sound | Windows 11 | macOS 14.2 or later | PipeWire |
