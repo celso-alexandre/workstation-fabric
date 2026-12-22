@@ -1,0 +1,173 @@
+# Command line
+
+`wsf` does most of what the app does, from a terminal. It is also the only program
+in the ARM Linux download. The app and `wsf` use the same pairings and settings.
+
+| System | Where `wsf` is |
+|---|---|
+| Windows setup | On your `PATH`; open a new terminal after installing |
+| `.deb` | `/usr/bin/wsf` |
+| macOS app | `/Applications/Workstation Fabric.app/Contents/MacOS/wsf` |
+| Archives | In the unpacked folder, beside `wsf-app` where there is one |
+
+`wsf --help` lists the commands and `help` in the console lists the console's.
+
+## Start it
+
+One node runs per computer, either in the foreground with a console:
+
+```bash
+wsf run
+```
+
+or in the background, which is also what the app starts:
+
+```bash
+wsf service                 # the node, without a console
+wsf console status          # one command, printed by the running service
+wsf console                 # an interactive console; `quit` leaves it
+wsf console shutdown        # stops the service
+```
+
+`wsf console` also works with a running `wsf run`. If the app is open, its
+service is already running, so use `wsf console`.
+
+`wsf service` takes the options of `wsf run` and also reads `service.json` in the
+node's home. `settings kvm off`, `settings inject off` and `settings discovery
+off` in the console change that file, and apply at the next start. Without the
+file, the service captures the keyboard and mouse on Windows and macOS, so that
+the pointer can move to a connected device. `wsf run` ignores the file and
+captures only with `--kvm`.
+
+| Option | Effect |
+|---|---|
+| `--home <dir>` | Another home for the identity, pairings and settings; `WSF_HOME` does the same |
+| `--port <n>` | Another UDP port than 47800 |
+| `--name <name>` | The name other devices see |
+| `--kvm` | Capture this keyboard and mouse to control other devices |
+| `--no-inject` | Never let other devices control this one |
+| `--no-discovery` | Do not announce this device or look for others |
+| `--test-display`, `--test-audio` | Send generated pictures or tones, to test a connection. Use it on both devices |
+
+The commands below are typed in the console, or after `wsf console`. An
+`<id-prefix>` is the start of a device's ID, as `peers` and `discovered` print
+it.
+
+## Pair
+
+On one device type `accept`. On the other type `pair <id-prefix>`, with a prefix
+from `discovered`, or `pair <host:port>`. Compare the codes and answer `y` on
+both. `peers` lists the paired devices, `ping <id-prefix>` measures the round
+trip and `unpair <id-prefix>` removes a device.
+
+## Permissions
+
+Pairing allows nothing. `allow <id-prefix> <what>` gives a device a permission on
+this one, and `deny` takes it back at once:
+
+| Permission | The other device may |
+|---|---|
+| `control` | Control this keyboard and mouse |
+| `view` | View this device's screens |
+| `extend` | Add virtual displays and view them |
+| `clipboard` | Share plain text, while it allows this device too |
+| `audio`, `microphone` | Hear this device's sound or its microphone |
+| `files` | Send files here |
+| `contexts` | Switch contexts here |
+
+## Keyboard and mouse
+
+On the device to be controlled, `allow <id-prefix> control`. On the controlling
+one, `place <id-prefix> right` (or `left`, `above`, `below`) and move the pointer
+across that edge, or type `control <id-prefix>`. Ctrl+Alt+Shift+F12
+(Control+Option+Shift+F12 on a Mac) always gives the keyboard and mouse back.
+
+Keys arrive as the same physical keys. A key map on the controlling device
+changes that for one device: `keymap presets` lists the ready-made ones, `keymap
+<id-prefix> use ctrl-is-command` makes Ctrl copy and paste on a Mac, and `keymap
+<id-prefix> fkeys mac` turns F1 to F12 into the Mac's top-row functions.
+
+## Displays
+
+`view <id-prefix> on 1` shows a new virtual display of the device on monitor 1
+here and needs its `extend` permission. `view <id-prefix> on 1 screen 2` shows
+its existing screen 2 and needs `view`. `displays` lists what is shown and
+`unview 1` ends it.
+
+A Windows PC can only create virtual displays with the driver in
+[drivers/windows-display](../drivers/windows-display/README.md). On Linux with an
+AMD or Intel GPU, start the node with `WSF_VAAPI_DECODE=1` to try showing the
+screens of others.
+
+## Clipboard
+
+`allow <id-prefix> clipboard` on both devices. The console says `clipboard shared
+with` and `clipboard no longer shared with`. Content that a password manager
+marks as private is not sent.
+
+## Sound
+
+After `allow <id-prefix> audio` or `microphone` on the device to be heard, type
+`listen <id-prefix>` or `listen <id-prefix> microphone` on the other. `audio`
+lists the sounds, and `volume <id-prefix> 50`, `mute <id-prefix>` and `unlisten
+<id-prefix>` change them. `listen <id-prefix> microphone virtual-mic` plays it on
+a virtual microphone that other apps can pick, on Linux and macOS. On a Mac,
+install that microphone from the app's Sound page first.
+
+## Files
+
+After `allow <id-prefix> files` on the receiving device:
+
+```text
+file send <id-prefix> "D:\Docs\report.pdf"
+```
+
+Files land in the receiver's Downloads folder unless `file folder "<path>"` names
+another. They never replace a file and are never opened. `files` lists the
+transfers, `file cancel <n>` stops one from either end and `file limit 16` raises
+the largest file accepted to 16 GB.
+
+## Contexts
+
+On each device that should follow, `allow <id-prefix> contexts` for the device
+that switches. On that one, set things up and type `context save Work`. Every
+connected device saves its own setup under the same context, and `context switch
+Work` puts each one back into it. `contexts` lists them, and `context show`,
+`update`, `rename` and `delete` manage one. `context Work clipboard <id-prefix>
+off` pauses the clipboard with a device while the context is active.
+
+A context can also run actions on a device after its setup. Set them up on that
+device:
+
+```text
+context Work launch "C:\Program Files\App\app.exe"
+context Work place "C:\Program Files\App\app.exe" on 2 left
+context Work input 1 hdmi1
+context Work quiet on
+```
+
+They open a program, move its windows to the left half of monitor 2, switch the
+input of monitor 1 as `monitors` numbers it, and hold notifications while another
+device controls this one (GNOME and KDE Plasma only). `context show Work` numbers
+the actions and `context Work remove 2` removes one.
+
+## Update and reset
+
+```bash
+wsf update                  # asks GitHub for a newer release and offers to install it
+wsf update --check          # only reports
+wsf identity reset --yes    # deletes this device's identity and all its pairings
+```
+
+Close the app before `wsf update`. It stops the background service while it
+replaces the files. [SECURITY.md](SECURITY.md) describes how updates are checked.
+
+## Start the app from a terminal
+
+```bash
+wsf-app                     # tray icon (menu bar on macOS) and its window
+wsf-app --tray              # tray icon only, as at sign-in
+```
+
+`--home <dir>` picks another home, `--display <n>` the monitor for the window,
+counted from 0, and `--no-focus` opens it without taking the focus.
