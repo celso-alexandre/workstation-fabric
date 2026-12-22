@@ -6,6 +6,11 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Pages, dialogs, menus and the sidebar show a scroll bar while there is more than
+  fits. Drag it, or click beside it to go there.
+
 ## [0.4.0] - 2026-12-22
 
 Linux gets most of what Windows and macOS have. It was tried on GNOME, KDE Plasma,

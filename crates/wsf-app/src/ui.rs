@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Image, ImageFormat, KeyBinding, PathPromptOptions,
-    Point, ScrollHandle, SharedString, Subscription, Task, TitlebarOptions, Window,
-    WindowAppearance, WindowBounds, WindowHandle, WindowOptions, actions, prelude::*, size,
+    Point, SharedString, Subscription, Task, TitlebarOptions, Window, WindowAppearance,
+    WindowBounds, WindowHandle, WindowOptions, actions, prelude::*, size,
 };
 use wsf_core::DeviceId;
 use wsf_core::audio::AudioSource;
@@ -898,7 +898,11 @@ pub struct MainWindow {
     /// The fonts installed here.
     fonts: Rc<Vec<String>>,
     /// Where the page is scrolled to; the pages share one scrolling element.
-    scroll: ScrollHandle,
+    scroll: kit::Scroll,
+    rail_scroll: kit::Scroll,
+    banner_scroll: kit::Scroll,
+    /// A new one for each dialog, which opens at its top.
+    dialog_scroll: kit::Scroll,
     /// A theme forced for renders; `None`: the system's appearance.
     theme_override: Option<bool>,
     shown_prompt: Option<u64>,
@@ -1049,7 +1053,10 @@ impl MainWindow {
             sizing: None,
             dark: false,
             fonts: Rc::new(cx.text_system().all_font_names()),
-            scroll: ScrollHandle::new(),
+            scroll: kit::Scroll::default(),
+            rail_scroll: kit::Scroll::default(),
+            banner_scroll: kit::Scroll::default(),
+            dialog_scroll: kit::Scroll::default(),
             theme_override: None,
             shown_prompt: None,
             tick: None,
@@ -1159,6 +1166,7 @@ impl MainWindow {
             id: id.to_string().into(),
             at: 1,
             opener: None,
+            scroll: kit::Scroll::default(),
         });
     }
 
@@ -1179,6 +1187,7 @@ impl MainWindow {
                 (_, None) => self.restore_opener(window, cx),
             }
             if prompt.is_some() {
+                self.dialog_scroll = kit::Scroll::default();
                 window.focus(&self.dialog_focus, cx);
             }
             self.shown_prompt = prompt;
@@ -1207,7 +1216,7 @@ impl MainWindow {
     /// Opens a page at its top.
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
-        self.scroll.set_offset(Point::default());
+        self.scroll.handle.set_offset(Point::default());
         self.menu = None;
         self.color = None;
         self.confirm_delete = None;
@@ -1257,6 +1266,7 @@ impl MainWindow {
             self.name = None;
         }
         self.dialog = Some(dialog);
+        self.dialog_scroll = kit::Scroll::default();
         window.focus(&self.dialog_focus, cx);
         cx.notify();
     }
@@ -1587,7 +1597,8 @@ mod tests {
         let view = window.root(cx).unwrap();
         let cx = &mut VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
-        let top = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| -v.scroll.offset().y);
+        let top =
+            |cx: &mut VisualTestContext| view.read_with(cx, |v, _| -v.scroll.handle.offset().y);
 
         cx.simulate_event(ScrollEvent {
             position: point(px(500.), px(50.)),
@@ -1609,9 +1620,49 @@ mod tests {
         view.read_with(cx, |v, _| {
             assert_eq!(v.page.title(), Page::Clipboard.title());
             // This page could have kept the old position.
-            assert!(v.scroll.max_offset().y >= px(20.));
+            assert!(v.scroll.handle.max_offset().y >= px(20.));
         });
         assert_eq!(top(cx), px(0.));
+    }
+
+    /// The bar of a page that does not fit moves it, until the pointer lets go.
+    #[gpui::test]
+    fn the_bar_at_the_right_edge_scrolls_the_page(cx: &mut TestAppContext) {
+        let store = cx.new(|_| Store::new(Bridge::detached(), None, true));
+        let window = cx.open_window(size(px(900.), px(300.)), |window, cx| {
+            MainWindow::new(store.clone(), window, cx)
+        });
+        let view = window.root(cx).unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let place = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |v, _| {
+                let handle = &v.scroll.handle;
+                (-handle.offset().y, handle.max_offset().y)
+            })
+        };
+        let (none, left) = (Modifiers::none(), MouseButton::Left);
+        let (top, most) = place(cx);
+        assert!(top == px(0.) && most > px(20.), "{most:?} does not fit");
+
+        // The thumb is at the top. Held there and not moved, nothing scrolls.
+        cx.simulate_mouse_down(point(px(894.), px(20.)), left, none);
+        assert_eq!(place(cx).0, px(0.));
+        cx.simulate_mouse_move(point(px(894.), px(22.)), left, none);
+        let (some, _) = place(cx);
+        assert!(some > px(0.) && some < most);
+        // Past both ends, and beside the bar.
+        cx.simulate_mouse_move(point(px(600.), px(900.)), left, none);
+        assert_eq!(place(cx).0, most);
+        cx.simulate_mouse_move(point(px(600.), px(-900.)), left, none);
+        assert_eq!(place(cx).0, px(0.));
+        cx.simulate_mouse_up(point(px(600.), px(-900.)), left, none);
+        cx.simulate_mouse_move(point(px(894.), px(200.)), None, none);
+        assert_eq!(place(cx).0, px(0.));
+
+        // A click under the thumb goes there.
+        cx.simulate_click(point(px(894.), px(295.)), none);
+        assert_eq!(place(cx).0, most);
     }
 
     /// The message about a sent file must never outlive the file: not the text

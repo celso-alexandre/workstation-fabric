@@ -343,7 +343,9 @@ Inside the crate:
   `Type` the text sizes, and `Ui` builds every control: buttons, switches,
   sliders, segmented controls, rows, groups, notices, the focus ring. A page
   names a role and sets no color or text size of its own. `px` multiplies by
-  the zoom, so every length of a page follows it.
+  the zoom, so every length of a page follows it. GPUI draws no scroll bars:
+  whatever scrolls goes through `Ui::scrolls`, which adds one while the content
+  does not fit.
 - `ui/shell`: what is around a page: the sidebar, the banners above the
   scrolling page (the service, another device in control, errors), the messages
   at the foot, dialogs, menus and the parts that fold. `ui/icons` and `ui/art`

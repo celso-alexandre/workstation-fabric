@@ -11,10 +11,10 @@ use std::time::Duration;
 
 use gpui::{
     AccessibleAction, Animation, AnimationExt, AnyElement, App, Bounds, BoxShadow, Canvas, Div,
-    ElementId, FontFeatures, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Rgba, Role, SharedString, Size, SpringAnimation, SpringConfig, Stateful,
-    StyleRefinement, Svg, Toggled, canvas, div, ease_out_quint, fill, linear_color_stop,
-    linear_gradient, point, prelude::*, relative, size,
+    ElementId, FontFeatures, FontWeight, HitboxBehavior, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Rgba, Role, ScrollHandle, SharedString, Size,
+    SpringAnimation, SpringConfig, Stateful, StyleRefinement, Svg, Toggled, canvas, div,
+    ease_out_quint, fill, linear_color_stop, linear_gradient, point, prelude::*, relative, size,
 };
 
 use super::icons::Icon;
@@ -968,6 +968,107 @@ impl Ui {
             )
     }
 
+    /// Lets an area scroll, with a bar at its right edge while it holds more
+    /// than fits. Goes after the area's children, so the bar is above them.
+    pub fn scrolls(&self, area: Stateful<Div>, scroll: &Scroll) -> Stateful<Div> {
+        let (rest, lit) = (self.t.off, self.t.muted);
+        // Clear of the round corners of dialogs and menus.
+        let inset = self.panel_radius() / 2. + px(3.);
+        let Scroll { handle, grab } = scroll.clone();
+        let measured = handle.clone();
+        let bar = canvas(
+            move |_, window, _| {
+                // From the area, because the canvas moves with what is in it.
+                let area = measured.bounds();
+                let most = measured.max_offset().y;
+                let room = area.size.height - inset * 2.;
+                let least = px(28.);
+                if most < gpui::px(1.) || room <= least {
+                    return None;
+                }
+                let long = (room * (area.size.height / (area.size.height + most))).max(least);
+                let width = px(14.);
+                let track = Bounds::new(
+                    point(area.right() - width, area.top()),
+                    size(width, area.size.height),
+                );
+                let hitbox = window.insert_hitbox(track, HitboxBehavior::BlockMouseExceptScroll);
+                Some((hitbox, area.top() + inset, room - long, long, most))
+            },
+            move |_, bar, window, _| {
+                let Some((hitbox, top, travel, long, most)) = bar else {
+                    return;
+                };
+                let at = top + travel * (-handle.offset().y / most);
+                let hovered = hitbox.is_hovered(window);
+                let thumb = Bounds::new(point(hitbox.right() - px(9.), at), size(px(6.), long));
+                let color = match hovered || grab.get().is_some() {
+                    true => lit,
+                    false => rest,
+                };
+                window.paint_quad(fill(thumb, color).corner_radii(px(3.)));
+
+                let view = window.current_view();
+                let follow = {
+                    let grab = grab.clone();
+                    move |y: Pixels| {
+                        if let Some(held_at) = grab.get() {
+                            let part = (y - held_at - top) / travel.max(gpui::px(1.));
+                            let y = -most * part.clamp(0., 1.);
+                            handle.set_offset(point(handle.offset().x, y));
+                        }
+                    }
+                };
+                window.on_mouse_event({
+                    let (grab, follow, hitbox) = (grab.clone(), follow.clone(), hitbox.clone());
+                    move |e: &MouseDownEvent, phase, window, cx| {
+                        let y = e.position.y;
+                        if phase.bubble()
+                            && e.button == MouseButton::Left
+                            && hitbox.is_hovered(window)
+                        {
+                            // Beside the thumb, its middle comes to the pointer.
+                            let on_thumb = (at..at + long).contains(&y);
+                            grab.set(Some(if on_thumb { y - at } else { long / 2. }));
+                            follow(y);
+                            cx.notify(view);
+                        }
+                    }
+                });
+                // The pointer is followed outside the bar too, until it lets go.
+                window.on_mouse_event({
+                    let grab = grab.clone();
+                    move |e: &MouseMoveEvent, phase, window, cx| {
+                        if !phase.capture() {
+                            return;
+                        }
+                        if grab.get().is_some() {
+                            match e.pressed_button {
+                                Some(MouseButton::Left) => follow(e.position.y),
+                                // Let go where the window did not see it.
+                                _ => grab.set(None),
+                            }
+                            cx.notify(view);
+                        } else if hitbox.is_hovered(window) != hovered {
+                            cx.notify(view);
+                        }
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase.capture() && grab.take().is_some() {
+                        cx.notify(view);
+                    }
+                });
+            },
+        )
+        // Without a place of its own: at the area's edge it would count as
+        // content and add the padding to what scrolls.
+        .absolute();
+        area.overflow_y_scroll()
+            .track_scroll(&scroll.handle)
+            .child(bar)
+    }
+
     // Groups and rows.
 
     pub fn card(&self) -> Div {
@@ -1150,6 +1251,14 @@ impl Ui {
         .absolute()
         .inset_0()
     }
+}
+
+/// Where an area is scrolled to, kept by the window between frames.
+#[derive(Clone, Default)]
+pub struct Scroll {
+    pub handle: ScrollHandle,
+    /// Where the pointer holds the bar's thumb, from the thumb's top.
+    grab: Rc<Cell<Option<Pixels>>>,
 }
 
 /// The ID of the slider the pointer holds, if any.

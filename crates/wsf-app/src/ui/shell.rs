@@ -15,7 +15,7 @@ use wsf_core::control::{OwnershipInfo, PeerInfo, Snapshot};
 
 use super::art;
 use super::icons::Icon;
-use super::kit::{Kind, MEDIUM, PAGE_WIDTH, Slide, Tone, Type, Ui, eid, px};
+use super::kit::{Kind, MEDIUM, PAGE_WIDTH, Scroll, Slide, Tone, Type, Ui, eid, px};
 use super::{FocusNext, FocusPrev, MainWindow, Page, on_run};
 use crate::bridge::{ServiceState, ToService};
 use crate::model::{self, Command};
@@ -64,6 +64,7 @@ pub struct OpenMenu {
     pub id: SharedString,
     pub at: usize,
     pub opener: Option<FocusHandle>,
+    pub scroll: Scroll,
 }
 
 /// The icon of a page in the sidebar.
@@ -129,8 +130,6 @@ impl Render for MainWindow {
             .w_full()
             .flex_1()
             .min_h(px(0.))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .px(px(ui.gutter()))
             .pt(px(if ui.low() { 20. } else { 28. }))
             // Room to scroll the page's end out from under the messages.
@@ -141,18 +140,19 @@ impl Render for MainWindow {
                     .max_w(px(PAGE_WIDTH))
                     .child(page),
             );
+        let content = ui.scrolls(content, &self.scroll);
         // Above the scrolling page, so a problem is seen wherever one reads.
         let banners = self.banners(&ui, cx);
         let banners = (!banners.is_empty()).then(|| {
-            div()
+            let banners = div()
                 .id("banners")
                 .flex_none()
                 // Many of them scroll instead of pushing the page away.
                 .max_h(relative(0.45))
-                .overflow_y_scroll()
                 .px(px(ui.gutter()))
                 .pt(px(14.))
-                .child(div().max_w(px(PAGE_WIDTH)).children(banners))
+                .child(div().max_w(px(PAGE_WIDTH)).children(banners));
+            ui.scrolls(banners, &self.banner_scroll)
         });
         let dialog = match &prompt {
             Some(prompt) => Some(self.pairing_dialog(&ui.in_dialog(), prompt, cx)),
@@ -273,7 +273,7 @@ impl MainWindow {
                     .child("Workstation")
                     .child("Fabric"),
             );
-        div()
+        let rail = div()
             .id("rail")
             .role(Role::TabList)
             .aria_label("Pages")
@@ -282,7 +282,6 @@ impl MainWindow {
             .h_full()
             .flex()
             .flex_col()
-            .overflow_y_scroll()
             .px(px(12.))
             .pt(px(if low { 12. } else { 18. }))
             .pb(px(8.))
@@ -327,7 +326,8 @@ impl MainWindow {
                                 .child(ui.muted("me-about", about)),
                         ),
                 )
-            })
+            });
+        ui.scrolls(rail, &self.rail_scroll)
     }
 
     /// What stays above the page until it is dealt with: the state of the
@@ -797,6 +797,7 @@ impl MainWindow {
                         id: id.clone(),
                         at: start,
                         opener: window.focused(cx),
+                        scroll: Scroll::default(),
                     });
                     window.focus(&this.menu_focus, cx);
                     cx.notify();
@@ -851,7 +852,6 @@ impl MainWindow {
                 .min_w(px(170.))
                 .max_w(px(420.))
                 .max_h(px(330.))
-                .overflow_y_scroll()
                 .p(px(4.))
                 .text_size(ui.size(Type::Control))
                 .on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, window, cx| {
@@ -881,6 +881,7 @@ impl MainWindow {
                     cx.notify();
                 }))
                 .children(entries);
+            let list = ui.scrolls(list, &menu.scroll);
             let anchor = if right {
                 Anchor::TopRight
             } else {
@@ -1016,7 +1017,6 @@ impl MainWindow {
             .track_focus(&self.dialog_focus)
             .w(px(width.min(room)))
             .max_h(px(height))
-            .overflow_y_scroll()
             .p(px(22.))
             .rounded(ui.panel_radius())
     }
@@ -1024,6 +1024,7 @@ impl MainWindow {
     /// Puts a dialog over the window. The page behind it takes no input.
     /// `name` tells one dialog from the next, so each one enters.
     pub(super) fn over_page(&self, ui: &Ui, name: String, sheet: Stateful<Div>) -> AnyElement {
+        let sheet = ui.scrolls(sheet, &self.dialog_scroll);
         div()
             .absolute()
             .inset_0()

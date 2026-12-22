@@ -1380,6 +1380,7 @@ The window was redrawn (D78) and got Settings > Appearance (D79). Nothing in
 | Changes wait for the service; Undo of a placement; volume by click, drag and keys | Tested in simulation | GPUI tests in `ui.rs` that read the console lines sent |
 | Focus stays in a dialog and returns to its opener | Tested in simulation | The test fails when the controls behind the dialog keep their tab stops |
 | 19 themes, copies, import, export, a damaged or later file | Unit-tested | `appearance.rs` |
+| A scroll bar where the content does not fit | Tested in simulation | 0.4.0 showed none. A GPUI test drags the page's bar past both ends, lets go and clicks under the thumb. Pages, dialogs and menus drawn in WSL2 at 900x600 and 1100x820: a bar on those that do not fit, none on the others. Not tried in a real window yet |
 | Reduced motion and high contrast of the OS | Compiled | On all three systems, macOS in the release run of 0.3.0 |
 | The window on a real desktop, screen readers, the font menus with a real font list, the file dialogs, frame times | Not started | |
 
