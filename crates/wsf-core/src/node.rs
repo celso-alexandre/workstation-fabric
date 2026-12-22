@@ -7,7 +7,7 @@
 //!
 //! Control episodes (input stream, pointer datagrams) live in `input`,
 //! display streams in `display`, audio streams in `audio`, the shared clipboard
-//! in `clipboard`, workstation contexts in `context`, file transfer in `files`.
+//! in `clipboard` with its history in `history`, workstation contexts in `context`, file transfer in `files`.
 
 mod audio;
 mod clipboard;
@@ -15,6 +15,7 @@ mod context;
 mod desktop;
 mod display;
 mod files;
+mod history;
 mod input;
 
 use std::collections::{BTreeMap, HashMap};
@@ -35,6 +36,7 @@ use tokio::time::{Instant, sleep, timeout};
 use tracing::{debug, info, warn};
 
 use crate::audio::{AudioConfig, AudioHost, AudioSource};
+use crate::clip::{ClipKind, ClipProblem};
 use crate::context::{ContextAction, ContextId, ContextReport, ContextStore, ItemReport};
 use crate::desktop::{Desktop, DesktopAbilities, Monitor};
 use crate::discovery::{self, DiscoveredPeer, Discovery};
@@ -321,9 +323,20 @@ pub enum NodeEvent {
     },
     /// A file transfer was queued, started or ended.
     Transfer(TransferInfo),
-    /// Bytes of running transfers moved; at most four a second for all of
-    /// them together.
+    /// Bytes of running transfers or clips moved; at most four a second for
+    /// all of them together.
     TransferProgress,
+    /// A copy in the clipboard history was added, went on its way or ended
+    /// there. Never carries content or a file name.
+    Clip {
+        kind: ClipKind,
+        /// The other device, unless it goes to none.
+        peer: Option<DeviceId>,
+        /// It comes from `peer`.
+        incoming: bool,
+        /// Why it did not get to the other clipboard.
+        problem: Option<ClipProblem>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -492,6 +505,8 @@ struct Inner {
     /// Locked only on blocking threads: the adapter calls into the OS.
     clipboard: Mutex<Option<clipboard::Local>>,
     has_clipboard: bool,
+    /// Where the files of received clips are, one folder for each clip.
+    clip_folder: PathBuf,
     audio: audio::Audio,
     /// Taken while this device saves or applies its own part of a context;
     /// never while waiting for a peer.
@@ -623,6 +638,7 @@ impl Node {
             display_ended: Notify::new(),
             has_clipboard: cfg.clipboard.is_some(),
             clipboard: Mutex::new(cfg.clipboard.map(clipboard::Local::new)),
+            clip_folder: clipboard::clean_folder(&cfg.home),
             audio: audio::Audio::new(cfg.audio_host),
             context_lock: tokio::sync::Mutex::new(()),
             desktop_stuck: AtomicUsize::new(0),
@@ -903,6 +919,8 @@ impl Node {
             st.end_audio(None, "shutdown", AudioEnd::Shutdown);
             self.inner
                 .stop_transfers(&mut st, |_| true, files::Stop::Shutdown);
+            st.clipboard
+                .stop_clips(files::Stop::Shutdown, |_, _, _| true);
             self.inner.refresh_quiet(&mut st);
             st.episode.as_mut().and_then(|e| e.done.take())
         };
@@ -930,6 +948,11 @@ impl Node {
             .rt
             .spawn_blocking(move || inner.write_history(true));
         let _ = saved.await;
+        // The clipboard may wait for the user; the next start removes the
+        // files too.
+        let inner = self.inner.clone();
+        let forgotten = self.inner.rt.spawn_blocking(move || inner.forget_clips());
+        let _ = timeout(self.inner.timeouts.handshake, forgotten).await;
         let sessions: Vec<Session> = {
             let mut st = self.inner.lock();
             for (_, (_, task)) in st.supervisors.drain() {
@@ -978,6 +1001,8 @@ impl Node {
         st.end_audio(None, "shutdown", AudioEnd::Shutdown);
         self.inner
             .stop_transfers(&mut st, |_| true, files::Stop::Shutdown);
+        st.clipboard
+            .stop_clips(files::Stop::Shutdown, |_, _, _| true);
         for (_, (_, task)) in st.supervisors.drain() {
             task.abort();
         }
@@ -1727,6 +1752,9 @@ async fn serve_streams(inner: Arc<Inner>, peer: DeviceId, conn: quinn::Connectio
                 }
                 Ok(Ok(StreamOpen::File(offer))) => {
                     files::receive(inner, peer, conn, offer, send, recv).await;
+                }
+                Ok(Ok(StreamOpen::Clip(offer))) => {
+                    clipboard::receive_clip(inner, peer, offer, send, recv).await;
                 }
                 Ok(Err(Error::Protocol(e))) => {
                     warn!(peer = %peer.short(), "invalid first frame of a stream: {e}");

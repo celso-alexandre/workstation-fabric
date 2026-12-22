@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use wsf_core::audio::{AudioSource, Destination, VirtualMicrophone};
+use wsf_core::clip::{
+    ClipInfo, ClipKind, ClipPeer, ClipProblem, ClipState, MAX_CLIP_BYTES, MAX_CLIP_FILES,
+};
 use wsf_core::context::{
     self, Action, ContextAction, ContextItem, ContextReport, DeviceOutcome, ItemKind, ItemReport,
     MAX_ACTION_TEXT, MAX_ARGS, MAX_CONTEXT_NAME,
@@ -209,6 +212,11 @@ pub enum Command {
     CancelTransfer(u32),
     /// Forget the finished transfers.
     ClearTransfers,
+    /// Put a copy of the history on the clipboard again.
+    CopyClip(u32),
+    CancelClip(u32),
+    /// Forget the clipboard history.
+    ClearClips,
     /// Save received files in this folder (a full path).
     FilesFolder(String),
     /// The largest file a device may send, in GB.
@@ -355,6 +363,9 @@ impl Command {
             Command::SendFile { peer, path } => format!("{FILE_SEND}{peer} \"{path}\""),
             Command::CancelTransfer(id) => format!("file cancel {id}"),
             Command::ClearTransfers => "file clear".into(),
+            Command::CopyClip(id) => format!("clipboard copy {id}"),
+            Command::CancelClip(id) => format!("clipboard cancel {id}"),
+            Command::ClearClips => "clipboard clear".into(),
             Command::FilesFolder(path) => format!("file folder \"{path}\""),
             Command::FilesLimit(gb) => format!("file limit {gb}"),
         }
@@ -539,7 +550,10 @@ pub fn permission_rows(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Vec<Pe
             what: Capability::Clipboard,
             title: "Share the clipboard".into(),
             detail: format!(
-                "Plain text, only while {} allows it too. Copied passwords never leave.",
+                "Text, formatting, images and files up to {}, only while {} allows it too. Files \
+                 also need \u{201c}{SEND_FILES_HERE}\u{201d} on the receiving device. Copied \
+                 passwords never leave.",
+                size_text(MAX_CLIP_BYTES),
                 p.name
             ),
             on: p.allow_clipboard,
@@ -2977,6 +2991,9 @@ pub fn report(snapshot: &Snapshot, tz: &TimeZone) -> String {
     out.join("\n") + "\n"
 }
 
+/// The permission to send files to this device, also those of a copy.
+const SEND_FILES_HERE: &str = "Send files here";
+
 /// The button of the device card and the tray item that send files.
 pub const SEND_FILE: &str = "Send a file…";
 
@@ -3033,7 +3050,7 @@ fn files_permission(snapshot: &Snapshot, peer: &PeerInfo) -> PermissionRow {
     };
     PermissionRow {
         what: Capability::Files,
-        title: "Send files here".into(),
+        title: SEND_FILES_HERE.into(),
         detail,
         on: p.allow_files,
         locked: !snapshot.files,
@@ -3100,10 +3117,11 @@ impl Now {
     }
 }
 
-/// A transfer on the Clipboard page.
+/// A transfer, or a copy on its way, on the Clipboard page.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileRow {
-    pub id: u32,
+    /// Different for every row.
+    pub key: String,
     /// "Receiving holiday.mov from MacBook", "budget.xlsx was not sent to
     /// MacBook".
     pub title: String,
@@ -3127,10 +3145,211 @@ pub fn file_rows(snapshot: &Snapshot, now: &Now, os: &str) -> Vec<FileRow> {
     list.map(|t| file_row(snapshot, t, now, os)).collect()
 }
 
-/// Whether a file runs, so that its speed changes with time.
+/// Whether a file or a copy is on its way, so that its speed changes with time.
 pub fn files_running(snapshot: &Snapshot) -> bool {
     let mut list = snapshot.transfers.iter();
-    list.any(|t| t.state == TransferState::Running)
+    let mut ways = snapshot.clips.iter().flat_map(|c| &c.peers);
+    list.any(|t| t.state == TransferState::Running) || ways.any(|way| way.state.is_running())
+}
+
+/// Copied images from this size on are listed under "In progress".
+const LARGE_IMAGE: u64 = 1_000_000;
+
+/// The copies with files or a large image that are on their way now, one row
+/// for each device. "Cancel" stops a copy for all of them.
+pub fn clips_in_progress(snapshot: &Snapshot, now: &Now) -> Vec<FileRow> {
+    let long = |c: &&ClipInfo| match c.kind {
+        ClipKind::Files => true,
+        ClipKind::Image => c.size >= LARGE_IMAGE,
+        ClipKind::Text | ClipKind::FormattedText => false,
+    };
+    let ways =
+        (snapshot.clips.iter().filter(long)).flat_map(|c| c.peers.iter().map(move |p| (c, p)));
+    let row = |(c, way): (&ClipInfo, &ClipPeer)| {
+        let peer = peer_name(snapshot, &way.peer);
+        let what = match c.kind {
+            ClipKind::Files => files_title(c),
+            _ => "a copied image".into(),
+        };
+        FileRow {
+            key: format!("clip-{}-{}", c.id, way.peer),
+            title: match way.state {
+                ClipState::Receiving => format!("Receiving {what} from {peer}"),
+                _ => format!("Sending {what} to {peer}"),
+            },
+            detail: running_text(way.done, c.size, c.at_ms, now),
+            when: String::new(),
+            warn: false,
+            progress: Some((way.done as f64 / c.size.max(1) as f64) as f32),
+            cancel: Some(Command::CancelClip(c.id)),
+            reveal: None,
+        }
+    };
+    ways.filter(|(_, way)| way.state.is_running())
+        .map(row)
+        .collect()
+}
+
+/// `a.pdf, b.txt and 3 more`.
+fn files_title(clip: &ClipInfo) -> String {
+    let names: Vec<String> = (clip.names.iter())
+        .map(|name| short_name(name, SHORT_NAME))
+        .collect();
+    let more = (clip.count as usize).saturating_sub(names.len());
+    match (names.as_slice(), more) {
+        ([], _) => format!("{} files", clip.count),
+        (_, 1..) => format!("{} and {more} more", names.join(", ")),
+        ([one], _) => one.clone(),
+        ([first @ .., last], _) => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// An entry of "Copied" on the Clipboard page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipRow {
+    pub id: u32,
+    /// The start of the text, the names of the files, or what image it is.
+    pub title: String,
+    /// Where it came from and went.
+    pub detail: String,
+    /// Why it did not get somewhere, a line each.
+    pub problems: Vec<String>,
+    pub when: String,
+    pub copy: Option<Command>,
+    pub thumbnail: bool,
+}
+
+/// The clipboard history, newest first.
+pub fn clip_rows(snapshot: &Snapshot, now: &Now, os: &str) -> Vec<ClipRow> {
+    let clips = snapshot.clips.iter();
+    clips.map(|c| clip_row(snapshot, c, now, os)).collect()
+}
+
+fn clip_row(s: &Snapshot, c: &ClipInfo, now: &Now, os: &str) -> ClipRow {
+    let mut parts = Vec::new();
+    let mut problems: Vec<String> = (c.problem.iter())
+        .map(|why| format!("Not shared: {}", problem_text(c.kind, *why, os)))
+        .collect();
+    if c.kind == ClipKind::FormattedText {
+        parts.push("Formatted text".to_string());
+    }
+    if c.kind == ClipKind::Files {
+        parts.push(size_text(c.size));
+    }
+    if c.from.is_none() {
+        parts.push("Copied here".into());
+    }
+    let mut sent = Vec::new();
+    for way in &c.peers {
+        let peer = peer_name(s, &way.peer);
+        let percent = percent(way.done, c.size);
+        match (c.from, way.state) {
+            (Some(_), ClipState::Pasted) => parts.push(format!("From {peer}")),
+            (Some(_), ClipState::Kept) => parts.push(format!(
+                "From {peer}, not on the clipboard: a newer copy was there"
+            )),
+            (Some(_), ClipState::Failed(why)) => {
+                parts.push(format!("From {peer}"));
+                problems.push(format!("Did not arrive: {}", problem_text(c.kind, why, os)));
+            }
+            (Some(_), ClipState::Cancelled { .. }) => {
+                parts.push(format!("From {peer}, cancelled"));
+            }
+            (Some(_), _) => parts.push(format!("Arriving from {peer}: {percent}%")),
+            (None, ClipState::Pasted) => sent.push(peer),
+            (None, ClipState::Sent) => parts.push(format!("Sent to {peer} as plain text")),
+            (None, ClipState::Kept) => parts.push(format!(
+                "Sent to {peer}, not on its clipboard: a newer copy was there"
+            )),
+            (None, ClipState::Replaced) => {
+                parts.push(format!("Not sent to {peer}: a newer copy came"));
+            }
+            (None, ClipState::Cancelled { .. }) => {
+                parts.push(format!("Not sent to {peer}: cancelled"));
+            }
+            (None, ClipState::Failed(why)) => {
+                let why = match why {
+                    ClipProblem::FilesNotAllowed => format!(
+                        "on {peer}, turn on \u{201c}{SEND_FILES_HERE}\u{201d} for {}",
+                        s.device.name
+                    ),
+                    why => problem_text(c.kind, why, os),
+                };
+                problems.push(format!("Not sent to {peer}: {why}"));
+            }
+            (None, _) => parts.push(format!("Sending to {peer}: {percent}%")),
+        }
+    }
+    if !sent.is_empty() {
+        parts.push(format!("Sent to {}", sent.join(", ")));
+    }
+    if c.from.is_none() && c.peers.is_empty() && c.problem.is_none() {
+        parts.push("Sent to no device".into());
+    }
+    ClipRow {
+        id: c.id,
+        title: match c.kind {
+            ClipKind::Files => files_title(c),
+            ClipKind::Image if c.width > 0 => {
+                let size = size_text(c.size);
+                format!("Image, {} \u{d7} {}, {size}", c.width, c.height)
+            }
+            ClipKind::Image => "Image".into(),
+            _ if c.preview.is_empty() => "Text".into(),
+            _ => c.preview.clone(),
+        },
+        detail: parts.join(" · "),
+        problems,
+        when: now.label(c.at_ms),
+        copy: c.can_copy.then_some(Command::CopyClip(c.id)),
+        thumbnail: c.thumbnail,
+    }
+}
+
+fn problem_text(kind: ClipKind, why: ClipProblem, os: &str) -> String {
+    match why {
+        ClipProblem::TooLarge => match kind {
+            ClipKind::Text | ClipKind::FormattedText => "longer than 1 MB of text".into(),
+            ClipKind::Image => "larger than 64 MB or 64 megapixels".into(),
+            ClipKind::Files => format!(
+                "more than {} together. \u{201c}{SEND_FILE}\u{201d} sends larger ones",
+                size_text(MAX_CLIP_BYTES)
+            ),
+        },
+        ClipProblem::TooMany => format!("more than {MAX_CLIP_FILES} files"),
+        ClipProblem::Folder => "folders are not shared".into(),
+        ClipProblem::Unreadable if os == "macos" => "a file could not be read. macOS may keep \
+             the background service out of Desktop, Documents and Downloads"
+            .into(),
+        ClipProblem::Unreadable => "a file could not be read".into(),
+        ClipProblem::NotAllowed => "the clipboard is not shared with it any more".into(),
+        ClipProblem::FilesNotAllowed => "files are not allowed".into(),
+        ClipProblem::OlderVersion => "its version shares only text".into(),
+        ClipProblem::DiskFull => {
+            format!("less than {} would stay free", keep_free_text())
+        }
+        ClipProblem::Stalled => "nothing moved for 30 seconds".into(),
+        ClipProblem::Invalid | ClipProblem::WrongSize => "the content was damaged".into(),
+        ClipProblem::WriteFailed => "it could not be put on the clipboard".into(),
+        ClipProblem::Disconnected => "the connection ended".into(),
+        ClipProblem::Shutdown => "the background service stopped".into(),
+        ClipProblem::Failed => "it failed".into(),
+    }
+}
+
+/// Which devices share the clipboard now, and how to change that if none does.
+pub fn sharing_text(snapshot: &Snapshot, os: &str) -> String {
+    let shared = snapshot.peers.iter().filter(|p| p.clipboard_shared);
+    let names: Vec<&str> = shared.map(|p| p.peer.name.as_str()).collect();
+    if !names.is_empty() {
+        return format!("Shared now with {}.", names.join(", "));
+    }
+    if !snapshot.running.clipboard {
+        return format!("This {} cannot share its clipboard.", device_kind(os));
+    }
+    "No device shares the clipboard now. On the Devices page, turn on \u{201c}Share the \
+     clipboard\u{201d} on both devices."
+        .into()
 }
 
 fn percent(done: u64, size: u64) -> u64 {
@@ -3176,7 +3395,7 @@ fn file_row(s: &Snapshot, t: &TransferInfo, now: &Now, os: &str) -> FileRow {
     let in_folder = saved.and_then(Path::parent).map(folder_name);
     let in_folder = in_folder.unwrap_or_else(|| "the receiving folder".into());
     let mut row = FileRow {
-        id: t.id,
+        key: format!("file-{}", t.id),
         title: String::new(),
         detail: String::new(),
         when: match t.state.is_finished() {
@@ -4000,6 +4219,7 @@ pub(crate) mod tests {
             files_folder: Some("/home/user/Downloads".into()),
             files_limit_gb: 4,
             files: true,
+            clips: Vec::new(),
         }
     }
 
@@ -5719,7 +5939,13 @@ pub(crate) mod tests {
             text: "control started aaaa (controller)".into(),
         }];
         s.saved.kvm = false;
+        s.clips = vec![ClipInfo {
+            preview: "copied words".into(),
+            names: vec!["copied.txt".into()],
+            ..clip(1, ClipKind::Text, None, &[])
+        }];
         let report = report(&s, &TimeZone::UTC);
+        assert!(!report.contains("copied"), "{report}");
         assert!(!report.contains("418"), "{report}");
         assert!(!report.contains("207"), "{report}");
         assert!(report.contains("app version 0.1.0"), "{report}");
@@ -5810,6 +6036,137 @@ pub(crate) mod tests {
             file: None,
             detail: None,
         }
+    }
+
+    /// A copy of 2.1 MB an hour ago, here or `from` a device, with its ways to
+    /// the Mac.
+    fn clip(id: u32, kind: ClipKind, from: Option<u8>, states: &[ClipState]) -> ClipInfo {
+        let way = |state: &ClipState| ClipPeer {
+            peer: DeviceId([MAC; 32]),
+            state: *state,
+            done: 1_050_000,
+        };
+        ClipInfo {
+            id,
+            at_ms: NOON - 3_600_000,
+            from: from.map(|byte| DeviceId([byte; 32])),
+            kind,
+            preview: String::new(),
+            names: Vec::new(),
+            count: 0,
+            size: 2_100_000,
+            width: 0,
+            height: 0,
+            peers: states.iter().map(way).collect(),
+            problem: None,
+            can_copy: true,
+            thumbnail: false,
+        }
+    }
+
+    #[test]
+    fn copied_rows_say_what_it_was_and_where_it_went() {
+        use ClipKind::*;
+        use ClipState::*;
+        let mut s = snapshot(vec![peer(MAC, "Mac", true)]);
+        let row = |c: ClipInfo, os: &str| {
+            let row = clip_row(&s, &c, &noon(), os);
+            assert_eq!(row.when, "11:00");
+            (row.title, row.detail, row.problems.join("|"))
+        };
+        let is = |title: &str, detail: &str, problems: &str| {
+            (title.to_string(), detail.to_string(), problems.to_string())
+        };
+        let text = ClipInfo {
+            preview: "Dear all".into(),
+            ..clip(1, FormattedText, None, &[Pasted])
+        };
+        assert_eq!(
+            row(text, "windows"),
+            is("Dear all", "Formatted text · Copied here · Sent to Mac", "")
+        );
+        let image = ClipInfo {
+            width: 1920,
+            height: 1080,
+            ..clip(2, Image, Some(MAC), &[Kept])
+        };
+        assert_eq!(
+            row(image, "windows"),
+            is(
+                "Image, 1920 × 1080, 2.1 MB",
+                "From Mac, not on the clipboard: a newer copy was there",
+                ""
+            )
+        );
+        let named = |names: &[&str], count, states: &[ClipState]| ClipInfo {
+            names: names.iter().map(|n| n.to_string()).collect(),
+            count,
+            ..clip(3, Files, None, states)
+        };
+        assert_eq!(
+            row(
+                named(&["a", "b"], 2, &[Failed(ClipProblem::FilesNotAllowed)]),
+                "windows"
+            ),
+            is(
+                "a and b",
+                "2.1 MB · Copied here",
+                "Not sent to Mac: on Mac, turn on “Send files here” for Desktop PC"
+            )
+        );
+        let folder = ClipInfo {
+            problem: Some(ClipProblem::Folder),
+            ..named(&["a", "b", "c", "d", "e"], 17, &[])
+        };
+        assert_eq!(
+            row(folder, "windows"),
+            is(
+                "a, b, c, d, e and 12 more",
+                "2.1 MB · Copied here",
+                "Not shared: folders are not shared"
+            )
+        );
+        let unread = ClipInfo {
+            problem: Some(ClipProblem::Unreadable),
+            ..named(&["a"], 1, &[])
+        };
+        assert!(row(unread, "macos").2.contains("Documents"));
+        assert_eq!(
+            row(clip(4, Text, None, &[]), "windows").1,
+            "Copied here · Sent to no device"
+        );
+
+        // Files and large images on their way are in progress; text is not.
+        s.clips = vec![
+            clip(5, Text, None, &[Sending]),
+            clip(6, Image, Some(MAC), &[Receiving]),
+            named(&["a"], 1, &[Sending]),
+            clip(7, Files, None, &[Pasted]),
+        ];
+        let rows = clips_in_progress(&s, &noon());
+        let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["Receiving a copied image from Mac", "Sending a to Mac"]
+        );
+        assert_eq!(rows[0].progress, Some(0.5));
+        let cancel = rows[0].cancel.as_ref().map(Command::line);
+        assert_eq!(cancel.as_deref(), Some("clipboard cancel 6"));
+        assert_eq!(Command::CopyClip(6).line(), "clipboard copy 6");
+        assert_eq!(Command::ClearClips.line(), "clipboard clear");
+    }
+
+    #[test]
+    fn the_page_says_who_shares_the_clipboard() {
+        let mut s = snapshot(vec![peer(MAC, "Mac", true)]);
+        assert_eq!(
+            sharing_text(&s, "linux"),
+            "This PC cannot share its clipboard."
+        );
+        s.running.clipboard = true;
+        assert!(sharing_text(&s, "windows").contains("turn on “Share the clipboard”"));
+        s.peers[0].clipboard_shared = true;
+        assert_eq!(sharing_text(&s, "windows"), "Shared now with Mac.");
     }
 
     /// The files of the Clipboard page, each row from its state.

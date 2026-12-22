@@ -47,7 +47,8 @@ Windows PC, key maps, locking, pairing and reconnection.
 - The Mac as a viewer: VideoToolbox decoding and the panel per monitor (D45).
 - The app on Linux (tray, window), and its menu bar menu on macOS; its window
   ran on both a Mac and a PC, paired with each other.
-- The shared clipboard on any OS (D35).
+- Formatted text, images and files on the shared clipboard, on any OS (D75).
+  Plain text was shared between a PC and a Mac on 2026-12-22.
 - Installing 0.1.1 on the Mac, and updates from one release to the next with
   the AppImage or the app bundle swap, with the macOS grants kept. The Windows
   setup updated the PC to 0.2.0.
@@ -1100,8 +1101,9 @@ Numbers are in [PERFORMANCE.md](PERFORMANCE.md).
    both allow it (`allow <peer> clipboard`), with marks of private content
    respected. The core runs in loopback tests; the Windows adapter is compiled
    and never ran against a real clipboard; the macOS adapter is type-checked
-   only; Linux has none. See "Phase 2 clipboard status" below. Not tried on
-   hardware.
+   only; Linux has none. See "Phase 2 clipboard status" below. Since
+   2026-12-22 it carries images, formatted text and files too, and plain text
+   has worked between the two machines ("Clipboard status" below).
 4. **Encoding on the Mac takes about 9 ms**, the largest part of the delay. Look
    at the encoder's settings and measure again. The 9 ms are from the picture's
    presentation time to the encoded frame, so they include ScreenCaptureKit's
@@ -1288,6 +1290,29 @@ millisecond counter twice: one window on its own panel, one on the virtual
 display shown on the PC. Film both screens for 10 s and follow "Glass to glass"
 in [PERFORMANCE.md](PERFORMANCE.md).
 
+## Clipboard status: images, formatted text and files (2026-12-22)
+
+On 2026-12-22 plain text copied on the test PC was pasted on the test Mac and
+the other way round, with installed builds based on 0.2.0 (which apps were used
+was not recorded). D75 to D77 build on that: formatted text, images, files and
+a history. All of it below ran on Windows only, between nodes on 127.0.0.1 with
+fake clipboards and temporary folders.
+
+| Item | Status | Evidence |
+|---|---|---|
+| Every kind arrives and is on the other clipboard | Done in simulation | `tests/clipboard.rs`: text with HTML and RTF, a PNG with its thumbnail, files with equal names, 100 files with the longest names in one offer, the session kept |
+| Files need `files` on the receiver | Done in simulation | Refused without it, no trace on the receiver, the reason in the sender's history; the same copy goes once it is allowed |
+| Newer copies win | Done in simulation | A text overtakes files held on their way, which leave nothing; a copy made on the receiver meanwhile stays and the clip is `Kept` |
+| Nothing goes back | Done in simulation | HTML and PNG that read back encoded differently, and a received file's path spelled differently, are not sent |
+| A peer that lies | Done in simulation | Wrong sizes, parts that do not go together, too many files, text that is not UTF-8, an image that is none or is cut off, names with a path: nothing on the clipboard, no file left |
+| What cannot go | Done in simulation | Folders, over 200 MB, over 100 files, a missing file, long text, large images: listed with the reason |
+| Cancel, `deny`, clear, the life of received files | Done in simulation | Files go with the last of history and clipboard, when a clip fails and at the start and stop of a node |
+| PNG limits, thumbnail within a control line, offer checks, no content in `Debug` | Unit-tested | `clip.rs`; the report of the app leaves the history out (`model.rs`) |
+| Windows adapter | Tested on Windows | `tests/windows_clipboard.rs`, in a window station that is not the user's. CF_HTML and DROPFILES also unit-tested |
+| macOS adapter | Type-checked | Its test, on a pasteboard of its own, has not run |
+| Peers below minor version 4 | Done in simulation | They get the text on the old stream, and nothing for an image |
+| App: "Copied" on the Clipboard page, console `clipboard` | Unit-tested | Model tests of the rows; rendered offscreen in WSL at 1100 and 900 px. Never clicked; the console commands were compiled only |
+
 ## Phase 2 clipboard status (2026-12-17)
 
 | Item | Status | Evidence |
@@ -1296,10 +1321,10 @@ in [PERFORMANCE.md](PERFORMANCE.md).
 | Announcement, text stream, mutual opt-in, `deny` at once, no echo or relay, 1 MiB limit, baseline when sharing starts | Done in simulation | `tests/clipboard.rs` on loopback with a fake clipboard on both nodes and a raw peer for the receiver's checks |
 | Console: `allow` and `deny` with `clipboard`, events, `peers` | Compiled | Not run in a console test |
 | Marks of private content (Windows formats, nspasteboard.org types) and line ends | Unit-tested | Pure functions in `wsf-platform`, tested on every OS |
-| Windows adapter (message-only window, `CF_UNICODETEXT`, sequence number) | Compiled | Never ran against a real clipboard. Its live test is ignored and needs `WSF_LIVE_CLIPBOARD_TESTS=1`; it has not run |
+| Windows adapter (message-only window, `CF_UNICODETEXT`, sequence number) | Compiled | Never ran against a real clipboard by then. Its gated live test never ran and was replaced on 2026-12-22 |
 | macOS adapter (general pasteboard, "Paste from Other Apps" report) | Compiled | Built on the Mac by `scripts/check.sh` in the second hardware session; never run against the pasteboard. Reading the pasteboard from Terminal brought no prompt there (Mac probe) |
 | Linux adapter | Not started | Needs the portal's Clipboard interface or data-control on Wayland, selection ownership on X11 |
-| Two real machines | Not tried | Part C of the second hardware session |
+| Two real machines | Plain text both ways on 2026-12-22 | See the section above |
 
 ## Linux viewer status (2026-12-20)
 

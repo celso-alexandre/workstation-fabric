@@ -70,7 +70,7 @@ this one, and `deny` takes it back at once:
 | `control` | Control this keyboard and mouse |
 | `view` | View this device's screens |
 | `extend` | Add virtual displays and view them |
-| `clipboard` | Share plain text, while it allows this device too |
+| `clipboard` | Share the clipboard, while it allows this device too |
 | `audio`, `microphone` | Hear this device's sound or its microphone |
 | `files` | Send files here |
 | `contexts` | Switch contexts here |
@@ -102,8 +102,15 @@ screens of others.
 ## Clipboard
 
 `allow <id-prefix> clipboard` on both devices. The console says `clipboard shared
-with` and `clipboard no longer shared with`. Content that a password manager
+with` and `clipboard no longer shared with`. Text goes with its formatting, and
+images and files go too; files need `allow <id-prefix> files` on the receiving
+device as well, and may be 200 MB together. Content that a password manager
 marks as private is not sent.
+
+`clipboard` lists what was copied here and came from the others since the
+service started: what kind it is and where it went, not what it says.
+`clipboard copy <n>` puts one on the clipboard again, `clipboard cancel <n>`
+stops one on its way and `clipboard clear` forgets them.
 
 ## Sound
 

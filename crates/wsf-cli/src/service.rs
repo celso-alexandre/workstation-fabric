@@ -416,6 +416,7 @@ impl Service {
             files_folder: files.folder,
             files_limit_gb: files.limit_gb,
             files: true,
+            clips: node.clips(),
         }
     }
 }
@@ -432,6 +433,10 @@ impl Handler for Service {
 
     fn pair_answer(&self, prompt: u64, accept: bool) -> Result<(), String> {
         self.answer(prompt, accept)
+    }
+
+    fn clip_thumbnail(&self, id: u32) -> Option<Vec<u8>> {
+        self.node.clip_thumbnail(id)
     }
 
     fn events(&self) -> &broadcast::Sender<Event> {

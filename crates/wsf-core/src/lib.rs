@@ -5,6 +5,7 @@
 //! and `docs/PROTOCOL.md`.
 
 pub mod audio;
+pub mod clip;
 pub mod context;
 pub mod control;
 pub mod ddc;

@@ -12,6 +12,19 @@ publish a version without a section in this file.
   bar, the speed and the time left, and the last 100 files sent and received,
   also after a restart. "Clear finished" empties that list. It replaces the
   "Files with" card on the Devices page.
+- The shared clipboard carries more than plain text: formatted text, images
+  such as screenshots, and files. Copy on one computer and paste on the other,
+  both ways, on Windows and macOS. Both need this version; an older one still
+  gets the text.
+- Copied files may be 200 MB together, and go only to a computer that also
+  allows "Send files here". Larger ones go with "Send a file…". Folders are not
+  shared.
+- "Copied" on the Clipboard page lists the last 50 copies, from here and from
+  the other computers, with where each went or why it did not, and copies one
+  again. The list is in memory only and gone when the background service
+  stops. Content that a password manager marks as private is never in it.
+- Console: `clipboard`, `clipboard copy <n>`, `clipboard cancel <n>` and
+  `clipboard clear`.
 
 ### Changed
 

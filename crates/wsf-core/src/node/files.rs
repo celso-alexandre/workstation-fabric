@@ -13,7 +13,7 @@ use std::fs::OpenOptions;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::watch;
 
 use super::*;
@@ -52,7 +52,8 @@ pub(super) enum Stop {
     Unpaired,
     Shutdown,
     /// A new session with the peer replaced the one it ran on (incoming
-    /// only): that connection is gone, even if this end has not noticed.
+    /// only): that connection is gone, even if this end has not noticed. For a
+    /// clip: a newer one came.
     Replaced,
 }
 
@@ -183,7 +184,7 @@ impl Files {
     }
 
     /// Bytes the running incoming transfers still have to write.
-    fn incoming_owed(&self) -> u64 {
+    pub(super) fn incoming_owed(&self) -> u64 {
         let runs = |e: &&Entry| {
             e.info.direction == Direction::Incoming && e.info.state == TransferState::Running
         };
@@ -453,14 +454,18 @@ impl Inner {
         }
     }
 
-    /// Waits, bounded, until no transfer runs.
+    /// Waits, bounded, until no transfer runs and no clip is on its way.
     pub(super) async fn transfers_ended(&self, wait: Duration) {
         let _ = timeout(wait, async {
             loop {
                 let settled = self.files_settled.notified();
                 tokio::pin!(settled);
                 settled.as_mut().enable();
-                if !self.lock().files.any_running() {
+                let running = {
+                    let st = self.lock();
+                    st.files.any_running() || st.clipboard.any_on_its_way()
+                };
+                if !running {
                     return;
                 }
                 settled.await;
@@ -641,35 +646,11 @@ impl Inner {
             Ok(Err(e)) => return lost(e),
             Err(_) => return (Failed(Problem::Stalled), None),
         }
-        let mut buf = vec![0; CHUNK];
-        let mut sent = 0u64;
-        // Exactly `size` bytes, then a probe that must find the end.
-        let copied = loop {
-            let want = usize::try_from(size - sent)
-                .unwrap_or(CHUNK)
-                .clamp(1, CHUNK);
-            let n = match file.read(&mut buf[..want]).await {
-                Ok(0) if sent == size => break Ok(()),
-                Ok(_) if sent == size => break Err(Copy::Changed("it grew")),
-                Ok(0) => break Err(Copy::Changed("it shrank")),
-                Ok(n) => n,
-                Err(e) => break Err(Copy::Read(e)),
-            };
-            let write = tokio::select! {
-                biased;
-                stopped = wait_stop(&mut stop, true) => break Err(Copy::Stopped(stopped)),
-                write = timeout(stall, send.write_all(&buf[..n])) => write,
-            };
-            match write {
-                Ok(Ok(())) => {}
-                Ok(Err(quinn::WriteError::Stopped(code))) => break Err(Copy::PeerStopped(code)),
-                Ok(Err(e)) => break Err(Copy::Lost(e.to_string())),
-                Err(_) => break Err(Copy::Stalled),
-            }
-            sent += n as u64;
-            done.store(sent, Ordering::Relaxed);
-            self.file_progress();
-        };
+        // It may have been sent in part on an earlier session.
+        done.store(0, Ordering::Relaxed);
+        let copied = self
+            .copy_out(&mut file, size, &mut send, &mut stop, done)
+            .await;
         match copied {
             Ok(()) => {
                 let _ = send.finish();
@@ -716,10 +697,50 @@ impl Inner {
             Err(_) => (Failed(Problem::Stalled), None),
         }
     }
+
+    /// Writes exactly `size` bytes of `from` to a stream, then probes `from`,
+    /// which must be at its end.
+    pub(super) async fn copy_out(
+        &self,
+        from: &mut (impl AsyncRead + Unpin),
+        size: u64,
+        send: &mut quinn::SendStream,
+        stop: &mut watch::Receiver<Option<Stop>>,
+        done: &AtomicU64,
+    ) -> Result<(), Copy> {
+        let mut buf = vec![0; CHUNK];
+        let mut sent = 0u64;
+        loop {
+            let want = usize::try_from(size - sent)
+                .unwrap_or(CHUNK)
+                .clamp(1, CHUNK);
+            let n = match from.read(&mut buf[..want]).await {
+                Ok(0) if sent == size => return Ok(()),
+                Ok(_) if sent == size => return Err(Copy::Changed("it grew")),
+                Ok(0) => return Err(Copy::Changed("it shrank")),
+                Ok(n) => n,
+                Err(e) => return Err(Copy::Read(e)),
+            };
+            let write = tokio::select! {
+                biased;
+                stopped = wait_stop(stop, true) => return Err(Copy::Stopped(stopped)),
+                write = timeout(self.timeouts.file_stall, send.write_all(&buf[..n])) => write,
+            };
+            match write {
+                Ok(Ok(())) => {}
+                Ok(Err(quinn::WriteError::Stopped(code))) => return Err(Copy::PeerStopped(code)),
+                Ok(Err(e)) => return Err(Copy::Lost(e.to_string())),
+                Err(_) => return Err(Copy::Stalled),
+            }
+            sent += n as u64;
+            done.fetch_add(n as u64, Ordering::Relaxed);
+            self.file_progress();
+        }
+    }
 }
 
 /// How copying a file onto its stream ended early.
-enum Copy {
+pub(super) enum Copy {
     Stopped(Stop),
     /// The receiver stopped the stream, with this code.
     PeerStopped(quinn::VarInt),
@@ -743,7 +764,7 @@ fn sent_state(done: FileDone) -> (TransferState, Option<String>) {
 
 /// The first stop asked for; with `cancellable` false a cancel is ignored.
 /// Never returns once nobody can ask any more.
-async fn wait_stop(stop: &mut watch::Receiver<Option<Stop>>, cancellable: bool) -> Stop {
+pub(super) async fn wait_stop(stop: &mut watch::Receiver<Option<Stop>>, cancellable: bool) -> Stop {
     let wanted = |s: &Option<Stop>| s.is_some_and(|s| cancellable || s != Stop::Cancelled);
     let stopped = stop.wait_for(wanted).await.map(|s| s.expect("matched"));
     match stopped {
@@ -912,7 +933,7 @@ impl Leftovers {
 }
 
 /// Creates a file that did not exist (and is not a link), never executable.
-fn create_new(path: &Path) -> std::io::Result<std::fs::File> {
+pub(super) fn create_new(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -924,6 +945,26 @@ fn create_new(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 type Refusal = (FileRefusal, Option<String>);
+
+/// Whether `size` bytes and the `owed` ones of what else arrives leave
+/// [`KEEP_FREE`] on the volume of `folder`. Blocking.
+pub(super) fn check_room(
+    disk: &dyn crate::files::Disk,
+    folder: &Path,
+    size: u64,
+    owed: u64,
+) -> Result<(), Refusal> {
+    match disk.free_space(folder) {
+        Ok(free) if free.saturating_sub(size.saturating_add(owed)) < KEEP_FREE => {
+            Err((FileRefusal::DiskFull, None))
+        }
+        Ok(_) => Ok(()),
+        Err(e) => {
+            let why = format!("cannot read the free space: {e}");
+            Err((FileRefusal::Failed, Some(why)))
+        }
+    }
+}
 
 /// An admitted incoming transfer: its number, its stop signal, its byte
 /// counter, the folder it goes to and the bytes the other running incoming
@@ -951,16 +992,7 @@ fn prepare(
         let why = format!("{} is not a folder", folder.display());
         return Err((FileRefusal::NoFolder, Some(why)));
     }
-    match disk.free_space(folder) {
-        Ok(free) if free.saturating_sub(size.saturating_add(owed)) < KEEP_FREE => {
-            return Err((FileRefusal::DiskFull, None));
-        }
-        Ok(_) => {}
-        Err(e) => {
-            let why = format!("cannot read the free space: {e}");
-            return Err((FileRefusal::Failed, Some(why)));
-        }
-    }
+    check_room(disk, folder, size, owed)?;
     let failed = |e: std::io::Error| (FileRefusal::Failed, Some(e.to_string()));
     for number in 0..=MAX_NUMBER {
         let name = numbered(leaf, number);
@@ -1051,9 +1083,11 @@ fn place(
 }
 
 /// How taking the data of an incoming file ended early.
-enum Take {
+pub(super) enum Take {
     Stopped(Stop),
     SenderCancelled,
+    /// Clips only: the sender has a newer one.
+    SenderReplaced,
     SenderFailed,
     WrongSize,
     Stalled,
@@ -1072,7 +1106,9 @@ impl Take {
             Take::Stopped(Stop::Denied) => (FileFailure::NotAllowed, Stop::Denied.state(), None),
             Take::Stopped(stop) => (FileFailure::Failed, stop.state(), None),
             Take::SenderCancelled => (FileFailure::Cancelled, Cancelled { by_peer: true }, None),
-            Take::SenderFailed => (FileFailure::Failed, Failed(Problem::ReadFailed), None),
+            Take::SenderFailed | Take::SenderReplaced => {
+                (FileFailure::Failed, Failed(Problem::ReadFailed), None)
+            }
             Take::WrongSize => (FileFailure::WrongSize, Failed(Problem::WrongSize), None),
             Take::Stalled => (FileFailure::Stalled, Failed(Problem::Stalled), None),
             Take::Write(e) => (
@@ -1116,7 +1152,7 @@ impl Inner {
         }
         let files = &st.files;
         let folder = files.folder();
-        let owed = files.incoming_owed();
+        let owed = files.incoming_owed().saturating_add(st.clipboard.owed());
         let refusal = if offer.name.len() > MAX_FILE_NAME {
             Some(FileRefusal::Invalid)
         } else if files.incoming_running(Some(peer)) >= MAX_INCOMING_PER_PEER
@@ -1154,44 +1190,61 @@ impl Inner {
         }
     }
 
-    /// Takes exactly `size` bytes into `file`, and one probe that must find
-    /// the stream's end.
-    async fn take_data(
+    /// The next bytes of a stream, at most `max`; `None` at its end.
+    async fn next_bytes(
+        &self,
+        max: usize,
+        recv: &mut quinn::RecvStream,
+        stop: &mut watch::Receiver<Option<Stop>>,
+    ) -> Result<Option<bytes::Bytes>, Take> {
+        let read = tokio::select! {
+            biased;
+            stopped = wait_stop(stop, true) => return Err(Take::Stopped(stopped)),
+            read = timeout(self.timeouts.file_stall, recv.read_chunk(max, true)) => read,
+        };
+        match read {
+            Err(_) => Err(Take::Stalled),
+            Ok(Ok(chunk)) => Ok(chunk.map(|c| c.bytes)),
+            Ok(Err(quinn::ReadError::Reset(code))) => Err(match code {
+                file_code::CANCELLED => Take::SenderCancelled,
+                file_code::REPLACED => Take::SenderReplaced,
+                _ => Take::SenderFailed,
+            }),
+            Ok(Err(e)) => Err(Take::Lost(e.to_string())),
+        }
+    }
+
+    /// Takes exactly `size` bytes into `to`.
+    pub(super) async fn take_bytes(
         &self,
         size: u64,
         recv: &mut quinn::RecvStream,
-        file: &mut tokio::fs::File,
+        to: &mut (impl AsyncWrite + Unpin),
         stop: &mut watch::Receiver<Option<Stop>>,
         done: &AtomicU64,
     ) -> Result<(), Take> {
-        let stall = self.timeouts.file_stall;
-        let mut got = 0u64;
-        loop {
-            let left = size - got;
-            let max = usize::try_from(left).unwrap_or(CHUNK).clamp(1, CHUNK);
-            let read = tokio::select! {
-                biased;
-                stopped = wait_stop(stop, true) => return Err(Take::Stopped(stopped)),
-                read = timeout(stall, recv.read_chunk(max, true)) => read,
-            };
-            let chunk = match read {
-                Err(_) => return Err(Take::Stalled),
-                Ok(Err(quinn::ReadError::Reset(code))) if code == file_code::CANCELLED => {
-                    return Err(Take::SenderCancelled);
-                }
-                Ok(Err(quinn::ReadError::Reset(_))) => return Err(Take::SenderFailed),
-                Ok(Err(e)) => return Err(Take::Lost(e.to_string())),
-                Ok(Ok(None)) if left == 0 => return Ok(()),
-                Ok(Ok(None)) => return Err(Take::WrongSize),
-                Ok(Ok(Some(chunk))) => chunk.bytes,
-            };
-            if chunk.len() as u64 > left {
-                return Err(Take::WrongSize);
-            }
-            file.write_all(&chunk).await.map_err(Take::Write)?;
-            got += chunk.len() as u64;
-            done.store(got, Ordering::Relaxed);
+        let mut left = size;
+        while left > 0 {
+            let max = usize::try_from(left).unwrap_or(CHUNK).min(CHUNK);
+            let chunk = self.next_bytes(max, recv, stop).await?;
+            let chunk = chunk.ok_or(Take::WrongSize)?;
+            to.write_all(&chunk).await.map_err(Take::Write)?;
+            left -= chunk.len() as u64;
+            done.fetch_add(chunk.len() as u64, Ordering::Relaxed);
             self.file_progress();
+        }
+        Ok(())
+    }
+
+    /// The stream must end here.
+    pub(super) async fn take_end(
+        &self,
+        recv: &mut quinn::RecvStream,
+        stop: &mut watch::Receiver<Option<Stop>>,
+    ) -> Result<(), Take> {
+        match self.next_bytes(1, recv, stop).await? {
+            None => Ok(()),
+            Some(_) => Err(Take::WrongSize),
         }
     }
 
@@ -1311,9 +1364,11 @@ pub(super) async fn receive(
         return inner.finish(id, state, None);
     }
     let mut file = tokio::fs::File::from_std(file);
-    let taken = inner
-        .take_data(size, &mut recv, &mut file, &mut stop, &done)
-        .await;
+    let taken = async {
+        (inner.take_bytes(size, &mut recv, &mut file, &mut stop, &done)).await?;
+        inner.take_end(&mut recv, &mut stop).await
+    }
+    .await;
     let kept = match taken {
         Ok(()) => inner.keep(peer, &mut partial, file, &stop).await,
         Err(why) => {

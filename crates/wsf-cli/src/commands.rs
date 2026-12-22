@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use wsf_core::audio::{AudioConfig, AudioSource, Destination};
+use wsf_core::clip::{ClipInfo, ClipKind, ClipState};
 use wsf_core::context::{
     Action, ContextAction, ContextId, ContextReport, DeviceOutcome, ItemReport, counts,
 };
@@ -317,6 +318,22 @@ pub fn describe_event(node: &Node, event: &NodeEvent) -> (LineKind, String) {
         NodeEvent::Transfer(t) => (Files, describe_transfer(node, t)),
         // Only a snapshot changes.
         NodeEvent::TransferProgress => (Files, String::new()),
+        // A line only for what went wrong, and none of the content.
+        NodeEvent::Clip {
+            kind,
+            peer,
+            incoming,
+            problem,
+        } => {
+            let text = problem.map(|why| match peer.map(|id| peer_name(node, id)) {
+                None => format!("clipboard: {kind} not shared: {why}"),
+                Some(peer) if *incoming => {
+                    format!("clipboard: {kind} from {peer} not received: {why}")
+                }
+                Some(peer) => format!("clipboard: {kind} not sent to {peer}: {why}"),
+            });
+            (Clipboard, text.unwrap_or_default())
+        }
     }
 }
 
@@ -378,6 +395,64 @@ fn describe_transfer(node: &Node, t: &TransferInfo) -> String {
         }
     };
     format!("file {n}: {text}")
+}
+
+/// A line of `clipboard`: what kind of copy it is and what became of it, without
+/// its content or a file name.
+fn describe_clip(node: &Node, clip: &ClipInfo) -> String {
+    let what = match clip.kind {
+        ClipKind::Files => format!("{} files", clip.count),
+        ClipKind::Image => format!("image {}x{}", clip.width, clip.height),
+        kind => kind.to_string(),
+    };
+    let mut line = format!("clip {}: {what}, {}", clip.id, describe_size(clip.size));
+    if let Some(why) = clip.problem {
+        line.push_str(&format!(", not shared: {why}"));
+    }
+    for way in &clip.peers {
+        let peer = peer_name(node, way.peer);
+        let (verb, to) = match clip.from.is_some() {
+            true => ("received", "from"),
+            false => ("sent", "to"),
+        };
+        let percent = way.done.saturating_mul(100) / clip.size.max(1);
+        line.push_str(&match way.state {
+            ClipState::Sending => format!(", sending to {peer} ({percent}%)"),
+            ClipState::Receiving => format!(", receiving from {peer} ({percent}%)"),
+            ClipState::Pasted => format!(", {verb} {to} {peer}"),
+            ClipState::Kept => format!(", {verb} {to} {peer}, but a newer copy was there"),
+            ClipState::Sent => format!(", sent to {peer} as plain text"),
+            ClipState::Replaced => format!(", not {verb} {to} {peer}: a newer copy came"),
+            ClipState::Cancelled { .. } => format!(", not {verb} {to} {peer}: cancelled"),
+            ClipState::Failed(why) => format!(", not {verb} {to} {peer}: {why}"),
+        });
+    }
+    line
+}
+
+const CLIPBOARD_USAGE: &str = "usage: clipboard | clipboard copy <n> | cancel <n> | clear";
+
+/// `clipboard ...`
+async fn clipboard(out: &mut String, node: &Node, args: &[&str]) -> Result<()> {
+    match args {
+        [] => {
+            let clips = node.clips();
+            if clips.is_empty() {
+                say!(out, "nothing copied since the service started");
+            }
+            for clip in &clips {
+                say!(out, "{}", describe_clip(node, clip));
+            }
+        }
+        ["copy", n] => node.copy_clip(n.parse().context(CLIPBOARD_USAGE)?).await?,
+        ["cancel", n] => node.cancel_clip(n.parse().context(CLIPBOARD_USAGE)?)?,
+        ["clear"] => {
+            let n = node.clear_clips();
+            say!(out, "cleared {n} copies");
+        }
+        _ => bail!(CLIPBOARD_USAGE),
+    }
+    Ok(())
 }
 
 /// `files`: the transfers, then the receiving folder and the limit.
@@ -1142,9 +1217,10 @@ pub const HELP: &str = "commands:
   allow <id-prefix> [control|view|extend|clipboard|audio|microphone|contexts|files]
                             let the device control this keyboard and mouse
                             (default), view the screens, add virtual displays
-                            and view those, share the clipboard (plain text,
-                            both ways, only while the device allows this one
-                            too), hear this device's sound or its microphone,
+                            and view those, share the clipboard (text with its
+                            formatting, images, and files up to 200 MB for
+                            which `files` is needed too; both ways, only while
+                            the device allows this one too), hear this device's sound or its microphone,
                             or save, switch, rename and delete this device's
                             parts of contexts that name it (and run the
                             actions this device saved in them), or send files,
@@ -1233,6 +1309,11 @@ pub const HELP: &str = "commands:
   file folder \"<path>\"      save received files in this existing folder
   file limit 1|4|16|64      the largest file a device may send, in GB
   file clear                forget the finished transfers
+  clipboard                 what was copied here and came from devices, without
+                            the content; kept until the service stops
+  clipboard copy <n>        put copy n on the clipboard again
+  clipboard cancel <n>      cancel copy n on its way, on both ends
+  clipboard clear           forget all of them
   settings                  what `wsf service` starts with (service.json) and
                             what is in effect now
   settings kvm|inject|discovery on|off  change service.json; applies at the
@@ -1406,6 +1487,7 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
         ("monitors", []) => print_monitors(&mut out, &node.find_monitors().await?),
         ("files", []) => print_files(&mut out, node),
         ("file", args) => file(&mut out, node, args)?,
+        ("clipboard", args) => clipboard(&mut out, node, args).await?,
         _ => bail!("unknown command or arguments; type `help`"),
     }
     Ok(out)

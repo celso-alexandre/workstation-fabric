@@ -1,6 +1,6 @@
 # Wire protocol
 
-Protocol major version 1, minor version 3. This document describes what is
+Protocol major version 1, minor version 4. This document describes what is
 implemented; change it in the same commit as the code.
 
 Until the first release (0.1.0) the protocol stays at 1.0 even when it
@@ -9,7 +9,7 @@ changes: there are no deployed peers to stay compatible with. Phase 2a added
 requests and media connections, without bumping the minor version. From the
 first release on, the minor version rules below apply: minor version 1 added
 audio streams, minor version 2 workstation contexts, minor version 3 file
-transfer.
+transfer, minor version 4 formatted text, images and files on the clipboard.
 
 ## Transport
 
@@ -135,6 +135,7 @@ enum StreamOpen {
     Audio(AudioRequest),           // minor 1, see "Audio streams"
     Context(ContextRequest),       // minor 2, see "Contexts"
     File(FileOffer),               // minor 3, see "Files"
+    Clip(ClipOffer),               // minor 4, see "Clipboard"
 }
 ```
 
@@ -148,11 +149,12 @@ in minor version N is sent only when the effective minor version is at least
 N. Variants are only ever appended, never reordered or removed within a major
 version. Receiving an unknown variant is a `PROTOCOL_ERROR`.
 
-The minor version is 3. Minor version 1 added `StreamOpen::Audio`, minor
-version 2 `StreamOpen::Context` and minor version 3 `StreamOpen::File`; a node
+The minor version is 4. Minor version 1 added `StreamOpen::Audio`, minor
+version 2 `StreamOpen::Context`, minor version 3 `StreamOpen::File` and minor
+version 4 `StreamOpen::Clip`; a node
 opens such a stream only on a session whose peer announced at least that minor
 version in its `Hello`, and otherwise reports that the peer's version cannot
-stream audio, does not know contexts or cannot receive files.
+stream audio, does not know contexts, cannot receive files or shares only text.
 A 0.1.1 build (minor 0) would close the whole session on either, and a
 development build that had audio but not contexts (it said 1) on a context
 request; contexts were moved to minor 2 for that reason (amended on
@@ -665,8 +667,11 @@ report restarts the video with a refresh.
 
 ## Clipboard
 
-Plain text goes between two paired devices while both allow each other the
-`clipboard` permission. There is no request: each side pushes its own copies.
+Text with its formatting, images and files go between two paired devices while
+both allow each other the `clipboard` permission. There is no request: each side
+pushes its own copies. Implemented in `wsf-core` (`clip.rs`,
+`node/clipboard.rs`, `node/history.rs`). Decisions D35 and D75 to D77 in
+[DECISIONS.md](DECISIONS.md).
 
 ### Announcement
 
@@ -689,9 +694,66 @@ the local permission allows the peer, the active workstation context does not
 pause it, the peer's latest announcement is `share: true`, and this device has
 a clipboard adapter.
 
+### Clip stream (minor version 4)
+
+For each copy the sender opens a bidirectional stream on the session connection
+at priority -1, below input, and writes `StreamOpen::Clip(ClipOffer)`:
+
+```rust
+struct ClipOffer { parts: Vec<ClipPart> }
+enum ClipPart {
+    Text { size: u64 },             // UTF-8, LF line ends
+    Html { size: u64 },             // UTF-8: a fragment or a whole page
+    Rtf { size: u64 },
+    Png { size: u64 },
+    File { name: String, size: u64 },
+}
+enum ClipReply { Accepted, Rejected(ClipRefusal) }
+enum ClipRefusal { NotAllowed, FilesNotAllowed, TooLarge, DiskFull, Invalid, Failed }
+enum ClipDone { Pasted, Kept, Failed(ClipFailure) }
+enum ClipFailure { Cancelled, NotAllowed, Replaced, Stalled, WrongSize, Invalid,
+                   WriteFailed, Failed }
+```
+
+A clip is one of these, in this order of parts:
+
+- a text of 1 byte to 1 MiB, then at most one HTML and at most one RTF of at
+  most 4 MiB each;
+- one PNG of at most 64 MiB, with at most 64 000 000 pixels;
+- 1 to 100 files of at most 200 000 000 bytes together. A name is a leaf name
+  of 1 to 200 bytes without `/` and `\`; the sender makes it with the rule for
+  received files (`files::leaf_name`). So the largest offer is about 21 KB and
+  fits a frame.
+
+The receiver checks, in this order: its `clipboard` permission for the sender
+and the pause of the active context (`NotAllowed`), the parts (`Invalid`,
+`TooLarge`), for files its `files` permission for the sender
+(`FilesNotAllowed`), and the free space (`DiskFull`, the rule of "Files"). It
+answers with one `ClipReply` frame.
+
+After `Accepted` the sender writes the bytes of all parts in their order,
+exactly the announced sizes with nothing between them, and finishes its side.
+The receiver answers with one `ClipDone` frame and finishes its side:
+
+- `Pasted`: it is on the receiver's clipboard.
+- `Kept`: it arrived, but the receiver had a newer copy, its own or one that
+  began to arrive later. It is only in the receiver's history.
+- `Failed`: `WrongSize` for more or fewer bytes, `Invalid` for text that is not
+  UTF-8 or a PNG that does not decode.
+
+One clip per sender is taken at a time: a newer one stops the older with
+`Failed(Replaced)`. A sender with a newer copy resets the older stream with code
+0x03 (`REPLACED`), a cancel resets or stops with 0x01 and any other reason with
+0x02, as on a file stream. Either end gives up when no byte moves for 30 s. The
+receiver checks its permissions and the pause once more right before it writes
+to its clipboard.
+
+To a peer below minor version 4 a node sends the text of a clip on the text
+stream, and nothing if it has none. It takes the text stream from every peer.
+
 ### Text stream
 
-For each copy the sender opens a bidirectional stream on the session
+The way of peers below minor version 4. For each copy the sender opens a bidirectional stream on the session
 connection, writes `StreamOpen::Clipboard`, then the text as raw UTF-8 bytes,
 and finishes its side. There is no length prefix: the text ends with the
 stream. At most 1 MiB (`MAX_CLIPBOARD`, 1 048 576 bytes) is sent or accepted.
@@ -713,10 +775,17 @@ for that.
 - Not what was copied before sharing with a peer started: the counter at that
   moment is the baseline.
 - To every peer the clipboard is shared with at that moment.
-- Not text that an app marked as private, not empty text, not text over 1 MiB.
-- Not text it last received from a peer or last sent. A node compares a hash of
-  the text, with CRLF read as LF. So text received from A is not sent back to A,
-  and not on to C.
+- Not what an app marked as private, nothing over the limits above, no folders.
+  HTML or RTF over its limit is left out and the rest goes.
+- Not what it wrote itself: the counter right after its own write counts as
+  read.
+- Not what it last received from a peer or last sent. A node compares a hash: of
+  the text with CRLF read as LF and whether it is formatted, of an image's
+  pixels, or of the files' paths, sizes and times. A copy that did not reach a
+  peer goes again when it is copied again.
+- Never files that a peer sent, wherever they are copied from. So what came from
+  A is not sent back to A, and not on to C.
+- A new copy stops the clips of the older one that are still on their way.
 
 Line ends go as the sender's adapter gives them. The Windows adapter sends LF
 and writes CRLF.
@@ -1161,6 +1230,7 @@ Client to service, `id` chosen by the client:
 {"id":5,"req":"subscribe"}
 {"id":6,"req":"raise"}
 {"id":7,"req":"shutdown"}
+{"id":8,"req":{"clip_thumbnail":{"id":12}}}
 ```
 
 Service to client:
@@ -1170,6 +1240,7 @@ Service to client:
 {"id":2,"ok":{"snapshot":{...}}}
 {"id":3,"ok":{"text":"..."}}
 {"id":3,"err":"no known device matches \"ABCDEF\""}
+{"id":8,"ok":{"image":[137,80,78,71,...]}}
 {"event":"changed"}
 {"event":{"line":{"time_ms":1797000000000,"kind":"network","text":"connected ..."}}}
 {"event":{"pairing":{"prompt":{"id":7,"code":"042 917","peer":"...","name":"mac","platform":"macos/aarch64","initiated":true}}}}
@@ -1183,6 +1254,7 @@ Service to client:
 | `snapshot` | The whole state, below |
 | `run {line}` | One console command line, the same grammar as the console (`help` lists it). `ok` carries the text the console prints, `err` the error. Results that come later (pairing, unpairing, ping, contexts) arrive as `line` events |
 | `pair_answer {prompt, accept}` | Answers the pending pairing prompt with that id. Any other id gets an `err` and changes nothing |
+| `clip_thumbnail {id}` | A PNG of at most 240 x 150 pixels, as an array of bytes: the largest fits a line. `err` if that clip has none or is gone. Asked only for an entry of `clips` that says it has one, so a service that predates it never gets it |
 | `subscribe` | Events follow on this connection, possibly before the reply. A client that falls behind gets `changed` in place of what it missed |
 | `raise` | Sent to every subscriber as the `raise` event, so a second app can bring up the window of the first |
 | `shutdown` | The service stops after replying; the connection may close before the reply arrives |
@@ -1228,7 +1300,11 @@ transfers: number, peer, direction, display name, size, bytes done, state,
 when it came into that state (`at_ms`, Unix milliseconds),
 and for an incoming one its file in the receiving folder and this device's
 own error text), `files_folder` (null: no receiving folder),
-`files_limit_gb` and `files` (the service sends and receives files). The reply of a `run` with `file send` is `file <n>: queued for <name>`, with
+`files_limit_gb`, `files` (the service sends and receives files) and `clips`
+(the clipboard history, newest first: number, `at_ms`, the peer it came from or
+null, kind, the first 200 characters of a text on one line, up to 5 file names
+and their count, size, width and height, each peer with its state and the bytes
+done, why it went to nobody, `can_copy` and `thumbnail`). The reply of a `run` with `file send` is `file <n>: queued for <name>`, with
 the transfer's number. While
 transfers run, `changed` comes at most four times a second. Fields are only
 added within a version.

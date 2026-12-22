@@ -637,9 +637,9 @@ real hardware ask for it.
   rules of WirePlumber would otherwise connect it to another video source, such
   as a camera, when the screen is gone.
 
-## D35. Shared clipboard: mutual opt-in, pushed on change, polled only while shared (2026-12-17)
+## D35. Shared clipboard: mutual opt-in, pushed on change, polled only while shared (2026-12-17, amended by D75 to D77)
 
-- Plain text only for now. Images, rich text and files come later.
+- Plain text only for now. Images, rich text and files come later (D75).
 - Each device has its own `clipboard` permission per peer, off by default.
   Text flows between two devices only while both allow each other. Each tells
   the other with `Control::Clipboard { share }`, sent only to a peer the user
@@ -2415,7 +2415,7 @@ stop the service the app was starting.
 Would change: a Developer ID (D70), which would allow the data protection
 keychain; a need to move an identity between computers.
 
-## D65. File transfer: one file per stream, the `files` permission (2026-12-21)
+## D65. File transfer: one file per stream, the `files` permission (2026-12-21, amended by D76)
 
 Decided without review on 2026-12-21. Research in
 [research/production.md](research/production.md), section 1.
@@ -2825,3 +2825,80 @@ for them); a history per device.
 
 Would change: averages that mislead on links whose speed changes a lot (then a
 window of the last seconds).
+
+## D75. Images, formatted text and files on the shared clipboard (2026-12-22)
+
+D35 shared plain text only. Decided on 2026-12-22: copying an image, formatted
+text or files on one device and pasting on the other works both ways.
+
+1. **One clip per stream**, `StreamOpen::Clip`, minor version 4: an offer with
+   the parts and their sizes, a reply, the bytes, and an answer that says
+   whether it is on the clipboard. Text goes this way too, so the sender learns
+   what became of it. Peers below minor version 4 keep getting plain text on the
+   old stream.
+2. **Sent at the copy, not at the paste**, files included. A paste then works at
+   once, also after the first device went to sleep or offline, and an ordinary
+   program can paste it. Fetching at the paste needs a virtual file source on
+   Windows and a file promise on macOS, holds the pasting program until the
+   network is done, and many programs take only real files.
+3. **At most 200 MB of files together**, 100 files, no folders. That is what
+   sending at the copy costs every time something is copied, wanted or not:
+   by calculation 2 s on a wired gigabit network and half a minute at 50 Mbit/s. "Send a
+   file…" has no such limit, and the history says so. HTML and RTF get 4 MiB
+   each and are left out above that; a PNG gets 64 MiB and 64 megapixels.
+4. **Images travel as PNG** and are decoded before they go on a clipboard: other
+   programs decode them next, and a damaged one should stop here. The `png`
+   crate does it in safe Rust; it was in the tree through GPUI. It also makes
+   the thumbnail.
+5. **The HTML of a copied image is left out**: it only links to the picture,
+   which is why a reader takes files, then text, then an image. Of Windows'
+   "HTML Format" only the copied fragment goes, not the page around it and not
+   its address. Styles that a program keeps in the page's head are lost; its
+   RTF goes along.
+6. **The newest copy wins.** A new one stops what still travels. A clip that
+   arrives after something newer was copied is kept in the history and does not
+   replace it: a large file must not overwrite what was copied a minute later.
+7. **The Windows adapter is tested in another window station**, whose clipboard
+   is separate from the user's, so the test needs no gate. It replaces the live
+   test of D35, which would have replaced the content of the user's clipboard
+   and never ran.
+
+Rejected: files of any size with a question before sending (a question for
+every copy); compressing folders (names, links and sizes inside need their own
+rules).
+
+Would change: 200 MB being too little in practice, or too much on slow links.
+
+## D76. Copied files need the `files` permission too (2026-12-22)
+
+A clip with files needs `clipboard` both ways, as every clip, and `files` on the
+device that receives it. Amends D35 and D65.
+
+- `files` means "this device's disk takes a peer's files". A clip that did it
+  under `clipboard` alone would widen a permission people gave for text.
+- The sender's history says which switch is missing on which device. A refused
+  peer leaves no trace on the receiver, as in D65.
+- They do not go to the receiving folder: nobody asked to keep them. Each clip
+  gets a folder in the node home, deleted when neither the history nor the
+  clipboard needs it any more, and at the stop or next start of the node.
+- Files from a peer are never sent on, not even when they are copied again: a
+  path that comes back spelled differently must not start a loop.
+
+## D77. The clipboard history is in memory only (2026-12-22)
+
+The Clipboard page lists the last 50 copies and copies one again.
+
+- In memory only, gone when the service stops. What is copied is often private
+  without being marked so, and a file on disk would outlive it. The file
+  history is kept (D74), since it holds names and results, not content.
+- Contents up to 96 MiB and received files up to 1 GB, the oldest dropped first;
+  the entry stays without "Copy". The newest is always kept.
+- Only while the clipboard is shared with a device: nothing is read otherwise
+  (D35). Marked content is never in it.
+- A copy that could not go is listed with the reason, since nothing else tells
+  why a paste on the other device gives something old.
+- Copying a text or image again makes it a copy of this device, which is shared.
+
+Rejected: a switch for it. "Clear" and turning off sharing cover it.
+
+Would change: a wish to keep some copies (then chosen ones, by hand).

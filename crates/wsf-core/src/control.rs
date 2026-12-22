@@ -20,6 +20,7 @@ use tokio::sync::{Semaphore, broadcast, mpsc};
 use tracing::{debug, warn};
 
 use crate::audio::{AudioSource, Destination, VirtualMicrophone};
+use crate::clip::ClipInfo;
 use crate::context::{Action, ContextItem, ContextReport};
 use crate::desktop::{DesktopAbilities, Monitor};
 use crate::files::TransferInfo;
@@ -67,6 +68,10 @@ pub enum Request {
     },
     /// Events follow on this connection from now on.
     Subscribe,
+    /// The thumbnail of an entry of [`Snapshot::clips`] that says it has one.
+    ClipThumbnail {
+        id: u32,
+    },
     /// Relayed to every subscriber as [`Event::Raise`].
     Raise,
     Shutdown,
@@ -88,6 +93,18 @@ pub enum Reply {
     Done,
     Text(String),
     Snapshot(Box<Snapshot>),
+    Image(Picture),
+}
+
+/// A PNG. Its `Debug` output says only how long it is.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Picture(pub Vec<u8>);
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Picture({} bytes)", self.0.len())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -251,6 +268,9 @@ pub struct Snapshot {
     /// predates them.
     #[serde(default)]
     pub files: bool,
+    /// The clipboard history, newest first.
+    #[serde(default)]
+    pub clips: Vec<ClipInfo>,
 }
 
 fn default_limit_gb() -> u32 {
@@ -336,7 +356,7 @@ pub struct SessionView {
     pub platform: String,
     pub os: String,
     /// The minor protocol version of its `Hello`: 3 and later receive
-    /// files.
+    /// files, 4 and later more than text on the clipboard.
     #[serde(default)]
     pub protocol_minor: u16,
 }
@@ -487,6 +507,8 @@ pub trait Handler: Send + Sync + 'static {
     fn run(&self, line: String) -> impl Future<Output = Result<String, String>> + Send;
     /// Fails, changing nothing, unless `prompt` is the pending prompt.
     fn pair_answer(&self, prompt: u64, accept: bool) -> Result<(), String>;
+    /// The thumbnail of a clip as PNG, if it has one.
+    fn clip_thumbnail(&self, id: u32) -> Option<Vec<u8>>;
     /// Where events are published. `Raise` requests are published here too.
     fn events(&self) -> &broadcast::Sender<Event>;
     fn shutdown(&self);
@@ -578,6 +600,9 @@ where
             Request::PairAnswer { prompt, accept } => {
                 handler.pair_answer(prompt, accept).map(|()| Reply::Done)
             }
+            Request::ClipThumbnail { id } => (handler.clip_thumbnail(id))
+                .map(|png| Reply::Image(Picture(png)))
+                .ok_or_else(|| format!("clip {id} has no picture")),
             Request::Subscribe => {
                 if forward.is_none() {
                     let events = handler.events().subscribe();
@@ -755,6 +780,9 @@ mod tests {
         }
         fn pair_answer(&self, _: u64, _: bool) -> Result<(), String> {
             Err("no prompt".into())
+        }
+        fn clip_thumbnail(&self, _: u32) -> Option<Vec<u8>> {
+            None
         }
         fn events(&self) -> &broadcast::Sender<Event> {
             &self.events

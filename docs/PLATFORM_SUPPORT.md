@@ -65,13 +65,15 @@ GNOME or KDE portal and nothing may inject input on that PC, so the Linux
 adapter was compiled, linted and its pure helpers unit-tested, but never
 run; its live test (`live_injector`) is ignored and gated like the others.
 
-### Shared clipboard (plain text)
+### Shared clipboard (text, images, files)
 
 | Capability | Windows | macOS | Linux | Evidence and notes |
 |---|---|---|---|---|
-| Permission, announcement, text stream, limits, no echo or relay | 5 | 5 | 5 | Platform-independent code in `wsf-core`. Loopback integration tests with a fake clipboard on both nodes, run on Windows, on Linux (WSL2) and on the Mac |
+| Permission, announcement, text stream, limits, no echo or relay | 5 | 5 | 5 | Platform-independent code in `wsf-core`. Loopback integration tests with a fake clipboard on both nodes, run on Windows, on Linux (WSL2) and on the Mac. On 2026-12-22 plain text copied on a PC was pasted on a Mac and the other way round, with installed builds based on 0.2.0; which apps were used was not recorded |
+| Clips: formatted text, images, files, the second permission for files, newer copies, the history (D75 to D77) | 5 | 3 | 4 | The same kind of tests, run on Windows on 2026-12-22, with a raw peer that lies about sizes, parts, names and images. Never between two machines |
 | Marks of private content, line ends | 4 | 4 | n/a | Pure functions in `wsf-platform`, unit-tested on Windows and on the Mac for both conventions. Whether apps set the marks as documented was not observed |
-| Clipboard adapter | 4 | 4 | 1 | Windows: message-only window, `CF_UNICODETEXT`, sequence number; compiled, never run against a real clipboard (its live test is gated by `WSF_LIVE_CLIPBOARD_TESTS=1` and has not run). macOS: general pasteboard, built on the Mac, never run against it; reading the pasteboard from Terminal brought no prompt (Mac probe). Linux: not started; `wsf_platform::clipboard()` returns `Unsupported` |
+| Layouts of HTML, files and bitmaps on the Windows clipboard | 5 | n/a | n/a | Pure functions in `wsf-platform`, unit-tested on Windows with damaged data too |
+| Clipboard adapter | 5 (plain text: 6) | 3 (plain text: 6) | 1 | Windows: message-only window, sequence number, text, HTML, RTF, PNG, any bitmap, files. `tests/windows_clipboard.rs` runs it against the clipboard of a window station other than the user's: everything it writes comes back, and a bitmap set as another program sets it is read. Not tried with real programs beyond the plain text of 2026-12-22. macOS: general pasteboard with the same kinds; that part is type-checked only, its test (on a pasteboard of its own) has not run. Reading the pasteboard from Terminal brought no prompt (Mac probe). Linux: not started; `wsf_platform::clipboard()` returns `Unsupported` |
 
 Between hardware sessions the macOS code is only type-checked, on the Windows
 host with `scripts/macos-typecheck/run.sh`: `cargo check` and `cargo clippy -D

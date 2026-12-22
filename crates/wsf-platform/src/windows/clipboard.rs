@@ -1,18 +1,29 @@
-//! The clipboard as plain text (`CF_UNICODETEXT`), and the formats apps use
-//! to mark content as private. One thread owns a message-only window and does
-//! every open, read and write: `SetClipboardData` needs an owner window, and
-//! the window must keep answering what other programs send it while this
-//! process owns the clipboard. The change counter is the clipboard sequence
-//! number, read without opening the clipboard.
+//! The clipboard: text (`CF_UNICODETEXT`) with its "HTML Format" and "Rich
+//! Text Format", images ("PNG", `CF_DIBV5`, and whatever Windows turns into a
+//! `CF_BITMAP`), files (`CF_HDROP`), and the formats apps use to mark content
+//! as private, which are checked before anything else is read. One thread owns
+//! a message-only window and does every open, read and write:
+//! `SetClipboardData` needs an owner window, and the window must keep answering
+//! what other programs send it while this process owns the clipboard. It only
+//! copies bytes; the caller's thread makes them into a clip and back. The change
+//! counter is the clipboard sequence number, read without opening the clipboard.
 //!
-//! Verification: compiled, and its pure parts (`clipboard_marks`) are
-//! unit-tested. The live test is gated and has not run.
+//! Verification: `tests/windows_clipboard.rs` runs all of it against the
+//! clipboard of a private window station. The layouts (`clip_formats`) and the
+//! marks (`clipboard_marks`) are unit-tested on every OS.
 
+use std::ffi::OsString;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+    GetDIBits, GetObjectW, HBITMAP, HGDIOBJ,
+};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
     IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
@@ -20,16 +31,22 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
-use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::System::Ole::{CF_BITMAP, CF_DIBV5, CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG, PM_NOREMOVE,
     PeekMessageW, PostThreadMessageW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_QUIT, WM_USER,
 };
 use windows::core::{HSTRING, PCWSTR, w};
+use wsf_core::clip::{
+    Clip, MAX_CLIP_FILES, MAX_PNG, MAX_RICH, Pixels, decode_png, encode_png, image_fits,
+};
 use wsf_core::protocol::MAX_CLIPBOARD;
 use wsf_core::{Clipboard, Error, Result};
 
+use crate::clip_formats::{
+    dib_from_pixels, drop_from_paths, html_from_cf, html_to_cf, paths_from_drop,
+};
 use crate::clipboard_marks::{WINDOWS_MARKS, to_crlf, to_lf, windows_secret};
 
 /// Attempts to open the clipboard while another program has it open.
@@ -44,29 +61,81 @@ fn clipboard_error(what: &str, e: impl std::fmt::Display) -> Error {
     Error::Clipboard(format!("{what}: {e}"))
 }
 
+/// The registered formats, 0 where the name could not be registered: then
+/// that format is neither read nor written.
+#[derive(Clone, Copy)]
+struct Formats {
+    html: u32,
+    rtf: u32,
+    png: u32,
+    drop_effect: u32,
+}
+
+impl Formats {
+    fn register() -> Formats {
+        Formats {
+            html: register("HTML Format"),
+            rtf: register("Rich Text Format"),
+            png: register("PNG"),
+            drop_effect: register("Preferred DropEffect"),
+        }
+    }
+}
+
+/// The number of a named format; 0 if it cannot be registered.
+fn register(name: &str) -> u32 {
+    // SAFETY: a valid, NUL-terminated name that outlives the call.
+    unsafe { RegisterClipboardFormatW(&HSTRING::from(name)) }
+}
+
+/// The clipboard's content as it was there: the first of files, text and
+/// image that is.
+enum Raw {
+    Files(Vec<Vec<u16>>),
+    Text {
+        units: Vec<u16>,
+        html: Option<Vec<u8>>,
+        rtf: Option<Vec<u8>>,
+    },
+    Png(Vec<u8>),
+    /// Top row first, BGR and a byte without meaning.
+    Bitmap {
+        width: u32,
+        height: u32,
+        bgrx: Vec<u8>,
+    },
+    ImageTooLarge,
+}
+
+/// The data of each format to write.
+type Blobs = Vec<(u32, Vec<u8>)>;
+
 enum Request {
-    Read(mpsc::Sender<Result<Option<String>>>),
-    Write(String, mpsc::Sender<Result<()>>),
+    Read(mpsc::Sender<Result<Option<Raw>>>),
+    Write(Blobs, mpsc::Sender<Result<()>>),
 }
 
 struct WindowsClipboard {
     requests: mpsc::Sender<Request>,
     thread_id: u32,
     thread: Option<JoinHandle<()>>,
+    formats: Formats,
 }
 
 /// The clipboard of this session.
 pub fn clipboard() -> Result<Box<dyn Clipboard>> {
+    let formats = Formats::register();
     let (requests, queue) = mpsc::channel();
     let (ready_tx, ready_rx) = mpsc::channel();
     let thread = std::thread::Builder::new()
         .name("wsf-clipboard-window".into())
-        .spawn(move || window_thread(&queue, &ready_tx))?;
+        .spawn(move || window_thread(&queue, &ready_tx, formats))?;
     match ready_rx.recv() {
         Ok(Ok(thread_id)) => Ok(Box::new(WindowsClipboard {
             requests,
             thread_id,
             thread: Some(thread),
+            formats,
         })),
         Ok(Err(e)) => {
             let _ = thread.join();
@@ -99,13 +168,87 @@ impl Clipboard for WindowsClipboard {
         u64::from(unsafe { GetClipboardSequenceNumber() })
     }
 
-    fn read(&mut self) -> Result<Option<String>> {
-        self.ask(Request::Read)
+    fn read(&mut self) -> Result<Option<Clip>> {
+        self.ask(Request::Read)?.map(clip).transpose()
     }
 
-    fn write(&mut self, text: &str) -> Result<()> {
-        self.ask(|reply| Request::Write(text.to_string(), reply))
+    fn write(&mut self, clip: &Clip) -> Result<()> {
+        let blobs = blobs(clip, self.formats)?;
+        self.ask(|reply| Request::Write(blobs, reply))
     }
+}
+
+fn clip(raw: Raw) -> Result<Clip> {
+    let png = |png| Clip {
+        png: Some(png),
+        ..Clip::default()
+    };
+    Ok(match raw {
+        Raw::Files(paths) => Clip {
+            files: (paths.iter())
+                .map(|path| PathBuf::from(OsString::from_wide(path)))
+                .collect(),
+            ..Clip::default()
+        },
+        Raw::Text { units, html, rtf } => Clip {
+            html: html.as_deref().and_then(html_from_cf),
+            rtf,
+            ..Clip::text(to_lf(&String::from_utf16_lossy(&units)))
+        },
+        Raw::Png(data) => png(data),
+        Raw::Bitmap {
+            width,
+            height,
+            bgrx: mut data,
+        } => {
+            for pixel in data.as_chunks_mut::<4>().0 {
+                let [b, g, r, _] = *pixel;
+                *pixel = [r, g, b, 255];
+            }
+            png(encode_png(&Pixels {
+                width,
+                height,
+                rgba: data,
+            })?)
+        }
+        Raw::ImageTooLarge => Clip {
+            image_too_large: true,
+            ..Clip::default()
+        },
+    })
+}
+
+/// The data to put on the clipboard for a clip, the richest format first.
+fn blobs(clip: &Clip, formats: Formats) -> Result<Blobs> {
+    let mut blobs: Blobs = Vec::new();
+    if !clip.files.is_empty() {
+        let wide = |path: &PathBuf| path.as_os_str().encode_wide().collect();
+        let paths: Vec<Vec<u16>> = clip.files.iter().map(wide).collect();
+        blobs.push((CF_HDROP.0.into(), drop_from_paths(&paths)));
+        // Without it Explorer could move the files away on paste.
+        let copy = DROPEFFECT_COPY.0.to_le_bytes().to_vec();
+        blobs.push((formats.drop_effect, copy));
+    }
+    if let Some(html) = &clip.html {
+        blobs.push((formats.html, html_to_cf(html)));
+    }
+    if let Some(rtf) = &clip.rtf {
+        blobs.push((formats.rtf, rtf.iter().copied().chain([0]).collect()));
+    }
+    if let Some(text) = &clip.text {
+        let units = to_crlf(text);
+        let units = units.encode_utf16().chain([0]);
+        blobs.push((
+            CF_UNICODETEXT.0.into(),
+            units.flat_map(u16::to_le_bytes).collect(),
+        ));
+    }
+    if let Some(png) = &clip.png {
+        blobs.push((CF_DIBV5.0.into(), dib_from_pixels(&decode_png(png)?)));
+        blobs.push((formats.png, png.clone()));
+    }
+    blobs.retain(|(format, _)| *format != 0);
+    Ok(blobs)
 }
 
 impl Drop for WindowsClipboard {
@@ -118,7 +261,11 @@ impl Drop for WindowsClipboard {
     }
 }
 
-fn window_thread(queue: &mpsc::Receiver<Request>, ready: &mpsc::Sender<Result<u32>>) {
+fn window_thread(
+    queue: &mpsc::Receiver<Request>,
+    ready: &mpsc::Sender<Result<u32>>,
+    formats: Formats,
+) {
     // SAFETY: the system class STATIC needs no registration; HWND_MESSAGE
     // makes a message-only window, which is never shown; no create data.
     let window = unsafe {
@@ -151,12 +298,7 @@ fn window_thread(queue: &mpsc::Receiver<Request>, ready: &mpsc::Sender<Result<u3
     // SAFETY: plain call.
     let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
     // 0 when a name cannot be registered: then nothing is read (fail closed).
-    let marks = WINDOWS_MARKS.map(|name| {
-        // SAFETY: a valid, NUL-terminated name that outlives the call.
-        (name, unsafe {
-            RegisterClipboardFormatW(&HSTRING::from(name))
-        })
-    });
+    let marks = WINDOWS_MARKS.map(|name| (name, register(name)));
     // Messages other programs send to the window, such as
     // WM_DESTROYCLIPBOARD while this process owns the clipboard, are
     // delivered inside GetMessageW, so they never wait long. 0 is WM_QUIT,
@@ -167,10 +309,10 @@ fn window_thread(queue: &mpsc::Receiver<Request>, ready: &mpsc::Sender<Result<u3
             while let Ok(request) = queue.try_recv() {
                 match request {
                     Request::Read(reply) => {
-                        let _ = reply.send(read(window, &marks));
+                        let _ = reply.send(read(window, &marks, formats));
                     }
-                    Request::Write(text, reply) => {
-                        let _ = reply.send(write(window, &text));
+                    Request::Write(blobs, reply) => {
+                        let _ = reply.send(write(window, &blobs));
                     }
                 }
             }
@@ -214,7 +356,10 @@ fn open(window: HWND) -> Result<Opened> {
 
 /// Runs `f` on the bytes of the clipboard's data in `format`, or `None` if
 /// there are none. Needs the clipboard open on this thread.
-fn with_data<T>(_open: &Opened, format: u32, f: impl FnOnce(&[u8]) -> T) -> Option<T> {
+fn with_data<T>(open: &Opened, format: u32, f: impl FnOnce(&[u8]) -> T) -> Option<T> {
+    if !has(open, format) {
+        return None;
+    }
     // SAFETY: the clipboard is open on this thread. The handle stays owned
     // by the clipboard.
     let handle = unsafe { GetClipboardData(format) }.ok()?;
@@ -234,17 +379,22 @@ fn with_data<T>(_open: &Opened, format: u32, f: impl FnOnce(&[u8]) -> T) -> Opti
     Some(result)
 }
 
-/// The clipboard's text, unless a mark says it is private or a mark cannot
+/// Whether the clipboard has data in `format`.
+fn has(_open: &Opened, format: u32) -> bool {
+    // SAFETY: plain call while the clipboard is open.
+    format != 0 && unsafe { IsClipboardFormatAvailable(format) }.is_ok()
+}
+
+/// The clipboard's content, unless a mark says it is private or a mark cannot
 /// be checked.
-fn read(window: HWND, marks: &[(&str, u32)]) -> Result<Option<String>> {
+fn read(window: HWND, marks: &[(&str, u32)], formats: Formats) -> Result<Option<Raw>> {
     let open = open(window)?;
     if marks.iter().any(|&(_, format)| format == 0) {
         return Ok(None);
     }
     let present: Vec<(&str, Option<Vec<u8>>)> = marks
         .iter()
-        // SAFETY: plain call while the clipboard is open.
-        .filter(|&&(_, format)| unsafe { IsClipboardFormatAvailable(format) }.is_ok())
+        .filter(|&&(_, format)| has(&open, format))
         .map(|&(name, format)| {
             let data = with_data(&open, format, |b| b[..b.len().min(MARK_BYTES)].to_vec());
             (name, data)
@@ -253,88 +403,154 @@ fn read(window: HWND, marks: &[(&str, u32)]) -> Result<Option<String>> {
     if windows_secret(present.iter().map(|(name, data)| (*name, data.as_deref()))) {
         return Ok(None);
     }
-    let format = u32::from(CF_UNICODETEXT.0);
-    // SAFETY: plain call while the clipboard is open.
-    if unsafe { IsClipboardFormatAvailable(format) }.is_err() {
-        return Ok(None);
+    let files = with_data(&open, CF_HDROP.0.into(), |data| {
+        paths_from_drop(data, MAX_CLIP_FILES + 1)
+    });
+    if let Some(paths) = files.flatten().filter(|paths| !paths.is_empty()) {
+        return Ok(Some(Raw::Files(paths)));
     }
     // UTF-16 up to the first NUL. Every unit is at least one UTF-8 byte, so
     // more units than the limit is too large.
-    let units = with_data(&open, format, |bytes| {
-        let units = bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&c| u16::from_le_bytes(c));
-        units
-            .take_while(|&u| u != 0)
-            .take(MAX_CLIPBOARD + 1)
-            .collect::<Vec<u16>>()
-    })
-    .ok_or_else(|| clipboard_error("cannot read the clipboard", "no text data"))?;
-    drop(open);
-    if units.len() > MAX_CLIPBOARD {
-        tracing::debug!("clipboard text too large to share");
-        return Ok(None);
+    let units = with_data(&open, CF_UNICODETEXT.0.into(), |bytes| {
+        let units = bytes.as_chunks::<2>().0.iter();
+        let units = units.map(|&c| u16::from_le_bytes(c));
+        let units = units.take_while(|&u| u != 0).take(MAX_CLIPBOARD + 1);
+        units.collect::<Vec<u16>>()
+    });
+    if let Some(units) = units.filter(|units| !units.is_empty()) {
+        // One over the limit is left out by the core; its header adds a little.
+        let rich = |format: u32| {
+            let data = with_data(&open, format, |bytes| {
+                (bytes.len() <= MAX_RICH + 4096).then(|| bytes.to_vec())
+            });
+            data.flatten()
+        };
+        let (html, mut rtf) = (rich(formats.html), rich(formats.rtf));
+        if let Some(rtf) = &mut rtf {
+            let end = rtf.iter().position(|b| *b == 0).unwrap_or(rtf.len());
+            rtf.truncate(end);
+        }
+        return Ok(Some(Raw::Text { units, html, rtf }));
     }
-    Ok(Some(to_lf(&String::from_utf16_lossy(&units))))
+    let png = with_data(&open, formats.png, |bytes| {
+        (bytes.len() <= MAX_PNG).then(|| bytes.to_vec())
+    });
+    match png {
+        Some(Some(png)) => return Ok(Some(Raw::Png(png))),
+        Some(None) => return Ok(Some(Raw::ImageTooLarge)),
+        None => {}
+    }
+    match has(&open, CF_BITMAP.0.into()) {
+        true => bitmap(&open).map(Some),
+        false => Ok(None),
+    }
 }
 
-/// Replaces the clipboard's content with `text`.
-fn write(window: HWND, text: &str) -> Result<()> {
-    let units: Vec<u16> = to_crlf(text).encode_utf16().chain([0]).collect();
-    let size = units.len() * 2;
-    // SAFETY: plain allocation.
-    let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, size) }
-        .map_err(|e| clipboard_error("cannot allocate", e))?;
-    // SAFETY: the object allocated above, unlocked below.
-    let data = unsafe { GlobalLock(memory) };
-    let placed = if data.is_null() {
-        Err(clipboard_error("cannot lock", "no memory"))
-    } else {
-        // SAFETY: `data` is the start of `size` writable bytes, aligned for
-        // u16 (global memory is 8-byte aligned), and `units` holds exactly
-        // `size` bytes. Unlocked right after.
-        unsafe {
-            std::ptr::copy_nonoverlapping(units.as_ptr(), data.cast::<u16>(), units.len());
-            let _ = GlobalUnlock(memory);
-        }
-        open(window).and_then(|_open| {
-            // SAFETY: the clipboard is open on this thread, with `window` as
-            // the owner to be.
-            unsafe { EmptyClipboard() }.map_err(|e| clipboard_error("cannot empty", e))?;
-            // SAFETY: as above. On success the clipboard owns the memory.
-            unsafe { SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(memory.0))) }
-                .map_err(|e| clipboard_error("cannot set the text", e))?;
-            Ok(())
-        })
+/// The clipboard's `CF_BITMAP`, which Windows makes from any bitmap there.
+fn bitmap(_open: &Opened) -> Result<Raw> {
+    // SAFETY: the clipboard is open on this thread. The handle stays owned
+    // by the clipboard.
+    let handle = unsafe { GetClipboardData(CF_BITMAP.0.into()) }
+        .map_err(|e| clipboard_error("cannot read the image", e))?;
+    let bitmap = HBITMAP(handle.0);
+    let mut about = BITMAP::default();
+    let size = size_of::<BITMAP>() as i32;
+    // SAFETY: a bitmap of the clipboard, and a BITMAP of `size` bytes the call
+    // fills.
+    let got = unsafe { GetObjectW(HGDIOBJ(bitmap.0), size, Some((&raw mut about).cast())) };
+    if got == 0 {
+        return Err(clipboard_error("cannot read the image", "no size"));
+    }
+    let (width, height) = (about.bmWidth.unsigned_abs(), about.bmHeight.unsigned_abs());
+    if !image_fits(width, height) {
+        return Ok(Raw::ImageTooLarge);
+    }
+    let mut info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width as i32,
+            // Negative: the top row first.
+            biHeight: -(height as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
     };
-    if placed.is_err() {
-        // SAFETY: the clipboard did not take the memory; nothing else uses it.
-        let _ = unsafe { GlobalFree(Some(memory)) };
+    let mut bgrx = vec![0u8; width as usize * height as usize * 4];
+    // SAFETY: plain call; the context is deleted below.
+    let dc = unsafe { CreateCompatibleDC(None) };
+    // SAFETY: `bgrx` has room for `height` rows of `width` 32-bit pixels, which
+    // is what `info` asks for; the bitmap is not selected into a context here.
+    let rows = unsafe {
+        GetDIBits(
+            dc,
+            bitmap,
+            0,
+            height,
+            Some(bgrx.as_mut_ptr().cast()),
+            &mut info,
+            DIB_RGB_COLORS,
+        )
+    };
+    // SAFETY: created above and not used after this.
+    let _ = unsafe { DeleteDC(dc) };
+    if rows as u32 != height {
+        return Err(clipboard_error("cannot read the image", "no pixels"));
     }
-    placed
+    Ok(Raw::Bitmap {
+        width,
+        height,
+        bgrx,
+    })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Memory for the clipboard, freed unless the clipboard took it.
+struct Memory(HGLOBAL);
 
-    /// Writes a text to the real clipboard and reads it back. It replaces
-    /// the clipboard's content and restores nothing. Run with `--ignored`
-    /// and `WSF_LIVE_CLIPBOARD_TESTS=1`, only on a machine nobody is using.
-    #[test]
-    #[ignore = "replaces the content of the real clipboard"]
-    fn live_clipboard_round_trip() {
-        if std::env::var("WSF_LIVE_CLIPBOARD_TESTS").as_deref() != Ok("1") {
-            eprintln!("skipped: set WSF_LIVE_CLIPBOARD_TESTS=1 on a machine nobody is using");
-            return;
+impl Memory {
+    fn with(data: &[u8]) -> Result<Memory> {
+        // SAFETY: plain allocation.
+        let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, data.len()) }
+            .map_err(|e| clipboard_error("cannot allocate", e))?;
+        let memory = Memory(memory);
+        // SAFETY: the object allocated above, unlocked below.
+        let to = unsafe { GlobalLock(memory.0) };
+        if to.is_null() {
+            return Err(clipboard_error("cannot lock", "no memory"));
         }
-        let mut clipboard = clipboard().unwrap();
-        let before = clipboard.changes();
-        let text = "wsf clipboard test\nsecond line é 日本";
-        clipboard.write(text).unwrap();
-        assert_ne!(clipboard.changes(), before);
-        assert_eq!(clipboard.read().unwrap().as_deref(), Some(text));
+        // SAFETY: `to` is the start of `data.len()` writable bytes that nothing
+        // else uses. Unlocked right after.
+        unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), to.cast::<u8>(), data.len());
+            let _ = GlobalUnlock(memory.0);
+        }
+        Ok(memory)
     }
+}
+
+impl Drop for Memory {
+    fn drop(&mut self) {
+        // SAFETY: the clipboard did not take the memory; nothing else uses it.
+        let _ = unsafe { GlobalFree(Some(self.0)) };
+    }
+}
+
+/// Replaces the clipboard's content with these formats.
+fn write(window: HWND, blobs: &Blobs) -> Result<()> {
+    let blobs: Vec<(u32, Memory)> = (blobs.iter())
+        .map(|(format, data)| Ok((*format, Memory::with(data)?)))
+        .collect::<Result<_>>()?;
+    let _open = open(window)?;
+    // SAFETY: the clipboard is open on this thread, with `window` as the owner
+    // to be.
+    unsafe { EmptyClipboard() }.map_err(|e| clipboard_error("cannot empty", e))?;
+    for (format, memory) in blobs {
+        // SAFETY: as above. On success the clipboard owns the memory.
+        unsafe { SetClipboardData(format, Some(HANDLE(memory.0.0))) }
+            .map_err(|e| clipboard_error("cannot set the content", e))?;
+        std::mem::forget(memory);
+    }
+    Ok(())
 }

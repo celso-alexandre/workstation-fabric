@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep, timeout};
-use wsf_core::control::{Client, Event, EventLine, PairingPrompt, Request, Snapshot};
+use wsf_core::control::{
+    Client, Event, EventLine, PairingPrompt, Picture, Reply, Request, Snapshot,
+};
 use wsf_platform::ipc::{self, ClientStream};
 
 /// How long a starting or restarting service may take to answer.
@@ -37,6 +39,8 @@ pub enum ToService {
     },
     /// Connect again, starting the service if none runs.
     Reconnect,
+    /// Fetch the thumbnail of a copy; answered by [`FromService::Thumbnail`].
+    Thumbnail(u32),
     /// Stop the service and start it again.
     Restart,
     /// Stop the service; then the app quits.
@@ -80,6 +84,11 @@ pub enum FromService {
     Reply {
         line: String,
         result: Result<String, String>,
+    },
+    /// The thumbnail of a copy as PNG, if there still is one.
+    Thumbnail {
+        id: u32,
+        png: Option<Picture>,
     },
     /// The service was asked to stop: quit now.
     Quit,
@@ -255,7 +264,7 @@ async fn run(
                 line,
                 result: Err("the background service is not running".into()),
             }),
-            ToService::Answer { .. } => {}
+            ToService::Answer { .. } | ToService::Thumbnail(_) => {}
             ToService::Poll(on) => poll = on,
             ToService::NewIdentity => match new_identity(&home).await {
                 Ok(()) => connect = true,
@@ -324,6 +333,15 @@ async fn serve(
                         }),
                         Err(e) => return lost(e),
                     }
+                }
+                Ok(ToService::Thumbnail(id)) => {
+                    let png = match client.request(Request::ClipThumbnail { id }).await {
+                        Ok(Reply::Image(png)) => Some(png),
+                        // The copy is gone by now.
+                        Ok(_) | Err(wsf_core::Error::Service(_)) => None,
+                        Err(e) => return lost(e),
+                    };
+                    send(FromService::Thumbnail { id, png });
                 }
                 Ok(ToService::Reconnect | ToService::NewIdentity) => {}
                 Ok(ToService::Poll(on)) => {

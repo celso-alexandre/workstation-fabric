@@ -30,9 +30,9 @@
 //! - [`keep_awake`]: keeps the display on and the system awake while a
 //!   display is streamed or a device is controlled (Windows, macOS, and
 //!   Linux through the Inhibit portal).
-//! - [`clipboard`]: the local clipboard as plain text, for sharing it with
-//!   peers (Windows and macOS). Content an app marked as private reads as
-//!   no text.
+//! - [`clipboard`]: the local clipboard as text with its formatting, images
+//!   and files, for sharing it with peers (Windows and macOS). Content an app
+//!   marked as private reads as nothing.
 //! - [`key_store`]: the OS credential store for the identity key (DPAPI,
 //!   the login keychain, the Secret Service), or none.
 //! - [`autostart`]: the per-user entry that starts the app at sign-in.
@@ -112,6 +112,8 @@ mod macos_state;
 
 // Pure rules of the clipboard adapters, compiled everywhere so their tests
 // run on every OS. Each OS uses its own part.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod clip_formats;
 #[allow(dead_code)]
 mod clipboard_marks;
 

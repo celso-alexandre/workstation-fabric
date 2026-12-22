@@ -13,6 +13,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use support::*;
+use wsf_core::clip::Clip;
 use wsf_core::context::{
     Action, Context, ContextAction, ContextId, ContextReport, ContextStore, DeviceOutcome,
     ItemKind, ItemReport,
@@ -37,11 +38,11 @@ impl Clipboard for Quiet {
         0
     }
 
-    fn read(&mut self) -> wsf_core::Result<Option<String>> {
+    fn read(&mut self) -> wsf_core::Result<Option<Clip>> {
         Ok(None)
     }
 
-    fn write(&mut self, _: &str) -> wsf_core::Result<()> {
+    fn write(&mut self, _: &Clip) -> wsf_core::Result<()> {
         Ok(())
     }
 }

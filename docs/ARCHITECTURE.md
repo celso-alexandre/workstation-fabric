@@ -100,7 +100,7 @@ which `block2` does not.
 | `context` | Workstation contexts without network I/O: `ContextId`, this device's parts in `contexts.json` (`ContextStore`, with the bounds of a file edited by hand and name lookup), `changes` (the steps from one setup to another), the reports and the plain-word descriptions of their items |
 | `ddc` | DDC/CI and EDID without I/O (D63): the Get VCP, Set VCP and capabilities requests, replies with their checksum, capability fragments, the `vcp(...)` list of a capabilities string, MCCS input names, the EDID base block and the monitor key made from it |
 | `desktop` | The `Desktop` adapter trait for the local actions of contexts and their notification policy (launch, place, monitors, set an input, hold notifications), what an OS can do (`DesktopAbilities`) and the monitor type |
-| `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events; `node/input.rs`: control episodes; `node/display.rs`: display streams and assignments; `node/audio.rs`: audio streams, listens, destinations with their mixers and outputs, captures, the echo guard; `node/clipboard.rs`: the shared clipboard and its `Clipboard` adapter trait; `node/context.rs`: workstation contexts, applying this device's part through the per-item functions, the requests to the devices of a context and the handler of a peer's request |
+| `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events; `node/input.rs`: control episodes; `node/display.rs`: display streams and assignments; `node/audio.rs`: audio streams, listens, destinations with their mixers and outputs, captures, the echo guard; `node/clipboard.rs`: the shared clipboard and its `Clipboard` adapter trait; `node/history.rs`: the clipboard history; `node/context.rs`: workstation contexts, applying this device's part through the per-item functions, the requests to the devices of a context and the handler of a peer's request |
 | `platform` | `PlatformInfo` detection |
 | `keymap` | USB HID usage to Windows scan code, macOS `kVK` and Linux evdev tables, generated once from Chromium, with W3C key names; the twelve Mac functions as HID usages; `keymap/map.rs`: the key map a controller applies per peer (`KeyMap`, presets, name parsing, the per-episode `Mapping`) |
 | `kvm` | Input types, the `InputInjector` trait, the suppression lease, the capture filter run inside hooks, held-input tracking, the ownership state machine, the persisted layout |
@@ -136,13 +136,13 @@ which `block2` does not.
   - one supervisor per listen, which is also the listener's end of its stream,
     with a reader task for the replies, and one task per audio request of a
     peer, the source's end;
-  - one task per clipboard text received, and one per text sent to a peer.
+  - one task per clip received, and one per clip sent to a peer.
 - Display adapters may block, so they never run on the async threads: opening a
   display or a window and dropping what is left of one run on tokio's blocking
   pool, the rest on three kinds of `std` threads that live as long as a stream
   (see "Display streams"). The clipboard adapter is called from one `std`
   thread that lives while the clipboard is shared, and from the blocking pool
-  for text received (see "Shared clipboard"). Audio adapters call back on
+  for clips received and copied again (see "Shared clipboard"). Audio adapters call back on
   their own threads; opening and dropping a capture or the output run on the
   blocking pool (see "Audio streams").
 - Observers subscribe to a broadcast channel of `NodeEvent`s (discovered,
@@ -174,6 +174,7 @@ data directory (`%LOCALAPPDATA%\workstation-fabric`,
 | `layout.json` | Where peers sit relative to this device (left, right, above, below), and what local monitors show: slot, peer, monitor, and a virtual display mode or a screen of the peer; the key map for keys sent to each peer, by key name (`keys`); the sounds of peers played here, with volume and mute (`listens`) |
 | `contexts.json` | This device's parts of workstation contexts: per context its ID (32 hex digits), name, the other devices it names, the setup switching sets (what `layout.json` holds), the peers the clipboard is paused with while it is active (`clipboard_off`) and when it was saved; and the active context (`active`). Never another device's part |
 | `transfers.json` | The last 100 finished file transfers, sent and received, without the files: what the Clipboard page lists. Written without a sync after each one ends; a damaged one is ignored (D74) |
+| `clipboard/<n>/` | Files of received clips, one folder each, while they can still be pasted or copied again (D76). Deleted when the node stops, and at the next start after a crash. Mode 0700 on Unix |
 | `wsf.lock` | Exclusive lock held by the running node (`std::fs::File::try_lock`) |
 | `service.json` | What `wsf service` starts with: `kvm`, `inject`, `discovery` (`settings` changes it). Missing: all on, `kvm` only where capture exists (Windows and macOS). `wsf run` ignores it |
 | `control.sock` | macOS and Linux only: the local control socket of the running node, mode 0600, removed when it stops and replaced when a node starts. On Windows the channel is a named pipe instead (see [SECURITY.md](SECURITY.md#local-control-channel)) |
@@ -369,7 +370,8 @@ Inside the crate:
   Clipboard page, a message that goes away after 8 s. The store never shows the
   reply of `file send`; it takes the transfer's number from it
   (`files::queued_id`) and `model::SentFiles` makes the message from the
-  snapshots (D74). The pages share one scrolling element, and opening a
+  snapshots (D74). It asks for each thumbnail of the clipboard history once and
+  drops those of copies that are gone. The pages share one scrolling element, and opening a
   page puts it back at the top. Every control has a role, an accessible name, a
   tab stop, and Enter and Space activate it; Tab and Shift+Tab are bound to
   `focus_next` and `focus_prev`. The views need only a `Store`, so they can be
@@ -784,8 +786,12 @@ encoder is `NvEncoder` where NVENC can encode the stream, else `VaEncoder`
 
 ## Shared clipboard
 
+- `clip.rs` holds `Clip` (a text with its HTML and RTF, or a PNG, or paths of
+  files), the limits, the check of an offer, the PNG code (`png`, safe Rust)
+  with the thumbnail, and `ClipInfo`, what a client sees of a copy. `Clip` has no
+  `Debug`, and those of the others leave out content and names.
 - `node/clipboard.rs` holds the `Clipboard` adapter trait (`changes`, `read`,
-  `write`), the announcements, the text stream and the watcher. The node keeps
+  `write`), the announcements, the streams and the watcher. The node keeps
   the adapter behind a mutex and calls it from one thread at a time, never
   from the async threads.
 - Per peer the node keeps the peer's latest announcement. A peer counts as
@@ -796,17 +802,35 @@ encoder is `NvEncoder` where NVENC can encode the stream, else `VaEncoder`
 - The watcher is a `std` thread that runs only while at least one peer is
   shared. It reads the change counter, reports the new peers after that read
   (the baseline), then polls every 250 ms. A change that held still for one
-  tick is read, checked against the hash of the last text received or sent,
-  and pushed to every shared peer on a new stream. A watcher that is no longer
+  tick is read, checked against the hash of the last clip received or sent,
+  added to the history and pushed to every shared peer on a new stream. The
+  counter right after a write of the node itself counts as read. A watcher that is no longer
   the current one stops at its next tick and reports nothing.
-- Text received goes through the receiver's checks (size, UTF-8, its own
-  permission and pause at that moment) and is written on the blocking pool.
+- A clip that starts to arrive and a new local copy each raise a generation
+  number. A clip is put on the clipboard only if the number is still the one it
+  started with and the change counter is one the watcher knows, both checked
+  under the adapter's lock together with the permissions and the pause; else it
+  stays in the history (`Kept`). The adapter's lock is always taken before the
+  state lock.
+- `node/history.rs` keeps the last 50 copies in memory, with up to 96 MiB of
+  content and 1 GB of received files; the oldest contents go first, and the
+  newest stays whatever its size. A received clip's content owns its folder in
+  the home (an `Arc`): the history, a send that runs and the clip on the
+  clipboard hold it, and the last to drop it deletes the folder. What the
+  history drops is dropped after the state lock.
+- The bytes of a clip go through the same functions as those of a file
+  (`node/files.rs`: `copy_out`, `take_bytes`, `take_end`), with its stop signals,
+  stall time and progress events.
 - Adapters: `wsf-platform/src/windows/clipboard.rs` (a thread with a
-  message-only window does every open, read and write; the sequence number
-  is read directly), `src/macos/clipboard.rs` (the general pasteboard, an
-  autorelease pool per call). The marks of private content and the line ends
-  are pure functions in `src/clipboard_marks.rs`, tested on every OS. Linux
-  has none yet.
+  message-only window does every open, read and write, and only copies bytes;
+  the caller's thread converts them; the sequence number is read directly),
+  `src/macos/clipboard.rs` (the general pasteboard, an autorelease pool per
+  call). Each gives the first of files, text and image that is there. The marks
+  of private content and the line ends (`src/clipboard_marks.rs`) and Windows'
+  layouts for HTML, files and bitmaps (`src/clip_formats.rs`) are pure functions,
+  tested on every OS. Linux has none yet. `tests/windows_clipboard.rs` runs the
+  Windows adapter in a window station of its own, whose clipboard is not the
+  user's.
 
 ## Local actions of contexts (Phase 6)
 
@@ -856,8 +880,7 @@ encoder is `NvEncoder` where NVENC can encode the stream, else `VaEncoder`
 
 Later phases add, each behind its own module and permission:
 
-- input capture on Linux (after Phase 2c), the clipboard on Linux, images and
-  files on the clipboard;
+- input capture on Linux (after Phase 2c), the clipboard on Linux;
 - display: VA-API decoding for AMD and Intel GPUs on Linux;
 - audio: system audio on Linux, virtual microphones on Linux and macOS;
 - topology: physical and virtual displays and which machine each shows;

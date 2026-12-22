@@ -26,14 +26,17 @@ mod linux {
     use wsf_app::model::{self, Now, Updates};
     use wsf_app::ui::{MainWindow, Page, Store};
     use wsf_core::audio::{AudioSource, Destination, VirtualMicrophone};
+    use wsf_core::clip::{
+        ClipInfo, ClipKind, ClipPeer, ClipProblem, ClipState, Pixels, encode_png,
+    };
     use wsf_core::context::{
         Action, ContextAction, ContextId, ContextItem, ContextReport, DeviceOutcome, DeviceReport,
         ItemKind, ItemReport,
     };
     use wsf_core::control::{
         AudioInfo, AudioOutputInfo, ContextInfo, DeviceInfo, DisplayInfo, EventLine, KeyMapInfo,
-        LineKind, OwnershipInfo, PairingInfo, PairingPrompt, PeerInfo, PeerScreens, Running,
-        ServiceSettings, SessionView, Snapshot,
+        LineKind, OwnershipInfo, PairingInfo, PairingPrompt, PeerInfo, PeerScreens, Picture,
+        Running, ServiceSettings, SessionView, Snapshot,
     };
     use wsf_core::desktop::{Area, DesktopAbilities, Monitor};
     use wsf_core::files::{Direction, Problem, TransferInfo, TransferState, queued_line};
@@ -113,7 +116,7 @@ mod linux {
                         dialed_by_self: false,
                         platform: "macos/aarch64".into(),
                         os: "macos".into(),
-                        protocol_minor: 3,
+                        protocol_minor: 4,
                     }),
                 },
                 PeerInfo {
@@ -282,7 +285,105 @@ mod linux {
             files_folder: Some("/home/user/Downloads".into()),
             files_limit_gb: 4,
             files: true,
+            clips: clips(mac, linux),
         }
+    }
+
+    /// A copy of every kind: files on their way, a text with formatting, an
+    /// image that came from the Mac, files, a plain text that arrived too late,
+    /// and files that could not go.
+    fn clips(mac: DeviceId, linux: DeviceId) -> Vec<ClipInfo> {
+        let base = |id, kind, from, states: &[(DeviceId, ClipState)]| ClipInfo {
+            id,
+            at_ms: Now::read().ms - 60_000 * u64::from(10 - id),
+            from,
+            kind,
+            preview: String::new(),
+            names: Vec::new(),
+            count: 0,
+            size: 1_240,
+            width: 0,
+            height: 0,
+            peers: (states.iter())
+                .map(|(peer, state)| ClipPeer {
+                    peer: *peer,
+                    state: *state,
+                    done: 61_000_000,
+                })
+                .collect(),
+            problem: None,
+            can_copy: true,
+            thumbnail: false,
+        };
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
+        let refused = ClipState::Failed(ClipProblem::FilesNotAllowed);
+        vec![
+            ClipInfo {
+                at_ms: Now::read().ms - 4_000,
+                names: names(&["Floor plan.pdf", "Kitchen.jpg", "Garden.jpg"]),
+                count: 3,
+                size: 148_000_000,
+                ..base(9, ClipKind::Files, None, &[(mac, ClipState::Sending)])
+            },
+            ClipInfo {
+                preview: "Dear all, the meeting moves to Thursday at ten. Please bring the \
+                          numbers of the last quarter, and tell me by tomorrow if you cannot \
+                          come so that we find another day. The room stays the same and"
+                    .into(),
+                ..base(
+                    8,
+                    ClipKind::FormattedText,
+                    None,
+                    &[(mac, ClipState::Pasted), (linux, ClipState::Pasted)],
+                )
+            },
+            ClipInfo {
+                width: 1920,
+                height: 1080,
+                size: 2_100_000,
+                thumbnail: true,
+                ..base(7, ClipKind::Image, Some(mac), &[(mac, ClipState::Pasted)])
+            },
+            ClipInfo {
+                names: names(&["invoice.pdf", "a.txt", "b.txt", "c.txt", "d.txt"]),
+                count: 12,
+                size: 4_200_000,
+                ..base(6, ClipKind::Files, None, &[(mac, refused)])
+            },
+            ClipInfo {
+                preview: "https://example.com/a/rather/long/address".into(),
+                ..base(5, ClipKind::Text, Some(mac), &[(mac, ClipState::Kept)])
+            },
+            ClipInfo {
+                names: names(&["movie.mkv"]),
+                count: 1,
+                size: 2_000_000_000,
+                problem: Some(ClipProblem::TooLarge),
+                can_copy: false,
+                ..base(4, ClipKind::Files, None, &[])
+            },
+        ]
+    }
+
+    /// A picture like a screenshot, small enough for a thumbnail.
+    fn thumbnail() -> Picture {
+        let mut rgba = Vec::new();
+        for y in 0..135u32 {
+            for x in 0..240u32 {
+                let window = (20..150).contains(&x) && (20..100).contains(&y);
+                rgba.extend(match window {
+                    true if y < 30 => [91, 140, 255, 255],
+                    true => [240, 240, 245, 255],
+                    false => [30, (y + 60) as u8, (x / 2 + 80) as u8, 255],
+                });
+            }
+        }
+        let pixels = Pixels {
+            width: 240,
+            height: 135,
+            rgba,
+        };
+        Picture(encode_png(&pixels).expect("a PNG"))
     }
 
     /// A 10 GB file on its way to the MacBook, one that waits, one that
@@ -624,6 +725,10 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 let mut store = Store::new(Bridge::detached(), None, false);
                 store.apply(FromService::Snapshot(Box::new(snapshot)));
                 store.apply(FromService::State(ServiceState::Connected));
+                store.apply(FromService::Thumbnail {
+                    id: 7,
+                    png: Some(thumbnail()),
+                });
                 edit(&mut store);
                 store
             })
@@ -664,12 +769,25 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 let path = dir.join(format!("{}-{theme}.png", page.slug()));
                 render(&mut cx, fixture(false), page, dark, |_| {}, 720., &path);
             }
-            // The Clipboard page with nothing on it, and on another page the
+            // The Clipboard page with nothing on it, its list of files, and on
+            // another page the
             // messages of files on their way, sent and failed.
             let path = dir.join(format!("clipboard-empty-{theme}.png"));
             let mut empty = fixture(false);
             empty.transfers.clear();
+            empty.clips.clear();
             render(&mut cx, empty, Page::Clipboard, dark, |_| {}, 720., &path);
+            let path = dir.join(format!("clipboard-files-{theme}.png"));
+            render_with(
+                &mut cx,
+                fixture(false),
+                Page::Clipboard,
+                dark,
+                |_| {},
+                |view| view.list_files(true),
+                1100.,
+                &path,
+            );
             let path = dir.join(format!("notices-{theme}.png"));
             render(
                 &mut cx,

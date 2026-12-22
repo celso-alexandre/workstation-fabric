@@ -63,8 +63,8 @@ has not been audited by a third party.
 | Hostile media datagrams or feedback from a paired peer | Every header field is checked; memory is bounded (64 frames, 64 MiB) and allocated for bytes received; malformed datagrams are dropped. Replies of the source are checked before use: codec, mode and screen |
 | A paired peer exhausting this device with streams | At most 4 streams to a peer and 8 in total; the codec list of a request is cut to 32 entries |
 | A paired peer reading what is copied here | The clipboard goes to a peer only while this device allows it (`allow_clipboard`, off by default, never granted by pairing) and the peer announced that it allows this device too. Content that an app marks as private is never sent |
-| A paired peer pushing text into the clipboard | The receiver writes only text from a peer it allows at that moment. Text over 1 MiB and text that is not UTF-8 are dropped |
-| Clipboard text relayed between devices | Text written here from a peer is never sent on, neither back nor to a third device: a hash of the last text received or sent is compared |
+| A paired peer pushing content onto the clipboard | The receiver writes only what comes from a peer it allows at that moment. Every size is checked against its limit before and exactly as announced afterwards; text and HTML must be UTF-8, and an image must decode as PNG, in safe Rust, with its pixel count checked before memory is taken. A clip with files also needs `allow_files`; its files go only into a folder of the clip in the node home. See "Shared clipboard" |
+| Clipboard content relayed between devices | What was written here from a peer is never sent on, neither back nor to a third device: this node's own change of the clipboard is not read, a hash of the last clip received or sent is compared, and files in the folder of received ones are never sent |
 | A paired peer writing files onto this device | Receiving needs the per-peer `allow_files` permission, off by default and never granted by pairing. Offers without it are refused `NotAllowed` before anything is created. Files go only into the receiving folder, under a leaf name the receiver makes itself, never over an existing file, never executable, marked as downloaded where the OS has a mark, and never opened. See "File transfer" |
 | A paired peer filling the disk or lying about a file | A largest file setting (4 GB by default), at least 2 GB left free after the files still arriving, one file at a time per peer and 4 in all, 30 s without data fails; more or fewer bytes than offered fail; partial files are always deleted |
 | A peer probing the receiving folder | Replies carry a small reason, never the saved name, a path or an error text |
@@ -284,20 +284,26 @@ cannot tell a mapped key from a pressed one.
 `allow_clipboard` on a paired peer means "copies here go to that peer, and its
 copies may land here". It is off by default, pairing does not grant it,
 `allow <peer> clipboard` and `deny <peer> clipboard` change it, and unpairing
-removes it with the peer. Text flows between two devices only while both allow
+removes it with the peer. Copies flow between two devices only while both allow
 each other: each tells the other with an announcement on the session (see
 [PROTOCOL.md](PROTOCOL.md#clipboard)), and each checks its own permission again
-before it writes text from the other. `deny` on either side stops the next copy
-at once, before the other side has heard of it.
+before it writes what comes from the other. `deny` on either side stops the next
+copy at once, before the other side has heard of it, and a clip on its way.
+
+Files on the clipboard need a second permission on the receiving device,
+`allow_files`: they are a peer's files on this disk, which is what that
+permission is about. Each device decides that for what it receives. A peer
+without it gets a refusal and leaves no trace here (as for files, D65).
 
 The active workstation context may pause sharing with a peer (D60): this
-device then announces that it does not share, stops sending and drops text
+device then announces that it does not share, stops sending and refuses clips
 from that peer, while `peers.json` stays as it is. A context only pauses; it
 never turns sharing on for a peer that the permission does not allow.
 
 While sharing is on, every copy that no app marked as private leaves this
-device within about half a second, whatever window it came from. That is the
-feature, and the reason it needs a permission on both ends.
+device within about half a second, whatever window it came from. That includes
+the content of copied files, up to 200 MB, whether it is pasted there or not.
+That is the feature, and the reason it needs a permission on both ends.
 
 ### What stays local
 
@@ -311,19 +317,37 @@ feature, and the reason it needs a permission on both ends.
   that set no mark are not protected; nothing guesses what a password looks
   like.
 - What was copied before sharing with a peer started.
-- Text over 1 MiB, and anything that is not text (images, files).
-- Text received from a peer: it is not sent back, and never on to a third
-  device. There are no chains, as with control (D15).
+- Text over 1 MiB, images over 64 MiB or 64 megapixels, more than 100 files or
+  200 MB of them, and folders.
+- The address of the page that Windows programs put beside copied HTML, and the
+  paths of copied files: only their names go.
+- What came from a peer: it is not sent back, and never on to a third device.
+  There are no chains, as with control (D15). Copying it again from the history
+  makes a text or an image a copy of this device, which is shared; received
+  files stay here.
+
+### Files from a peer
+
+The files of a clip go to `clipboard/<n>/` in the node home (mode 0700 on
+Unix), under a leaf name this device makes itself, numbered when it is taken,
+created new, never executable, marked as downloaded where the OS has a mark,
+and never opened by `wsf` (the rules of D66). A name with a path in it is
+refused. The volume keeps at least 2 GB free. The folder goes when neither the
+history nor the clipboard needs it, when the clip fails, when the node stops,
+and at the next start after a crash. Until then other programs of the same user
+can read the files, like anything in Downloads.
 
 ### Touching the clipboard
 
 The local clipboard is not read at all unless it is shared with at least one
 connected peer. Then a thread reads the change counter every 250 ms, and the
-content only after a change. A device that only receives writes its clipboard
-but never reads it. Text from a peer replaces what was on the clipboard, which
-is lost unless a clipboard history keeps it.
+content only after a change. The marks of private content are checked before
+anything else is read. A device that only receives writes its clipboard and
+reads the change counter then, never the content. What comes from a peer
+replaces what was on the clipboard, which is lost unless a clipboard history
+keeps it, but never a copy made here while the clip was on its way.
 
-On Windows, text from a peer is written as an ordinary copy, without the marks
+On Windows, what comes from a peer is written as an ordinary copy, without the marks
 that keep content out of clipboard history and the cloud clipboard. So it
 shows in Win+V, and if the user turned on Windows' cloud clipboard, Windows
 uploads it to Microsoft and the user's other Windows devices like anything
@@ -337,18 +361,29 @@ copied on the PC. Decided on 2026-12-17.
 
 ### Logs and storage
 
-Clipboard text is never logged, stored or put into an error. Logs carry byte
-counts at debug level at most. No type that holds clipboard text has a `Debug`
-output. The text exists in memory only while it is read, sent or written.
+Clipboard content and the names of copied files are never logged and never put
+into an error, an event line or "Copy a report". Logs carry kinds and byte
+counts at debug level at most. A type that holds content or names has no `Debug`
+output or one without them (tests).
+
+The history (D77) holds the last 50 copies in memory while the service runs,
+with up to 96 MiB of content, and is never written to disk, except received
+files as above. The control channel gives it to clients of the same user: the
+first 200 characters of a text, up to 5 file names, and a thumbnail of an
+image. Any program of that user can read the clipboard itself, but the history
+reaches further back. "Clear" empties it. Content marked private never enters
+it, and nothing is added while no device shares the clipboard.
 
 ### macOS
 
 On macOS 15.4 and later a program that reads the general pasteboard without a
 paste by the user may cause a question from macOS ("Paste from Other Apps").
-`wsf` reads the change count and the types without that, and the text only
+`wsf` reads the change count and the types without that, and the content only
 after a change while sharing is on. `wsf run` reports the setting as missing
 when it is "ask" or "deny"; nothing tries to skip the question. What macOS
-shows was not observed yet.
+shows was not observed yet. macOS may also refuse the background service the
+content of files in Desktop, Documents or Downloads; the history then says that
+a file could not be read.
 
 ### Linux
 
@@ -1603,11 +1638,12 @@ device again.
   except an update check or download that you ask for: it goes to GitHub
   only, which sees your internet address and the installed version.
 - No storage of keystrokes, screen content, audio, microphone data or
-  clipboard history. Audio frames live in memory for at most 2 s, in the
+  clipboard history: the history of copies is in memory only and ends with the
+  service, and the files of received clips are deleted with it. Audio frames live in memory for at most 2 s, in the
   listener's jitter buffer, and are never written anywhere.
 - Logs contain device IDs, names and addresses, display modes, audio
   configurations and stream statistics, never pictures, sound, clipboard
-  text, file contents, key material, pairing nonces or codes.
+  content, file contents, key material, pairing nonces or codes.
 
 ## Rules for later phases
 

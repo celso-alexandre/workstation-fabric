@@ -2,19 +2,21 @@
 //! dialog, drawn from the [`Store`] with GPUI. What it says comes from
 //! [`crate::model`].
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use std::ops::Range;
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, FontWeight, KeyBinding,
-    KeyDownEvent, PathPromptOptions, Pixels, Point, Rgba, ScrollHandle, SharedString, Stateful,
-    Subscription, Task, TitlebarOptions, Toggled, UTF16Selection, Window, WindowAppearance,
-    WindowBounds, WindowHandle, WindowOptions, actions, canvas, div, prelude::*, px, rgb, rgba,
-    size,
+    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, FontWeight, Image, ImageFormat,
+    KeyBinding, KeyDownEvent, ObjectFit, PathPromptOptions, Pixels, Point, Rgba, ScrollHandle,
+    SharedString, Stateful, Subscription, Task, TitlebarOptions, Toggled, UTF16Selection, Window,
+    WindowAppearance, WindowBounds, WindowHandle, WindowOptions, actions, canvas, div, img,
+    prelude::*, px, rgb, rgba, size,
 };
 use gpui::{Div, Role};
 use jiff::tz::TimeZone;
@@ -30,8 +32,8 @@ use wsf_update::{Https, Report};
 use crate::bridge::{Bridge, FromService, ServiceState, ToService};
 use crate::field::NameText;
 use crate::model::{
-    self, Command, DisplayRow, FileRow, LineFilter, NameFor, SendNotice, SentFiles, ShowWhat,
-    StartAtSignIn, Status,
+    self, ClipRow, Command, DisplayRow, FileRow, LineFilter, NameFor, SendNotice, SentFiles,
+    ShowWhat, StartAtSignIn, Status,
 };
 
 /// The widest a page gets, the same for all of them: a page sets no width of its own.
@@ -158,6 +160,9 @@ pub struct Store {
     /// The files sent from the app or the tray, one entry for each choice of
     /// files, until their result was shown.
     sent: Vec<SentFiles>,
+    /// The thumbnails of the clipboard history by its numbers; `None` until the
+    /// service sent it.
+    thumbnails: HashMap<u32, Option<Arc<Image>>>,
     pub window: Option<WindowHandle<MainWindow>>,
     opening: bool,
     /// Index into `cx.displays()` for the window; `None`: the primary one.
@@ -199,6 +204,7 @@ impl Store {
             bridge,
             notice: None,
             sent: Vec::new(),
+            thumbnails: HashMap::new(),
             window: None,
             opening: false,
             display,
@@ -470,6 +476,10 @@ impl Store {
                 if state != ServiceState::Connected {
                     self.finding_monitors = false;
                 }
+                // Another run of the service counts its copies from 1 again.
+                if state != ServiceState::Connected {
+                    self.thumbnails.clear();
+                }
                 // Nor a "file send". While it connects, lines still wait.
                 if !matches!(state, ServiceState::Connected | ServiceState::Connecting) {
                     self.sent.iter_mut().for_each(SentFiles::forget_unanswered);
@@ -481,6 +491,7 @@ impl Store {
                 self.sent
                     .iter_mut()
                     .for_each(|sent| sent.update(&snapshot, self.received));
+                self.fetch_thumbnails(&snapshot);
                 self.snapshot = Some(*snapshot);
                 self.sent
                     .retain(|sent| !sent.is_empty() && !sent.expired(self.received));
@@ -496,6 +507,12 @@ impl Store {
             FromService::Prompt(prompt) => {
                 if let Some(s) = self.snapshot.as_mut() {
                     s.pairing.prompt = prompt;
+                }
+            }
+            FromService::Thumbnail { id, png } => {
+                // Unless the copy went in the meantime.
+                if let (Some(slot), Some(png)) = (self.thumbnails.get_mut(&id), png) {
+                    *slot = Some(Arc::new(Image::from_bytes(ImageFormat::Png, png.0)));
                 }
             }
             // The list goes to the page, not to a notice.
@@ -521,6 +538,19 @@ impl Store {
             }
             // `Raise` and `Quit` are the caller's; `StoppedForUpdate` goes to `stopped_for_update`.
             FromService::Raise | FromService::Quit | FromService::StoppedForUpdate(_) => {}
+        }
+    }
+
+    /// Asks for the thumbnails this snapshot has that are not here yet, and
+    /// drops those of copies that are gone.
+    fn fetch_thumbnails(&mut self, snapshot: &Snapshot) {
+        let has = |id: &u32| snapshot.clips.iter().any(|c| c.id == *id && c.thumbnail);
+        self.thumbnails.retain(|id, _| has(id));
+        for clip in snapshot.clips.iter().filter(|c| c.thumbnail) {
+            self.thumbnails.entry(clip.id).or_insert_with(|| {
+                self.bridge.send(ToService::Thumbnail(clip.id));
+                None
+            });
         }
     }
 
@@ -768,6 +798,9 @@ pub struct MainWindow {
     open_card: Option<Option<String>>,
     /// An open chooser of a context's card, with the context's ID.
     action_chooser: Option<(String, ActionChooser)>,
+    /// What the Clipboard page lists: `Some(true)`, the files. `None` until it
+    /// was chosen: the files if nothing was copied yet.
+    list_files: Option<bool>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -839,6 +872,7 @@ impl MainWindow {
             confirm_delete: None,
             open_card: None,
             action_chooser: None,
+            list_files: None,
             _subscriptions: subscriptions,
         };
         view.store_changed(window, cx);
@@ -849,6 +883,11 @@ impl MainWindow {
     pub fn show(&mut self, page: Page, dark: bool) {
         self.page = page;
         self.theme_override = Some(dark);
+    }
+
+    /// For renders: what the Clipboard page lists.
+    pub fn list_files(&mut self, files: bool) {
+        self.list_files = Some(files);
     }
 
     /// For renders: opens the card of the context with this ID.
@@ -2291,7 +2330,8 @@ impl MainWindow {
             .child(connection)
     }
 
-    /// The Clipboard page: files on their way, then the ones that ended.
+    /// The Clipboard page: what is on its way, then the clipboard history or the
+    /// files that ended.
     fn clipboard(&self, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
         let store = self.store.read(cx);
         let Some(s) = &store.snapshot else {
@@ -2300,9 +2340,13 @@ impl MainWindow {
         let live = store.live().is_some();
         let bridge = &store.bridge;
         let os = std::env::consts::OS;
-        let rows = model::file_rows(s, &model::Now::read(), os);
-        let (running, ended): (Vec<FileRow>, Vec<FileRow>) =
+        let now = model::Now::read();
+        let rows = model::file_rows(s, &now, os);
+        let (mut running, ended): (Vec<FileRow>, Vec<FileRow>) =
             rows.into_iter().partition(|row| row.cancel.is_some());
+        running.extend(model::clips_in_progress(s, &now));
+        let clips = model::clip_rows(s, &now, os);
+        let list_files = (self.list_files).unwrap_or(clips.is_empty() && !ended.is_empty());
 
         let (targets, none) = match model::send_targets(s) {
             Ok(targets) => (targets, None),
@@ -2331,43 +2375,82 @@ impl MainWindow {
                 .child(ui.label("running-label", "In progress"))
                 .child(file_card(ui, "In progress", running, bridge, live))
         });
-        let files = (!ended.is_empty()).then(|| {
-            let clear = ui
-                .button("clear-files", "Clear finished", Kind::Normal)
-                .mb(px(4.))
-                .when(live, |b| {
-                    let bridge = bridge.clone();
-                    b.on_click(move |_, _, _| bridge.run(&Command::ClearTransfers))
-                });
-            let heading = div()
-                .flex()
-                .items_end()
-                .mt(px(8.))
-                .justify_between()
-                .child(ui.label("files-label", "Files"))
-                .child(clear);
-            div()
-                .child(heading)
-                .child(file_card(ui, "Files", ended, bridge, live))
+        let choice = |id: &'static str, label: &'static str, files: bool| {
+            ui.segment(id, label, files == list_files)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.list_files = Some(files);
+                    cx.notify();
+                }))
+        };
+        let clear = match list_files {
+            true if ended.is_empty() => None,
+            false if clips.is_empty() => None,
+            true => Some(("Clear finished", Command::ClearTransfers)),
+            false => Some(("Clear", Command::ClearClips)),
+        };
+        let clear = clear.map(|(label, command)| {
+            let bridge = bridge.clone();
+            ui.button("clear-list", label, Kind::Normal)
+                .when(live, |b| b.on_click(move |_, _, _| bridge.run(&command)))
         });
-        let empty = (in_progress.is_none() && files.is_none()).then(|| {
-            let kind = model::device_kind(os);
-            ui.card().p(px(16.)).mt(px(18.)).child(ui.text(
+        let heading = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .mt(px(18.))
+            .mb(px(10.))
+            .child(
+                ui.segments("clipboard-list", "What the list shows")
+                    .child(choice("list-copied", "Copied", false))
+                    .child(choice("list-files", "Files", true)),
+            )
+            .children(clear);
+        let kind = model::device_kind(os);
+        let list = match list_files {
+            true if ended.is_empty() => ui.card().p(px(16.)).child(ui.text(
                 "no-files",
                 format!(
-                    "Files that go to or come from another device appear here, first with \
-                         their progress, then with their result. Choose \u{201c}{}\u{201d}, or \
-                         send one to this {kind} from the other device.",
+                    "Files sent with \u{201c}{}\u{201d}, and files another device sent to this \
+                     {kind}, are listed here with what became of them.",
                     model::SEND_FILE
                 ),
-            ))
-        });
+            )),
+            true => file_card(ui, "Files", ended, bridge, live),
+            false if clips.is_empty() => ui
+                .card()
+                .p(px(16.))
+                .child(ui.text(
+                    "no-clips",
+                    format!(
+                        "While the clipboard is shared, what is copied on this {kind} or on the \
+                         other device is listed here, and can be copied again: text, images and \
+                         files."
+                    ),
+                ))
+                .child(ui.muted("sharing", model::sharing_text(s, os)).mt(px(8.)))
+                .child(
+                    div().flex().mt(px(12.)).child(
+                        ui.button("to-devices", "Devices…", Kind::Normal)
+                            .on_click(cx.listener(|this, _, _, cx| this.go(Page::Devices, cx))),
+                    ),
+                ),
+            false => {
+                let rows = clip_card(ui, clips, &store.thumbnails, bridge, live);
+                div().child(rows).child(
+                    ui.muted(
+                        "clips-kept",
+                        "Kept in memory only, until the background service stops.",
+                    )
+                    .mt(px(8.)),
+                )
+            }
+        };
         div()
             .child(header)
             .children(none.map(|why| ui.muted("no-target", why).mt(px(4.))))
             .children(in_progress)
-            .children(files)
-            .children(empty)
+            .child(heading)
+            .child(list)
             .into_any_element()
     }
 
@@ -4859,10 +4942,10 @@ fn file_card(ui: &Ui, label: &'static str, rows: Vec<FileRow>, bridge: &Bridge, 
     let t = ui.t;
     let count = rows.len();
     let rows = rows.into_iter().enumerate().map(|(i, row)| {
-        let key = row.id;
+        let key = row.key;
         let action = match (row.cancel, row.reveal) {
             (Some(cancel), _) => Some(
-                ui.button(eid(format!("file-cancel-{key}")), "Cancel", Kind::Normal)
+                ui.button(eid(format!("{key}-cancel")), "Cancel", Kind::Normal)
                     .aria_label(SharedString::from(format!("Cancel {}", row.title)))
                     .when(live, |b| {
                         let bridge = bridge.clone();
@@ -4870,20 +4953,16 @@ fn file_card(ui: &Ui, label: &'static str, rows: Vec<FileRow>, bridge: &Bridge, 
                     }),
             ),
             (None, Some(path)) => Some(
-                ui.button(
-                    eid(format!("file-reveal-{key}")),
-                    "Show in folder",
-                    Kind::Normal,
-                )
-                .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                ui.button(eid(format!("{key}-reveal")), "Show in folder", Kind::Normal)
+                    .on_click(move |_, _, cx| cx.reveal_path(&path)),
             ),
             (None, None) => None,
         };
         let bar = row
             .progress
-            .map(|done| progress_bar(ui, format!("file-bar-{key}"), &row.title, done));
+            .map(|done| progress_bar(ui, format!("{key}-bar"), &row.title, done));
         div()
-            .id(eid(format!("file-{key}")))
+            .id(eid(key.clone()))
             .role(Role::ListItem)
             .aria_position_in_set(i + 1)
             .aria_size_of_set(count)
@@ -4902,19 +4981,16 @@ fn file_card(ui: &Ui, label: &'static str, rows: Vec<FileRow>, bridge: &Bridge, 
                             .flex_1()
                             .min_w(px(0.))
                             .child(
-                                ui.text(eid(format!("file-title-{key}")), row.title)
+                                ui.text(eid(format!("{key}-title")), row.title)
                                     .font_weight(FontWeight::SEMIBOLD),
                             )
                             .child(
-                                ui.muted(eid(format!("file-detail-{key}")), row.detail)
+                                ui.muted(eid(format!("{key}-detail")), row.detail)
                                     .when(row.warn, |d| d.text_color(t.warn)),
                             ),
                     )
                     .when(!row.when.is_empty(), |d| {
-                        d.child(
-                            ui.muted(eid(format!("file-when-{key}")), row.when)
-                                .flex_none(),
-                        )
+                        d.child(ui.muted(eid(format!("{key}-when")), row.when).flex_none())
                     })
                     .children(action),
             )
@@ -4925,6 +5001,80 @@ fn file_card(ui: &Ui, label: &'static str, rows: Vec<FileRow>, bridge: &Bridge, 
             .id(eid(format!("list-{label}")))
             .role(Role::List)
             .aria_label(label)
+            .children(rows),
+    )
+}
+
+/// The clipboard history, one row each: what was copied, where it came from and
+/// went, and "Copy".
+fn clip_card(
+    ui: &Ui,
+    rows: Vec<ClipRow>,
+    thumbnails: &HashMap<u32, Option<Arc<Image>>>,
+    bridge: &Bridge,
+    live: bool,
+) -> Div {
+    let t = ui.t;
+    let count = rows.len();
+    let rows = rows.into_iter().enumerate().map(|(i, row)| {
+        let key = format!("clip-{}", row.id);
+        let copy = row.copy.map(|command| {
+            let bridge = bridge.clone();
+            ui.button(eid(format!("{key}-copy")), "Copy", Kind::Normal)
+                .aria_label(SharedString::from(format!("Copy again: {}", row.title)))
+                .when(live, |b| b.on_click(move |_, _, _| bridge.run(&command)))
+        });
+        // Its place stays free until the picture is here.
+        let picture = row.thumbnail.then(|| {
+            let image = thumbnails.get(&row.id).cloned().flatten();
+            div()
+                .flex_none()
+                .w(px(120.))
+                .h(px(75.))
+                .rounded(px(5.))
+                .overflow_hidden()
+                .bg(t.side)
+                .children(image.map(|image| img(image).size_full().object_fit(ObjectFit::Contain)))
+        });
+        let problems = row.problems.into_iter().enumerate().map(|(n, why)| {
+            ui.muted(eid(format!("{key}-problem-{n}")), why)
+                .text_color(t.warn)
+        });
+        div()
+            .id(eid(key.clone()))
+            .role(Role::ListItem)
+            .aria_position_in_set(i + 1)
+            .aria_size_of_set(count)
+            .flex()
+            .items_center()
+            .gap(px(16.))
+            .px(px(16.))
+            .py(px(11.))
+            .when(i > 0, |d| d.border_t_1().border_color(t.line))
+            .children(picture)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(
+                        ui.text(eid(format!("{key}-title")), row.title)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .line_clamp(2)
+                            .text_ellipsis(),
+                    )
+                    .child(ui.muted(eid(format!("{key}-detail")), row.detail))
+                    .children(problems),
+            )
+            .child(ui.muted(eid(format!("{key}-when")), row.when).flex_none())
+            .children(copy)
+    });
+    ui.card().child(
+        div()
+            .id("list-copied-rows")
+            .role(Role::List)
+            .aria_label("Copied")
             .children(rows),
     )
 }

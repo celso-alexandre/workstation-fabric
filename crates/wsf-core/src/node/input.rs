@@ -137,6 +137,10 @@ impl Node {
                 };
                 self.inner
                     .stop_transfers(&mut st, incoming, super::files::Stop::Denied);
+                st.clipboard
+                    .stop_clips(super::files::Stop::Denied, |peer, incoming, kind| {
+                        peer == id && incoming && kind == crate::clip::ClipKind::Files
+                    });
             }
             let controlled =
                 matches!(st.ownership, Ownership::ControlledBy { peer, .. } if peer == id);
@@ -274,6 +278,8 @@ impl Inner {
         st.end_displays(Some(peer), "unpaired", DisplayEnd::Unpaired);
         st.end_audio(Some(peer), "unpaired", AudioEnd::Unpaired);
         self.stop_transfers(st, |t| t.peer == peer, super::files::Stop::Unpaired);
+        st.clipboard
+            .stop_clips(super::files::Stop::Unpaired, |p, _, _| p == peer);
         self.forget_clipboard_offer(st, peer);
         let destinations: Vec<_> = (st.layout.listens().iter())
             .filter(|l| l.peer == peer)

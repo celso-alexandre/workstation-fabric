@@ -12,7 +12,7 @@ use crate::{DeviceId, Error, Result};
 pub const ALPN_SESSION: &[u8] = b"wsf/1";
 pub const ALPN_PAIR: &[u8] = b"wsf-pair/1";
 pub const ALPN_MEDIA: &[u8] = b"wsf-media/1";
-pub const PROTOCOL_MINOR: u16 = 3;
+pub const PROTOCOL_MINOR: u16 = 4;
 /// The minor version that added audio streams (`StreamOpen::Audio`).
 pub const AUDIO_MINOR: u16 = 1;
 /// The minor version that added workstation contexts (`StreamOpen::Context`).
@@ -21,6 +21,9 @@ pub const AUDIO_MINOR: u16 = 1;
 pub const CONTEXT_MINOR: u16 = 2;
 /// The minor version that added file transfer (`StreamOpen::File`).
 pub const FILES_MINOR: u16 = 3;
+/// The minor version that added formatted text, images and files on the shared
+/// clipboard (`StreamOpen::Clip`).
+pub const CLIPS_MINOR: u16 = 4;
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Largest accepted frame payload.
@@ -202,6 +205,10 @@ pub enum StreamOpen {
     /// holds. Exactly `size` bytes of the file follow once the receiver
     /// answered [`FileReply::Accepted`].
     File(FileOffer),
+    /// Minor version 4: sent only to a peer for which [`clips_supported`]
+    /// holds. The bytes of all parts follow in order once the receiver
+    /// answered [`ClipReply::Accepted`].
+    Clip(ClipOffer),
 }
 
 /// Whether a peer that announced `peer_minor` in its `Hello` understands
@@ -221,6 +228,12 @@ pub fn contexts_supported(peer_minor: u16) -> bool {
 /// `StreamOpen::File`.
 pub fn files_supported(peer_minor: u16) -> bool {
     peer_minor.min(PROTOCOL_MINOR) >= FILES_MINOR
+}
+
+/// Whether a peer that announced `peer_minor` in its `Hello` understands
+/// `StreamOpen::Clip`.
+pub fn clips_supported(peer_minor: u16) -> bool {
+    peer_minor.min(PROTOCOL_MINOR) >= CLIPS_MINOR
 }
 
 /// Longest file name accepted in an offer, in UTF-8 bytes. A longer one is
@@ -285,7 +298,8 @@ pub enum FileFailure {
     Failed,
 }
 
-/// Application codes of `reset` and `stop_sending` on a file stream.
+/// Application codes of `reset` and `stop_sending` on a file stream and on a
+/// clip stream.
 pub mod file_code {
     use quinn::VarInt;
 
@@ -294,6 +308,110 @@ pub mod file_code {
     /// The end that used it stopped for another reason: the sender's file
     /// changed size or could not be read; the receiver failed or refused.
     pub const FAILED: VarInt = VarInt::from_u32(0x02);
+    /// Clip streams only: the sender has a newer clip.
+    pub const REPLACED: VarInt = VarInt::from_u32(0x03);
+}
+
+/// Sender to receiver: one copy on the clipboard. `clip::check_offer` says
+/// which parts go together. At most 100 names of 200 bytes, so it always fits
+/// [`MAX_FRAME`].
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipOffer {
+    pub parts: Vec<ClipPart>,
+}
+
+/// Without the names of copied files.
+impl std::fmt::Debug for ClipOffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ClipOffer({} parts)", self.parts.len())
+    }
+}
+
+/// `size` bytes of the clip. No `Debug`: it may hold a file name.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClipPart {
+    /// UTF-8 with LF line ends.
+    Text {
+        size: u64,
+    },
+    /// UTF-8: the fragment that was copied, or a whole page.
+    Html {
+        size: u64,
+    },
+    Rtf {
+        size: u64,
+    },
+    Png {
+        size: u64,
+    },
+    /// `name` is untrusted, although the sender makes it a leaf name: the
+    /// receiver makes its own from it.
+    File {
+        name: String,
+        size: u64,
+    },
+}
+
+impl ClipPart {
+    pub fn size(&self) -> u64 {
+        match self {
+            ClipPart::Text { size }
+            | ClipPart::Html { size }
+            | ClipPart::Rtf { size }
+            | ClipPart::Png { size }
+            | ClipPart::File { size, .. } => *size,
+        }
+    }
+}
+
+/// Receiver to sender, the first frame on a clip stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClipReply {
+    Accepted,
+    Rejected(ClipRefusal),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClipRefusal {
+    /// The receiver does not share its clipboard with the sender now.
+    NotAllowed,
+    /// The clip has files, and the sender lacks the `files` permission.
+    FilesNotAllowed,
+    TooLarge,
+    /// The files would leave less free space than the receiver keeps.
+    DiskFull,
+    /// The parts do not go together, or a name is not one.
+    Invalid,
+    Failed,
+}
+
+/// Receiver to sender, the last frame on a clip stream; the receiver then
+/// finishes its side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClipDone {
+    /// It is on the receiver's clipboard.
+    Pasted,
+    /// It arrived, but something newer is on the receiver's clipboard.
+    Kept,
+    Failed(ClipFailure),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClipFailure {
+    /// The receiver's user cancelled it.
+    Cancelled,
+    /// A permission was withdrawn while it ran.
+    NotAllowed,
+    /// A newer clip of the sender came while it ran.
+    Replaced,
+    Stalled,
+    /// More or fewer bytes than offered.
+    WrongSize,
+    /// Text that is not UTF-8, or an image that does not decode.
+    Invalid,
+    /// The receiver could not keep it or put it on its clipboard.
+    WriteFailed,
+    Failed,
 }
 
 /// Requester to receiver; the receiver answers with one [`ContextReply`].
@@ -982,6 +1100,23 @@ mod tests {
                 .unwrap(),
             file
         );
+        // Clips came after files. The largest offer fits a frame.
+        let name = "\u{1F980}".repeat(50);
+        let part = ClipPart::File {
+            name,
+            size: u64::MAX,
+        };
+        let clip = StreamOpen::Clip(ClipOffer {
+            parts: vec![part; crate::clip::MAX_CLIP_FILES],
+        });
+        let bytes = encode_frame(&clip).unwrap();
+        assert_eq!(bytes[4], 6);
+        assert_eq!(
+            read_frame::<StreamOpen, _>(&mut bytes.as_slice())
+                .await
+                .unwrap(),
+            clip
+        );
         // No other input frame passes for a stream's first one.
         for frame in [
             InputFrame::Key {
@@ -1052,6 +1187,8 @@ mod tests {
         assert!(!files_supported(2));
         assert!(files_supported(3));
         assert!(files_supported(9));
+        assert!(!clips_supported(3));
+        assert!(clips_supported(4));
     }
 
     #[test]

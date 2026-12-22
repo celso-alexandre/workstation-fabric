@@ -168,7 +168,8 @@ Items 3 and 7 need two real machines and are validated manually; see
 - Low-latency input channel (QUIC datagrams plus a reliable stream for
   key state) with a sub-second heartbeat.
 - Input latency measurement.
-- Optional clipboard sync for plain text, with per-pair policy.
+- Optional clipboard sync, with per-pair policy: plain text, and since
+  2026-12-22 formatted text, images and files (D75).
 
 ## Phase 3: virtual displays and video
 

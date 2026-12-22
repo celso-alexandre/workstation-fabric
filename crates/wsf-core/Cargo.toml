@@ -14,6 +14,9 @@ bytes = "1.12.2"
 gethostname = "1.1.0"
 mdns-sd = "0.23.0"
 opus-pure = "0.2.6"
+# Images on the shared clipboard, a peer's included (D75); already in the
+# tree through the app (GPUI).
+png = "0.18.1"
 postcard = { version = "1.2.0", features = ["use-std"] }
 quinn = { version = "0.11.12", default-features = false, features = ["rustls-ring", "runtime-tokio"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["ring", "crypto"] }

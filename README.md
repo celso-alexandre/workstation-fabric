@@ -125,7 +125,7 @@ To take the keyboard and mouse back at any time, press **Ctrl+Alt+Shift+F12**
 |---|---|---|
 | Use a monitor here as an extra monitor of the other computer | Add virtual displays | **Devices > Show a display… > A new virtual display** |
 | See a screen the other computer already has | View this PC's screens | **Devices > Show a display…**, then pick the screen |
-| Share the clipboard | Share the clipboard, on both computers | Copy on one, paste on the other |
+| Share the clipboard | Share the clipboard, on both computers. For files also Send files here | Copy text, an image or files (up to 200 MB) on one, paste on the other. **Clipboard** lists the last copies |
 | Hear the other computer | Hear this PC's sound | **Devices > Play its sound here**; volume and mute are on **Sound** |
 | Use the other computer's microphone | Hear this PC's microphone | Turn it on under **Sound** |
 | Send a file | Send files here | **Clipboard > Send a file…**; it lands in Downloads. The page shows the progress and what became of each file |
@@ -149,7 +149,7 @@ computer, turn on **Settings > Start when I sign in**.
 | Show another computer's screens | Yes | Yes | Wayland with an NVIDIA GPU |
 | Show its own screens on another | Yes | Yes | Wayland |
 | Use another computer's monitor as an extra one | No | Yes | GNOME and KDE Plasma on Wayland |
-| Shared clipboard | Yes | Yes | No |
+| Shared clipboard: text, images, files | Yes | Yes | No |
 | Play another computer's sound | Yes | Yes | PipeWire |
 | Send its own sound | Windows 11 | macOS 14.2 or later | PipeWire |
 | Virtual microphone for other apps | No | Yes | PipeWire |
