@@ -750,7 +750,7 @@ fn signing_runs_minisign_per_asset_with_the_password_and_stops_when_it_fails() {
         read(&record.0, "args").lines().collect::<Vec<_>>(),
         expected
     );
-    assert_eq!(read(&record.0, "stdin"), "pass word\n".repeat(9));
+    assert_eq!(read(&record.0, "stdin"), "pass word\n".repeat(assets.len()));
     // A refusal stops at the first asset, with minisign's message.
     fs::remove_file(record.0.join("args")).unwrap();
     let (ok, said) = sign("2");
