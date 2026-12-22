@@ -1554,6 +1554,10 @@ mod tests {
 
     /// The pages share one scrolling element, so its position must not carry over to another page.
     #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "GPUI records element bounds only in debug builds"
+    )]
     fn a_page_opens_at_its_top_and_keeps_its_place_while_it_refreshes(cx: &mut TestAppContext) {
         let store = cx.new(|_| Store::new(Bridge::detached(), None, true));
         // So low that every page is taller than the window, even without a service.
@@ -1593,6 +1597,10 @@ mod tests {
     /// The message about a sent file must never outlive the file: not the text
     /// of the service's reply, and not a result that went well.
     #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "GPUI records element bounds only in debug builds"
+    )]
     fn a_sent_file_is_followed_and_its_message_goes_away(cx: &mut TestAppContext) {
         use wsf_core::files::{Direction, Problem, TransferState, queued_line};
 
@@ -1672,6 +1680,10 @@ mod tests {
     /// The drawing of the monitors computes its own width in pixels: it must end
     /// where the page ends, in a maximized window and in the smallest one.
     #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "GPUI records element bounds only in debug builds"
+    )]
     fn the_drawing_of_the_monitors_is_as_wide_as_the_page(cx: &mut TestAppContext) {
         for width in [2560., 900.] {
             let store = cx.new(|_| {
@@ -1743,6 +1755,10 @@ mod tests {
     /// Access must never look changed before the service changed it: the switch
     /// waits, takes no second click, and shows what the snapshot says.
     #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "GPUI records element bounds only in debug builds"
+    )]
     fn a_permission_waits_for_the_service(cx: &mut TestAppContext) {
         let mac = crate::model::tests::online_mac();
         let id = mac.peer.id;
@@ -1798,6 +1814,10 @@ mod tests {
     /// Tab stays inside an open dialog, Escape closes it, and the focus goes
     /// back to the button that opened it.
     #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "GPUI records element bounds only in debug builds"
+    )]
     fn a_dialog_keeps_the_focus_and_gives_it_back(cx: &mut TestAppContext) {
         let mac = crate::model::tests::online_mac();
         let (store, view, _, cx) = connected(cx, vec![mac], Page::Devices);
@@ -1840,6 +1860,10 @@ mod tests {
     /// One click on the volume sets it, the keys change it in steps, and a
     /// refusal shows the real one again.
     #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "GPUI records element bounds only in debug builds"
+    )]
     fn the_volume_follows_the_hand_and_then_the_service(cx: &mut TestAppContext) {
         use wsf_core::control::AudioInfo;
         let mac = crate::model::tests::online_mac();
@@ -1905,6 +1929,10 @@ mod tests {
 
     /// A placement can be taken back, but only once the service did it.
     #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "GPUI records element bounds only in debug builds"
+    )]
     fn a_placement_offers_the_way_back(cx: &mut TestAppContext) {
         let mut mac = crate::model::tests::online_mac();
         mac.placement = Some(wsf_core::kvm::Side::Left);
@@ -1929,6 +1957,10 @@ mod tests {
     /// A theme picked in the window is there after a restart, and a color that
     /// hides the text is not applied.
     #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "GPUI records element bounds only in debug builds"
+    )]
     fn the_appearance_is_kept_and_stays_readable(cx: &mut TestAppContext) {
         let home = std::env::temp_dir().join(format!("wsf-look-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
@@ -1965,6 +1997,10 @@ mod tests {
     /// A menu works without a mouse, gives the focus back, and its button closes
     /// it instead of opening it again.
     #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "GPUI records element bounds only in debug builds"
+    )]
     fn a_menu_takes_the_arrow_keys_and_closes_from_its_button(cx: &mut TestAppContext) {
         let mac = crate::model::tests::online_mac();
         let (store, view, sent, cx) = connected(cx, vec![mac], Page::Contexts);

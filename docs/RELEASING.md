@@ -535,8 +535,9 @@ On `development`, on an explicit approval that names the version:
 2. `cargo run -p xtask --locked -- version <x.y.z>`; shorten the renamed
    section of `CHANGELOG.md` to brief notes, update
    [PROGRESS.md](PROGRESS.md), and commit.
-3. `scripts/check.sh` on Windows and in Linux, and
-   `scripts/macos-typecheck/run.sh` for the Mac.
+3. `scripts/check.sh` on Windows and in Linux,
+   `cargo test --workspace --locked --release`, which is how the workflow
+   tests, and `scripts/macos-typecheck/run.sh` for the Mac.
 4. `git push origin development`, then `git push origin development:main` (a
    fast-forward). The workflow publishes the release.
 5. A fix goes to `development` with the next patch number, and back to step 2.
