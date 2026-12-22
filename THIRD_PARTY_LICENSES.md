@@ -5823,7 +5823,7 @@ DEALINGS IN THE SOFTWARE.
 
 Used by:
 
-- smallvec 1.16.6
+- smallvec 1.16.7
 
 ````text
 Copyright (c) 2018 The Servo Project Developers
@@ -7567,9 +7567,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 Used by:
 
 - zbus 5.19.0
-- zbus 6.7.0
+- zbus 6.8.0
 - zbus_macros 5.19.0
-- zbus_macros 6.7.0
+- zbus_macros 6.8.0
 - zbus_names 4.3.5
 - zbus_utils 6.2.0
 - zbus_xml 5.2.1
@@ -7893,7 +7893,7 @@ SOFTWARE.
 
 Used by:
 
-- libc 0.2.191
+- libc 0.2.192
 
 ````text
 Copyright (c) The Rust Project Developers
@@ -8126,7 +8126,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 Used by:
 
-- rangemap 1.9.0
+- rangemap 1.10.0
 
 ````text
 Copyright 2019 Jeffrey Parsons
@@ -8385,7 +8385,7 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 
 Used by:
 
-- notify-rust 4.19.0
+- notify-rust 4.19.1
 
 ````text
 MIT License
@@ -9815,7 +9815,7 @@ Used by:
 - lazy_static 1.5.1
 - linux-raw-sys 0.12.1
 - once_cell 1.21.4
-- ordered-stream 0.2.0
+- ordered-stream 0.2.1
 - parking 2.2.1
 - pastey 0.2.3
 - pin-project-internal 1.2.0
