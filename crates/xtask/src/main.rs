@@ -37,9 +37,9 @@ use xtask::{
     check_requirement, check_same_contents, codesign_args, current_version, dmg_attach_args,
     dmg_create_args, downloads, feed_json, find_file, find_marker, icns, ico, installer_name,
     list_files, mac_assets, mac_sign_targets, mac_tar_args, microphone_bundle, missing_files,
-    package_name, packager_config, parse_releases, pkginfo, plan_notes, png_size, release_notes,
-    release_plan, remote_tag, rpm_spec, sign_args, stage, target, usage_plist, utc_day, utc_time,
-    version_line,
+    missing_on_fresh_windows, package_name, packager_config, parse_releases, pkginfo, plan_notes,
+    png_size, release_notes, release_plan, remote_tag, rpm_spec, sign_args, stage, target,
+    usage_plist, utc_day, utc_time, version_line,
 };
 
 fn main() -> ExitCode {
@@ -735,7 +735,8 @@ fn check_unpacked(target: &Target, installer: &Installer, dir: &Path, version: &
 }
 
 /// Checks the program `program` (a path among `files`, relative to `dir`): the marker it finds
-/// holds `kind`, and when it is built for this machine, `--version` prints its version line.
+/// holds `kind`, it needs nothing that a fresh Windows lacks, and when it is built for this
+/// machine, `--version` prints its version line.
 fn check_program(
     dir: &Path,
     program: &str,
@@ -748,8 +749,15 @@ fn check_program(
         format!("{program} has no {MARKER} where it looks for one; the package holds {files:?}.")
     })?;
     check_marker(&read(&dir.join(marker))?, kind)?;
+    let path = dir.join(program);
+    // `--version` cannot tell: the machine that builds has the Visual C++ runtime.
+    let bytes = fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    if let Some(library) = missing_on_fresh_windows(&bytes) {
+        return Err(format!(
+            "{program} needs {library}, which a fresh Windows does not have (.cargo/config.toml)."
+        ));
+    }
     if target.triple == xtask::HOST {
-        let path = dir.join(program);
         let printed = output(&path, &["--version"], dir)?;
         let expected = version_line(program, version);
         if printed.trim() != expected {

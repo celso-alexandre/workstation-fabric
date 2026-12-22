@@ -602,6 +602,20 @@ pub struct Installer {
     pub required: &'static [&'static str],
 }
 
+/// The library of the Visual C++ runtime that `program` loads at its start, if it is a Windows
+/// program that needs one. Windows itself does not bring them (D86).
+pub fn missing_on_fresh_windows(program: &[u8]) -> Option<&'static str> {
+    // As the import table spells them, with the end of the name.
+    [
+        "VCRUNTIME140.dll\0",
+        "VCRUNTIME140_1.dll\0",
+        "MSVCP140.dll\0",
+    ]
+    .into_iter()
+    .find(|name| program.windows(name.len()).any(|w| w == name.as_bytes()))
+    .map(|name| name.trim_end_matches('\0'))
+}
+
 /// The file that tells a copy how it was installed. It holds the kind's word and a newline.
 /// The updater (`crates/wsf-update`) reads it from the places `marker_places` lists.
 pub const MARKER: &str = "install-kind";

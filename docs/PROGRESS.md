@@ -187,6 +187,13 @@ part of `wsf`:
 Not known: whether macOS lists no screen while its displays sleep, and how macOS 27
 treats typed passwords.
 
+## The Windows programs without the Visual C++ runtime (2026-12-22)
+
+On Windows 11 (26100.1742) in a virtual machine without `VCRUNTIME140.dll`, `wsf.exe`
+ended with 0xC0000135 (a library was not found). With the runtime linked in (D86), the
+setup from `xtask installers` installed there without an administrator, and the app
+and its service started. `xtask package` refuses the earlier programs.
+
 ## The Windows lock screen service (2026-12-22)
 
 Built: `wsf lock-screen install` and `remove`, the service and its helper, the hand-over
@@ -201,6 +208,7 @@ Fedora machine's virtual keyboard.
 | Install again over a running one | Replaced and running |
 | Remove | Service, processes and folder gone |
 | The same from Settings in the app (release build) | After No in Windows' question the row says so; after Yes it was installed, and Remove took it away |
+| The setup's uninstaller with the service installed | Asked for an administrator; after Yes the service, both folders and every process were gone |
 | Lock, cross over from Fedora, a key for the picture, the password, Enter | Unlocked; control went on; no key left down |
 | What programs on the unlocked desktop see of it (a low-level keyboard hook) | The key that dismissed the picture, nothing of the password |
 | A question for an administrator while unlocked: Left and Enter, Alt+Y, a click on Yes through the pipe | Nothing arrived, not approved. The same two keys from a system process without the check approved it |
@@ -210,8 +218,7 @@ Fedora machine's virtual keyboard.
 
 The rows about questions ran again with the last build and a program that writes to the
 pipe itself; those about its callers and the approving process ran with a test program
-around an earlier state of the same code. Not tried: the uninstaller's step, a PIN or a
-fingerprint reader, two users signed in at once, a real PC.
+around an earlier state of the same code. Not tried: a PIN or a fingerprint reader, two users signed in at once, a real PC.
 
 ## The installed 0.2.0 in use on Windows (2026-12-21)
 

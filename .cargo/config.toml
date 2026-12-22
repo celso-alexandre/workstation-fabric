@@ -1,0 +1,5 @@
+# The Visual C++ runtime goes into the programs: a fresh Windows does not have
+# its VCRUNTIME140.dll, and without it none of them starts (DECISIONS.md D86).
+# RUSTFLAGS in the environment would replace this; `xtask package` checks.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

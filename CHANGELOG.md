@@ -32,6 +32,8 @@ on a Mac or between two real computers.
 
 ### Fixed
 
+- The app did not start on a PC without Microsoft's Visual C++ runtime, such as a
+  freshly installed Windows. Nothing has to be installed for it any more.
 - A Windows screen saver that asks for the password kept other computers out
   altogether. Taking control or **Wake** now ends it, and the lock screen comes.
 - On sway, Hyprland and similar desktops the display could go dark during a stream or

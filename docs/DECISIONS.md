@@ -3212,3 +3212,22 @@ Rejected:
 
 Would change: a Windows interface for input at the lock screen; a way of asking for an
 administrator that does not run as `consent.exe`, which the helper would have to know.
+
+## D86. The Visual C++ runtime inside the Windows programs (2026-12-22)
+
+Decided on 2026-12-22. `wsf.exe` and `wsf-app.exe` needed `VCRUNTIME140.dll`. Windows
+does not bring it; most PCs have it from some other program, and so has every machine
+that builds a release. On a fresh Windows 11 neither program started.
+
+It is now linked into both (`crt-static` in `.cargo/config.toml`), and the release tool
+refuses a Windows program that names the library.
+
+Rejected:
+
+- The runtime's own setup inside ours: it asks for an administrator, which our setup
+  does not need.
+- The DLL beside the programs: one more file to ship, sign and update, and the copy in
+  Program Files (D85) would need it too.
+
+The cost: a fix of Microsoft's in the runtime reaches users with our next release
+instead of Windows Update. The rest of the C library (`ucrtbase`) goes in with it.
