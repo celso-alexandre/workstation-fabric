@@ -12,8 +12,8 @@ use imp::Native;
 pub struct Tray {
     native: Native,
     shown: Option<Vec<MenuEntry>>,
-    /// The tooltip and the dot shown now.
-    status: Option<(String, bool)>,
+    /// The tooltip and the icon shown now.
+    status: Option<(String, Look)>,
 }
 
 impl Tray {
@@ -35,29 +35,43 @@ impl Tray {
     }
 
     /// The tooltip with the live numbers of transfers, and the dot on the
-    /// icon while one runs. Changes nothing when both are the same.
+    /// icon while one runs. Also draws the icon anew when the scaling of the
+    /// display changed. Changes nothing when all are the same.
     pub fn set_status(&mut self, tooltip: String, dot: bool) {
-        let status = Some((tooltip, dot));
-        if self.status != status {
-            let (tooltip, dot) = status.clone().expect("just set");
-            let icon_changed = self.status.as_ref().is_none_or(|(_, d)| *d != dot);
-            self.native.set_status(&tooltip, dot, icon_changed);
-            self.status = status;
+        let look = Look::now(dot);
+        if self.status.as_ref() != Some(&(tooltip.clone(), look)) {
+            let new = self.status.as_ref().is_none_or(|(_, shown)| *shown != look);
+            self.native.set_status(&tooltip, new.then_some(look));
+            self.status = Some((tooltip, look));
         }
     }
 }
 
-const SIZE: usize = 32;
+/// How the icon is drawn.
+#[derive(Clone, Copy, PartialEq)]
+struct Look {
+    /// The mark of a running file transfer.
+    dot: bool,
+    /// Its side in pixels. Windows shows tray icons at 16 pixels, times the
+    /// scaling of the primary display, and blurs any other size. Linux gets
+    /// several sizes and macOS scales the one it gets.
+    side: usize,
+}
 
-/// The icon, 32x32 RGBA with smoothed edges ([`wsf_app::icon`]), or for a
-/// template image (macOS) its frames and ribbon in black on transparent;
-/// with `dot` the mark of a running file transfer.
-fn icon_rgba(template: bool, dot: bool) -> Vec<u8> {
-    let mut pixels = wsf_app::icon::rgba(SIZE, 0, 4, template);
-    if dot {
-        wsf_app::icon::add_dot(&mut pixels, SIZE, template);
+impl Look {
+    // ponytail: a new scaling shows with the next news from the service, not at once; that would
+    // need tray-icon's hidden window to pass on WM_DPICHANGED.
+    fn now(dot: bool) -> Look {
+        let side = if cfg!(windows) {
+            let screens = wsf_platform::screens().unwrap_or_default();
+            let primary = screens.iter().find(|s| s.primary);
+            let scale = primary.map_or(1000, |s| s.scale_milli as usize);
+            (16 * scale + 500) / 1000
+        } else {
+            32
+        };
+        Look { dot, side }
     }
-    pixels
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -69,7 +83,7 @@ mod imp {
     };
     use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
-    use super::{MenuEntry, SIZE, TrayAction, icon_rgba};
+    use super::{Look, MenuEntry, TrayAction};
 
     /// The actions of the menu shown now, by item id `<generation>:<index>`.
     #[derive(Default)]
@@ -119,9 +133,7 @@ mod imp {
                     }
                 },
             ));
-            let template = cfg!(target_os = "macos");
-            let icon =
-                Icon::from_rgba(icon_rgba(template, false), SIZE as u32, SIZE as u32).ok()?;
+            let icon = draw(Look::now(false))?;
             let builder = TrayIconBuilder::new().with_tooltip("Workstation Fabric");
             // macOS draws a template icon in the menu bar's own colour.
             #[cfg(target_os = "macos")]
@@ -151,20 +163,24 @@ mod imp {
             self.icon.set_menu(Some(Box::new(menu)));
         }
 
-        pub fn set_status(&mut self, tooltip: &str, dot: bool, icon_changed: bool) {
+        pub fn set_status(&mut self, tooltip: &str, look: Option<Look>) {
             let _ = self.icon.set_tooltip(Some(tooltip));
-            if !icon_changed {
-                return;
-            }
-            let template = cfg!(target_os = "macos");
-            let icon = Icon::from_rgba(icon_rgba(template, dot), SIZE as u32, SIZE as u32);
-            if let Ok(icon) = icon {
+            if let Some(icon) = look.and_then(draw) {
                 #[cfg(target_os = "macos")]
                 let _ = self.icon.set_icon_templated(Some(icon));
                 #[cfg(windows)]
                 let _ = self.icon.set_icon(Some(icon));
             }
         }
+    }
+
+    fn draw(Look { dot, side }: Look) -> Option<Icon> {
+        let pixels = if cfg!(target_os = "macos") {
+            wsf_app::icon::menu_bar(side, dot)
+        } else {
+            wsf_app::icon::tray(side, dot)
+        };
+        Icon::from_rgba(pixels, side as u32, side as u32).ok()
     }
 
     /// `&` marks a mnemonic in menu texts.
@@ -218,12 +234,12 @@ mod imp {
     use ksni::blocking::{Handle, TrayMethods};
     use ksni::menu::{CheckmarkItem, StandardItem, SubMenu};
 
-    use super::{MenuEntry, SIZE, TrayAction, icon_rgba};
+    use super::{Look, MenuEntry, TrayAction};
 
     struct Model {
         entries: Vec<MenuEntry>,
         actions: async_channel::Sender<TrayAction>,
-        icon: ksni::Icon,
+        dot: bool,
         tooltip: String,
     }
 
@@ -237,7 +253,10 @@ mod imp {
         }
 
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-            vec![self.icon.clone()]
+            // The usual panel sizes; the desktop picks the nearest one.
+            [16, 22, 24, 32, 48]
+                .map(|side| pixmap(side, self.dot))
+                .to_vec()
         }
 
         fn tool_tip(&self) -> ksni::ToolTip {
@@ -308,7 +327,7 @@ mod imp {
             let model = Model {
                 entries: Vec::new(),
                 actions,
-                icon: pixmap(false),
+                dot: false,
                 tooltip: "Workstation Fabric".into(),
             };
             match model.spawn() {
@@ -325,26 +344,26 @@ mod imp {
             self.0.update(move |model| model.entries = entries);
         }
 
-        pub fn set_status(&mut self, tooltip: &str, dot: bool, _: bool) {
-            let (tooltip, icon) = (tooltip.to_string(), pixmap(dot));
+        pub fn set_status(&mut self, tooltip: &str, look: Option<Look>) {
+            let tooltip = tooltip.to_string();
             self.0.update(move |model| {
                 model.tooltip = tooltip;
-                model.icon = icon;
+                model.dot = look.map_or(model.dot, |look| look.dot);
             });
         }
     }
 
     /// The icon as ksni wants it: ARGB in network byte order.
-    fn pixmap(dot: bool) -> ksni::Icon {
-        let data = icon_rgba(false, dot)
+    fn pixmap(side: usize, dot: bool) -> ksni::Icon {
+        let data = wsf_app::icon::tray(side, dot)
             .as_chunks::<4>()
             .0
             .iter()
             .flat_map(|[r, g, b, a]| [*a, *r, *g, *b])
             .collect();
         ksni::Icon {
-            width: SIZE as i32,
-            height: SIZE as i32,
+            width: side as i32,
+            height: side as i32,
             data,
         }
     }
@@ -352,7 +371,7 @@ mod imp {
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod imp {
-    use super::{MenuEntry, TrayAction};
+    use super::{Look, MenuEntry, TrayAction};
 
     pub struct Native;
 
@@ -363,6 +382,6 @@ mod imp {
 
         pub fn update(&mut self, _: &[MenuEntry]) {}
 
-        pub fn set_status(&mut self, _: &str, _: bool, _: bool) {}
+        pub fn set_status(&mut self, _: &str, _: Option<Look>) {}
     }
 }

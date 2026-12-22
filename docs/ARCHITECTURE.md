@@ -375,9 +375,12 @@ Inside the crate:
   active one ticked, each sends `context switch <id>`, off while an operation
   waits) and "Save current setup…". Menu events reach GPUI through a channel, mapped by
   item id to the menu shown when it was built. A left click on the Windows
-  icon opens the window. The icon is drawn in code;
-  on macOS it is a template image. Linux: a `ksni` tray with the same menu,
-  updated through its handle; without a StatusNotifierWatcher the app logs it
+  icon opens the window. The icon is drawn in code
+  (`icon::tray`), simpler than the app icon: at 16 pixels times the scaling of
+  the primary display on Windows, looked up again with each status from the
+  service, and at five sizes on Linux. On macOS it is a template image of the
+  app icon. Linux: a `ksni` tray with the same menu, updated through its
+  handle; without a StatusNotifierWatcher the app logs it
   and opens its window instead.
 - `main`: arguments (`--home`, `--display`, `--tray`, `--no-focus`), the
   single-instance lock `<home>/app.lock` (a second app sends `raise` through

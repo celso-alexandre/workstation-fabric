@@ -30,6 +30,9 @@ publish a version without a section in this file.
 - After an update the app's window comes back instead of only the tray icon.
 - Windows: the taskbar, the window's title bar and the shortcuts show the app's
   icon instead of a generic one.
+- Windows and Linux: the tray icon is a simpler drawing that fills its place
+  and is sharp at any display scaling. The window's title bar on Windows shows
+  it too. The dot during a file transfer is green.
 - Every page of the app opens at its top instead of where the last one was
   scrolled to.
 - macOS: opening the app again while it runs shows its window, and no longer
