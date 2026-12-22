@@ -11,7 +11,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ashpd::desktop::input_capture::{
     ActivatedBarrier, Barrier, Capabilities, CreateSession2Options, CreateSessionOptions,
@@ -28,7 +28,7 @@ use wsf_core::protocol::ScreenInfo;
 use wsf_core::{Error, Result};
 
 use super::{Ask, Task, Tell};
-use crate::linux::{ask_portal, bus, runtime};
+use crate::linux::{UNLOCKED, ask_portal, bus, runtime};
 use crate::linux_edge::{Edge, outer_lines};
 use crate::linux_state::{
     button_of, mark_primary, read_token, usage_of, wheel_from_pixels, write_token,
@@ -43,6 +43,9 @@ const IDLE: Duration = Duration::from_millis(500);
 const ANSWER: Duration = Duration::from_secs(2);
 /// Before a session that ended is started again.
 const AGAIN: Duration = Duration::from_secs(5);
+/// How long the word that the desktop closed a session may take after the
+/// first sign of it.
+const CLOSED: Duration = Duration::from_secs(1);
 
 fn failed(what: &str, e: impl std::fmt::Display) -> Error {
     Error::Unsupported(format!("InputCapture portal: {what}: {e}"))
@@ -72,66 +75,103 @@ pub fn start(home: &Path, task: Arc<Task>) -> Result<(Tell, JoinHandle<()>)> {
 
 enum End {
     Stopped,
-    /// The desktop ended the session, or something failed.
+    /// The desktop closed the session: the screen was locked, or the user
+    /// wants no more of it.
+    Closed(Error),
     Failed(Error),
+}
+
+/// What is known of the lock of the screen.
+#[derive(Default)]
+struct Lock {
+    is: bool,
+    /// How often it was locked.
+    times: u32,
+    unlocked: Option<Instant>,
+}
+
+impl Lock {
+    fn note(&mut self, is: bool) {
+        self.times += u32::from(is && !self.is);
+        self.unlocked = (!is).then(Instant::now);
+        self.is = is;
+    }
+
+    /// GNOME gives no session while its screen is locked, and forgets the
+    /// stored permission when it is asked for one then.
+    fn is_open(&self) -> bool {
+        !self.is && self.unlocked.is_none_or(|at| at.elapsed() >= UNLOCKED)
+    }
 }
 
 /// Sessions one after the other, until the capture is stopped.
 async fn run(home: PathBuf, task: Arc<Task>, mut asks: mpsc::UnboundedReceiver<Ask>) {
     let mut refused = Vec::new();
+    let mut lock = Lock::default();
     loop {
         // Waits for a reason to ask the user: a device beside this one, and
         // after a refusal another place for it than the one refused.
         let sides = loop {
             let sides = task.crossings(&[]).sides;
-            if !sides.is_empty() && sides != refused {
+            if lock.is_open() && !sides.is_empty() && sides != refused {
                 break sides;
             }
-            if pause(IDLE, &mut asks).await {
+            if pause(IDLE, &mut asks, &mut lock).await {
                 return;
             }
         };
         // The user may leave the question open and stop the program.
         let opened = tokio::select! {
             opened = Capturing::open(&home) => opened,
-            () = stopped(&mut asks) => return,
+            () = stopped(&mut asks, &mut lock) => return,
         };
         let end = match opened {
-            Ok(session) => session.run(&task, &mut asks).await,
+            Ok(session) => session.run(&task, &mut asks, &mut lock).await,
             Err(e) => End::Failed(e),
         };
-        match end {
+        let (why, closed) = match end {
             End::Stopped => return,
-            End::Failed(e) => tracing::warn!("control from this keyboard and mouse ended: {e}"),
-        }
-        // Without a stored permission the desktop would ask again and again
-        // what the user may just have refused.
-        refused = match read_token(&home, TOKEN_FILE) {
-            Some(_) => Vec::new(),
-            None => sides,
+            End::Closed(e) => (e, true),
+            End::Failed(e) => (e, false),
         };
-        if pause(AGAIN, &mut asks).await {
+        // The news of a lock may come after what it does.
+        let (locked, times) = (lock.is, lock.times);
+        if pause(AGAIN, &mut asks, &mut lock).await {
             return;
+        }
+        refused = Vec::new();
+        if locked || lock.times != times {
+            tracing::info!("no control from this keyboard and mouse while the screen is locked");
+        } else if closed {
+            tracing::warn!("the desktop ended control from this keyboard and mouse: {why}");
+            refused = sides;
+        } else {
+            tracing::warn!("control from this keyboard and mouse ended: {why}");
+            // Without a stored permission the desktop would ask again and
+            // again what the user may just have refused.
+            if read_token(&home, TOKEN_FILE).is_none() {
+                refused = sides;
+            }
         }
     }
 }
 
 /// Returns once the capture is stopped.
-async fn stopped(asks: &mut mpsc::UnboundedReceiver<Ask>) {
-    while !matches!(asks.recv().await, Some(Ask::Stop) | None) {}
+async fn stopped(asks: &mut mpsc::UnboundedReceiver<Ask>, lock: &mut Lock) {
+    loop {
+        match asks.recv().await {
+            Some(Ask::Lock(is)) => lock.note(is),
+            Some(Ask::Warp(..)) => {}
+            Some(Ask::Stop) | None => return,
+        }
+    }
 }
 
 /// Waits; `true`: the capture is stopped.
-async fn pause(time: Duration, asks: &mut mpsc::UnboundedReceiver<Ask>) -> bool {
-    let end = tokio::time::sleep(time);
-    tokio::pin!(end);
-    loop {
-        tokio::select! {
-            () = &mut end => return false,
-            ask = asks.recv() => if !matches!(ask, Some(Ask::Warp(..) | Ask::Lock(_))) {
-                return true;
-            },
-        }
+async fn pause(time: Duration, asks: &mut mpsc::UnboundedReceiver<Ask>, lock: &mut Lock) -> bool {
+    tokio::select! {
+        () = tokio::time::sleep(time) => false,
+        () = stopped(asks, lock) => true,
     }
 }
 
@@ -149,8 +189,6 @@ struct Capturing {
     /// The barriers have to be set (again).
     stale: bool,
     enabled: bool,
-    /// The screen is locked.
-    locked: bool,
     /// The number of the running activation.
     activation: Option<u32>,
     /// Scrolled pixels that make no 1/120 notch yet.
@@ -218,17 +256,32 @@ impl Capturing {
             sides: Vec::new(),
             stale: true,
             enabled: false,
-            locked: false,
             activation: None,
             pixels: (0.0, 0.0),
         })
     }
 
-    async fn run(mut self, task: &Task, asks: &mut mpsc::UnboundedReceiver<Ask>) -> End {
+    async fn run(
+        mut self,
+        task: &Task,
+        asks: &mut mpsc::UnboundedReceiver<Ask>,
+        lock: &mut Lock,
+    ) -> End {
         let mut edge = Edge::new(task.lease.clone());
-        let end = match self.serve(&mut edge, task, asks).await {
-            Ok(()) => End::Stopped,
-            Err(e) => End::Failed(e),
+        let session = self.session.clone();
+        let mut closed = match session.receive_closed().await {
+            Ok(closed) => pinned(closed),
+            Err(e) => return End::Failed(failed("no signals", e)),
+        };
+        let end = tokio::select! {
+            end = self.serve(&mut edge, task, asks, lock) => match end {
+                Ok(()) => End::Stopped,
+                Err(e) => match tokio::time::timeout(CLOSED, closed.next()).await {
+                    Ok(_) => End::Closed(e),
+                    Err(_) => End::Failed(e),
+                },
+            },
+            _ = closed.next() => End::Closed(failed("the session ended", "closed")),
         };
         // Whatever ended it, a peer must not keep an input that is gone.
         task.report(edge.taken());
@@ -243,19 +296,19 @@ impl Capturing {
         edge: &mut Edge,
         task: &Task,
         asks: &mut mpsc::UnboundedReceiver<Ask>,
+        lock: &mut Lock,
     ) -> Result<()> {
         let signal = |e| failed("no signals", e);
-        let (portal, session) = (self.portal.clone(), self.session.clone());
+        let portal = self.portal.clone();
         // Each signal is of this session: the connection has no other.
         let mut activated = pinned(portal.receive_activated().await.map_err(signal)?);
         let mut deactivated = pinned(portal.receive_deactivated().await.map_err(signal)?);
         let mut disabled = pinned(portal.receive_disabled().await.map_err(signal)?);
         let mut zones = pinned(portal.receive_zones_changed().await.map_err(signal)?);
-        let mut closed = pinned(session.receive_closed().await.map_err(signal)?);
         let gone = |what: &str| failed("the session ended", what);
         loop {
             if !edge.is_held() {
-                let sides = match self.locked {
+                let sides = match lock.is {
                     true => Vec::new(),
                     false => task.crossings(&self.sides).sides,
                 };
@@ -275,7 +328,7 @@ impl Capturing {
                 ask = asks.recv() => match ask {
                     Some(Ask::Warp(x, y)) => edge.warped((x, y)),
                     Some(Ask::Lock(locked)) => {
-                        self.locked = locked;
+                        lock.note(locked);
                         if locked && edge.is_held() {
                             task.report(edge.taken());
                             self.release(None).await?;
@@ -309,7 +362,6 @@ impl Capturing {
                     signal.ok_or_else(|| gone("the bus closed"))?;
                     self.stale = true;
                 }
-                _ = closed.next() => return Err(gone("the desktop closed it")),
                 () = tokio::time::sleep(next) => {}
             }
             if edge.is_held() {
@@ -454,4 +506,27 @@ impl Capturing {
 
 fn pinned<T>(stream: impl Stream<Item = T>) -> std::pin::Pin<Box<impl Stream<Item = T>>> {
     Box::pin(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// GNOME forgets the stored permission when it is asked during the lock,
+    /// or just after it.
+    #[test]
+    fn a_locked_screen_is_not_asked_for_a_session() {
+        let mut lock = Lock::default();
+        assert!(lock.is_open());
+        lock.note(true);
+        assert!(!lock.is_open());
+        lock.note(false);
+        assert!(!lock.is_open(), "too soon");
+        lock.unlocked = Instant::now().checked_sub(UNLOCKED);
+        assert!(lock.is_open());
+        // Asked for and done are two pieces of news of one lock.
+        lock.note(true);
+        lock.note(true);
+        assert_eq!(lock.times, 2);
+    }
 }

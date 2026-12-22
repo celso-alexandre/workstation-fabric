@@ -36,8 +36,8 @@ pub struct LockWatch {
 }
 
 impl LockWatch {
-    /// Calls `tell` with `true` when the screen is locked and `false` when it
-    /// is not any more.
+    /// Calls `tell` with `true` when the screen is locked, or was already, and
+    /// `false` when it is not any more.
     pub fn start(tell: impl Fn(bool) + Send + 'static) -> std::io::Result<LockWatch> {
         let (stop, mut stopped) = oneshot::channel();
         let thread = std::thread::Builder::new()
@@ -46,11 +46,13 @@ impl LockWatch {
                 let Ok(runtime) = runtime() else { return };
                 runtime.block_on(async {
                     // Kept here: a stream ends with its connection.
-                    let (mut news, _buses) = tokio::select! {
+                    let (mut news, mut is, _buses) = tokio::select! {
                         news = listen() => news,
                         _ = &mut stopped => return,
                     };
-                    let mut is = false;
+                    if is {
+                        tell(true);
+                    }
                     loop {
                         tokio::select! {
                             message = news.next() => match message.as_ref().map(locked) {
@@ -110,9 +112,11 @@ fn after(news: News, is: &mut bool) -> &'static [bool] {
 
 type Signals = SelectAll<BoxStream<'static, Message>>;
 
-/// The signals of both buses, as far as they are there, and the connections.
-async fn listen() -> (Signals, Vec<Connection>) {
+/// The signals of both buses, as far as they are there, whether the screen is
+/// locked now, and the connections.
+async fn listen() -> (Signals, bool, Vec<Connection>) {
     let mut news = SelectAll::new();
+    let mut is = false;
     let mut buses = Vec::new();
     if let Ok(bus) = Connection::session().await {
         for locker in LOCKERS {
@@ -135,23 +139,32 @@ async fn listen() -> (Signals, Vec<Connection>) {
             )
             .await;
         }
+        if let Some(path) = &session {
+            is = property(&bus, path, (SESSION, "LockedHint")).await == Some(true);
+        }
         buses.push(bus);
     }
-    (news, buses)
+    (news, is, buses)
 }
 
 /// This user's graphical session, as logind knows it: `wsf` may run outside of
 /// it, as a service.
 async fn session_path(bus: &Connection) -> Option<String> {
     let user = "/org/freedesktop/login1/user/self";
-    let question = (USER, "Display");
-    let call = bus.call_method(Some(LOGIND), user, Some(PROPERTIES), "Get", &question);
-    let answer = tokio::time::timeout(PORTAL_CHECK, call).await.ok()?.ok()?;
-    let body = answer.body();
-    let display: Variant<'_> = body.deserialize().ok()?;
-    let (_, path): (String, OwnedObjectPath) = display.try_into().ok()?;
+    let (_, path): (String, OwnedObjectPath) = property(bus, user, (USER, "Display")).await?;
     // `/` without one.
     Some(path.to_string()).filter(|path| path.len() > 1)
+}
+
+/// A property of logind's, named by its interface and its name.
+async fn property<T>(bus: &Connection, path: &str, name: (&str, &str)) -> Option<T>
+where
+    T: for<'a> TryFrom<Variant<'a>>,
+{
+    let call = bus.call_method(Some(LOGIND), path, Some(PROPERTIES), "Get", &name);
+    let answer = tokio::time::timeout(PORTAL_CHECK, call).await.ok()?.ok()?;
+    let body = answer.body();
+    body.deserialize::<Variant<'_>>().ok()?.try_into().ok()
 }
 
 fn rule(interface: &'static str, member: &'static str) -> Builder<'static> {

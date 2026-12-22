@@ -63,8 +63,8 @@ use futures_util::StreamExt;
 use reis::ei;
 use reis::event::{Connection as EiConnection, Device, DeviceCapability, EiEvent};
 use reis::tokio::EiConvertEventStream;
-use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::{mpsc, watch};
 use wsf_core::kvm::{InjectEvent, InputInjector};
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::{Error, Result};
@@ -80,6 +80,7 @@ use crate::linux_state::{
     region_screens, session_kind, to_i16, wheel_clicks, write_token, x_button, x_keycode,
 };
 use crate::macos_state::Scroll;
+use capture::lock::LockWatch;
 
 /// Events queued for the portal thread beyond which `inject` fails.
 const INJECT_QUEUE: usize = 1024;
@@ -90,6 +91,14 @@ const EI_READY: Duration = Duration::from_secs(10);
 
 /// How long a portal may take to answer where no user is asked.
 const PORTAL_CHECK: Duration = Duration::from_secs(5);
+
+/// How long the news that the screen was locked may take after a session ended
+/// because of it.
+const LOCK_NEWS: Duration = Duration::from_secs(2);
+
+/// How long after the screen was unlocked a portal is asked again. GNOME
+/// refuses until then, and forgets the stored permission over the question.
+const UNLOCKED: Duration = Duration::from_secs(1);
 
 const NO_PORTAL: &str =
     "this Wayland compositor has no RemoteDesktop portal (GNOME and KDE have one)";
@@ -365,8 +374,8 @@ fn set_session_screens(screens: Option<Regions>) {
         .unwrap_or_else(PoisonError::into_inner) = screens;
 }
 
-/// Clears the session screens when the portal thread ends, panics in
-/// `ashpd` or `reis` included.
+/// Clears the session screens when a session ends, panics in `ashpd` or
+/// `reis` included.
 struct ClearScreensOnExit;
 
 impl Drop for ClearScreensOnExit {
@@ -505,13 +514,10 @@ fn wayland_injector(home: &Path) -> Result<Box<dyn InputInjector>> {
     let home = home.to_path_buf();
     std::thread::Builder::new()
         .name("wsf-portal".into())
-        .spawn(move || {
-            let _clear = ClearScreensOnExit;
-            match runtime() {
-                Ok(rt) => rt.block_on(remote_desktop(&home, rx, ready_tx)),
-                Err(e) => {
-                    let _ = ready_tx.send(Err(e));
-                }
+        .spawn(move || match runtime() {
+            Ok(rt) => rt.block_on(sessions(&home, rx, ready_tx)),
+            Err(e) => {
+                let _ = ready_tx.send(Err(e));
             }
         })?;
     match ready_rx.recv() {
@@ -523,21 +529,81 @@ fn wayland_injector(home: &Path) -> Result<Box<dyn InputInjector>> {
     }
 }
 
-/// The portal thread: starts the session, reports readiness once the EI
-/// devices are there, then forwards events until the injector is dropped
-/// or the compositor ends the session.
-async fn remote_desktop(
+/// The portal thread: one session after the other, until the injector is
+/// dropped. GNOME ends them when the screen is locked, and gives a new one
+/// without a question after that. One that ended otherwise, for instance by
+/// the desktop's own button for it, stays ended.
+async fn sessions(
     home: &Path,
     mut rx: mpsc::Receiver<InjectEvent>,
     ready: std::sync::mpsc::Sender<Result<()>>,
 ) {
-    let (_proxy, session, mut ei) = match start_session(home).await {
-        Ok(started) => started,
+    let (tell, mut locked) = watch::channel(false);
+    let _watch = LockWatch::start(move |is| {
+        tell.send_replace(is);
+    });
+    let first = remote_desktop(home, &mut rx, || drop(ready.send(Ok(())))).await;
+    let mut ended = match first {
+        Ok(ended) => ended,
         Err(e) => {
             let _ = ready.send(Err(e));
             return;
         }
     };
+    while let Some(why) = ended {
+        let by_lock = tokio::time::timeout(LOCK_NEWS, locked.wait_for(|is| *is));
+        if !matches!(idle(&mut rx, by_lock).await, Some(Ok(Ok(_)))) {
+            tracing::warn!("remote desktop session ended: {why}");
+            return;
+        }
+        tracing::info!("no peer controls this device while its screen is locked ({why})");
+        let unlocked = async {
+            while *locked.borrow() {
+                let _ = locked.wait_for(|is| !*is).await;
+                tokio::time::sleep(UNLOCKED).await;
+            }
+        };
+        if idle(&mut rx, unlocked).await.is_none() {
+            return;
+        }
+        ended = match remote_desktop(home, &mut rx, || ()).await {
+            Ok(ended) => ended,
+            Err(e) => {
+                tracing::warn!("no remote desktop session after the screen was locked: {e}");
+                return;
+            }
+        };
+    }
+}
+
+/// Drops the input that arrives before `until` is done: nobody wants it later.
+/// `None`: the injector was dropped.
+async fn idle<T>(
+    rx: &mut mpsc::Receiver<InjectEvent>,
+    until: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::pin!(until);
+    loop {
+        tokio::select! {
+            done = &mut until => return Some(done),
+            event = rx.recv() => { event?; }
+        }
+    }
+}
+
+/// Starts a session, calls `ready` once the EI devices are there, then
+/// forwards events until the injector is dropped (`None`) or the compositor
+/// ends the session (`Some`, why). An error: it did not come to `ready`.
+async fn remote_desktop(
+    home: &Path,
+    rx: &mut mpsc::Receiver<InjectEvent>,
+    ready: impl FnOnce(),
+) -> Result<Option<Error>> {
+    let Some(started) = idle(rx, start_session(home)).await else {
+        return Ok(None);
+    };
+    let (_proxy, session, mut ei) = started?;
+    let _clear = ClearScreensOnExit;
     let mut ready = Some(ready);
     let deadline = tokio::time::sleep(EI_READY);
     tokio::pin!(deadline);
@@ -567,17 +633,14 @@ async fn remote_desktop(
         if ei.ready()
             && let Some(ready) = ready.take()
         {
-            let _ = ready.send(Ok(()));
+            ready();
         }
     };
-    match (ready, ended) {
-        (Some(ready), Some(e)) => {
-            let _ = ready.send(Err(e));
-        }
-        (None, Some(e)) => tracing::warn!("remote desktop session ended: {e}"),
-        _ => {}
-    }
     let _ = session.close().await;
+    match (ready, ended) {
+        (Some(_), Some(e)) => Err(e),
+        (_, ended) => Ok(ended),
+    }
 }
 
 type Started = (RemoteDesktop, Session<RemoteDesktop>, Ei);

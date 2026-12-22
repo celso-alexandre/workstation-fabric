@@ -6,7 +6,7 @@
 //! window that shows a peer's screen gets its input like any other (`picture`).
 
 mod layer;
-mod lock;
+pub(super) mod lock;
 pub(super) mod picture;
 mod portal;
 mod x11;
@@ -114,7 +114,7 @@ impl Capture {
         });
         let (at_edges, (tell, thread)) = match session() {
             Some(SessionKind::X11) => (false, x11::start(task.clone())?),
-            Some(SessionKind::Wayland) if portal::available() => {
+            Some(SessionKind::Wayland) if !hyprland() && portal::available() => {
                 (true, portal::start(home, task.clone())?)
             }
             Some(SessionKind::Wayland) => (true, layer::start(task.clone())?),
@@ -157,6 +157,14 @@ impl Drop for Capture {
             let _ = thread.join();
         }
     }
+}
+
+/// A Hyprland with the portal makes a new EI keyboard in it whenever
+/// another keyboard is used, the virtual one of `wsf` included, and does not
+/// start it before the next capture: until then every key is lost, the
+/// emergency hotkey too (seen on 0.57.2). The strips do not have that.
+fn hyprland() -> bool {
+    std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
 }
 
 /// Moves the local cursor: at once on X11, on Wayland when the compositor
