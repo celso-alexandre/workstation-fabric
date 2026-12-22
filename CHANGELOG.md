@@ -36,6 +36,8 @@ publish a version without a section in this file.
   adds a second Dock icon for the background service.
 - macOS: the app's icon no longer shows as colored noise at small sizes, for
   example in System Settings.
+- Every page of the app has the same width. In a wide window, Devices,
+  Arrangement and Diagnostics no longer stretch across all of it.
 
 ## [0.2.0] - 2026-12-22
 

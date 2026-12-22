@@ -3395,7 +3395,7 @@ pub fn limit_detail() -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::net::SocketAddr;
     use wsf_core::PairedPeer;
@@ -3656,7 +3656,7 @@ mod tests {
         }
     }
 
-    fn snapshot(peers: Vec<PeerInfo>) -> Snapshot {
+    pub(crate) fn snapshot(peers: Vec<PeerInfo>) -> Snapshot {
         Snapshot {
             device: DeviceInfo {
                 id: DeviceId([1; 32]),

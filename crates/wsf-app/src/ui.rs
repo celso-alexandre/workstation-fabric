@@ -32,6 +32,11 @@ use crate::model::{
     self, Command, DisplayRow, LineFilter, NameFor, ShowWhat, StartAtSignIn, Status,
 };
 
+/// The widest a page gets, the same for all of them: a page sets no width of its own.
+const PAGE_WIDTH: f32 = 860.;
+const PAGE_PADDING: f32 = 26.;
+const RAIL_WIDTH: f32 = 196.;
+
 actions!(wsf_app, [FocusNext, FocusPrev]);
 
 /// Tab and Shift+Tab move the focus through the window.
@@ -1518,10 +1523,15 @@ impl Render for MainWindow {
             .h_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .px(px(26.))
+            .px(px(PAGE_PADDING))
             .py(px(22.))
-            .children(self.banners(&ui, cx))
-            .child(page);
+            .child(
+                div()
+                    .debug_selector(|| "page".into())
+                    .max_w(px(PAGE_WIDTH))
+                    .children(self.banners(&ui, cx))
+                    .child(page),
+            );
         div()
             .id("root")
             .role(Role::Application)
@@ -1596,7 +1606,7 @@ impl MainWindow {
             .role(Role::TabList)
             .aria_label("Pages")
             .flex_none()
-            .w(px(196.))
+            .w(px(RAIL_WIDTH))
             .h_full()
             .flex()
             .flex_col()
@@ -2285,7 +2295,6 @@ impl MainWindow {
             return div()
                 .flex()
                 .flex_col()
-                .max_w(px(760.))
                 .child(title)
                 .child(
                     ui.text("no-data", "Waiting for the background service.")
@@ -2436,7 +2445,6 @@ impl MainWindow {
         div()
             .flex()
             .flex_col()
-            .max_w(px(760.))
             .child(title)
             .child(
                 ui.muted("settings-sub", format!("For this {kind}."))
@@ -2654,12 +2662,14 @@ impl MainWindow {
         let os = std::env::consts::OS;
         let kind = model::device_kind(os);
 
-        // The content column: the window less the rail and the padding.
-        let width = (f32::from(window.viewport_size().width) - 196. - 52.).max(420.);
+        // As wide as the page: the window less the rail and the padding, up to the limit.
+        let width = (f32::from(window.viewport_size().width) - RAIL_WIDTH - 2. * PAGE_PADDING)
+            .clamp(420., PAGE_WIDTH);
         let height = 240.;
         let c = model::canvas(&s, width, height);
         let canvas = div()
             .id("canvas")
+            .debug_selector(|| "canvas".into())
             .role(Role::Group)
             .aria_label(SharedString::from(format!(
                 "Monitors of this {kind} and the devices beside them"
@@ -2954,7 +2964,6 @@ impl MainWindow {
         div()
             .flex()
             .flex_col()
-            .max_w(px(860.))
             .child(header)
             .children(chooser)
             .child(ui.label("shown-label", "Shown here"))
@@ -3126,7 +3135,6 @@ impl MainWindow {
         div()
             .flex()
             .flex_col()
-            .max_w(px(860.))
             .child(ui.heading("page-title", "Sound", 1))
             .child(
                 ui.muted(
@@ -3257,7 +3265,6 @@ impl MainWindow {
         div()
             .flex()
             .flex_col()
-            .max_w(px(860.))
             .child(header)
             .children(save_row)
             .children(busy)
@@ -4449,13 +4456,12 @@ impl MainWindow {
             )
             .child(selector);
 
-        let presets = div().flex().flex_wrap().gap(px(10.)).mt(px(14.)).children(
+        let presets = div().grid().grid_cols(3).gap(px(10.)).mt(px(14.)).children(
             model::preset_rows(&s, id)
                 .into_iter()
                 .enumerate()
                 .map(|(i, row)| {
                     ui.check(eid(format!("preset-{i}")), row.title, row.detail, row.on)
-                        .w(px(250.))
                         .when(live, |d| d.on_click(on_run(&bridge, row.toggle)))
                 }),
         );
@@ -4570,7 +4576,6 @@ impl MainWindow {
         div()
             .flex()
             .flex_col()
-            .max_w(px(860.))
             .child(header)
             .child(presets)
             .child(
@@ -5089,5 +5094,29 @@ mod tests {
             assert!(v.scroll.max_offset().y >= px(20.));
         });
         assert_eq!(top(cx), px(0.));
+    }
+
+    /// The drawing of the monitors computes its own width in pixels: it must end
+    /// where the page ends, in a maximized window and in the smallest one.
+    #[gpui::test]
+    fn the_drawing_of_the_monitors_is_as_wide_as_the_page(cx: &mut TestAppContext) {
+        for width in [2560., 900.] {
+            let store = cx.new(|_| {
+                let mut store = Store::new(Bridge::detached(), None, true);
+                let snapshot = crate::model::tests::snapshot(Vec::new());
+                store.apply(FromService::Snapshot(Box::new(snapshot)));
+                store
+            });
+            let window = cx.open_window(size(px(width), px(720.)), |window, cx| {
+                let mut view = MainWindow::new(store, window, cx);
+                view.show(Page::Arrangement, true);
+                view
+            });
+            let cx = &mut VisualTestContext::from_window(window.into(), cx);
+            cx.run_until_parked();
+            let page = cx.debug_bounds("page").unwrap();
+            let canvas = cx.debug_bounds("canvas").unwrap();
+            assert_eq!((canvas.left(), canvas.right()), (page.left(), page.right()));
+        }
     }
 }
