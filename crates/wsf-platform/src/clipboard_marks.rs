@@ -42,6 +42,14 @@ pub fn macos_secret<'a>(types: impl IntoIterator<Item = &'a str>) -> bool {
     types.into_iter().any(|t| MACOS_MARKS.contains(&t))
 }
 
+/// What KDE's Klipper looks at, set by password managers on Linux (KeePassXC among them).
+pub const KDE_MARK: &str = "x-kde-passwordManagerHint";
+
+/// Whether that mark, with its data (`None` when it could not be read), means secret.
+pub fn kde_secret(data: Option<&[u8]>) -> bool {
+    data.is_none_or(|data| data.trim_ascii() == b"secret")
+}
+
 /// Windows text as the core passes it: line ends LF.
 pub fn to_lf(text: &str) -> String {
     text.replace("\r\n", "\n")

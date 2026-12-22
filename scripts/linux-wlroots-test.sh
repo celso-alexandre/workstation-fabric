@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Runs the compositor tests of wsf-platform against private headless
-# compositors: sway for the wlroots virtual pointer and keyboard and for
-# window placement, then, if WSF_KWIN_PREFIX is set, KWin for placement
-# through its scripts. Each compositor gets a runtime folder of its own,
+# compositors: sway for the wlroots virtual pointer and keyboard, window
+# placement and the clipboard, an X server without a screen (Xvfb) for the
+# clipboard, then, if WSF_KWIN_PREFIX is set, KWin for placement through its
+# scripts and the clipboard. Each compositor gets a runtime folder of its own,
 # the headless backend, no input devices and no Xwayland; WAYLAND_DISPLAY,
 # DISPLAY and the other session variables are unset before it starts, so
 # nothing reaches the desktop this runs on (WSLg included). The script
 # stops if the socket it would use is outside its own folder.
 # Uses the installed sway (and kwin_wayland), or those of packages unpacked
-# with `dpkg -x` into the folders that WSF_SWAY_PREFIX and WSF_KWIN_PREFIX
-# name. KWin also needs dbus-run-session, for a private session bus.
+# with `dpkg -x` into the folders that WSF_SWAY_PREFIX, WSF_XVFB_PREFIX and
+# WSF_KWIN_PREFIX name. KWin also needs dbus-run-session, for a private session bus.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -82,6 +83,46 @@ socket=$(ls "$home"/sway-ipc.*.sock | head -1)
 own_socket "$socket"
 WAYLAND_DISPLAY=$display SWAYSOCK=$socket XDG_SESSION_TYPE=wayland WSF_WLROOTS_TESTS=1 WSF_SWAY_PID=$pid \
   run linux::compositor_tests::wlroots_sway_injects_and_places
+WAYLAND_DISPLAY=$display XDG_SESSION_TYPE=wayland WSF_CLIPBOARD_TESTS=1 \
+  run linux::clipboard::tests::two_programs_share_the_clipboard
+stop
+unset LD_LIBRARY_PATH
+
+# An X server without a screen, for the clipboard in X11 sessions.
+fresh
+if [ -n "${WSF_XVFB_PREFIX:-}" ]; then
+  export LD_LIBRARY_PATH=$WSF_XVFB_PREFIX/usr/lib/$(uname -m)-linux-gnu
+  xvfb=$WSF_XVFB_PREFIX/usr/bin/Xvfb
+else
+  xvfb=$(command -v Xvfb || true)
+fi
+if [ -n "$xvfb" ]; then
+  # In a mount namespace whose folder of X sockets is its own, so it meets no
+  # other X server. It picks a display number itself and writes it down.
+  cat >"$home/x11.sh" <<'INNER'
+set -euo pipefail
+mkdir -p /tmp/.X11-unix
+mount -t tmpfs tmpfs /tmp/.X11-unix
+# The X server starts /usr/bin/xkbcomp, wherever it was unpacked itself.
+[ -z "${WSF_XVFB_PREFIX:-}" ] ||
+  mount -t overlay overlay -o "lowerdir=$WSF_XVFB_PREFIX/usr/bin:/usr/bin" /usr/bin
+"$XVFB" -displayfd 3 -nolisten tcp -screen 0 1280x720x24 3>"$XDG_RUNTIME_DIR/display" \
+  >"$XDG_RUNTIME_DIR/xvfb.log" 2>&1 &
+xvfb=$!
+for _ in $(seq 100); do [ -s "$XDG_RUNTIME_DIR/display" ] && break; sleep 0.1; done
+status=0
+DISPLAY=:$(cat "$XDG_RUNTIME_DIR/display") XDG_SESSION_TYPE=x11 WSF_CLIPBOARD_TESTS=1 LD_LIBRARY_PATH= \
+  timeout 120 "$TEST" --ignored --exact --nocapture \
+  linux::clipboard::tests::two_programs_share_the_clipboard || status=$?
+kill "$xvfb" 2>/dev/null || true
+wait "$xvfb" || true
+[ "$status" -eq 0 ] || tail -20 "$XDG_RUNTIME_DIR/xvfb.log"
+exit "$status"
+INNER
+  XVFB=$xvfb TEST=$test unshare --user --map-root-user --mount bash "$home/x11.sh"
+else
+  echo "X11 skipped (install xvfb or set WSF_XVFB_PREFIX)"
+fi
 stop
 unset LD_LIBRARY_PATH
 
@@ -112,6 +153,9 @@ status=0
 WAYLAND_DISPLAY=wsf-kwin XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE KDE_SESSION_VERSION=6 WSF_KWIN_TESTS=1 \
   LD_LIBRARY_PATH= timeout 120 "$TEST" --ignored --exact --nocapture \
   linux::compositor_tests::kwin_places_windows || status=$?
+WAYLAND_DISPLAY=wsf-kwin XDG_SESSION_TYPE=wayland WSF_CLIPBOARD_TESTS=1 LD_LIBRARY_PATH= \
+  timeout 120 "$TEST" --ignored --exact --nocapture \
+  linux::clipboard::tests::two_programs_share_the_clipboard || status=$?
 kill "$kwin"
 wait "$kwin" || true
 [ "$status" -eq 0 ] || cat "$XDG_RUNTIME_DIR/kwin.log"
