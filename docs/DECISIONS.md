@@ -1862,9 +1862,10 @@ that picks it as the default.
 
 ## D56. The macOS virtual microphone: a loopback AudioServerPlugIn in Rust (2026-12-20)
 
-Decided without review on 2026-12-20. Nothing here has run on a Mac: the
-plug-in, `wsf`'s side and the install are type-checked from Windows, their
-pure parts tested on every OS.
+Decided without review on 2026-12-20, when nothing here had run on a Mac. On
+2026-12-22 it worked on one: `coreaudiod` loaded the plug-in from a release,
+signed with the project's certificate, and a Slack huddle listed the device and
+heard a PC's microphone through it.
 
 1. **A loopback device, so Core Audio is the channel between `wsf` and the
    plug-in.** The plug-in publishes one device, "Workstation Fabric
@@ -1956,7 +1957,8 @@ pure parts tested on every OS.
    certificate under its own identifier, and `mac-check` checks its
    designated requirement like the others'. The release workflow needed no
    change: `cargo build --workspace` builds the `cdylib`.
-7. **Unverified until it runs on a Mac:** whether `coreaudiod` loads a
+7. **Unverified when it was decided** (the first three answered on one Mac on
+   2026-12-22, see above): whether `coreaudiod` loads a
    plug-in signed with a certificate it does not trust (a report says that
    `amfid` rejects ad hoc signed HAL bundles on macOS 15, before any of its
    code runs); whether it loads a `cdylib` (a Mach-O dylib, where Xcode makes

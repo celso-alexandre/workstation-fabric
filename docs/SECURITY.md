@@ -802,9 +802,10 @@ never been loaded.
   microphone never hears its own voice back.
 - **Signing.** In a release the bundle is signed with the project's own
   certificate (D41, decision 8) under the identifier
-  `workstation-fabric.microphone`. Whether `coreaudiod` loads a plug-in signed
-  with a certificate it does not trust is not known: a report says that
-  `amfid` rejects ad hoc signed HAL plug-ins on macOS 15.
+  `workstation-fabric.microphone`. `coreaudiod` on the test Mac loads it
+  although it does not trust that certificate (2026-12-22). Other macOS versions
+  are untested: a report says that `amfid` rejects ad hoc signed HAL plug-ins on
+  macOS 15.
 
 ### Decoding audio from peers
 

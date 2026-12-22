@@ -56,17 +56,18 @@ Windows PC, key maps, locking, pairing and reconnection.
   the AppImage or the app bundle swap, with the macOS grants kept. The Windows
   setup updated the PC to 0.2.0.
 - Sound on every OS (D50), except a Mac's sound played on Windows, which
-  works since D73: WASAPI process loopback and microphone on Windows; the
-  microphone and output on macOS, and its own speakers staying silent while
-  it is heard (D73); PipeWire output, microphone and per-application system
-  sound on Linux (D54).
+  works since D73, and the PC's microphone in a call on the Mac, which worked on
+  2026-12-22: WASAPI process loopback on Windows; the microphone and the
+  speakers as output on macOS, and its own speakers staying silent while it is
+  heard (D73); PipeWire output, microphone and per-application system sound on
+  Linux (D54).
 - Sound between two machines: how long the delay is, drift over hours, the
   echo guard (D53) in practice, the permission prompts macOS shows.
-- The virtual microphones: the PipeWire source on a desktop with call apps
-  (D55); the macOS plug-in (D56), which `coreaudiod` has never loaded, with
-  the project's own signature, its administrator prompt and its device in a
-  meeting app.
-- The Sound page and the tray's sound entries: never clicked.
+- The Linux virtual microphone: the PipeWire source on a desktop with call apps
+  (D55). The macOS one (D56) worked in a Slack huddle on 2026-12-22; its Update
+  and Remove, other call apps and long calls have not been tried.
+- The tray's sound entries: never clicked. The Sound page was used on both the
+  PC and the Mac on 2026-12-22.
 - Contexts between two machines (D58 to D60): save, switch, rename and
   delete across devices, the clipboard pause.
 - The app's Contexts page and the tray's Contexts menu (D61) on any OS,
@@ -637,18 +638,17 @@ fixed the same way:
 
 D48 to D56. The core, the node, the console, the app with its Sound page,
 the audio threads, destinations, the echo guard, an adapter per OS and the
-virtual microphones of Linux and macOS. Nothing has played or recorded a
-sound on a real machine: the Windows
-adapter is compiled, the macOS one type-checked, and the Linux one ran
-against a private PipeWire daemon without devices. The tests below ran on
+virtual microphones of Linux and macOS. When the tests below were written,
+nothing had played or recorded a sound on a real machine; what has since is in
+the last row, "Two real machines". The Linux adapter ran only against a private
+PipeWire daemon without devices. The tests ran on
 Windows and in WSL2 (Ubuntu 26.04) on 2026-12-20; macOS is type-checked only.
 The rows of D51 to D53 ran on Windows; in WSL2 that code was compiled and the
 Sound page rendered offscreen, and the Linux gate runs the rest.
 Linux system sound (D54) and the Linux virtual microphone (D55) ran against
-private PipeWire daemons in WSL2 on 2026-12-20, never on a desktop. The
-macOS virtual microphone (D56) is type-checked, its pure parts tested on
-every OS. "Never run on real hardware" above lists what real use has to
-show.
+private PipeWire daemons in WSL2 on 2026-12-20, never on a desktop. The pure
+parts of the macOS virtual microphone (D56) are tested on every OS. "Never run
+on real hardware" above lists what real use has to show.
 
 | Item | Status | Evidence |
 |---|---|---|
@@ -671,15 +671,15 @@ show.
 | Linux virtual microphone and the microphone loop check (D55) | Done in simulation | Private daemon: the node `wsf-virtual-microphone` appears as `Audio/Source` with `priority.session` −1; no frame filled in 1 s while nobody recorded, then a separate client that recorded it got its 1 kHz at 0.2000 (0.2 fed); 20 opened and closed left no file or thread behind; with the default source set to it, the microphone capture ended with "the default microphone is this device's virtual microphone" |
 | Sound page in the app, tray volume and microphone entries (D51) | Unit-tested | Model tests of the rows (online first, sound and microphone), their states in plain words, volume steps of 10, mute, "Play on" shown and locked by the virtual microphone's status, who hears this device, what it can do, the tray's checks and volume submenu, and the console lines each sends. Rendered offscreen in WSL2, light and dark, with a sound playing, a microphone held by the echo guard, a stream heard by a peer and a ready virtual microphone (`render_pages`); the window was not opened |
 | Playback thread and ring (D52) | Done in simulation | Unit tests in virtual time: through the ring the tone starts 20 to 25 ms later than when the callback mixed itself, which is what the ring holds (D73); no gap at the start or while the thread keeps up, 7 or 8 gaps for ten calls while it stalls; after a change of format 30 ms of silence, then the tone at the new rate at over 30 dB. Every loopback test plays through it |
-| Capture hand-offs by polling, the Windows passthrough (D52) | Unit-tested | The hand-off thread's tests (every sample through, silence for a quiet device, a panic is a failure) and a passthrough that makes up nothing. The Windows capture path is compiled, never run |
+| Capture hand-offs by polling, the Windows passthrough (D52) | Unit-tested | The hand-off thread's tests (every sample through, silence for a quiet device, a panic is a failure) and a passthrough that makes up nothing. The Windows capture path carried a microphone on 2026-12-22 ("Two real machines" below) |
 | macOS device listeners as blocks on a serial queue, drained at teardown (D50 point 3 as amended) | Type-checked | `scripts/macos-typecheck/run.sh` |
 | Destinations and the virtual microphone in the core (D51) | Done in simulation | Loopback tests with the synthetic host: a sound on the virtual microphone and none on the speakers; moved to the speakers with its volume and mute; the virtual microphone kept open while its listen is refused, closed with the unlisten; asking for it where it is not ready fails with the reason and stores nothing. A `layout.json` without destinations loads as speakers |
 | Echo guard (D53) | Done in simulation | Unit test of the rule; loopback tests: a listen of a peer's microphone waits ("would make a loop") while that peer hears this microphone, the peer captures nothing for it, and it plays once the other listen ends; listens of each other's microphone stored before connecting: exactly one plays and the other waits; after a reconnection one direction plays again; a sound and a microphone in opposite directions both play |
-| macOS virtual microphone: the plug-in `crates/wsf-microphone`, a loopback device (D56) | Type-checked | Unit tests on every OS of its `model`: the ring by sample time (reads back across its end and before 0, silence for unwritten frames, frames of another lap and after a clear, writes far ahead and behind, more frames than it holds refused), the clock (500 host ticks per frame on Apple silicon's timebase, one zero time stamp per ring, a day later still on whole rings), the factory's type and the interfaces it answers, the IO operations it does, and the property table (which object answers which selector in each scope, the object tree, owned objects by class, input a default device and output never, 48 kHz only, sizes, lists cut to whole items, short buffers refused, nothing settable). Its codes and hand-written structs are checked at compile time against `objc2-core-audio` (macOS type-check). `coreaudiod` has never loaded it |
-| macOS virtual microphone: `wsf`'s side (D56) | Type-checked | `virtual_microphone()` is ready while the HAL has the device's UID; the virtual microphone plays into the device's output through the output path; the microphone refuses a default input that is the device. Never run |
-| macOS virtual microphone: Install, Update and Remove on the Sound page; packaging and signing (D56) | Unit-tested | Tests on every OS of the command and its quoting for AppleScript and the shell (a path with quotes, a backslash, `$` and backticks), relative paths and control characters refused, the offers by version, the prompt's messages, where the bundles are, and the Sound page's row. xtask tests of the bundle's `Info.plist`, its files in the archive and both installers, the plug-in signed first with its own identifier. The administrator prompt, `coreaudiod`'s restart, `xtask package`, `installers`, `mac-sign` and `mac-check` with the plug-in, and the release workflow have not run |
-| Virtual microphone on a real OS | Linux done in simulation (D55), macOS type-checked (D56), Windows not offered | Windows: unsupported, it needs a signed audio driver. Linux: a PipeWire source node, macOS: a plug-in (rows above) |
-| Two real machines | A Mac's sound on the Windows PC works | 2026-12-21, a MacBook on Wi-Fi and the wired PC, music. 0.2.0 on both: choppy, 547 of 1829 frames late in 18 s. The fix of D73 on the PC, 0.2.0 on the Mac: 0 of 25,990 late (music and pauses), no gap, and it sounded clean. The rest is in "Never run on real hardware" above |
+| macOS virtual microphone: the plug-in `crates/wsf-microphone`, a loopback device (D56) | Works on the test Mac | Unit tests on every OS of its `model`: the ring by sample time (reads back across its end and before 0, silence for unwritten frames, frames of another lap and after a clear, writes far ahead and behind, more frames than it holds refused), the clock (500 host ticks per frame on Apple silicon's timebase, one zero time stamp per ring, a day later still on whole rings), the factory's type and the interfaces it answers, the IO operations it does, and the property table (which object answers which selector in each scope, the object tree, owned objects by class, input a default device and output never, 48 kHz only, sizes, lists cut to whole items, short buffers refused, nothing settable). Its codes and hand-written structs are checked at compile time against `objc2-core-audio` (macOS type-check). `coreaudiod` loaded it on 2026-12-22 ("Two real machines" below) |
+| macOS virtual microphone: `wsf`'s side (D56) | Works on the test Mac | `virtual_microphone()` is ready while the HAL has the device's UID; the virtual microphone plays into the device's output through the output path; the microphone refuses a default input that is the device; that refusal has not been seen |
+| macOS virtual microphone: Install, Update and Remove on the Sound page; packaging and signing (D56) | Install works on the test Mac | Tests on every OS of the command and its quoting for AppleScript and the shell (a path with quotes, a backslash, `$` and backticks), relative paths and control characters refused, the offers by version, the prompt's messages, where the bundles are, and the Sound page's row. xtask tests of the bundle's `Info.plist`, its files in the archive and both installers, the plug-in signed first with its own identifier. A release build was installed on the test Mac by 2026-12-22. Update and Remove have not been tried there |
+| Virtual microphone on a real OS | macOS works in a Slack huddle (D56), Linux done in simulation (D55), Windows not offered | Windows: unsupported, it needs a signed audio driver. Linux: a PipeWire source node, macOS: a plug-in (rows above) |
+| Two real machines | A Mac's sound on the Windows PC and the PC's microphone in a call on the Mac work | 2026-12-21, a MacBook on Wi-Fi and the wired PC, music. 0.2.0 on both: choppy, 547 of 1829 frames late in 18 s. The fix of D73 on the PC, 0.2.0 on the Mac: 0 of 25,990 late (music and pauses), no gap, and it sounded clean. 2026-12-22, the same two machines, 0.3.0 on the PC (the Mac's version was not noted): the PC's microphone played on the Mac's virtual microphone, a Slack huddle on the Mac offered "Workstation Fabric Microphone" and heard it well, while the Mac's sound was set to play on the PC. No delay, gap or drift was measured. The rest is in "Never run on real hardware" above |
 
 Each test above except the console test was seen to fail with its logic
 broken (a check removed, a sign flipped, a gain or a bound changed) on
@@ -757,16 +757,12 @@ Four codes or sizes changed by hand failed the macOS type-check against
   downstream of `wsf` keeps its links for one turn of PipeWire's loop; a
   link that fails after it was made is not retried. Sandboxed packages, and
   desktop session managers other than WirePlumber 0.5, are untested.
-- macOS virtual microphone (D56), unverified until it runs on a Mac: whether
-  `coreaudiod` loads a plug-in signed with the project's certificate, which it
-  does not trust (a report says `amfid` rejects ad hoc signed HAL plug-ins on
-  macOS 15), and a `cdylib` rather than a bundle Xcode makes; whether a
-  meeting app lists and records the device; whether its clock and ring work;
-  the administrator prompt and the restart of `coreaudiod`. Any local
+- macOS virtual microphone (D56): on the test Mac `coreaudiod` loads the plug-in
+  signed with the project's certificate, and Slack lists and records the device
+  (2026-12-22). Open: other macOS versions (a report says `amfid` rejects ad hoc
+  signed HAL plug-ins on macOS 15), other call apps, Update and Remove, and
+  whether its clock and ring stay free of gaps in a long call. Any local
   application can read and write the device, as with any virtual cable.
-  The bundle sits in the app's `Contents/Resources`, where Apple's signing
-  guidance expects data rather than code; whether `codesign --verify
-  --strict` and Gatekeeper accept the signed app with it there is unseen.
 - Asked by the review of the adapters, open until real use shows it: which
   program macOS names in its prompts when the app starts `wsf service`
   through launchd; the units of WASAPI's device position under process loopback;

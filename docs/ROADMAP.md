@@ -39,8 +39,9 @@ feature is reachable from the app.
    hardware (D48 to D56): the audio core, streams between nodes, adapters
    per OS, the Sound page, the audio threads, the echo guard, Linux system
    sound per application, and virtual microphones on Linux (a PipeWire
-   source) and macOS (a plug-in the app installs). Nothing of it has played
-   a sound on a real machine yet.
+   source) and macOS (a plug-in the app installs). Between a real PC and Mac,
+   the Mac's sound on the PC (2026-12-21) and the PC's microphone in a call on
+   the Mac (2026-12-22) work.
 5. **Then Phases 6 and 7** in order. Phase 6 was built on 2026-12-21 as far
    as it goes without hardware (D58 to D63): contexts saved and switched
    across devices, each device keeping and applying only its own part, behind
