@@ -195,6 +195,9 @@ publish a version without a section in this file.
 
 ### Fixed
 
+- Windows: `wsf` and the app end at once. Once, a finished `wsf console
+  shutdown` kept running inside Windows' own cleanup and held `wsf.exe`, which
+  would have blocked an install or an update.
 - Windows: when the PC was busy, the first picture of a shown display could
   be lost, which cost a new keyframe; it now comes with the next frame.
 - Windows: a damaged frame that brought back an earlier picture showed it as

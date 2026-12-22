@@ -139,7 +139,8 @@ fn main() -> ExitCode {
             })
             .detach();
         });
-    ExitCode::SUCCESS
+    // The bridge's and GPUI's threads still run.
+    wsf_platform::leave(0)
 }
 
 /// Handles one message of the bridge; `true`: quit.

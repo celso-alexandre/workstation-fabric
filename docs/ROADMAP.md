@@ -107,10 +107,7 @@ What differs from steward and is part of this work:
   8): release builds carry the project's self-signed certificate, and the
   first update between two releases shows whether Screen Recording,
   Accessibility and Input Monitoring survive.
-- **Windows signing.** SignPath Foundation signs Windows programs of
-  open-source projects for free. Decided on 2026-12-21 (D70): apply once
-  the project has public traction; the steps are in
-  [RELEASING.md](RELEASING.md).
+- **Windows signing.** None planned (D70, 2026-12-21): no feature needs it.
 - **R2's network rule.** The updater is the first connection outside the
   local network: the privacy line of [SECURITY.md](SECURITY.md) changes in
   the same commit, and its HTTPS client uses `ring` like the rest (D12).
@@ -261,4 +258,4 @@ never run is listed in [PROGRESS.md](PROGRESS.md).
 | File transfer | D65, D66 | Built on 2026-12-21, from the app, the tray and the console; tested between nodes on loopback, a lying sender included; two rounds of fresh-context reviews and fixes; never between two machines |
 | Linux: wlroots input and window placement on sway, Hyprland and KWin | D67, D68 | Built on 2026-12-21: tested against a headless sway and a headless KWin (Plasma 6) in WSL; Hyprland tested as text only; two rounds of fresh-context reviews and fixes. Linux input capture is not part of Phase 7 (D67) |
 | Extra peripherals: media keys | D69 | Built on 2026-12-21: the `media-keys` preset; unit and loopback tests; never with real keys |
-| Code signing and notarization | D70 | Decided: Windows through SignPath Foundation once it accepts the project, macOS keeps the self-signed certificate; nothing in the release workflow changed ([RELEASING.md](RELEASING.md)) |
+| Code signing and notarization | D70 | None planned, no feature needs it; macOS keeps the self-signed certificate ([RELEASING.md](RELEASING.md)) |

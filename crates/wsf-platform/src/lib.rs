@@ -42,15 +42,19 @@
 //!   the Downloads folder, for file transfer.
 //! - [`ipc`]: the transport of the local control channel, open only to the
 //!   same OS user.
+//! - [`leave`]: ends the program; the last step of both `main`s.
 
 pub mod autostart;
 pub mod files;
 pub mod ipc;
+mod leave;
 pub mod mac_microphone;
 /// The names the macOS virtual microphone's plug-in (`crates/wsf-microphone`)
 /// and `wsf` share; the plug-in's own file.
 #[path = "../../wsf-microphone/src/names.rs"]
 pub mod microphone_names;
+
+pub use leave::leave;
 
 #[cfg(windows)]
 mod windows;

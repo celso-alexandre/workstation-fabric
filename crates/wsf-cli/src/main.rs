@@ -7,7 +7,6 @@ mod update;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -164,7 +163,7 @@ fn effective(file: Option<ServiceSettings>, args: &NodeArgs) -> ServiceSettings 
     }
 }
 
-fn main() -> ExitCode {
+fn main() {
     let cli = Cli::parse();
     let default_filter = match cli.verbose {
         0 => "warn",
@@ -189,18 +188,20 @@ fn main() -> ExitCode {
     };
     #[cfg(not(target_os = "macos"))]
     let result = on_runtime(cli);
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
+    let code = match result {
+        Ok(()) => 0,
         // One plain line: the app shows the last line of service.log.
         Err(e) if is_key_problem(&e) => {
             eprintln!("{e}");
-            ExitCode::from(EXIT_KEY)
+            EXIT_KEY
         }
         Err(e) => {
             eprintln!("error: {e:#}");
-            ExitCode::FAILURE
+            1
         }
-    }
+    };
+    // Threads of the runtime and the adapters may still run.
+    wsf_platform::leave(code)
 }
 
 fn is_key_problem(e: &anyhow::Error) -> bool {

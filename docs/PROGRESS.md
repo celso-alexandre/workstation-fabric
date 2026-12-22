@@ -197,12 +197,8 @@ webcams, USB over IP.
 
 ### Code signing
 
-Decided (D70): Windows through SignPath Foundation once it accepts the
-project, which it is likely not to do before the project has public
-traction; macOS keeps the self-signed certificate. Nothing in the release
-workflow changed, since none of it can be rehearsed without a SignPath
-account; the steps are in [RELEASING.md](RELEASING.md), "Signing and
-notarization".
+None planned (D70): no feature needs it. Nothing in the release workflow
+changed.
 
 ## Review of the Phase 7 code (2026-12-21)
 
@@ -231,18 +227,28 @@ last change of the partial-file record; a file can arrive twice (the second
 as " (1)") when a simultaneous reconnect replaces the session exactly as the
 receiver saves it, since the sender then sends it again.
 
-Seen once during a gate run on 2026-12-21 and not explained, a possible hang
-at exit: a `wsf console shutdown` started by the CLI demo test
-(`console_commands_reach_a_service`) on the test PC kept one core busy in
-user mode after the request and could not be terminated (Windows reported it
-gone while its last thread kept running). Samples of that thread's
-instruction pointer all fell inside the heap code of `ntdll` during process
-exit, which suggests a damaged heap or a heap lock left by a thread killed at
-exit; the stack could not be read. The test passed before and after, and the
-pipe code it uses was read again without finding a fault. It matters beyond
-tests: the Windows setup runs `wsf.exe console shutdown` (10 s timeout) to
-stop the service before replacing files, and a client hanging this way keeps
-`wsf.exe` locked, as it did for the gate run. Open; a reboot clears it.
+Seen once, on 2026-12-21, and closed by D71: a `wsf console shutdown` that the
+CLI demo test started did not end. It had done its work and left `main`; a
+memory dump shows its last thread in Windows' process exit, in the cleanup of
+`d3d11.dll`, looping in the heap's allocator
+(`RtlpLowFragHeapAllocFromContext`). It kept one core busy and `wsf.exe`
+locked, and Windows could not end it; a reboot did. Released builds end the
+same way, so it was not only a test problem.
+
+- Not reproduced: 5,700 runs of the debug and release programs without a
+  service and 1,349 full service and shutdown sequences ended normally.
+- No damage by `wsf` found: 580 more sequences under Windows' checked heap
+  (which caught a program broken on purpose) reported nothing.
+- Killing a thread in the middle of an allocation does make this allocator
+  loop (after about 25 kills with `TerminateThread`), but Windows guards its
+  normal exit against that: 0 of about 15,000 exits with a thread allocating.
+  Why the guard failed that once is not known; the test PC runs a preview
+  build of Windows (26300), and a process that only loops in that phase can
+  be ended, so a fault in Windows is likely.
+
+The programs no longer enter that phase. 0.1.0 and 0.1.1 still do: if their
+setup or an update from them ever finds `wsf.exe` in use, a restart of the PC
+clears it.
 
 ## Phase 6 status (2026-12-21)
 

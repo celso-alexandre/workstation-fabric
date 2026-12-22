@@ -2652,9 +2652,20 @@ system-defined event for it.
 Would change: a request for a camera of another device in calls; a
 user-mode virtual gamepad on Windows.
 
-## D70. Code signing: SignPath when accepted, macOS stays self-signed (2026-12-21)
+## D70. Code signing: none planned, macOS stays self-signed (2026-12-21)
 
-Decided without review on 2026-12-21. Research in
+Changed the same day: no publisher signing is planned on Windows either, so
+nobody applies to SignPath Foundation (point 1 below no longer holds). No
+feature needs it. The updater trusts the project's own minisign key (D41),
+not a publisher certificate, and the features that would need one are out of
+scope for other reasons too (the Windows display driver and virtual
+microphone, D57; the macOS data protection keychain and Camera Extensions).
+The cost is the question Windows and macOS ask at the first start of a
+browser download, and that a PC with Smart App Control turned on refuses
+unsigned programs. Would change: people outside the project installing it in
+numbers, or such a PC.
+
+The record as first decided, without review on 2026-12-21: Research in
 [research/production.md](research/production.md), section 5. Keeps D40's
 rule that nothing in the release costs money.
 
@@ -2689,3 +2700,24 @@ Canada); the Microsoft Store (another package format and a store review).
 Would change: SignPath accepting the project; the first update showing
 that macOS drops grants of a self-signed app; a reason to pay for a
 Developer ID.
+
+## D71. The programs end themselves on Windows (2026-12-21)
+
+`wsf` and `wsf-app` end with `TerminateProcess` on themselves
+(`wsf_platform::leave`), after writing out stdout, instead of returning from
+`main`.
+
+- Both leave threads running at their end on purpose: an adapter stuck in the
+  OS must not keep the process alive. Returning from `main` makes Windows kill
+  those threads and then run the cleanup of every loaded library, which uses
+  the heap. A `wsf console shutdown` spun there forever once
+  ([PROGRESS.md](PROGRESS.md)), and the Windows setup needs that command to
+  end before it can replace `wsf.exe`.
+- Nothing is lost: the node, its files and its peers are shut down before
+  this point, and the kernel closes handles, pipes, locks and hooks.
+- Other systems keep the normal exit; they do not kill threads first.
+
+Rejected: waiting for the threads (one may be stuck in the OS, the reason for
+not waiting); fewer libraries at start (Direct3D is one of many).
+
+Would change: a step at exit that needs a library's own cleanup.
