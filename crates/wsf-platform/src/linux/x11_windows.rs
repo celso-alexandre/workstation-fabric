@@ -114,8 +114,8 @@ impl X11 {
             return Ok(each);
         }
         let all = self.numbers(self.root, self.atoms._NET_WORKAREA)?;
-        let of = all.chunks_exact(4).nth(desktop as usize);
-        Ok(of.map(<[u32]>::to_vec).unwrap_or_default())
+        let of = all.as_chunks::<4>().0.get(desktop as usize);
+        Ok(of.map(|area| area.to_vec()).unwrap_or_default())
     }
 
     fn is_wanted(&self, window: Window, pids: &[u32]) -> Result<bool> {
@@ -199,7 +199,7 @@ impl X11 {
 /// of it if they are not about it.
 fn without_panels(screen: ScreenInfo, areas: &[u32]) -> ScreenInfo {
     let end = |at: i32, size: u32| i64::from(at) + i64::from(size);
-    let common = |area: &[u32]| {
+    let common = |area: &[u32; 4]| {
         let (ax, ay) = (area[0].cast_signed(), area[1].cast_signed());
         let (x, y) = (ax.max(screen.x), ay.max(screen.y));
         let right = end(ax, area[2]).min(end(screen.x, screen.width));
@@ -217,7 +217,7 @@ fn without_panels(screen: ScreenInfo, areas: &[u32]) -> ScreenInfo {
         })
     };
     let size = |s: &ScreenInfo| u64::from(s.width) * u64::from(s.height);
-    let areas = areas.chunks_exact(4).filter_map(common);
+    let areas = areas.as_chunks().0.iter().filter_map(common);
     areas.max_by_key(size).unwrap_or(screen)
 }
 

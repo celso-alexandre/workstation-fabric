@@ -1,5 +1,5 @@
-//! Shows displays of peers on Wayland: NVDEC, or VA-API, and a
-//! wgpu window behind the core's traits.
+//! Shows displays of peers: NVDEC, or VA-API, and a wgpu window on Wayland or
+//! X11 behind the core's traits.
 
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{
@@ -13,18 +13,10 @@ use super::vaapi::decode::{self as vaapi, VaDecoder};
 use super::{session, wayland};
 use crate::linux_state::SessionKind;
 
-/// Shows displays of peers. Needs a Wayland session and a GPU with NVDEC or
+/// Shows displays of peers. Needs a graphical session and a GPU with NVDEC or
 /// VA-API.
 pub fn display_viewer() -> Result<Box<dyn DisplayViewer>> {
-    match session() {
-        Some(SessionKind::Wayland) => {}
-        Some(SessionKind::X11) => {
-            return Err(Error::Unsupported(
-                "showing displays of peers in an X11 session; log in to a Wayland session".into(),
-            ));
-        }
-        None => return Err(super::no_session()),
-    }
+    session().ok_or_else(super::no_session)?;
     backend()?;
     Ok(Box::new(LinuxViewer))
 }
@@ -56,9 +48,12 @@ impl DisplayViewer for LinuxViewer {
     }
 
     /// The pixels of the output that shows `monitor`, whose size is in
-    /// logical units.
+    /// logical units on Wayland, and in pixels on X11.
     fn native_mode(&self, monitor: &ScreenInfo) -> DisplayMode {
-        let outputs = wayland::outputs().unwrap_or_default();
+        let outputs = match session() {
+            Some(SessionKind::Wayland) => wayland::outputs().unwrap_or_default(),
+            _ => Vec::new(),
+        };
         let found = wayland::pick(&outputs, monitor).map(|i| outputs[i].pixels);
         let (width, height) = found.unwrap_or((monitor.width, monitor.height));
         DisplayMode {

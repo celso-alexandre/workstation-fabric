@@ -3,12 +3,10 @@
 //! outputs, for the screens and the pixel size of a monitor. The input over
 //! the window is in `capture::picture`.
 
-use std::ffi::c_void;
 use std::ptr::NonNull;
 
 use raw_window_handle::{
-    DisplayHandle, HandleError, HasDisplayHandle, RawDisplayHandle, RawWindowHandle,
-    WaylandDisplayHandle, WaylandWindowHandle,
+    RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
 };
 use wayland_client::backend::WaylandError;
 use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
@@ -381,24 +379,6 @@ impl Display {
     }
 }
 
-/// The handle of a Wayland display, for wgpu's instance.
-#[derive(Debug)]
-pub struct DisplayPointer(pub NonNull<c_void>);
-
-// SAFETY: libwayland-client's `wl_display` may be used from any thread.
-unsafe impl Send for DisplayPointer {}
-// SAFETY: as above.
-unsafe impl Sync for DisplayPointer {}
-
-impl HasDisplayHandle for DisplayPointer {
-    fn display_handle(&self) -> std::result::Result<DisplayHandle<'_>, HandleError> {
-        let raw = RawDisplayHandle::Wayland(WaylandDisplayHandle::new(self.0));
-        // SAFETY: the window that gave the pointer outlives the instance that
-        // holds this (field order in the presenter).
-        Ok(unsafe { DisplayHandle::borrow_raw(raw) })
-    }
-}
-
 /// A fullscreen window on one output. The cursor is hidden over it.
 pub struct Window {
     /// First, as it reads from the display's connection.
@@ -490,11 +470,11 @@ impl Window {
     }
 
     /// The display and the surface, valid while the window lives.
-    pub fn handles(&self) -> Option<(DisplayPointer, RawWindowHandle)> {
+    pub fn handles(&self) -> Option<(RawDisplayHandle, RawWindowHandle)> {
         let display = NonNull::new(self.display.connection.backend().display_ptr().cast())?;
         let surface = NonNull::new(self.surface.id().as_ptr().cast())?;
-        let window = RawWindowHandle::Wayland(WaylandWindowHandle::new(surface));
-        Some((DisplayPointer(display), window))
+        let display = WaylandDisplayHandle::new(display);
+        Some((display.into(), WaylandWindowHandle::new(surface).into()))
     }
 
     /// The logical size: the configured one, else the output's.

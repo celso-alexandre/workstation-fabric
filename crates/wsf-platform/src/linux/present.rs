@@ -8,12 +8,15 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
-use raw_window_handle::{RawDisplayHandle, WaylandDisplayHandle};
+use raw_window_handle::{
+    DisplayHandle, HandleError, HasDisplayHandle, RawDisplayHandle, RawWindowHandle,
+};
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{Presented, Presenter};
 use wsf_core::{Error, Result};
 
-use super::wayland::Window;
+use super::{session, wayland, x11_window};
+use crate::linux_state::SessionKind;
 use crate::picture::{Area, Color, fit, to_rgb};
 
 /// A decoded picture in host memory: the luma plane, then the chroma plane
@@ -387,7 +390,67 @@ impl Renderer {
     }
 }
 
-/// Shows pictures in a fullscreen window on one output.
+/// A window over one monitor, of the kind of the session.
+enum Window {
+    Wayland(Box<wayland::Window>),
+    X11(Box<x11_window::Window>),
+}
+
+impl Window {
+    fn open(monitor: &ScreenInfo, title: &str) -> Result<Window> {
+        Ok(match session() {
+            Some(SessionKind::X11) => {
+                Window::X11(Box::new(x11_window::Window::open(monitor, title)?))
+            }
+            _ => Window::Wayland(Box::new(wayland::Window::open(monitor, title)?)),
+        })
+    }
+
+    /// The display and the window, valid while this lives.
+    fn handles(&self) -> Option<(RawDisplayHandle, RawWindowHandle)> {
+        match self {
+            Window::Wayland(window) => window.handles(),
+            Window::X11(window) => window.handles(),
+        }
+    }
+
+    /// The size of the swapchain in physical pixels.
+    fn size(&self) -> (u32, u32) {
+        match self {
+            Window::Wayland(window) => window.size(),
+            Window::X11(window) => window.size(),
+        }
+    }
+
+    /// Reads what the desktop sent, without waiting. Returns whether the
+    /// window or its monitor is gone.
+    fn poll(&mut self) -> Result<bool> {
+        match self {
+            Window::Wayland(window) => window.poll(),
+            Window::X11(window) => window.poll(),
+        }
+    }
+}
+
+/// The window's display, for wgpu's instance.
+#[derive(Debug)]
+struct DisplayPointer(RawDisplayHandle);
+
+// SAFETY: libwayland-client's `wl_display` and libxcb's connection may be
+// used from any thread.
+unsafe impl Send for DisplayPointer {}
+// SAFETY: as above.
+unsafe impl Sync for DisplayPointer {}
+
+impl HasDisplayHandle for DisplayPointer {
+    fn display_handle(&self) -> std::result::Result<DisplayHandle<'_>, HandleError> {
+        // SAFETY: the window that gave the handle outlives the instance that
+        // holds this (field order in the presenter).
+        Ok(unsafe { DisplayHandle::borrow_raw(self.0) })
+    }
+}
+
+/// Shows pictures in a window over one monitor.
 pub struct WindowPresenter {
     // Dropped in this order: the surface before the window it draws into,
     // and the instance, which holds the display, before the window too.
@@ -409,18 +472,17 @@ impl WindowPresenter {
         let (display, target) = window
             .handles()
             .ok_or_else(|| failed("no handles", &"null"))?;
-        let raw_display = RawDisplayHandle::Wayland(WaylandDisplayHandle::new(display.0));
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             // wgpu's GL offers only FIFO on Wayland, which `present_mode`
             // refuses.
             backends: wgpu::Backends::VULKAN,
-            ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display))
+            ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(DisplayPointer(display)))
         });
         // SAFETY: the display and the surface belong to the window, which
         // outlives the instance and the surface (field order).
         let surface = unsafe {
             instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                raw_display_handle: Some(raw_display),
+                raw_display_handle: Some(display),
                 raw_window_handle: target,
             })
         }

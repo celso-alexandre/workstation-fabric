@@ -27,7 +27,7 @@ use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 use wsf_core::desktop::{Area, Placed};
 use wsf_core::kvm::{Captured, Crossings, InjectEvent, InputInjector as _, Lease, Side};
 use wsf_core::protocol::{Button, ScreenInfo};
-use wsf_core::video::Presenter as _;
+use wsf_core::video::{Presented, Presenter as _};
 
 use crate::linux_place::{GET_TREE, RUN_COMMAND, sway_success, sway_windows};
 
@@ -347,6 +347,69 @@ fn areas(screen: &ScreenInfo) -> [(Area, (i64, i64, i64, i64)); 3] {
 
 fn key(usage: u16, down: bool) -> InjectEvent {
     InjectEvent::Key { usage, down }
+}
+
+fn grey_picture() -> super::present::Picture {
+    super::present::Picture {
+        nv12: Arc::new(vec![128; 64 * 64 * 3 / 2]),
+        width: 64,
+        height: 64,
+        crop: crate::picture::Area {
+            x: 0,
+            y: 0,
+            width: 64,
+            height: 64,
+        },
+        color: crate::picture::Color {
+            matrix: crate::picture::Matrix::Bt709,
+            full_range: true,
+        },
+    }
+}
+
+/// A picture of a peer covers the monitor of an X11 session, until its window
+/// closes. Drawn on the CPU.
+#[test]
+#[ignore = "needs the private X server of scripts/linux-wlroots-test.sh"]
+fn x11_shows_a_picture() {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat};
+
+    if !gate("WSF_X11_TESTS") {
+        return;
+    }
+    let (conn, screen) = x11rb::connect(None).unwrap();
+    let root = conn.setup().roots[screen].root;
+    let monitor = super::screens().unwrap()[0];
+    let (middle, bottom) = (monitor.width as i16 / 2, monitor.height as i16 - 1);
+    // Blue, green and red at the upper and the lower edge, between the bars
+    // beside a square picture. Colours are rounded on the way.
+    let edges = || {
+        [(middle, 0), (middle, bottom)].map(|(x, y)| {
+            let image = conn.get_image(ImageFormat::Z_PIXMAP, root, x, y, 1, 1, !0);
+            let data = image.unwrap().reply().unwrap().data;
+            [data[0], data[1], data[2]]
+        })
+    };
+    let before = edges();
+    let grey = |c: &[u8; 3]| c.iter().all(|v| (127..=129).contains(v));
+    assert!(!before.iter().any(grey), "{before:?}");
+    let mut window = super::present::WindowPresenter::open(&monitor, "a picture").unwrap();
+    // The window manager has no part in it, so nothing else gets the focus.
+    let focus = || conn.get_input_focus().unwrap().reply().unwrap().focus;
+    let focused = focus();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !edges().iter().all(grey) {
+        assert!(Instant::now() < deadline, "{:?}", edges());
+        assert_eq!(window.present(&grey_picture()).unwrap(), Presented::Shown);
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    assert_eq!(focus(), focused);
+    drop(window);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while edges().iter().any(grey) {
+        assert!(Instant::now() < deadline, "the picture stayed");
+    }
 }
 
 /// Placement in an X11 session, of a window of this test. It asks for a frame
@@ -839,21 +902,7 @@ fn wlroots_sway_gives_its_input_away() {
     // A picture of the peer over the whole monitor.
     let monitor = super::screens().unwrap()[0];
     let mut window = super::present::WindowPresenter::open(&monitor, "a picture").unwrap();
-    let picture = super::present::Picture {
-        nv12: Arc::new(vec![128; 64 * 64 * 3 / 2]),
-        width: 64,
-        height: 64,
-        crop: crate::picture::Area {
-            x: 0,
-            y: 0,
-            width: 64,
-            height: 64,
-        },
-        color: crate::picture::Color {
-            matrix: crate::picture::Matrix::Bt709,
-            full_range: true,
-        },
-    };
+    let picture = grey_picture();
     let mut show = |times| {
         for _ in 0..times {
             window.present(&picture).unwrap();

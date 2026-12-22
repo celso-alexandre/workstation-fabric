@@ -41,6 +41,7 @@ mod video_tests;
 mod viewer;
 mod wayland;
 mod wlroots;
+mod x11_window;
 mod x11_windows;
 
 pub use audio::audio_host;

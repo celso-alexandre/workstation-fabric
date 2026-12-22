@@ -84,7 +84,9 @@ wayland-protocols = { version = "0.32.13", features = ["client", "staging", "uns
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
 wayland-scanner = "0.31.11"
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
-x11rb = { version = "0.14.0", features = ["xtest", "randr", "xfixes", "xinput"] }
+# libxcb, opened at run time, only for the viewer's window: Vulkan wants its
+# connection.
+x11rb = { version = "0.14.0", features = ["dl-libxcb", "xtest", "randr", "xfixes", "xinput"] }
 
 # The macOS viewer's panel on a real screen. AppKit needs the main thread,
 # which the test harness keeps for itself.
