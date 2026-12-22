@@ -365,7 +365,7 @@ Dates are the most recently published version on crates.io (queried 2026-12-16).
 - Default: physical forwarding. Tell users that the target's input language decides the characters, and offer per-target "use the same layout on both machines" guidance. Show the target layout name in the UI.
 - Optional per-target "type characters" mode for layout mismatch in plain text entry, clearly labeled as breaking shortcuts and games.
 - Modifier mapping is a per-target table applied to HID usages: Mac Cmd (Left/Right GUI) to Ctrl on Windows and Linux targets and the reverse, Option and Alt one-to-one, with user overrides. Never remap AltGr (Right Alt on ISO layouts) to Ctrl.
-- Platform quirks to normalize at the source: Windows fake LCtrl with AltGr (scan code bit 0x200) [V S19]; macOS ISO swap of keycodes 10 and 50 [V S41 S42]; Windows extended-key flag; Pause/Break and Print Screen multi-byte scan codes [I]; Japanese and Korean keys (`IntlRo`, `IntlYen`, `Lang1`, `Lang2`) [V S95].
+- Platform quirks to normalize at the source: Windows fake LCtrl with AltGr (scan code bit 0x200) [V S19]; macOS ISO swap of keycodes 10 and 50 [V S41 S42]; Windows extended-key flag, which the hook also sets for right Shift although its scan code 0x36 has no E0 prefix (seen in the layout tables of Windows 11); Pause/Break and Print Screen multi-byte scan codes [I]; Japanese and Korean keys (`IntlRo`, `IntlYen`, `Lang1`, `Lang2`) [V S95].
 - Lock keys: send Caps Lock and Num Lock as key presses, and resync state on every screen switch (the target owns its lock state). [I]
 - Stuck keys: on switch-away, connection loss, or emergency hotkey, release every key and button the target believes is held. [I]
 

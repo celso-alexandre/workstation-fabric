@@ -40,7 +40,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
-    MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
+    MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_RSHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, GetSystemMetrics, HC_ACTION, KBDLLHOOKSTRUCT, KillTimer,
@@ -510,7 +510,10 @@ fn on_key(info: &KBDLLHOOKSTRUCT) -> bool {
         if info.scanCode & 0x200 != 0 {
             return fake_ctrl(&mut state.fake_ctrl, down, state.lease.active());
         }
-        let native = native_scan(info.scanCode, info.flags.contains(LLKHF_EXTENDED));
+        // Windows' keyboard layouts mark right Shift as extended, although its
+        // scan code has no E0 prefix.
+        let extended = info.flags.contains(LLKHF_EXTENDED) && info.vkCode != u32::from(VK_RSHIFT.0);
+        let native = native_scan(info.scanCode, extended);
         // Media keys by their virtual key; other keys outside the table
         // stay local.
         let usage = keymap::windows_to_hid(native).or_else(|| media_usage(info.vkCode));
@@ -782,6 +785,35 @@ mod tests {
                 Some(usage),
                 "{usage:#x}"
             );
+        }
+    }
+
+    /// Windows marks right Shift as extended although the key has no E0
+    /// prefix.
+    #[test]
+    fn right_shift_is_forwarded() {
+        let lease = Arc::new(Lease::default());
+        assert!(lease.renew(std::time::Duration::from_secs(3600)));
+        let (tx, mut rx) = mpsc::channel(4);
+        let state = HookState {
+            filter: CaptureFilter::default(),
+            lease,
+            tx,
+            dropped: Arc::default(),
+            fake_ctrl: None,
+            elsewhere: false,
+        };
+        HOOK.with(|cell| *cell.borrow_mut() = Some(state));
+        for (flags, down) in [(LLKHF_EXTENDED, true), (LLKHF_EXTENDED | LLKHF_UP, false)] {
+            let info = KBDLLHOOKSTRUCT {
+                vkCode: 0xa1,
+                scanCode: 0x36,
+                flags,
+                ..Default::default()
+            };
+            assert!(on_key(&info), "stayed on this computer, down: {down}");
+            let usage = keymap::RIGHT_SHIFT;
+            assert_eq!(rx.try_recv().ok(), Some(Captured::Key { usage, down }));
         }
     }
 

@@ -27,6 +27,9 @@ publish a version without a section in this file.
   be played, even on a good network. Needs this version on the computer that
   plays the sound.
 
+- Windows: the right Shift key works on the computer being controlled. It
+  stayed on the Windows computer, so right Shift with `/` typed `/` there.
+  Needs this version on the Windows computer.
 - After an update the app's window comes back instead of only the tray icon.
 - Windows: the taskbar, the window's title bar and the shortcuts show the app's
   icon instead of a generic one.
