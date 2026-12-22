@@ -1,6 +1,7 @@
 //! The desktop adapter on Linux (D60 point 2, D62, D63, D68): starting
 //! programs, placing windows on sway, Hyprland and KWin through their own
-//! interfaces (Wayland gives no client a common way), switching monitor
+//! interfaces (Wayland gives no client a common way) and in X11 sessions
+//! through the window manager (`x11_windows`), switching monitor
 //! inputs over `/dev/i2c-N`, and holding notifications on KDE Plasma
 //! (`Inhibit`) and GNOME (`show-banners`). Compiled and linted in WSL, the
 //! sysfs discovery and the GNOME rule tested, placement on a private
@@ -22,7 +23,7 @@ use wsf_core::desktop::{Area, Desktop, DesktopAbilities, Launched, Monitor, Plac
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::{Error, Result};
 
-use super::SessionKind;
+use super::{SessionKind, x11_windows};
 use crate::linux_place::{
     GET_TREE, I3_HEADER, KWIN_REPLY_PATH, MAX_REPLY, RUN_COMMAND, Rect, area_rect, dispatch_order,
     hyprland_batch, hyprland_ok, hyprland_version, hyprland_windows, i3_header, i3_message,
@@ -42,7 +43,7 @@ const MAX_FRAGMENTS: usize = 256;
 /// How long `gsettings` and a D-Bus call to the notification service get.
 const SETTLE_TIME: Duration = Duration::from_secs(5);
 
-const NO_PLACE: &str = "this desktop gives no app a way to place another app's windows (wsf can on sway, Hyprland and KDE Plasma 6; GNOME has none)";
+const NO_PLACE: &str = "this desktop gives no app a way to place another app's windows (wsf can on sway, Hyprland, KDE Plasma 6 and in X11 sessions; GNOME has none)";
 /// How long a compositor's IPC socket may take to answer.
 const IPC_TIME: Duration = Duration::from_secs(5);
 
@@ -73,6 +74,8 @@ enum Placer {
     Hyprland(PathBuf),
     /// KWin on Wayland, through scripts loaded over D-Bus.
     Kwin,
+    /// The window manager of an X11 session.
+    X11,
 }
 
 fn placer() -> Option<Placer> {
@@ -88,6 +91,9 @@ fn placer() -> Option<Placer> {
             .join(instance)
             .join(".socket.sock");
         return Some(Placer::Hyprland(socket));
+    }
+    if super::session() == Some(SessionKind::X11) {
+        return Some(Placer::X11);
     }
     let wayland = super::session() == Some(SessionKind::Wayland);
     // Plasma 6 only: the script uses its API (`windowList`), and Plasma 5
@@ -379,6 +385,7 @@ impl Desktop for LinuxDesktop {
             Placer::Sway(socket) => sway_place(socket, &pids, rect)?,
             Placer::Hyprland(socket) => hyprland_place(socket, &pids, rect)?,
             Placer::Kwin => kwin_place(&pids, rect)?,
+            Placer::X11 => return x11_windows::place(&pids, screen, area),
         };
         Ok(match windows {
             0 => Placed::NoWindow,

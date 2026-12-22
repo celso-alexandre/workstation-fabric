@@ -349,6 +349,106 @@ fn key(usage: u16, down: bool) -> InjectEvent {
     InjectEvent::Key { usage, down }
 }
 
+/// Placement in an X11 session, of a window of this test. It asks for a frame
+/// of the window manager, if that makes any.
+#[test]
+#[ignore = "needs the private X server of scripts/linux-wlroots-test.sh"]
+fn x11_places_windows() {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, CreateWindowAux, WindowClass};
+    use x11rb::wrapper::ConnectionExt as _;
+
+    if !gate("WSF_X11_TESTS") {
+        return;
+    }
+    let (conn, screen) = x11rb::connect(None).unwrap();
+    let root = conn.setup().roots[screen].root;
+    let window = conn.generate_id().unwrap();
+    let (kind, aux) = (WindowClass::INPUT_OUTPUT, CreateWindowAux::new());
+    conn.create_window(0, window, root, 50, 60, 300, 200, 0, kind, 0, &aux)
+        .unwrap();
+    let atom = |name: &[u8]| {
+        let atom = conn.intern_atom(false, name).unwrap();
+        atom.reply().unwrap().atom
+    };
+    let (pid, number) = (atom(b"_NET_WM_PID"), AtomEnum::CARDINAL);
+    let replace = x11rb::protocol::xproto::PropMode::REPLACE;
+    conn.change_property32(replace, window, pid, number, &[std::process::id()])
+        .unwrap();
+    // Maximized from the start, so that it has to be restored first.
+    let state = [b"VERT", b"HORZ"].map(|way| {
+        let name = [b"_NET_WM_STATE_MAXIMIZED_".as_slice(), way].concat();
+        atom(&name)
+    });
+    conn.change_property32(
+        replace,
+        window,
+        atom(b"_NET_WM_STATE"),
+        AtomEnum::ATOM,
+        &state,
+    )
+    .unwrap();
+    conn.map_window(window).unwrap();
+    conn.sync().unwrap();
+    let home = temp_home("x11");
+    let mut desktop = super::desktop(&home);
+    assert_eq!(desktop.abilities().place, None);
+    let exe = std::env::current_exe().unwrap();
+    let screen = super::screens().unwrap()[0];
+    // What the panels leave of the only monitor, once the window manager runs.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let work = loop {
+        let work = conn.get_property(false, root, atom(b"_NET_WORKAREA"), number, 0, 4);
+        let work = work.unwrap().reply().unwrap();
+        let work: Vec<u32> = work.value32().map(Iterator::collect).unwrap_or_default();
+        if work.len() == 4 {
+            break work;
+        }
+        assert!(Instant::now() < deadline, "no window manager");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let free = ScreenInfo {
+        x: work[0].cast_signed(),
+        y: work[1].cast_signed(),
+        width: work[2],
+        height: work[3],
+        ..screen
+    };
+    for (area, wanted) in areas(&free) {
+        // The window manager may not have seen the window yet.
+        let placed = loop {
+            match desktop.place(&exe, &screen, area).unwrap() {
+                Placed::NoWindow if Instant::now() < deadline => {}
+                placed => break placed,
+            }
+        };
+        let moved = Placed::Moved {
+            windows: 1,
+            not_sized: 0,
+        };
+        assert_eq!(placed, moved, "{area}");
+        let size = conn.get_geometry(window).unwrap().reply().unwrap();
+        let at = conn.translate_coordinates(window, root, 0, 0).unwrap();
+        let at = at.reply().unwrap();
+        let extents = conn
+            .get_property(false, window, atom(b"_NET_FRAME_EXTENTS"), number, 0, 4)
+            .unwrap();
+        let extents = extents.reply().unwrap();
+        let extents: Vec<i64> = extents.value32().unwrap().map(i64::from).collect();
+        let [left, right, top, bottom] = extents[..] else {
+            panic!("no frame extents: {extents:?}");
+        };
+        let shown = (
+            i64::from(at.dst_x) - left,
+            i64::from(at.dst_y) - top,
+            i64::from(size.width) + left + right,
+            i64::from(size.height) + top + bottom,
+        );
+        assert_eq!(shown, wanted, "{area}, frame {extents:?}");
+    }
+    let _ = std::fs::remove_dir_all(home);
+}
+
 /// Injection through the wlroots devices into a window of this test, then
 /// placement of it, on the private sway.
 #[test]

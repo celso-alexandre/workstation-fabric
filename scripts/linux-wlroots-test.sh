@@ -2,7 +2,7 @@
 # Runs the compositor tests of wsf-platform against private headless
 # compositors: sway for the wlroots virtual pointer and keyboard, window
 # placement and the clipboard, an X server without a screen (Xvfb) for the
-# clipboard, then, if WSF_KWIN_PREFIX is set, KWin for placement through its
+# clipboard and, with openbox, window placement, then, if WSF_KWIN_PREFIX is set, KWin for placement through its
 # scripts and the clipboard. Each compositor gets a runtime folder of its own,
 # the headless backend, no input devices and no Xwayland; WAYLAND_DISPLAY,
 # DISPLAY and the other session variables are unset before it starts, so
@@ -99,6 +99,8 @@ if [ -n "${WSF_XVFB_PREFIX:-}" ]; then
 else
   xvfb=$(command -v Xvfb || true)
 fi
+openbox=${WSF_XVFB_PREFIX:-}/usr/bin/openbox
+[ -x "$openbox" ] || openbox=
 if [ -n "$xvfb" ]; then
   # In a mount namespace whose folder of X sockets is its own, so it meets no
   # other X server. It picks a display number itself and writes it down.
@@ -117,12 +119,21 @@ status=0
 DISPLAY=:$(cat "$XDG_RUNTIME_DIR/display") XDG_SESSION_TYPE=x11 WSF_CLIPBOARD_TESTS=1 LD_LIBRARY_PATH= \
   timeout 120 "$TEST" --ignored --exact --nocapture \
   linux::clipboard::tests::two_programs_share_the_clipboard || status=$?
+if [ -n "$OPENBOX" ]; then
+  export DISPLAY=:$(cat "$XDG_RUNTIME_DIR/display")
+  XDG_DATA_DIRS=${OPENBOX%/bin/openbox}/share XDG_CONFIG_DIRS=${OPENBOX%/usr/bin/openbox}/etc/xdg \
+    "$OPENBOX" --sm-disable >"$XDG_RUNTIME_DIR/openbox.log" 2>&1 &
+  XDG_SESSION_TYPE=x11 WSF_X11_TESTS=1 LD_LIBRARY_PATH= timeout 60 "$TEST" --ignored --exact --nocapture \
+    linux::compositor_tests::x11_places_windows || { status=$?; cat "$XDG_RUNTIME_DIR/openbox.log"; }
+else
+  echo "placement on X11 skipped (install openbox or put it into WSF_XVFB_PREFIX)"
+fi
 kill "$xvfb" 2>/dev/null || true
 wait "$xvfb" || true
 [ "$status" -eq 0 ] || tail -20 "$XDG_RUNTIME_DIR/xvfb.log"
 exit "$status"
 INNER
-  XVFB=$xvfb TEST=$test unshare --user --map-root-user --mount bash "$home/x11.sh"
+  XVFB=$xvfb OPENBOX=$openbox TEST=$test unshare --user --map-root-user --mount bash "$home/x11.sh"
 else
   echo "X11 skipped (install xvfb or set WSF_XVFB_PREFIX)"
 fi
