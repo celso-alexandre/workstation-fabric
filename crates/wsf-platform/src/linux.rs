@@ -532,11 +532,6 @@ async fn remote_desktop(
             }
         }
         if ready.is_some() && ei.ready() {
-            if ei.device(DeviceCapability::Keyboard).is_none() {
-                tracing::warn!(
-                    "the remote desktop session has no keyboard; keys from peers are dropped"
-                );
-            }
             if let Some(ready) = ready.take() {
                 let _ = ready.send(Ok(()));
             }
@@ -561,9 +556,11 @@ async fn start_session(home: &Path) -> Result<Started> {
     let connection = bus()
         .await
         .map_err(|e| Error::Unsupported(format!("{NO_PORTAL} (no session bus: {e})")))?;
+    // Asks for the version. Desktops without the interface answer in their own
+    // ways (Hyprland's: "No such interface"), and none of them is a refusal.
     let proxy = RemoteDesktop::with_connection(connection)
         .await
-        .map_err(portal_error)?;
+        .map_err(|e| Error::Unsupported(format!("{NO_PORTAL} ({e})")))?;
     if proxy.version() < 2 {
         return Err(Error::Unsupported(format!(
             "the RemoteDesktop portal is version {}; EI needs version 2 (GNOME 45+, KDE Plasma 6.1+)",

@@ -948,7 +948,7 @@ mod tests {
         let screens = screens().unwrap();
         assert!(screens.iter().any(|s| s.primary), "{screens:?}");
         let lease = Arc::new(Lease::default());
-        let (capture, mut rx) = Capture::start(lease).unwrap();
+        let (capture, mut rx) = Capture::start(Path::new(""), lease, Crossings::default).unwrap();
         let primary = screens.iter().find(|s| s.primary).unwrap();
         let (cx, cy) = (
             primary.x + primary.width as i32 / 2,
