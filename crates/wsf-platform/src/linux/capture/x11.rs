@@ -4,6 +4,7 @@
 
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -49,7 +50,7 @@ struct X11 {
     last: (i32, i32),
 }
 
-pub fn start(task: Task) -> Result<(Tell, JoinHandle<()>)> {
+pub fn start(task: Arc<Task>) -> Result<(Tell, JoinHandle<()>)> {
     let mut x11 = X11::connect()?;
     let (ask, asks) = channel();
     let (mut woken, wake) = std::io::pipe()?;

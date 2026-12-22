@@ -12,6 +12,7 @@
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -70,7 +71,7 @@ fn failed(what: &str, e: impl std::fmt::Display) -> Error {
     Error::Unsupported(format!("input at the edges of the screen: {what}: {e}"))
 }
 
-pub fn start(task: Task) -> Result<(Tell, JoinHandle<()>)> {
+pub fn start(task: Arc<Task>) -> Result<(Tell, JoinHandle<()>)> {
     let (ask, asks) = channel();
     let (mut woken, wake) = std::io::pipe()?;
     let (ready, started) = channel();
@@ -158,7 +159,7 @@ struct State {
     screens: Vec<ScreenInfo>,
     held: Option<Held>,
     edge: Edge,
-    task: Task,
+    task: Arc<Task>,
     /// The wheel's steps and pixels in the current frame.
     steps: (i32, i32),
     pixels: (f64, f64),
@@ -174,7 +175,7 @@ struct Strips {
 }
 
 impl Strips {
-    fn connect(task: Task) -> Result<Strips> {
+    fn connect(task: Arc<Task>) -> Result<Strips> {
         let connection =
             Connection::connect_to_env().map_err(|e| failed("no Wayland connection", e))?;
         let (globals, mut queue): (GlobalList, EventQueue<State>) =

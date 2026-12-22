@@ -1,6 +1,7 @@
 //! The viewer's window on Wayland, through libwayland-client opened at run
 //! time: a fullscreen toplevel on one output, in physical pixels. Also the
-//! outputs, for the screens and the pixel size of a monitor.
+//! outputs, for the screens and the pixel size of a monitor. The input over
+//! the window is in `capture::picture`.
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -31,6 +32,8 @@ use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::Zxd
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_v1::{self, ZxdgOutputV1};
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::{Error, Result};
+
+use super::capture::picture::{PictureInput, readable};
 
 /// An output: where it lies in logical units, and its size in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -396,9 +399,10 @@ impl HasDisplayHandle for DisplayPointer {
     }
 }
 
-/// A fullscreen window on one output. Never takes input other than the
-/// pointer, whose cursor it hides.
+/// A fullscreen window on one output. The cursor is hidden over it.
 pub struct Window {
+    /// First, as it reads from the display's connection.
+    _input: Option<PictureInput>,
     display: Display,
     /// The output's index and global name.
     output: (usize, u32),
@@ -455,7 +459,10 @@ impl Window {
             _ => (None, None),
         };
         surface.commit();
+        let screen = shown[found].screen;
+        let input = PictureInput::watch(&display.connection, &display.globals, &surface, screen);
         let mut window = Window {
+            _input: input,
             display,
             output: (index, name),
             surface,
@@ -548,7 +555,9 @@ impl Window {
             Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
             other => other.map_err(lost)?,
         }
-        if let Some(guard) = queue.prepare_read() {
+        if let Some(guard) = queue.prepare_read()
+            && readable(guard.connection_fd())
+        {
             match guard.read() {
                 Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                 other => {

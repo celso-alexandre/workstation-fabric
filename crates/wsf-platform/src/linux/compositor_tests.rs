@@ -7,6 +7,7 @@
 
 use std::os::fd::AsFd;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
@@ -24,8 +25,9 @@ use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 use wsf_core::desktop::{Area, Placed};
-use wsf_core::kvm::InjectEvent;
+use wsf_core::kvm::{Captured, Crossings, InjectEvent, InputInjector as _, Lease, Side};
 use wsf_core::protocol::{Button, ScreenInfo};
+use wsf_core::video::Presenter as _;
 
 use crate::linux_place::{GET_TREE, RUN_COMMAND, sway_success, sway_windows};
 
@@ -633,4 +635,151 @@ fn kwin_places_windows() {
         }
     }
     let _ = std::fs::remove_dir_all(home);
+}
+
+/// Takes captured events until one fits, and returns it.
+fn await_event(
+    events: &mut tokio::sync::mpsc::Receiver<Captured>,
+    what: &str,
+    fits: impl Fn(&Captured) -> bool,
+) -> Captured {
+    let start = Instant::now();
+    let mut seen = Vec::new();
+    while start.elapsed() < Duration::from_secs(5) {
+        match events.try_recv() {
+            Ok(event) if fits(&event) => return event,
+            Ok(event) => seen.push(event),
+            Err(_) => std::thread::sleep(Duration::from_millis(2)),
+        }
+    }
+    panic!("{what} did not come; {seen:?} did");
+}
+
+/// Control of a peer from sway: over an edge, through the strip there, and
+/// over a window that shows the peer's screen. A virtual mouse and keyboard
+/// are the user, the test is the core.
+#[test]
+#[ignore = "needs the private headless sway of scripts/linux-wlroots-test.sh"]
+fn wlroots_sway_gives_its_input_away() {
+    if !gate("WSF_WLROOTS_TESTS") {
+        return;
+    }
+    let lease = Arc::new(Lease::default());
+    let crossings = Arc::new(Mutex::new(Crossings::default()));
+    let asked = crossings.clone();
+    let asked = move || asked.lock().unwrap().clone();
+    let home = temp_home("capture");
+    let (capture, mut events) = super::Capture::start(&home, lease.clone(), asked).unwrap();
+    assert!(capture.starts_at_edges());
+    let mut user = super::wlroots::Wlroots::connect().unwrap().unwrap();
+    let mut act = |event| user.inject(&event).unwrap();
+    let away = |on: bool, sides: &[Side]| {
+        let sides = sides.to_vec();
+        *crossings.lock().unwrap() = Crossings { sides, away: on };
+    };
+    let moved = |to: (i32, i32), swallowed: bool| {
+        move |e: &Captured| {
+            let Captured::Motion { x, y, suppressed } = *e else {
+                return false;
+            };
+            suppressed == swallowed && (x, y) == to
+        }
+    };
+    let key = |down| Captured::Key { usage: 4, down };
+
+    // Nothing is given away without a peer beyond the edge.
+    act(InjectEvent::MoveTo { x: 1279, y: 300 });
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(events.try_recv().is_err());
+    act(InjectEvent::MoveTo { x: 640, y: 300 });
+    away(false, &[Side::Right]);
+    std::thread::sleep(Duration::from_millis(700));
+    act(InjectEvent::MoveTo { x: 1279, y: 300 });
+    await_event(&mut events, "the crossing", moved((1280, 300), false));
+    // The peer accepted.
+    away(true, &[Side::Right]);
+    lease.renew(Duration::from_secs(60));
+    super::warp_cursor(640, 360).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    act(InjectEvent::MoveTo { x: 1259, y: 310 });
+    await_event(&mut events, "motion", moved((620, 370), true));
+    for down in [true, false] {
+        act(InjectEvent::Key { usage: 4, down });
+        await_event(&mut events, "a key", |e| *e == key(down));
+    }
+    // It comes back, and the desktop has its input again.
+    super::warp_cursor(1279, 500).unwrap();
+    lease.clear();
+    away(false, &[]);
+    std::thread::sleep(Duration::from_millis(700));
+    while events.try_recv().is_ok() {}
+    act(InjectEvent::MoveTo { x: 500, y: 300 });
+    act(InjectEvent::Key {
+        usage: 4,
+        down: true,
+    });
+    act(InjectEvent::Key {
+        usage: 4,
+        down: false,
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(events.try_recv().is_err());
+
+    // A picture of the peer over the whole monitor.
+    let monitor = super::screens().unwrap()[0];
+    let mut window = super::present::WindowPresenter::open(&monitor, "a picture").unwrap();
+    let picture = super::present::Picture {
+        nv12: Arc::new(vec![128; 64 * 64 * 3 / 2]),
+        width: 64,
+        height: 64,
+        crop: crate::picture::Area {
+            x: 0,
+            y: 0,
+            width: 64,
+            height: 64,
+        },
+        color: crate::picture::Color {
+            matrix: crate::picture::Matrix::Bt709,
+            full_range: true,
+        },
+    };
+    let mut show = |times| {
+        for _ in 0..times {
+            window.present(&picture).unwrap();
+            std::thread::sleep(Duration::from_millis(16));
+        }
+    };
+    show(30);
+    act(InjectEvent::MoveTo { x: 700, y: 400 });
+    show(5);
+    await_event(&mut events, "the pointer", moved((700, 400), false));
+    lease.unlatch();
+    lease.renew(Duration::from_secs(60));
+    super::warp_cursor(640, 360).unwrap();
+    show(5);
+    act(InjectEvent::MoveTo { x: 730, y: 390 });
+    show(5);
+    await_event(&mut events, "its motion", moved((670, 350), true));
+    act(InjectEvent::Key {
+        usage: 4,
+        down: true,
+    });
+    show(5);
+    await_event(&mut events, "its key", |e| *e == key(true));
+    act(InjectEvent::Key {
+        usage: 4,
+        down: false,
+    });
+    // The window closes: a peer must not keep the input.
+    drop(window);
+    await_event(&mut events, "the way out", |e| {
+        matches!(
+            e,
+            Captured::Motion {
+                suppressed: true,
+                ..
+            }
+        )
+    });
+    capture.stop();
 }

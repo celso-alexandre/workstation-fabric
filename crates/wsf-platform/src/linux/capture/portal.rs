@@ -55,7 +55,7 @@ pub fn available() -> bool {
     .is_some_and(|c| c.contains(Capabilities::KEYBOARD) && c.contains(Capabilities::POINTER))
 }
 
-pub fn start(home: &Path, task: Task) -> Result<(Tell, JoinHandle<()>)> {
+pub fn start(home: &Path, task: Arc<Task>) -> Result<(Tell, JoinHandle<()>)> {
     let (tell, asks) = mpsc::unbounded_channel();
     let home = home.to_path_buf();
     let runtime = runtime()?;
@@ -75,7 +75,7 @@ enum End {
 }
 
 /// Sessions one after the other, until the capture is stopped.
-async fn run(home: PathBuf, task: Task, mut asks: mpsc::UnboundedReceiver<Ask>) {
+async fn run(home: PathBuf, task: Arc<Task>, mut asks: mpsc::UnboundedReceiver<Ask>) {
     loop {
         // Waits for a reason to ask the user.
         let sides = loop {

@@ -205,6 +205,11 @@ impl CaptureFilter {
         active
     }
 
+    /// The keys that are down, as far as the hook saw.
+    pub fn held_keys(&self) -> impl Iterator<Item = u16> + '_ {
+        self.keys_down.iter().copied()
+    }
+
     fn modifiers_held(&self) -> bool {
         let held = |l, r| self.keys_down.contains(&l) || self.keys_down.contains(&r);
         held(keymap::LEFT_CTRL, keymap::RIGHT_CTRL)

@@ -2,9 +2,11 @@
 //! program all input, as the hooks of the other systems do (`x11`). Wayland
 //! shows it none until the compositor gives it away at an edge of the screen:
 //! through the InputCapture portal (`portal`; GNOME, KDE Plasma, Hyprland), or
-//! to a strip of this program on that edge (`layer`; sway, niri and others).
+//! to a strip of this program on that edge (`layer`; sway, niri and others). A
+//! window that shows a peer's screen gets its input like any other (`picture`).
 
 mod layer;
+pub(super) mod picture;
 mod portal;
 mod x11;
 
@@ -31,12 +33,17 @@ enum Ask {
 /// Reaches the thread of the running capture, wherever it waits.
 type Tell = Box<dyn Fn(Ask) + Send + Sync>;
 
-/// [`warp_cursor`] has no capture at hand.
-static RUNNING: Mutex<Option<Arc<Tell>>> = Mutex::new(None);
+/// For [`warp_cursor`] and the windows with pictures, which have no capture at
+/// hand.
+static RUNNING: Mutex<Option<(Arc<Tell>, Arc<Task>)>> = Mutex::new(None);
 
-fn running() -> Option<Arc<Tell>> {
+fn running() -> Option<(Arc<Tell>, Arc<Task>)> {
     let running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
     running.clone()
+}
+
+fn task() -> Option<Arc<Task>> {
+    running().map(|(_, task)| task)
 }
 
 /// What each way of capturing gets.
@@ -45,9 +52,15 @@ struct Task {
     crossings: Box<dyn Fn() -> Crossings + Send + Sync>,
     events: mpsc::Sender<Captured>,
     dropped: Arc<AtomicU64>,
+    /// Where the core put the cursor last.
+    parked: Mutex<Option<(i32, i32)>>,
 }
 
 impl Task {
+    fn parked(&self) -> Option<(i32, i32)> {
+        *self.parked.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn report(&self, events: impl IntoIterator<Item = Captured>) {
         for event in events {
             if self.events.try_send(event).is_err() {
@@ -76,20 +89,23 @@ impl Capture {
     ) -> Result<(Capture, mpsc::Receiver<Captured>)> {
         let (events, queue) = mpsc::channel(CAPTURE_QUEUE);
         let dropped = Arc::new(AtomicU64::new(0));
-        let task = Task {
+        let task = Arc::new(Task {
             lease,
             crossings: Box::new(crossings),
             events,
             dropped: dropped.clone(),
-        };
+            parked: Mutex::new(None),
+        });
         let (at_edges, (tell, thread)) = match session() {
-            Some(SessionKind::X11) => (false, x11::start(task)?),
-            Some(SessionKind::Wayland) if portal::available() => (true, portal::start(home, task)?),
-            Some(SessionKind::Wayland) => (true, layer::start(task)?),
+            Some(SessionKind::X11) => (false, x11::start(task.clone())?),
+            Some(SessionKind::Wayland) if portal::available() => {
+                (true, portal::start(home, task.clone())?)
+            }
+            Some(SessionKind::Wayland) => (true, layer::start(task.clone())?),
             None => return Err(no_session()),
         };
         let tell = Arc::new(tell);
-        *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) = Some(tell.clone());
+        *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) = Some((tell.clone(), task));
         let capture = Capture {
             tell,
             thread: Some(thread),
@@ -126,7 +142,9 @@ impl Drop for Capture {
 /// Moves the local cursor: at once on X11, on Wayland when the compositor
 /// gets the input back, which is where it takes a wish for it.
 pub fn warp_cursor(x: i32, y: i32) -> Result<()> {
-    let tell = running().ok_or_else(|| Error::Unsupported("no input capture runs".into()))?;
+    let none = || Error::Unsupported("no input capture runs".into());
+    let (tell, task) = running().ok_or_else(none)?;
+    *task.parked.lock().unwrap_or_else(PoisonError::into_inner) = Some((x, y));
     tell(Ask::Warp(x, y));
     Ok(())
 }

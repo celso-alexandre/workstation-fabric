@@ -3,7 +3,8 @@
 //! InputCapture portal and edge windows on Wayland. [`Edge`] turns that into
 //! what the hooks of the other systems report, a cursor that proposes
 //! positions around the point where the core parked it, so the core needs to
-//! know nothing of it. Pure, so the tests run on every OS.
+//! know nothing of it. [`Over`] does the same for a window that shows a peer's
+//! screen. Pure, so the tests run on every OS.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -68,6 +69,9 @@ enum State {
     Asked { at: (i32, i32), since: Instant },
     /// The peer has it.
     Away { at: (i32, i32) },
+    /// A peer is controlled already, through a picture: the pointer came to
+    /// the edge of that, and goes back at once.
+    Refused { at: (i32, i32) },
 }
 
 /// One capture of the input, from an edge until it is given back.
@@ -102,11 +106,15 @@ impl Edge {
     /// The desktop gave the input away with the cursor at `at`, on or beyond
     /// an edge of `screens`.
     pub fn enter(&mut self, at: (i32, i32), screens: &[ScreenInfo]) -> Vec<Captured> {
+        (self.parked, self.back, self.left) = (None, None, (0.0, 0.0));
+        if self.lease.active() {
+            self.state = State::Refused { at };
+            return Vec::new();
+        }
         self.state = State::Asked {
             at,
             since: Instant::now(),
         };
-        (self.parked, self.back, self.left) = (None, None, (0.0, 0.0));
         // The core crosses only after the cursor was away from the edge, and
         // that it was is why the desktop reported it.
         let inside = screens.iter().find(|s| s.primary).or(screens.first());
@@ -183,7 +191,7 @@ impl Edge {
             State::Asked { since, .. } if since.elapsed() < ASK => return None,
             State::Asked { since, .. } if away && since.elapsed() < ACCEPT => return None,
             State::Away { .. } if active => return None,
-            State::Asked { at, .. } | State::Away { at } => at,
+            State::Asked { at, .. } | State::Away { at } | State::Refused { at } => at,
         };
         let to = inside(screens, self.back.unwrap_or(at));
         self.end();
@@ -193,7 +201,7 @@ impl Edge {
     /// The desktop took the input back by itself: its own shortcut for that,
     /// the lock screen. Control ends if a peer has it.
     pub fn taken(&mut self) -> Option<Captured> {
-        let held = self.is_held();
+        let held = self.is_held() && !matches!(self.state, State::Refused { .. });
         self.end();
         held.then(|| self.filter.interrupt(&self.lease).report)
             .flatten()
@@ -203,6 +211,136 @@ impl Edge {
         self.state = State::Here;
         // Releases of what is held now go to the desktop, unseen.
         self.filter = CaptureFilter::default();
+    }
+}
+
+/// The input of a window that shows a peer's screen over all of `monitor`.
+pub struct Over {
+    filter: CaptureFilter,
+    lease: Arc<Lease>,
+    monitor: ScreenInfo,
+    /// Where the pointer is on the window, while it is over it.
+    at: Option<(f64, f64)>,
+    /// Where it was when it was reported last.
+    told: (i32, i32),
+    parked: Option<(i32, i32)>,
+    /// The pointer left while a peer was controlled.
+    left: bool,
+}
+
+impl Over {
+    pub fn new(lease: Arc<Lease>, monitor: ScreenInfo) -> Over {
+        Over {
+            filter: CaptureFilter::default(),
+            lease,
+            monitor,
+            at: None,
+            told: (0, 0),
+            parked: None,
+            left: false,
+        }
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.at.is_some()
+    }
+
+    /// Whether a peer has the input that this window gets.
+    pub fn is_away(&self) -> bool {
+        self.is_over() && self.lease.active()
+    }
+
+    /// Where the core parked the cursor.
+    pub fn parked(&mut self, at: Option<(i32, i32)>) {
+        self.parked = at;
+    }
+
+    fn spot(&self, x: f64, y: f64) -> (i32, i32) {
+        let on = |v: f64, from: i32| from.saturating_add(v.floor() as i32);
+        (on(x, self.monitor.x), on(y, self.monitor.y))
+    }
+
+    pub fn enter(&mut self, x: f64, y: f64) -> Vec<Captured> {
+        self.at = Some((x, y));
+        self.left = false;
+        self.told = self.spot(x, y);
+        // As a cursor that came from elsewhere, which it did: the core takes
+        // control of a picture only then, or after a click.
+        let away = (i32::MIN / 2, i32::MIN / 2);
+        let mut events = Vec::new();
+        if !self.lease.active() {
+            events.extend(self.filter.motion(away.0, away.1, &self.lease).report);
+        }
+        events.extend(self.motion(x, y));
+        events
+    }
+
+    pub fn motion(&mut self, x: f64, y: f64) -> Option<Captured> {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        self.at = Some((x, y));
+        let now = self.spot(x, y);
+        let (dx, dy) = (now.0 - self.told.0, now.1 - self.told.1);
+        self.told = now;
+        let (x, y) = match self.parked.filter(|_| self.lease.active()) {
+            None => now,
+            Some(_) if (dx, dy) == (0, 0) => return None,
+            Some(park) => (park.0 + dx, park.1 + dy),
+        };
+        self.filter.motion(x, y, &self.lease).report
+    }
+
+    /// The pointer went to something else: another monitor, or a window over
+    /// this one. Where is not said, so a peer that is controlled gets the
+    /// pointer over the nearest edge, which is where it most likely went.
+    pub fn leave(&mut self) -> Option<Captured> {
+        self.at.take()?;
+        let park = self.parked.filter(|_| self.lease.active())?;
+        self.left = true;
+        let m = &self.monitor;
+        let beyond = [
+            (self.told.0 - m.x, (-1, 0)),
+            (m.right() - 1 - self.told.0, (1, 0)),
+            (self.told.1 - m.y, (0, -1)),
+            (m.bottom() - 1 - self.told.1, (0, 1)),
+        ];
+        let (far, (x, y)) = beyond.into_iter().min_by_key(|(far, _)| *far)?;
+        let far = far.max(0) + 1;
+        let to = (park.0 + x * far, park.1 + y * far);
+        self.filter.motion(to.0, to.1, &self.lease).report
+    }
+
+    /// Asked now and then: if a peer is still controlled after the pointer
+    /// left, it was over something on this very monitor, and control ends.
+    pub fn check(&mut self) -> Option<Captured> {
+        let left = std::mem::take(&mut self.left);
+        (left && self.lease.active())
+            .then(|| self.filter.interrupt(&self.lease).report)
+            .flatten()
+    }
+
+    /// The window lost the keyboard: the releases of what is held go
+    /// elsewhere, so they are made up.
+    pub fn unfocused(&mut self) -> Vec<Captured> {
+        let held: Vec<u16> = self.filter.held_keys().collect();
+        let releases = held.into_iter();
+        releases
+            .filter_map(|usage| self.key(usage, false))
+            .collect()
+    }
+
+    pub fn key(&mut self, usage: u16, down: bool) -> Option<Captured> {
+        self.filter.key(usage, down, &self.lease).report
+    }
+
+    pub fn button(&mut self, button: Button, down: bool) -> Option<Captured> {
+        self.filter.button(button, down, &self.lease).report
+    }
+
+    /// In 1/120 notches, positive right and up.
+    pub fn scroll(&mut self, dx: i32, dy: i32) -> Option<Captured> {
+        self.filter.scroll(dx, dy, &self.lease).report
     }
 }
 
@@ -227,7 +365,8 @@ fn inside(screens: &[ScreenInfo], at: (i32, i32)) -> (i32, i32) {
 mod tests {
     use wsf_core::DeviceId;
     use wsf_core::kvm::Placement;
-    use wsf_core::topology::{Action, KvmController};
+    use wsf_core::protocol::InputFrame;
+    use wsf_core::topology::{Action, KvmController, Projection};
 
     use super::*;
 
@@ -427,6 +566,152 @@ mod tests {
         assert!(!rig.core.is_away() && !rig.edge.is_held());
         assert_eq!(rig.edge.taken(), None, "nothing to take");
         rig.cross();
+    }
+
+    /// The pointer over a picture comes to an outer edge that leads to a peer.
+    #[test]
+    fn an_edge_does_not_hold_a_pointer_that_controls_already() {
+        let mut rig = Rig::new();
+        rig.lease.renew(Duration::from_secs(60));
+        rig.enter((1920, 300));
+        assert!(rig.edge.is_held());
+        assert_eq!(rig.check(), Some((1907, 300)), "at once");
+        assert!(rig.lease.active() && !rig.edge.is_held(), "control goes on");
+    }
+
+    /// Two monitors, the right one of which shows the peer's screen at half
+    /// the size.
+    struct Shown {
+        over: Over,
+        core: KvmController,
+        lease: Arc<Lease>,
+        peer: Option<(i32, i32)>,
+        ended: Vec<&'static str>,
+        sent: Vec<InputFrame>,
+    }
+
+    impl Shown {
+        fn new() -> Shown {
+            let screens = vec![screen(0, 0, 1920, 1080), screen(1920, 0, 1920, 1080)];
+            let mut core = KvmController::default();
+            core.set_local_screens(screens.clone());
+            let theirs = screen(0, 0, 3840, 2160);
+            core.set_peer_screens(PEER, vec![theirs]);
+            core.set_projections(vec![Projection {
+                monitor: screens[1],
+                peer: PEER,
+                screen: theirs,
+            }]);
+            let lease = Arc::new(Lease::default());
+            Shown {
+                over: Over::new(lease.clone(), screens[1]),
+                core,
+                lease,
+                peer: None,
+                ended: Vec::new(),
+                sent: Vec::new(),
+            }
+        }
+
+        fn report(&mut self, events: impl IntoIterator<Item = Captured>) {
+            for event in events {
+                let mut actions = self.core.on_captured(event);
+                if actions
+                    .iter()
+                    .any(|a| matches!(a, Action::StartControl { .. }))
+                {
+                    self.lease.unlatch();
+                    actions = self.core.accepted(PEER);
+                }
+                for action in actions {
+                    match action {
+                        Action::SetSuppress(true) => {
+                            self.lease.renew(Duration::from_secs(60));
+                        }
+                        Action::Warp { x, y } => self.over.parked(Some((x, y))),
+                        Action::Pointer { x, y } => self.peer = Some((x, y)),
+                        Action::Forward(frame) => self.sent.push(frame),
+                        Action::StopControl { reason, .. } => {
+                            self.ended.push(reason);
+                            self.lease.clear();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        fn enter(&mut self, x: f64, y: f64) {
+            let events = self.over.enter(x, y);
+            self.report(events);
+        }
+
+        fn motion(&mut self, x: f64, y: f64) {
+            let event = self.over.motion(x, y);
+            self.report(event);
+        }
+
+        fn leave(&mut self) {
+            let event = self.over.leave();
+            self.report(event);
+            let event = self.over.check();
+            self.report(event);
+        }
+    }
+
+    #[test]
+    fn the_pointer_over_a_picture_is_the_peers() {
+        let mut shown = Shown::new();
+        shown.enter(0.0, 540.0);
+        assert!(shown.over.is_away());
+        assert_eq!(shown.peer, Some((0, 1081)));
+        // Where the pointer is on the picture, there it is on the peer, also
+        // after many small steps.
+        for step in 1..=959 {
+            shown.motion(f64::from(step) + 0.4, 540.0);
+        }
+        assert_eq!(shown.peer, Some((1918, 1081)));
+        shown.motion(1919.9, 1079.9);
+        assert_eq!(shown.peer, Some((3839, 2159)));
+        let key = shown.over.key(4, true);
+        shown.report(key);
+        assert_eq!(
+            shown.sent,
+            [InputFrame::Key {
+                usage: 4,
+                down: true
+            }]
+        );
+        // The window loses the keyboard with the key down.
+        let released = shown.over.unfocused();
+        shown.report(released);
+        assert_eq!(
+            shown.sent[1],
+            InputFrame::Key {
+                usage: 4,
+                down: false
+            }
+        );
+    }
+
+    #[test]
+    fn the_pointer_that_leaves_a_picture_is_ours_again() {
+        let mut shown = Shown::new();
+        shown.enter(5.0, 540.0);
+        // To the monitor on the left.
+        shown.leave();
+        assert_eq!(shown.ended, ["returned"]);
+        assert!(!shown.lease.active());
+        // And back, which takes control again without a click.
+        shown.enter(0.0, 300.0);
+        assert!(shown.over.is_away());
+        // Over a window on top of the picture, where no monitor is near.
+        shown.motion(1900.0, 540.0);
+        shown.leave();
+        assert_eq!(shown.ended, ["returned", "secure screen"]);
+        assert!(!shown.lease.active());
+        shown.enter(1900.0, 540.0);
+        assert!(shown.over.is_away(), "and back from it");
     }
 
     #[test]

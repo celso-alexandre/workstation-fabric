@@ -83,6 +83,9 @@ socket=$(ls "$home"/sway-ipc.*.sock | head -1)
 own_socket "$socket"
 WAYLAND_DISPLAY=$display SWAYSOCK=$socket XDG_SESSION_TYPE=wayland WSF_WLROOTS_TESTS=1 WSF_SWAY_PID=$pid \
   run linux::compositor_tests::wlroots_sway_injects_and_places
+# The picture is drawn by Mesa's software Vulkan driver.
+WAYLAND_DISPLAY=$display XDG_SESSION_TYPE=wayland WSF_WLROOTS_TESTS=1 VK_LOADER_DRIVERS_SELECT='*lvp*' \
+  run linux::compositor_tests::wlroots_sway_gives_its_input_away
 WAYLAND_DISPLAY=$display XDG_SESSION_TYPE=wayland WSF_CLIPBOARD_TESTS=1 \
   run linux::clipboard::tests::two_programs_share_the_clipboard
 stop
