@@ -69,7 +69,7 @@ run; its live test (`live_injector`) is ignored and gated like the others.
 
 | Capability | Windows | macOS | Linux | Evidence and notes |
 |---|---|---|---|---|
-| Permission, announcement, text stream, limits, no echo or relay | 5 | 5 | 5 | Platform-independent code in `wsf-core`. Loopback integration tests with a fake clipboard on both nodes, run on Windows, on Linux (WSL2) and on the Mac. On 2026-12-22 plain text copied on a PC was pasted on a Mac and the other way round, with installed builds based on 0.2.0; which apps were used was not recorded |
+| Permission, announcement, text stream, limits, no echo or relay | 5 | 5 | 5 | Platform-independent code in `wsf-core`. Loopback integration tests with a fake clipboard on both nodes, run on Windows, on Linux (WSL2) and on the Mac. On 2026-12-22 sharing plain text between a PC and a Mac was reported to work, with installed builds based on 0.2.0; the apps, and whether both directions were tried, were not recorded |
 | Clips: formatted text, images, files, the second permission for files, newer copies, the history (D75 to D77) | 5 | 3 | 4 | The same kind of tests, run on Windows on 2026-12-22, with a raw peer that lies about sizes, parts, names and images. Never between two machines |
 | Marks of private content, line ends | 4 | 4 | n/a | Pure functions in `wsf-platform`, unit-tested on Windows and on the Mac for both conventions. Whether apps set the marks as documented was not observed |
 | Layouts of HTML, files and bitmaps on the Windows clipboard | 5 | n/a | n/a | Pure functions in `wsf-platform`, unit-tested on Windows with damaged data too |

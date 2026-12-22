@@ -1,5 +1,5 @@
 //! The layouts Windows gives files, HTML and images on the clipboard, read
-//! from and written to plain bytes. Pure, so the tests run on every OS. What is
+//! from and written to plain bytes, and the HTML macOS apps expect. Pure, so the tests run on every OS. What is
 //! read here comes from other programs and may be damaged.
 
 use wsf_core::clip::Pixels;
@@ -68,6 +68,18 @@ pub fn html_to_cf(html: &str) -> Vec<u8> {
     data.push_str(&page);
     data.push('\0');
     data.into_bytes()
+}
+
+/// HTML for the macOS pasteboard: it says first that it is UTF-8, as browsers
+/// write it there. Without that some apps read a fragment as Latin-1 and
+/// garble every letter with an accent.
+pub fn html_for_macos(html: &str) -> String {
+    const CHARSET: &str = "<meta charset=";
+    let start = html.trim_start().get(..CHARSET.len()).unwrap_or_default();
+    match start.eq_ignore_ascii_case(CHARSET) {
+        true => html.to_string(),
+        false => format!("{CHARSET}'utf-8'>{html}"),
+    }
 }
 
 /// Bytes of the `DROPFILES` structure before the paths.
@@ -141,6 +153,14 @@ pub fn dib_from_pixels(pixels: &Pixels) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn html_for_macos_names_its_character_set_once() {
+        let html = html_for_macos("<b>é</b>");
+        assert_eq!(html, "<meta charset='utf-8'><b>é</b>");
+        assert_eq!(html_for_macos(&html), html);
+        assert_eq!(html_for_macos("é"), "<meta charset='utf-8'>é");
+    }
 
     /// As a browser puts it there, with characters of more than one byte.
     #[test]

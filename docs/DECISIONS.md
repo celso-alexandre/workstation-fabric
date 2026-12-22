@@ -2462,7 +2462,10 @@ transfers that still ran on the old one; the receiver shows the name a file
 gets (its leaf name), never a shortened form of the peer's. After a second
 review: a file whose session lost to a simultaneous dial is sent again,
 whole, on the session that won; a transfer counts as busy only on its own
-connection, so a dead one never keeps a peer refused.
+connection, so a dead one never keeps a peer refused. Amended on 2026-12-22:
+the receiver says so when it gives a file up for the other session (stream
+code `REPLACED`), since the sender could not always tell that from a failure,
+and it lets the first try release the name before the second takes it.
 
 Would change: input delayed by transfers in use; requests for folders.
 
@@ -2844,7 +2847,7 @@ text or files on one device and pasting on the other works both ways.
 3. **At most 200 MB of files together**, 100 files, no folders. That is what
    sending at the copy costs every time something is copied, wanted or not:
    by calculation 2 s on a wired gigabit network and half a minute at 50 Mbit/s. "Send a
-   file…" has no such limit, and the history says so. HTML and RTF get 4 MiB
+   file…" has only the receiver's limit, and the history says so. HTML and RTF get 4 MiB
    each and are left out above that; a PNG gets 64 MiB and 64 megapixels.
 4. **Images travel as PNG** and are decoded before they go on a clipboard: other
    programs decode them next, and a damaged one should stop here. The `png`

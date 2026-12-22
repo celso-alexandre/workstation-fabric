@@ -1104,6 +1104,7 @@ folder or where it is. The receiver keeps its own texts.
 |---|---|---|
 | 0x01 | `CANCELLED` | The user at that end cancelled: the sender resets its side, the receiver stops the sender's side |
 | 0x02 | `FAILED` | That end stopped for another reason: the sender's file changed or could not be read; the receiver failed, refused or lost the permission |
+| 0x03 | `REPLACED` | The receiver has another session with the sender (both dialed at once): it resets and stops both sides without a last frame. The sender waits for the connection to close and sends the file again, whole, on the other session |
 
 These are stream codes (`reset`, `stop_sending`), not connection close codes.
 Each end reports who cancelled. On the receiver, `deny <peer> files`, unpairing

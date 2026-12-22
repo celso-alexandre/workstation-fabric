@@ -23,6 +23,7 @@ use wsf_core::clip::{Clip, MAX_CLIP_FILES, MAX_PNG, MAX_RICH, image_fits};
 use wsf_core::protocol::MAX_CLIPBOARD;
 use wsf_core::{Clipboard, Error, Result};
 
+use crate::clip_formats::html_for_macos;
 use crate::clipboard_marks::macos_secret;
 
 /// `name`: `None` is the general pasteboard; tests name one of their own.
@@ -120,8 +121,9 @@ impl Clipboard for MacClipboard {
             if let Some(text) = &clip.text {
                 done &= pasteboard.setString_forType(&NSString::from_str(text), string);
             }
+            let page = clip.html.as_deref().map(html_for_macos);
             let data = [
-                (clip.html.as_deref().map(str::as_bytes), html),
+                (page.as_deref().map(str::as_bytes), html),
                 (clip.rtf.as_deref(), rtf),
                 (clip.png.as_deref(), png),
             ];
@@ -239,7 +241,7 @@ mod tests {
         let clips = [
             Clip::text("one\ntwo é 日本"),
             Clip {
-                html: Some("<b>é</b>".into()),
+                html: Some("<meta charset='utf-8'><b>é</b>".into()),
                 rtf: Some(br"{\rtf1 x}".to_vec()),
                 ..Clip::text("é")
             },

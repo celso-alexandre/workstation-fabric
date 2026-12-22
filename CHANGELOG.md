@@ -49,6 +49,10 @@ publish a version without a section in this file.
   sent, which stays until it is dismissed. Other messages that are not errors
   go away by themselves too.
 
+- A file that waited for a lost connection could be shown as "was not sent", or
+  arrive with "(1)" in its name, when both computers connected again at the same
+  moment. It is now sent again. Needs this version on both computers.
+
 - Choppy sound from another computer: up to a third of it arrived too late to
   be played, even on a good network. Needs this version on the computer that
   plays the sound.

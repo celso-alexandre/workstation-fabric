@@ -13,6 +13,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use support::*;
+use tokio::time::timeout;
 use wsf_core::files::{
     Direction, KEEP_FREE, PART_SUFFIX, Problem, StandInDisk, TransferInfo, TransferState,
 };
@@ -970,4 +971,83 @@ async fn a_damaged_history_is_ignored_and_then_replaced() {
     }
     let (second, list) = refuse_one(&home, &folder).await;
     assert_eq!((second.id, list.len()), (2, 2), "the file was replaced");
+}
+
+/// Both devices dial after an outage, so two sessions can meet while a waiting
+/// file already runs on the one that loses. The receiver must say that it is
+/// not a failure, and the file sent again must get its own name.
+#[tokio::test]
+async fn a_receiver_gives_a_file_up_for_a_newer_session_and_takes_it_there() {
+    let raw = Identity::generate().unwrap();
+    let (home, _) = new_home("recv");
+    trust(&home, raw.id());
+    let folder = temp_home("folder");
+    let disk = Arc::new(StandInDisk::default());
+    let node = Node::start(file_config(home, "recv", &folder, &disk, &[]))
+        .await
+        .unwrap();
+    node.set_allow(raw.id(), Capability::Files, true).unwrap();
+    let endpoint = raw_endpoint();
+    let old = raw_session_minor(&endpoint, &raw, node.local_addr(), 4);
+    let old = old.await.unwrap();
+    let (reply, mut send, mut recv) = Liar::offer_on(&old.0, "notes.txt", 100).await;
+    assert_eq!(reply, FileReply::Accepted);
+    send.write_all(&[1; 50]).await.unwrap();
+
+    let new = raw_session_minor(&endpoint, &raw, node.local_addr(), 4);
+    let new = new.await.unwrap();
+    let (reply, mut again, mut last) = Liar::offer_on(&new.0, "notes.txt", 3).await;
+    assert_eq!(reply, FileReply::Accepted);
+    again.write_all(b"all").await.unwrap();
+    again.finish().unwrap();
+    let done: FileDone = read_frame(&mut last).await.unwrap();
+    assert_eq!(done, FileDone::Saved);
+    assert_eq!(names(&folder), ["notes.txt"]);
+    let code = timeout(WAIT, recv.received_reset()).await.unwrap();
+    assert_eq!(code.unwrap(), Some(file_code::REPLACED));
+    node.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_file_given_up_for_a_newer_session_is_sent_again_there() {
+    let raw = Identity::generate().unwrap();
+    let (home, _) = new_home("send");
+    trust(&home, raw.id());
+    let source = temp_home("source");
+    let path = source.join("notes.txt");
+    std::fs::write(&path, b"all of it").unwrap();
+    let disk = Arc::new(StandInDisk::default());
+    let node = Node::start(file_config(home, "send", &source, &disk, &[]))
+        .await
+        .unwrap();
+    let endpoint = raw_endpoint();
+    let old = raw_session_minor(&endpoint, &raw, node.local_addr(), 4);
+    let old = old.await.unwrap();
+    let mut events = node.subscribe();
+    let id = node.send_file(raw.id(), &path).unwrap();
+    let accept = async |conn: &quinn::Connection| {
+        let (mut send, mut recv) = timeout(WAIT, conn.accept_bi()).await.unwrap().unwrap();
+        let open: StreamOpen = read_frame(&mut recv).await.unwrap();
+        assert!(matches!(open, StreamOpen::File(_)));
+        write_frame(&mut send, &FileReply::Accepted).await.unwrap();
+        (send, recv)
+    };
+    let (mut send, mut recv) = accept(&old.0).await;
+    // Everything was sent before the receiver gives it up.
+    assert_eq!(recv.read_to_end(100).await.unwrap(), b"all of it");
+    send.reset(file_code::REPLACED).unwrap();
+    let new = raw_session_minor(&endpoint, &raw, node.local_addr(), 4);
+    let new = new.await.unwrap();
+    old.0.close(0x12u32.into(), b"");
+
+    let (mut send, mut recv) = accept(&new.0).await;
+    assert_eq!(recv.read_to_end(100).await.unwrap(), b"all of it");
+    write_frame(&mut send, &FileDone::Saved).await.unwrap();
+    let state = || {
+        let list = node.files().transfers;
+        list.iter().find(|t| t.id == id).unwrap().state
+    };
+    until(&mut events, "sent", || state().is_finished()).await;
+    assert_eq!(state(), TransferState::Sent);
+    node.shutdown().await;
 }

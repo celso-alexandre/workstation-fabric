@@ -308,7 +308,8 @@ pub mod file_code {
     /// The end that used it stopped for another reason: the sender's file
     /// changed size or could not be read; the receiver failed or refused.
     pub const FAILED: VarInt = VarInt::from_u32(0x02);
-    /// Clip streams only: the sender has a newer clip.
+    /// A clip: the sender has a newer one. A file: the receiver has another
+    /// session with the sender, which sends it again there.
     pub const REPLACED: VarInt = VarInt::from_u32(0x03);
 }
 

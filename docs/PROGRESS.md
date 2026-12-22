@@ -1292,9 +1292,9 @@ in [PERFORMANCE.md](PERFORMANCE.md).
 
 ## Clipboard status: images, formatted text and files (2026-12-22)
 
-On 2026-12-22 plain text copied on the test PC was pasted on the test Mac and
-the other way round, with installed builds based on 0.2.0 (which apps were used
-was not recorded). D75 to D77 build on that: formatted text, images, files and
+On 2026-12-22 sharing plain text between the test PC and the test Mac was
+reported to work, with installed builds based on 0.2.0 (the apps, and whether
+both directions were tried, were not recorded). D75 to D77 build on that: formatted text, images, files and
 a history. All of it below ran on Windows only, between nodes on 127.0.0.1 with
 fake clipboards and temporary folders.
 
@@ -1324,7 +1324,7 @@ fake clipboards and temporary folders.
 | Windows adapter (message-only window, `CF_UNICODETEXT`, sequence number) | Compiled | Never ran against a real clipboard by then. Its gated live test never ran and was replaced on 2026-12-22 |
 | macOS adapter (general pasteboard, "Paste from Other Apps" report) | Compiled | Built on the Mac by `scripts/check.sh` in the second hardware session; never run against the pasteboard. Reading the pasteboard from Terminal brought no prompt there (Mac probe) |
 | Linux adapter | Not started | Needs the portal's Clipboard interface or data-control on Wayland, selection ownership on X11 |
-| Two real machines | Plain text both ways on 2026-12-22 | See the section above |
+| Two real machines | Plain text reported to work on 2026-12-22 | See the section above |
 
 ## Linux viewer status (2026-12-20)
 

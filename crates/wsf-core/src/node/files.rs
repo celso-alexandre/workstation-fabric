@@ -115,6 +115,12 @@ impl Entry {
         }
     }
 
+    /// Neither stopping nor on a connection that closed.
+    fn live(&self) -> bool {
+        self.stop.borrow().is_none()
+            && (self.conn.as_ref()).is_none_or(|c| c.close_reason().is_none())
+    }
+
     fn set_state(&mut self, state: TransferState) {
         self.info.state = state;
         self.info.at_ms = crate::unix_ms();
@@ -201,13 +207,10 @@ impl Files {
     /// until it ended, but not for its peer: a peer that reconnects can send
     /// again while its old transfer winds down.
     fn incoming_running(&self, peer: Option<DeviceId>) -> usize {
-        let live = |e: &Entry| {
-            e.stop.borrow().is_none() && e.conn.as_ref().is_none_or(|c| c.close_reason().is_none())
-        };
         let runs = |e: &&Entry| {
             e.info.direction == Direction::Incoming
                 && e.info.state == TransferState::Running
-                && peer.is_none_or(|p| p == e.info.peer && live(e))
+                && peer.is_none_or(|p| p == e.info.peer && e.live())
         };
         self.list.iter().filter(runs).count()
     }
@@ -221,6 +224,18 @@ impl Files {
             extra -= usize::from(drop);
             !drop
         });
+    }
+
+    /// An incoming transfer from `peer` older than `id` still winds down: its
+    /// files are there.
+    fn winding_down(&self, peer: DeviceId, id: u32) -> bool {
+        self.list.iter().any(|e| {
+            e.info.peer == peer
+                && e.info.id < id
+                && e.info.direction == Direction::Incoming
+                && e.info.state == TransferState::Running
+                && !e.live()
+        })
     }
 
     fn any_running(&self) -> bool {
@@ -456,16 +471,21 @@ impl Inner {
 
     /// Waits, bounded, until no transfer runs and no clip is on its way.
     pub(super) async fn transfers_ended(&self, wait: Duration) {
+        self.settled(wait, |st| {
+            !st.files.any_running() && !st.clipboard.any_on_its_way()
+        })
+        .await;
+    }
+
+    /// Waits, bounded, until `done` holds, looking again whenever a transfer
+    /// or a clip ended.
+    async fn settled(&self, wait: Duration, done: impl Fn(&State) -> bool) {
         let _ = timeout(wait, async {
             loop {
                 let settled = self.files_settled.notified();
                 tokio::pin!(settled);
                 settled.as_mut().enable();
-                let running = {
-                    let st = self.lock();
-                    st.files.any_running() || st.clipboard.any_on_its_way()
-                };
-                if !running {
+                if done(&self.lock()) {
                     return;
                 }
                 settled.await;
@@ -643,6 +663,7 @@ impl Inner {
         match reply {
             Ok(Ok(FileReply::Accepted)) => {}
             Ok(Ok(FileReply::Rejected(why))) => return (Refused(why.into()), None),
+            Ok(Err(_)) if replaced(&mut recv).await => return self.other_session(session).await,
             Ok(Err(e)) => return lost(e),
             Err(_) => return (Failed(Problem::Stalled), None),
         }
@@ -658,6 +679,9 @@ impl Inner {
             Err(Copy::Stopped(stopped)) => {
                 let _ = send.reset(stopped.code());
                 return (stopped.state(), None);
+            }
+            Err(Copy::PeerStopped(file_code::REPLACED)) => {
+                return self.other_session(session).await;
             }
             Err(Copy::PeerStopped(code)) => {
                 // The receiver says why in its last frame.
@@ -693,9 +717,19 @@ impl Inner {
         };
         match answer {
             Ok(Ok(done)) => sent_state(done),
+            Ok(Err(_)) if replaced(&mut recv).await => self.other_session(session).await,
             Ok(Err(e)) => lost(e),
             Err(_) => (Failed(Problem::Stalled), None),
         }
+    }
+
+    /// The receiver gave a file up because another session with this device
+    /// took over there. This end may not know that session yet: it does once
+    /// this one's connection closed, and [`Inner::send_stream`] then sends the
+    /// file again.
+    async fn other_session(&self, session: &Session) -> (TransferState, Option<String>) {
+        let _ = timeout(2 * self.timeouts.handshake, session.conn.closed()).await;
+        (TransferState::Failed(Problem::Disconnected), None)
     }
 
     /// Writes exactly `size` bytes of `from` to a stream, then probes `from`,
@@ -749,6 +783,12 @@ pub(super) enum Copy {
     Changed(&'static str),
     Stalled,
     Lost(String),
+}
+
+/// Whether the receiver reset its side because another session took over.
+async fn replaced(recv: &mut quinn::RecvStream) -> bool {
+    let reset = timeout(Duration::ZERO, recv.received_reset()).await;
+    matches!(reset, Ok(Ok(Some(file_code::REPLACED))))
 }
 
 /// The sender's state from the receiver's last frame.
@@ -1339,6 +1379,10 @@ pub(super) async fn receive(
         Ok(slot) => slot,
         Err(why) => return reject(wait, send, recv, why).await,
     };
+    // The same file may come again because its session was replaced: the first
+    // try still holds the name for a moment.
+    let older_gone = |st: &State| !st.files.winding_down(peer, id);
+    inner.settled(wait, older_gone).await;
     let (disk, leaf, size) = (inner.disk.clone(), leaf_name(&offer.name), offer.size);
     let leftovers = inner.leftovers.clone();
     let prepared = inner
@@ -1380,6 +1424,13 @@ pub(super) async fn receive(
         Ok(path) => {
             inner.saved_as(id, path);
             (FileDone::Saved, TransferState::Saved, None)
+        }
+        Err(Take::Stopped(Stop::Replaced)) => {
+            drop(partial);
+            // Not a failure: the sender sends it again on the other session.
+            let _ = send.reset(file_code::REPLACED);
+            let _ = recv.stop(file_code::REPLACED);
+            return inner.finish(id, Stop::Replaced.state(), None);
         }
         Err(why) => {
             // The partial file goes before anyone hears of the failure.

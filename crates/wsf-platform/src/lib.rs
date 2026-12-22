@@ -112,7 +112,7 @@ mod macos_state;
 
 // Pure rules of the clipboard adapters, compiled everywhere so their tests
 // run on every OS. Each OS uses its own part.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[allow(dead_code)]
 mod clip_formats;
 #[allow(dead_code)]
 mod clipboard_marks;
