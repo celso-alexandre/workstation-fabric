@@ -118,11 +118,7 @@ impl Window {
         while let Some(event) = self.conn.poll_for_event().map_err(lost)? {
             self.closed |= match event {
                 Event::DestroyNotify(_) => true,
-                Event::RandrScreenChangeNotify(_) => {
-                    let place = |s: &ScreenInfo| (s.x, s.y, s.width, s.height);
-                    let screens = super::x11_screens().unwrap_or_default();
-                    !screens.iter().any(|s| place(s) == place(&self.monitor))
-                }
+                Event::RandrScreenChangeNotify(_) => !super::monitor_is_there(&self.monitor),
                 _ => false,
             };
         }

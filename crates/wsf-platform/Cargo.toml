@@ -69,7 +69,7 @@ futures-util = { version = "0.3.34", default-features = false, features = ["std"
 # which ashpd refuses beside `async-io` (D38).
 oo7 = { version = "0.7.3", default-features = false, features = ["async-std", "native_crypto"] }
 reis = { version = "0.7.1", features = ["tokio"] }
-rustix = { version = "1.1.6", default-features = false, features = ["event", "fs", "std", "time"] }
+rustix = { version = "1.1.6", default-features = false, features = ["event", "fs", "mm", "std", "time"] }
 tokio = { workspace = true, features = ["rt", "net", "time", "macros"] }
 # The viewer: Wayland through the system library, opened at run time, and
 # wgpu (Vulkan) to draw. All already in the tree through the
@@ -86,7 +86,7 @@ wayland-scanner = "0.31.11"
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
 # libxcb, opened at run time, only for the viewer's window: Vulkan wants its
 # connection.
-x11rb = { version = "0.14.0", features = ["dl-libxcb", "xtest", "randr", "xfixes", "xinput"] }
+x11rb = { version = "0.14.0", features = ["damage", "dl-libxcb", "randr", "shm", "xfixes", "xinput", "xtest"] }
 
 # The macOS viewer's panel on a real screen. AppKit needs the main thread,
 # which the test harness keeps for itself.

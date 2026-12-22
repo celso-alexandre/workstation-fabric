@@ -412,6 +412,95 @@ fn x11_shows_a_picture() {
     }
 }
 
+/// The picture of an X11 screen: what is on it, only when it changes, and the
+/// pointer.
+#[test]
+#[ignore = "needs the private X server of scripts/linux-wlroots-test.sh"]
+fn x11_captures_the_screen() {
+    use wsf_core::video::Capture as _;
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};
+    use x11rb::wrapper::ConnectionExt as _;
+
+    if !gate("WSF_X11_TESTS") {
+        return;
+    }
+    let (conn, screen) = x11rb::connect(None).unwrap();
+    let root = conn.setup().roots[screen].root;
+    let place = |x, y| {
+        conn.warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, x, y)
+            .unwrap();
+        conn.sync().unwrap();
+    };
+    place(900, 600);
+    let fill = |color| {
+        let window = conn.generate_id().unwrap();
+        let aux = CreateWindowAux::new()
+            .override_redirect(1)
+            .background_pixel(color);
+        let kind = WindowClass::INPUT_OUTPUT;
+        conn.create_window(0, window, root, 100, 200, 300, 100, 0, kind, 0, &aux)
+            .unwrap();
+        conn.map_window(window).unwrap();
+        conn.sync().unwrap();
+        window
+    };
+    let monitor = super::screens().unwrap()[0];
+    let size = (monitor.width, monitor.height);
+    let mut capture = super::x11_host::ScreenCapture::open(&monitor, size).unwrap();
+    let frame = Duration::from_millis(16);
+    // Luma, Cb and Cr of a pixel.
+    let at = |picture: &super::pipewire::Picture, x: usize, y: usize| {
+        let (width, height) = (size.0 as usize, size.1 as usize);
+        let chroma = width * height + y / 2 * width + x / 2 * 2;
+        [
+            picture.0[y * width + x],
+            picture.0[chroma],
+            picture.0[chroma + 1],
+        ]
+    };
+    let mut until = |what: &str, wanted: &dyn Fn(&super::pipewire::Picture) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let new = capture.next_frame(frame).unwrap();
+            if new.is_some_and(|new| wanted(&new.frame)) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{what}");
+        }
+    };
+    // Red and blue in full range BT.709.
+    fill(0xff_0000);
+    // The luma of the corners says where it is; chroma is mixed there with that
+    // of the neighbours.
+    let shows = |p: &_, color: [u8; 3]| {
+        let corners = [(100, 200), (399, 299)].map(|(x, y)| at(p, x, y)[0]);
+        corners == [color[0]; 2] && at(p, 200, 240) == color
+    };
+    until("a red window", &|p| shows(p, [54, 99, 255]));
+    let window = fill(0x00_00ff);
+    until("a blue one over it", &|p| shows(p, [18, 255, 116]));
+    // Over the window, whose colour is known.
+    place(250, 250);
+    until("the pointer", &|p| {
+        let near = (240..260).flat_map(|y| (240..260).map(move |x| (x, y)));
+        near.into_iter().any(|(x, y)| at(p, x, y) != [18, 255, 116])
+    });
+    // It stays as it is: no picture, and no sooner than after the time given.
+    while capture.next_frame(frame).unwrap().is_some() {}
+    let start = Instant::now();
+    for _ in 0..5 {
+        assert!(capture.next_frame(frame).unwrap().is_none());
+    }
+    assert!(start.elapsed() >= frame * 5);
+    conn.destroy_window(window).unwrap();
+    conn.sync().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while capture.next_frame(frame).unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the window went unseen");
+    }
+}
+
 /// Placement in an X11 session, of a window of this test. It asks for a frame
 /// of the window manager, if that makes any.
 #[test]

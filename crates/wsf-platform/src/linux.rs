@@ -41,6 +41,7 @@ mod video_tests;
 mod viewer;
 mod wayland;
 mod wlroots;
+mod x11_host;
 mod x11_window;
 mod x11_windows;
 
@@ -365,6 +366,13 @@ fn x11_screens() -> Result<Vec<ScreenInfo>> {
     }
     mark_primary(&mut screens);
     Ok(screens)
+}
+
+/// Whether an X11 monitor still has exactly this place and size.
+fn monitor_is_there(monitor: &ScreenInfo) -> bool {
+    let place = |s: &ScreenInfo| (s.x, s.y, s.width, s.height);
+    let screens = x11_screens().unwrap_or_default();
+    screens.iter().any(|s| place(s) == place(monitor))
 }
 
 /// Screens of the remote desktop session: `None` while there is none.

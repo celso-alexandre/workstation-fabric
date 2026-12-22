@@ -1,5 +1,5 @@
 //! Streams this device's displays: the ScreenCast portal, PipeWire and the
-//! encoder behind the core's traits.
+//! encoder behind the core's traits. `x11_host` has the X11 part.
 
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
@@ -21,6 +21,7 @@ use wsf_core::{Error, Result};
 use super::nvenc::{self, NvEncoder};
 use super::pipewire::{self, Picture, Slot, SlotCapture, Stream, Target};
 use super::vaapi::{self, VaEncoder};
+use super::x11_host::{self, X11Host};
 use super::{PORTAL_CHECK, ask_portal, bus, no_session, runtime, session, session_regions};
 use crate::Permission;
 use crate::displays::{Displays, Held};
@@ -47,9 +48,8 @@ pub fn display_host(home: &Path) -> Result<Box<dyn DisplayHost>> {
     match session() {
         Some(SessionKind::Wayland) => {}
         Some(SessionKind::X11) => {
-            return Err(Error::Unsupported(
-                "streaming a display of an X11 session (log in to a Wayland session)".into(),
-            ));
+            x11_host::available()?;
+            return Ok(Box::new(X11Host));
         }
         None => return Err(no_session()),
     }
@@ -78,23 +78,27 @@ fn sources() -> Option<SourceType> {
 
 /// What streaming needs and whether it is there.
 pub fn permissions() -> Vec<Permission> {
-    if session() != Some(SessionKind::Wayland) {
-        return Vec::new();
-    }
     let needed_for = "peers viewing the screens of this device or extending its desktop";
     let permission = |name, granted| Permission {
         name,
         granted,
         needed_for,
     };
-    let portal = pipewire::available().is_ok() && sources().is_some();
-    let mut permissions = vec![permission(
-        "the xdg-desktop-portal ScreenCast portal and the PipeWire library",
-        portal,
-    )];
-    // Without the portal nothing is streamed, and looking for encoders would
+    let (name, pictures) = match session() {
+        Some(SessionKind::Wayland) => (
+            "the xdg-desktop-portal ScreenCast portal and the PipeWire library",
+            pipewire::available().is_ok() && sources().is_some(),
+        ),
+        Some(SessionKind::X11) => (
+            "an X server with the DAMAGE and XFIXES extensions and 8 bits per colour",
+            x11_host::available().is_ok(),
+        ),
+        None => return Vec::new(),
+    };
+    let mut permissions = vec![permission(name, pictures)];
+    // Without pictures nothing is streamed, and looking for encoders would
     // only start the GPU.
-    if portal {
+    if pictures {
         permissions.push(permission(
             "a video encoder: NVENC (NVIDIA's proprietary driver, libnvidia-encode) or VA-API (a driver for an AMD or Intel GPU, and the `render` group)",
             !encoders().is_empty(),
@@ -104,18 +108,18 @@ pub fn permissions() -> Vec<Permission> {
 }
 
 /// NVENC's codecs first: the host prefers it.
-fn encoders() -> Vec<CodecCaps> {
+pub fn encoders() -> Vec<CodecCaps> {
     [nvenc::encoders(), vaapi::encoders()].concat()
 }
 
 /// Encodes with NVENC or with VA-API.
-enum LinuxEncoder {
+pub enum LinuxEncoder {
     Nvenc(NvEncoder),
     VaApi(VaEncoder),
 }
 
 impl LinuxEncoder {
-    fn new(config: &StreamConfig) -> Result<LinuxEncoder> {
+    pub fn new(config: &StreamConfig) -> Result<LinuxEncoder> {
         match pick_encoder(config, &nvenc::encoders(), &vaapi::encoders()) {
             Some(EncoderKind::Nvenc) => NvEncoder::new(config).map(LinuxEncoder::Nvenc),
             Some(EncoderKind::VaApi) => VaEncoder::new(config).map(LinuxEncoder::VaApi),

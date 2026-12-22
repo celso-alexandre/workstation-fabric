@@ -2,7 +2,8 @@
 # Runs the compositor tests of wsf-platform against private headless
 # compositors: sway for the wlroots virtual pointer and keyboard, window
 # placement and the clipboard, an X server without a screen (Xvfb) for the
-# clipboard, the viewer's window and, with openbox, window placement, then, if WSF_KWIN_PREFIX is set, KWin for placement through its
+# clipboard, the viewer's window, the capture of its screen and, with openbox,
+# window placement, then, if WSF_KWIN_PREFIX is set, KWin for placement through its
 # scripts and the clipboard. Each compositor gets a runtime folder of its own,
 # the headless backend, no input devices and no Xwayland; WAYLAND_DISPLAY,
 # DISPLAY and the other session variables are unset before it starts, so
@@ -119,8 +120,10 @@ status=0
 DISPLAY=:$(cat "$XDG_RUNTIME_DIR/display") XDG_SESSION_TYPE=x11 WSF_CLIPBOARD_TESTS=1 LD_LIBRARY_PATH= \
   timeout 120 "$TEST" --ignored --exact --nocapture \
   linux::clipboard::tests::two_programs_share_the_clipboard || status=$?
-XDG_SESSION_TYPE=x11 WSF_X11_TESTS=1 LD_LIBRARY_PATH= DISPLAY=:$(cat "$XDG_RUNTIME_DIR/display") \
-  timeout 60 "$TEST" --ignored --exact --nocapture linux::compositor_tests::x11_shows_a_picture || status=$?
+for name in x11_shows_a_picture x11_captures_the_screen; do
+  XDG_SESSION_TYPE=x11 WSF_X11_TESTS=1 LD_LIBRARY_PATH= DISPLAY=:$(cat "$XDG_RUNTIME_DIR/display") \
+    timeout 60 "$TEST" --ignored --exact --nocapture "linux::compositor_tests::$name" || status=$?
+done
 if [ -n "$OPENBOX" ]; then
   export DISPLAY=:$(cat "$XDG_RUNTIME_DIR/display")
   XDG_DATA_DIRS=${OPENBOX%/bin/openbox}/share XDG_CONFIG_DIRS=${OPENBOX%/usr/bin/openbox}/etc/xdg \
