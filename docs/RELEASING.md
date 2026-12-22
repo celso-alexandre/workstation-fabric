@@ -133,6 +133,9 @@ checked against its published SHA-256.
   `development` and push to `main` again with the same version, since none was
   published. Or, when the failure was GitHub's and not the code's, use
   GitHub's "Re-run jobs" on the same run: no other trigger exists.
+- **GitHub has no macOS runner** ("The job was not acquired by Runner", a job
+  cancelled after 15 minutes): `gh run rerun <id> --failed` keeps the finished
+  builds and runs only what is missing. Repeat it until a runner is free.
 - **A run stopped during the uploads** (cancelled or timed out) leaves a draft
   release, and every later run stops on it with "delete the draft on GitHub,
   then run the workflow again". Delete the draft, then re-run the workflow
