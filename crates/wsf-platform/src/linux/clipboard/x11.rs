@@ -42,7 +42,7 @@ fn failed(e: impl std::fmt::Display) -> Error {
 /// Asks on one connection; a thread answers and listens on another.
 pub struct X11 {
     conn: RustConnection,
-    window: Window,
+    screen: usize,
     atoms: Atoms,
     owner: Arc<Owner>,
 }
@@ -56,24 +56,29 @@ struct Owner {
     content: Mutex<Vec<(Atom, Arc<Vec<u8>>)>>,
 }
 
-fn open() -> Result<(RustConnection, Window, Atoms)> {
+fn open() -> Result<(RustConnection, usize, Atoms)> {
     let (conn, screen) = RustConnection::connect(None).map_err(failed)?;
     let atoms = Atoms::new(&conn).map_err(failed)?.reply().map_err(failed)?;
+    Ok((conn, screen, atoms))
+}
+
+/// A window to put content on. Never shown.
+fn window(conn: &RustConnection, screen: usize) -> Result<Window> {
     let window = conn.generate_id().map_err(failed)?;
     let root = conn.setup().roots[screen].root;
     let events = CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE);
-    // Never shown.
     let class = WindowClass::INPUT_OUTPUT;
     conn.create_window(0, window, root, 0, 0, 1, 1, 0, class, 0, &events)
         .map_err(failed)?;
-    Ok((conn, window, atoms))
+    Ok(window)
 }
 
 impl X11 {
     pub fn connect() -> Result<X11> {
-        let (conn, window, atoms) = open()?;
+        let (conn, screen, atoms) = open()?;
         let owner = {
-            let (conn, window, atoms) = open()?;
+            let (conn, screen, atoms) = open()?;
+            let window = window(&conn, screen)?;
             conn.xfixes_query_version(5, 0)
                 .map_err(failed)?
                 .reply()
@@ -103,7 +108,7 @@ impl X11 {
             })?;
         Ok(X11 {
             conn,
-            window,
+            screen,
             atoms,
             owner,
         })
@@ -126,14 +131,22 @@ impl X11 {
 
     /// The data of `target`, at most `max` bytes and one more.
     fn convert(&self, target: Atom, max: usize) -> Option<Vec<u8>> {
+        // Its own window each time: a program whose content was not read to
+        // its end would go on with it where the next one belongs. It sees that
+        // the window is gone.
+        let window = window(&self.conn, self.screen).ok()?;
+        let data = self.convert_to(window, target, max);
+        let _ = self.conn.destroy_window(window);
+        let _ = self.conn.flush();
+        data
+    }
+
+    fn convert_to(&self, window: Window, target: Atom, max: usize) -> Option<Vec<u8>> {
         let deadline = Instant::now() + READ_LIMIT;
         let (place, any) = (self.atoms.WSF_CLIPBOARD, AtomEnum::ANY);
-        // Late answers to an earlier question are not this one's.
-        while let Some(_late) = self.conn.poll_for_event().ok()? {}
-        self.conn.delete_property(self.window, place).ok()?;
         self.conn
             .convert_selection(
-                self.window,
+                window,
                 self.atoms.CLIPBOARD,
                 target,
                 place,
@@ -141,7 +154,7 @@ impl X11 {
             )
             .ok()?;
         let given = self.wait(deadline, |event| match event {
-            Event::SelectionNotify(e) if e.target == target => Some(e.property),
+            Event::SelectionNotify(e) if e.requestor == window => Some(e.property),
             _ => None,
         })?;
         if given == x11rb::NONE {
@@ -149,12 +162,10 @@ impl X11 {
         }
         let words = u32::try_from(max / 4 + 1).unwrap_or(u32::MAX);
         let take = || {
-            let property = self
-                .conn
-                .get_property(false, self.window, place, any, 0, words);
+            let property = self.conn.get_property(false, window, place, any, 0, words);
             let property = property.ok()?.reply().ok()?;
             // Also tells the other program to go on.
-            self.conn.delete_property(self.window, place).ok()?;
+            self.conn.delete_property(window, place).ok()?;
             Some(property)
         };
         let first = take()?;
@@ -167,7 +178,8 @@ impl X11 {
         while data.len() <= max {
             self.wait(deadline, |event| match event {
                 Event::PropertyNotify(e) => {
-                    (e.atom == place && e.state == Property::NEW_VALUE).then_some(())
+                    let new = e.window == window && e.state == Property::NEW_VALUE;
+                    (new && e.atom == place).then_some(())
                 }
                 _ => None,
             })?;
@@ -364,6 +376,10 @@ impl Owner {
         waiting.since = Instant::now();
         if last {
             pieces.remove(&key);
+            // Another name may still be on its way to the same window.
+            if pieces.keys().any(|(window, _)| *window == key.0) {
+                return Ok(());
+            }
             let forget = ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT);
             self.conn.change_window_attributes(key.0, &forget)?;
         }

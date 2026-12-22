@@ -402,7 +402,7 @@ impl HasDisplayHandle for DisplayPointer {
 /// A fullscreen window on one output. The cursor is hidden over it.
 pub struct Window {
     /// First, as it reads from the display's connection.
-    _input: Option<PictureInput>,
+    input: Option<PictureInput>,
     display: Display,
     /// The output's index and global name.
     output: (usize, u32),
@@ -459,10 +459,8 @@ impl Window {
             _ => (None, None),
         };
         surface.commit();
-        let screen = shown[found].screen;
-        let input = PictureInput::watch(&display.connection, &display.globals, &surface, screen);
         let mut window = Window {
-            _input: input,
+            input: None,
             display,
             output: (index, name),
             surface,
@@ -480,6 +478,14 @@ impl Window {
             return Err(wayland_error("the window", "not configured"));
         }
         window.apply();
+        // Not before: a second reader could take the answer the round trip above
+        // waits for.
+        window.input = PictureInput::watch(
+            &window.display.connection,
+            &window.display.globals,
+            &window.surface,
+            shown[found].screen,
+        );
         Ok(window)
     }
 

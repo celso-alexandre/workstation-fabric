@@ -1,8 +1,8 @@
 //! Compositors without the InputCapture portal but with the layer shell
 //! (sway, niri, labwc, river, Wayfire, Hyprland before 0.56): an invisible
 //! strip one pixel wide lies on each edge that leads to a peer. When the
-//! pointer reaches it, the pointer is locked there and the strip takes the
-//! keyboard, until the core gives the input back.
+//! pointer is pushed out over it, the pointer is locked there and the strip
+//! takes the keyboard, until the core gives the input back.
 //!
 //! Nobody is asked and the compositor has no shortcut of its own to end it.
 //! What does: the emergency hotkey, which is seen here before anything else,
@@ -124,6 +124,8 @@ struct Strip {
     /// the edge runs downwards.
     from: (i32, i32),
     vertical: bool,
+    /// The way out over it.
+    out: (f64, f64),
 }
 
 impl Drop for Strip {
@@ -157,6 +159,9 @@ struct State {
     keyboard: Option<WlKeyboard>,
     strips: Vec<Strip>,
     screens: Vec<ScreenInfo>,
+    /// The strip the pointer rests on, how far along it, and what the
+    /// compositor calls its coming.
+    on: Option<(WlSurface, f64, u32)>,
     held: Option<Held>,
     edge: Edge,
     task: Arc<Task>,
@@ -206,6 +211,7 @@ impl Strips {
             keyboard: None,
             strips: Vec::new(),
             screens: Vec::new(),
+            on: None,
             held: None,
             edge: Edge::new(task.lease.clone()),
             task,
@@ -255,7 +261,7 @@ impl Strips {
                     }
                 }
             }
-            let crossings = (self.state.task.crossings)();
+            let crossings = self.state.task.crossings(&self.sides);
             let sides = match self.locked {
                 true => Vec::new(),
                 false => crossings.sides,
@@ -265,8 +271,11 @@ impl Strips {
             }
             if self.state.edge.is_held() {
                 let state = &mut self.state;
-                if let Some(to) = state.edge.check(crossings.away, &state.screens) {
-                    state.give_back(Some(to));
+                let again = state.edge.repeat();
+                state.task.report(again);
+                if let Some(back) = state.edge.check(crossings.away, &state.screens) {
+                    state.task.report(back.event);
+                    state.give_back(Some(back.to));
                 }
             } else if self.state.changed || sides != self.sides {
                 self.sides = sides;
@@ -389,13 +398,32 @@ impl State {
                     buffer: None,
                     from: (x1, y1),
                     vertical,
+                    out: match side {
+                        Side::Left => (-1.0, 0.0),
+                        Side::Right => (1.0, 0.0),
+                        Side::Above => (0.0, -1.0),
+                        Side::Below => (0.0, 1.0),
+                    },
                 });
             }
         }
         tracing::debug!("{} strips for {sides:?}", self.strips.len());
     }
 
-    /// The pointer reached `surface`, `along` pixels from its start.
+    /// The pointer moved while it is on a strip. Takes the input if that was
+    /// outwards: a strip laid under a pointer that rests must not.
+    fn push(&mut self, by: (f64, f64), handle: &QueueHandle<State>) {
+        let Some((surface, along, serial)) = self.on.clone() else {
+            return;
+        };
+        let strip = self.strips.iter().find(|s| s.surface == surface);
+        if strip.is_some_and(|s| s.out.0 * by.0 + s.out.1 * by.1 > 0.0) {
+            self.take(&surface, along, serial, handle);
+        }
+    }
+
+    /// The pointer was pushed out over `surface`, `along` pixels from its
+    /// start.
     fn take(&mut self, surface: &WlSurface, along: f64, serial: u32, handle: &QueueHandle<State>) {
         let strip = self.strips.iter().find(|s| s.surface == *surface);
         let (Some(strip), Some(globals), Some((pointer, _)), None) =
@@ -422,7 +450,7 @@ impl State {
             inhibitor,
         });
         self.left = (0.0, 0.0);
-        let events = self.edge.enter(at, &self.screens);
+        let events = self.edge.enter(at);
         self.task.report(events);
     }
 
@@ -559,7 +587,7 @@ impl Dispatch<WlPointer, ()> for State {
         event: wl_pointer::Event,
         _: &(),
         _: &Connection,
-        handle: &QueueHandle<Self>,
+        _: &QueueHandle<Self>,
     ) {
         match event {
             wl_pointer::Event::Enter {
@@ -567,7 +595,25 @@ impl Dispatch<WlPointer, ()> for State {
                 surface,
                 surface_x,
                 surface_y,
-            } => state.take(&surface, surface_x.max(surface_y), serial, handle),
+            } => state.on = Some((surface, surface_x.max(surface_y), serial)),
+            // Along the strip.
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                if let Some(on) = &mut state.on {
+                    on.1 = surface_x.max(surface_y);
+                }
+            }
+            wl_pointer::Event::Leave { .. } => {
+                state.on = None;
+                // Before it was locked: it is over something else, which gets
+                // the clicks, so it cannot be a peer's.
+                if state.held.as_ref().is_some_and(|h| h.lock.is_none()) {
+                    state.taken();
+                }
+            }
             wl_pointer::Event::Button {
                 button,
                 state: WEnum::Value(pressed),
@@ -629,9 +675,12 @@ impl Dispatch<Relative, ()> for State {
         event: zwp_relative_pointer_v1::Event,
         _: &(),
         _: &Connection,
-        _: &QueueHandle<Self>,
+        handle: &QueueHandle<Self>,
     ) {
         if let zwp_relative_pointer_v1::Event::RelativeMotion { dx, dy, .. } = event {
+            if state.held.is_none() {
+                return state.push((dx, dy), handle);
+            }
             let events = state.edge.motion(dx, dy);
             state.task.report(events);
         }
@@ -657,9 +706,14 @@ impl Dispatch<WlKeyboard, ()> for State {
                 let event = usage_of(key).and_then(|usage| state.edge.key(usage, down));
                 state.task.report(event);
             }
-            wl_keyboard::Event::Enter { surface, .. }
+            wl_keyboard::Event::Enter { surface, keys, .. }
                 if state.held.as_ref().is_some_and(|h| h.strip == surface) =>
             {
+                for key in keys.as_chunks::<4>().0 {
+                    if let Some(usage) = usage_of(u32::from_ne_bytes(*key)) {
+                        state.edge.already_down(usage);
+                    }
+                }
                 state.lock(handle);
             }
             wl_keyboard::Event::Leave { surface, .. } => {

@@ -40,42 +40,48 @@ pub fn clip_from(
     types: &[String],
     mut fetch: impl FnMut(&str, usize) -> Option<Vec<u8>>,
 ) -> Result<Option<Clip>> {
-    let has = |name: &str| types.iter().any(|t| t.eq_ignore_ascii_case(name));
-    if has(KDE_MARK) && kde_secret(fetch(KDE_MARK, 64).as_deref()) {
+    // As it is offered: its program may know it in that spelling only.
+    let offered = |name: &str| types.iter().find(|t| t.eq_ignore_ascii_case(name));
+    if let Some(mark) = offered(KDE_MARK)
+        && kde_secret(fetch(mark, 64).as_deref())
+    {
         return Ok(None);
     }
-    let mut whole = |name: &str, max: usize| {
-        let data = has(name).then(|| fetch(name, max)).flatten()?;
-        (data.len() <= max).then_some(data)
+    // What the first of `names` that has anything gives.
+    let mut first = |names: &[&str], max: usize| {
+        let mut data = names.iter().filter_map(|name| fetch(offered(name)?, max));
+        data.find(|data| !data.is_empty())
     };
+    let within = |data: Option<Vec<u8>>, max: usize| data.filter(|data| data.len() <= max);
     // A browser's list holds the address of a copied link, which is no file.
-    let files = whole(URI_LIST, MAX_LIST).map_or_else(Vec::new, |list| paths_from_list(&list));
+    let list = within(first(&[URI_LIST], MAX_LIST), MAX_LIST);
+    let files = list.map_or_else(Vec::new, |list| paths_from_list(&list));
     if !files.is_empty() {
         return Ok(Some(Clip {
             files,
             ..Clip::default()
         }));
     }
-    if let Some(name) = TEXT.into_iter().find(|name| has(name)) {
-        let data = fetch(name, MAX_CLIPBOARD)
-            .ok_or_else(|| Error::Clipboard("the program that has the text gave none".into()))?;
+    // One that is too long is told by its one byte more.
+    if let Some(data) = first(&TEXT, MAX_CLIPBOARD) {
         let text = text_from(&data);
         if !text.is_empty() {
-            let mut whole = |name: &str, max: usize| {
-                let data = has(name).then(|| fetch(name, max)).flatten()?;
-                (data.len() <= max && !data.is_empty()).then_some(data)
-            };
             return Ok(Some(Clip {
-                html: whole(HTML, MAX_RICH).map(|html| text_from(&html)),
-                rtf: RTF.into_iter().find_map(|name| whole(name, MAX_RICH)),
+                html: within(first(&[HTML], MAX_RICH), MAX_RICH).map(|html| text_from(&html)),
+                rtf: within(first(&RTF, MAX_RICH), MAX_RICH),
                 ..Clip::text(text)
             }));
         }
     }
-    if !has(PNG) {
-        return Ok(None);
-    }
-    let png = fetch(PNG, MAX_PNG)
+    let Some(name) = offered(PNG) else {
+        return match TEXT.iter().any(|name| offered(name).is_some()) {
+            true => Err(Error::Clipboard(
+                "the program that has the text gave none".into(),
+            )),
+            false => Ok(None),
+        };
+    };
+    let png = fetch(name, MAX_PNG)
         .ok_or_else(|| Error::Clipboard("the program that has the image gave none".into()))?;
     let image_too_large = png.len() > MAX_PNG;
     Ok(Some(Clip {
@@ -227,6 +233,14 @@ mod tests {
         let rich = rich.unwrap();
         assert_eq!(rich.html.as_deref(), Some("<b>é"));
         assert_eq!(rich.text.as_deref(), Some("é"));
+        // A name in another spelling, asked for as it is offered; and one that
+        // gives nothing beside one that does.
+        let types = ["text/plain;charset=UTF-8"].map(String::from);
+        let own = |name: &str, _| (name == types[0]).then(|| b"x".to_vec());
+        assert!(clip_from(&types, own).unwrap() == Some(Clip::text("x")));
+        let second = read(&[("UTF8_STRING", b""), ("STRING", b"x")]);
+        assert!(second == Some(Clip::text("x")));
+        assert!(clip_from(&types, |_, _| None).is_err(), "it gave nothing");
         // A file manager's files, also when it gives their names as text.
         let list = b"# from here\r\nfile:///home/a/b%20c%23.txt\r\nfile://localhost/x\r\n";
         let files = read(&[("text/plain", b"b c#.txt"), ("text/uri-list", list)]).unwrap();
@@ -253,6 +267,7 @@ mod tests {
         });
         assert!(clip.unwrap().is_none());
         assert_eq!(asked, ["x-kde-passwordManagerHint"]);
+        assert!(read(&[("x-kde-passwordManagerHint", b""), ("text/plain", b"x")]).is_none());
         // A mark nobody can read counts as one.
         assert!(clip_from(&types, |_, _| None).unwrap().is_none());
         let public = read(&[

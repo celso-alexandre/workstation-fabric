@@ -308,6 +308,10 @@ impl KvmController {
                 suppressed: false,
             } if self.mode == Mode::Local => self.local_motion(x, y),
             Captured::Motion { .. } => Vec::new(),
+            Captured::Elsewhere => {
+                self.armed = true;
+                Vec::new()
+            }
             Captured::Hotkey | Captured::Interrupted => {
                 let reason = if event == Captured::Hotkey {
                     "emergency hotkey"

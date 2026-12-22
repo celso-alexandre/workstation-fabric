@@ -9,6 +9,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use wsf_core::keymap;
 use wsf_core::kvm::{CaptureFilter, Captured, Lease, Side};
 use wsf_core::protocol::{Button, ScreenInfo};
 
@@ -19,6 +20,15 @@ const ASK: Duration = Duration::from_millis(150);
 /// Largest step reported at once. The core takes a larger one for a cursor
 /// that something else moved.
 const STEP: f64 = 100.0;
+/// When a held key starts to repeat, and how often it does then. The hooks of
+/// Windows and macOS see the system's repeats; Wayland leaves them to each
+/// program, and the computers that get our keys do not repeat them.
+// ponytail: not the user's own setting, which `wl_keyboard.repeat_info` and XKB
+// would tell, should anybody miss it.
+const REPEAT_AFTER: Duration = Duration::from_millis(400);
+const REPEAT_EVERY: Duration = Duration::from_millis(33);
+/// How long the core may take to see that the pointer left a picture.
+const LEFT: Duration = Duration::from_millis(50);
 /// How far from the edge the cursor comes back, so that a hand that is still
 /// moving does not cross again at once.
 const INSET: i32 = 12;
@@ -61,6 +71,66 @@ pub fn outer_lines(screens: &[ScreenInfo], side: Side) -> Vec<(i32, i32, i32, i3
     lines
 }
 
+/// Repeats the key pressed last while it is down.
+#[derive(Debug, Default)]
+struct Repeat(Option<(u16, Instant)>);
+
+impl Repeat {
+    /// Takes note of a key event that goes to the peer.
+    fn note(&mut self, event: Option<Captured>) {
+        match event {
+            Some(Captured::Key { usage, down: true }) if !is_modifier(usage) => {
+                self.0 = Some((usage, Instant::now() + REPEAT_AFTER));
+            }
+            Some(Captured::Key { usage, down: false })
+                if self.0.is_some_and(|(held, _)| held == usage) =>
+            {
+                self.0 = None;
+            }
+            Some(Captured::Key { .. }) | None => {}
+            Some(_) => self.0 = None,
+        }
+    }
+
+    /// The key again, if it is time.
+    fn next(&mut self, lease: &Lease) -> Option<Captured> {
+        let (usage, at) = self.0.filter(|_| lease.active())?;
+        let now = Instant::now();
+        if now < at {
+            return None;
+        }
+        self.0 = Some((usage, now + REPEAT_EVERY));
+        Some(Captured::Key { usage, down: true })
+    }
+}
+
+/// Shift, Control, Alt, the logo keys and the locks, which nobody repeats.
+fn is_modifier(usage: u16) -> bool {
+    const LOCKS: [u16; 3] = [0x39, 0x47, 0x53];
+    (keymap::LEFT_CTRL..=keymap::RIGHT_META).contains(&usage) || LOCKS.contains(&usage)
+}
+
+/// A button that was down when the input went elsewhere was let go unseen.
+fn no_buttons() -> impl Iterator<Item = Captured> {
+    use Button::{Back, Forward, Left, Middle, Right};
+    [Left, Right, Middle, Back, Forward]
+        .into_iter()
+        .map(|button| Captured::Button {
+            button,
+            down: false,
+            suppressed: false,
+        })
+}
+
+/// The input goes back to the desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Back {
+    /// Where the cursor belongs.
+    pub to: (i32, i32),
+    /// To report first.
+    pub event: Option<Captured>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum State {
     /// The input is this computer's.
@@ -84,6 +154,7 @@ pub struct Edge {
     back: Option<(i32, i32)>,
     /// Motion not reported yet.
     left: (f64, f64),
+    repeat: Repeat,
 }
 
 impl Edge {
@@ -95,6 +166,7 @@ impl Edge {
             parked: None,
             back: None,
             left: (0.0, 0.0),
+            repeat: Repeat::default(),
         }
     }
 
@@ -104,8 +176,8 @@ impl Edge {
     }
 
     /// The desktop gave the input away with the cursor at `at`, on or beyond
-    /// an edge of `screens`.
-    pub fn enter(&mut self, at: (i32, i32), screens: &[ScreenInfo]) -> Vec<Captured> {
+    /// an edge.
+    pub fn enter(&mut self, at: (i32, i32)) -> Vec<Captured> {
         (self.parked, self.back, self.left) = (None, None, (0.0, 0.0));
         if self.lease.active() {
             self.state = State::Refused { at };
@@ -117,12 +189,9 @@ impl Edge {
         };
         // The core crosses only after the cursor was away from the edge, and
         // that it was is why the desktop reported it.
-        let inside = screens.iter().find(|s| s.primary).or(screens.first());
-        let inside = inside.map(|s| (s.x + s.width as i32 / 2, s.y + s.height as i32 / 2));
-        [inside, Some(at)]
-            .into_iter()
-            .flatten()
-            .filter_map(|(x, y)| self.filter.motion(x, y, &self.lease).report)
+        no_buttons()
+            .chain([Captured::Elsewhere])
+            .chain(self.filter.motion(at.0, at.1, &self.lease).report)
             .collect()
     }
 
@@ -162,7 +231,9 @@ impl Edge {
     }
 
     pub fn key(&mut self, usage: u16, down: bool) -> Option<Captured> {
-        self.filter.key(usage, down, &self.lease).report
+        let event = self.filter.key(usage, down, &self.lease).report;
+        self.repeat.note(event);
+        event
     }
 
     pub fn button(&mut self, button: Button, down: bool) -> Option<Captured> {
@@ -177,10 +248,19 @@ impl Edge {
         self.filter.scroll(dx, dy, &self.lease).report
     }
 
+    /// A key that was down already when the keyboard came.
+    pub fn already_down(&mut self, usage: u16) {
+        self.filter.already_down(usage);
+    }
+
+    /// The held key again, asked every few milliseconds.
+    pub fn repeat(&mut self) -> Option<Captured> {
+        self.repeat.next(&self.lease)
+    }
+
     /// Asked every few milliseconds while the input is held, with whether the
-    /// core controls or asks a peer. Gives where the cursor belongs once the
-    /// input has to be given back.
-    pub fn check(&mut self, away: bool, screens: &[ScreenInfo]) -> Option<(i32, i32)> {
+    /// core controls or asks a peer. Says once that the input has to go back.
+    pub fn check(&mut self, away: bool, screens: &[ScreenInfo]) -> Option<Back> {
         let active = self.lease.active();
         let at = match self.state {
             State::Here => return None,
@@ -193,9 +273,13 @@ impl Edge {
             State::Away { .. } if active => return None,
             State::Asked { at, .. } | State::Away { at } | State::Refused { at } => at,
         };
+        // The peer may still accept, and then nobody would be there to use it.
+        let late = away && matches!(self.state, State::Asked { .. });
+        let event = late.then(|| self.filter.interrupt(&self.lease).report);
         let to = inside(screens, self.back.unwrap_or(at));
         self.end();
-        Some(to)
+        let event = event.flatten();
+        Some(Back { to, event })
     }
 
     /// The desktop took the input back by itself: its own shortcut for that,
@@ -211,6 +295,7 @@ impl Edge {
         self.state = State::Here;
         // Releases of what is held now go to the desktop, unseen.
         self.filter = CaptureFilter::default();
+        self.repeat = Repeat::default();
     }
 }
 
@@ -224,8 +309,9 @@ pub struct Over {
     /// Where it was when it was reported last.
     told: (i32, i32),
     parked: Option<(i32, i32)>,
-    /// The pointer left while a peer was controlled.
-    left: bool,
+    /// When the pointer left while a peer was controlled.
+    left: Option<Instant>,
+    repeat: Repeat,
 }
 
 impl Over {
@@ -237,7 +323,8 @@ impl Over {
             at: None,
             told: (0, 0),
             parked: None,
-            left: false,
+            left: None,
+            repeat: Repeat::default(),
         }
     }
 
@@ -262,14 +349,13 @@ impl Over {
 
     pub fn enter(&mut self, x: f64, y: f64) -> Vec<Captured> {
         self.at = Some((x, y));
-        self.left = false;
+        self.left = None;
         self.told = self.spot(x, y);
-        // As a cursor that came from elsewhere, which it did: the core takes
-        // control of a picture only then, or after a click.
-        let away = (i32::MIN / 2, i32::MIN / 2);
         let mut events = Vec::new();
         if !self.lease.active() {
-            events.extend(self.filter.motion(away.0, away.1, &self.lease).report);
+            // The core takes control of a picture only for a cursor that came
+            // from elsewhere, as this one did, or after a click.
+            events.extend(no_buttons().chain([Captured::Elsewhere]));
         }
         events.extend(self.motion(x, y));
         events
@@ -312,11 +398,20 @@ impl Over {
     /// this one. Where is not said, so a peer that is controlled gets the
     /// pointer over the nearest edge, which is where it most likely went.
     pub fn leave(&mut self) -> Vec<Captured> {
-        let parked = self.parked.filter(|_| self.lease.active());
-        let (Some(_), Some(park)) = (self.at.take(), parked) else {
+        if self.at.take().is_none() {
             return Vec::new();
+        }
+        self.repeat = Repeat::default();
+        let Some(park) = self.parked.filter(|_| self.lease.active()) else {
+            // A peer that was asked may still accept.
+            return self
+                .filter
+                .interrupt(&self.lease)
+                .report
+                .into_iter()
+                .collect();
         };
-        self.left = true;
+        self.left = Some(Instant::now());
         let m = &self.monitor;
         let beyond = [
             (self.told.0 - m.x, (-1, 0)),
@@ -333,10 +428,32 @@ impl Over {
     /// Asked now and then: if a peer is still controlled after the pointer
     /// left, it was over something on this very monitor, and control ends.
     pub fn check(&mut self) -> Option<Captured> {
-        let left = std::mem::take(&mut self.left);
-        (left && self.lease.active())
+        if self.left.is_none_or(|at| at.elapsed() < LEFT) {
+            return None;
+        }
+        self.left = None;
+        let active = self.lease.active();
+        active
             .then(|| self.filter.interrupt(&self.lease).report)
             .flatten()
+    }
+
+    /// The window closes: what is held goes elsewhere.
+    pub fn close(&mut self) -> Vec<Captured> {
+        let mut events = self.unfocused();
+        events.extend(self.leave());
+        events.extend(no_buttons());
+        events
+    }
+
+    /// A key that was down already when the keyboard came.
+    pub fn already_down(&mut self, usage: u16) {
+        self.filter.already_down(usage);
+    }
+
+    /// The held key again, asked every few milliseconds.
+    pub fn repeat(&mut self) -> Option<Captured> {
+        self.repeat.next(&self.lease)
     }
 
     /// The window lost the keyboard: the releases of what is held go
@@ -350,7 +467,9 @@ impl Over {
     }
 
     pub fn key(&mut self, usage: u16, down: bool) -> Option<Captured> {
-        self.filter.key(usage, down, &self.lease).report
+        let event = self.filter.key(usage, down, &self.lease).report;
+        self.repeat.note(event);
+        event
     }
 
     pub fn button(&mut self, button: Button, down: bool) -> Option<Captured> {
@@ -483,7 +602,7 @@ mod tests {
         }
 
         fn enter(&mut self, at: (i32, i32)) {
-            let events = self.edge.enter(at, &self.screens);
+            let events = self.edge.enter(at);
             self.report(events);
         }
 
@@ -503,7 +622,9 @@ mod tests {
         }
 
         fn check(&mut self) -> Option<(i32, i32)> {
-            self.edge.check(self.core.is_away(), &self.screens)
+            let back = self.edge.check(self.core.is_away(), &self.screens)?;
+            self.report(back.event);
+            Some(back.to)
         }
     }
 
@@ -560,6 +681,89 @@ mod tests {
         let stop = rig.core.stop("lost");
         rig.carry_out(stop);
         assert_eq!(rig.check(), Some((1907, 540)), "where it left");
+    }
+
+    /// The peer accepts after the input went back: nobody would use it, and
+    /// every edge would be closed.
+    #[test]
+    fn a_peer_that_accepts_too_late_gets_nothing() {
+        let mut rig = Rig::new();
+        rig.enter((1920, 300));
+        rig.edge.state = State::Asked {
+            at: (1920, 300),
+            since: Instant::now().checked_sub(ACCEPT).unwrap(),
+        };
+        assert_eq!(rig.check(), Some((1907, 300)));
+        assert!(rig.core.accepted(PEER).is_empty());
+        assert!(!rig.core.is_away());
+        rig.cross();
+    }
+
+    #[test]
+    fn a_button_held_when_control_ends_does_not_close_the_edges() {
+        let mut rig = Rig::new();
+        rig.cross();
+        let press = rig.edge.button(Button::Left, true);
+        rig.report(press);
+        let stop = rig.core.stop("lost");
+        rig.carry_out(stop);
+        assert!(rig.check().is_some());
+        // It is let go over this desktop, which nobody here sees.
+        rig.cross();
+    }
+
+    /// The primary screen, whose middle a crossing must not touch, shows
+    /// another peer.
+    #[test]
+    fn an_edge_leads_only_to_the_peer_beyond_it() {
+        let other = DeviceId([8; 32]);
+        let mut rig = Rig::new();
+        let monitor = rig.screens[0];
+        rig.screens.push(screen(1920, 0, 1920, 1080));
+        rig.core.set_local_screens(rig.screens.clone());
+        rig.core.set_peer_screens(other, vec![monitor]);
+        rig.core.set_projections(vec![Projection {
+            monitor,
+            peer: other,
+            screen: monitor,
+        }]);
+        let events = rig.edge.enter((3840, 300));
+        let mut asked = Vec::new();
+        for event in events {
+            asked.extend(rig.core.on_captured(event));
+        }
+        assert!(matches!(
+            asked[..],
+            [Action::StartControl { peer: PEER, .. }]
+        ));
+    }
+
+    #[test]
+    fn a_held_key_repeats_until_it_is_let_go() {
+        let mut rig = Rig::new();
+        rig.cross();
+        assert_eq!(
+            rig.edge.key(4, true),
+            Some(Captured::Key {
+                usage: 4,
+                down: true
+            })
+        );
+        // Shift does not take its place.
+        rig.edge.key(keymap::LEFT_SHIFT, true);
+        assert_eq!(rig.edge.repeat(), None, "not at once");
+        std::thread::sleep(REPEAT_AFTER);
+        assert_eq!(
+            rig.edge.repeat(),
+            Some(Captured::Key {
+                usage: 4,
+                down: true
+            })
+        );
+        assert_eq!(rig.edge.repeat(), None);
+        rig.edge.key(4, false);
+        std::thread::sleep(REPEAT_EVERY);
+        assert_eq!(rig.edge.repeat(), None);
     }
 
     #[test]
@@ -673,6 +877,7 @@ mod tests {
         fn leave(&mut self) {
             let event = self.over.leave();
             self.report(event);
+            std::thread::sleep(LEFT);
             let event = self.over.check();
             self.report(event);
         }

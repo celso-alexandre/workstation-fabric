@@ -547,6 +547,16 @@ impl InputInjector for Wlroots {
     }
 }
 
+#[cfg(test)]
+impl Wlroots {
+    /// Relative motion, which a real mouse gives and peers never send.
+    pub fn push(&mut self, dx: f64, dy: f64) {
+        self.pointer.motion(self.time(), dx, dy);
+        self.pointer.frame();
+        pump(&self.connection, &mut self.queue, &mut self.state).unwrap();
+    }
+}
+
 impl Drop for Wlroots {
     /// Releases every key and button still held, then removes the devices.
     fn drop(&mut self) {

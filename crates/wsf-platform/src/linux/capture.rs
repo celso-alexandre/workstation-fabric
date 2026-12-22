@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use tokio::sync::mpsc;
-use wsf_core::kvm::{Captured, Crossings, Lease};
+use wsf_core::kvm::{Captured, Crossings, Lease, Side};
 use wsf_core::{Error, Result};
 
 use super::{SessionKind, no_session, session};
@@ -53,7 +53,7 @@ fn task() -> Option<Arc<Task>> {
 /// What each way of capturing gets.
 struct Task {
     lease: Arc<Lease>,
-    crossings: Box<dyn Fn() -> Crossings + Send + Sync>,
+    crossings: Box<dyn Fn() -> Option<Crossings> + Send + Sync>,
     events: mpsc::Sender<Captured>,
     dropped: Arc<AtomicU64>,
     /// Where the core put the cursor last.
@@ -61,6 +61,16 @@ struct Task {
 }
 
 impl Task {
+    /// Where control can start now. A node that is busy says nothing, and
+    /// nobody here waits for it: then it is as `before`, and a peer counts as
+    /// asked, which an edge gives only so long.
+    fn crossings(&self, before: &[Side]) -> Crossings {
+        (self.crossings)().unwrap_or_else(|| Crossings {
+            sides: before.to_vec(),
+            away: true,
+        })
+    }
+
     fn parked(&self) -> Option<(i32, i32)> {
         *self.parked.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -91,7 +101,7 @@ impl Capture {
     pub fn start(
         home: &Path,
         lease: Arc<Lease>,
-        crossings: impl Fn() -> Crossings + Send + Sync + 'static,
+        crossings: impl Fn() -> Option<Crossings> + Send + Sync + 'static,
     ) -> Result<(Capture, mpsc::Receiver<Captured>)> {
         let (events, queue) = mpsc::channel(CAPTURE_QUEUE);
         let dropped = Arc::new(AtomicU64::new(0));

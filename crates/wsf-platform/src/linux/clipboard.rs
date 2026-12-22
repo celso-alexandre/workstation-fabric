@@ -12,6 +12,7 @@ mod x11;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -157,13 +158,38 @@ fn read_pipe(mut pipe: std::io::PipeReader, max: usize) -> Option<Vec<u8>> {
     Some(data)
 }
 
+/// Programs that are given content at one time, at most. One that asks and
+/// never reads costs a thread and a pipe for [`PATIENCE`].
+const GIVEN: usize = 32;
+static GIVING: AtomicUsize = AtomicUsize::new(0);
+
+/// One of them.
+struct Giving;
+
+impl Giving {
+    fn start() -> Option<Giving> {
+        let more = |n| (n < GIVEN).then_some(n + 1);
+        let order = Ordering::Relaxed;
+        GIVING.try_update(order, order, more).ok().map(|_| Giving)
+    }
+}
+
+impl Drop for Giving {
+    fn drop(&mut self) {
+        GIVING.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Gives a program content through its pipe, on a thread of its own: the
 /// program reads when it likes, or never.
-// ponytail: a thread per paste; they end by themselves.
 fn give(pipe: OwnedFd, content: &Arc<Formats>, name: &str) {
+    let Some(giving) = Giving::start() else {
+        return;
+    };
     let content = content.clone();
     let name = name.to_owned();
-    std::thread::spawn(move || {
+    let write = move || {
+        let _giving = giving;
         let Some((_, mut data)) = content
             .iter()
             .find(|(n, _)| *n == name)
@@ -187,7 +213,9 @@ fn give(pipe: OwnedFd, content: &Arc<Formats>, name: &str) {
                 Err(_) => return,
             }
         }
-    });
+    };
+    // Without a thread the program gets nothing, and its pipe closes.
+    let _ = std::thread::Builder::new().spawn(write);
 }
 
 #[cfg(test)]

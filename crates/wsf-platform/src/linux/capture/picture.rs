@@ -77,7 +77,7 @@ impl PictureInput {
                     }
                 }
                 // The window closes under the pointer.
-                let events = state.over.leave();
+                let events = state.over.close();
                 state.report(events);
                 let _ = connection.flush();
             })
@@ -125,9 +125,8 @@ impl State {
     /// Takes in what happened. `None`: the compositor is gone.
     fn turn(&mut self, connection: &Connection, queue: &mut EventQueue<State>) -> Option<()> {
         queue.dispatch_pending(self).ok()?;
-        self.over.parked(self.task.parked());
-        let events = self.over.check();
-        self.report(events);
+        let events = [self.over.check(), self.over.repeat()];
+        self.report(events.into_iter().flatten());
         let grab = self.focused && self.over.is_away();
         if grab && self.inhibitor.is_none() {
             let inhibit = self.inhibit.as_ref();
@@ -182,10 +181,12 @@ impl Dispatch<WlPointer, ()> for State {
                 surface_y,
             } if surface == state.surface => {
                 pointer.set_cursor(serial, None, 0, 0);
+                state.over.parked(state.task.parked());
                 let events = state.over.enter(surface_x, surface_y);
                 state.report(events);
             }
             wl_pointer::Event::Leave { surface, .. } if surface == state.surface => {
+                state.over.parked(state.task.parked());
                 let events = state.over.leave();
                 state.report(events);
             }
@@ -194,6 +195,8 @@ impl Dispatch<WlPointer, ()> for State {
                 surface_y,
                 ..
             } if state.over.is_over() => {
+                // As it is now: the core may have parked the cursor since.
+                state.over.parked(state.task.parked());
                 let events = state.over.motion(surface_x, surface_y);
                 state.report(events);
             }
@@ -249,8 +252,13 @@ impl Dispatch<WlKeyboard, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            wl_keyboard::Event::Enter { surface, .. } if surface == state.surface => {
+            wl_keyboard::Event::Enter { surface, keys, .. } if surface == state.surface => {
                 state.focused = true;
+                for key in keys.as_chunks::<4>().0 {
+                    if let Some(usage) = usage_of(u32::from_ne_bytes(*key)) {
+                        state.over.already_down(usage);
+                    }
+                }
             }
             wl_keyboard::Event::Leave { surface, .. } if surface == state.surface => {
                 state.focused = false;

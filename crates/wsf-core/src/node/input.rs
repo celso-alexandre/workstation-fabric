@@ -5,6 +5,8 @@
 //! before anything else when an episode ends, however it ends; a controller
 //! always turns local suppression off before it sends `Stop`.
 
+use std::sync::TryLockError;
+
 use tokio::sync::mpsc;
 
 use super::*;
@@ -74,17 +76,22 @@ impl Node {
     }
 
     /// What a capture needs that sees nothing before the pointer is pushed over
-    /// an edge.
-    pub fn crossings(&self) -> Crossings {
-        let st = self.inner.lock();
-        Crossings {
+    /// an edge. `None`: the node is busy. It never waits: the caller is the one
+    /// who gives the input back when the node hangs.
+    pub fn crossings(&self) -> Option<Crossings> {
+        let st = match self.inner.state.try_lock() {
+            Ok(st) => st,
+            Err(TryLockError::Poisoned(st)) => st.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        Some(Crossings {
             // Nobody crosses while a peer has the pointer.
             sides: match st.ownership {
                 Ownership::ControlledBy { .. } => Vec::new(),
                 _ => st.kvm.sides(),
             },
             away: st.kvm.is_away(),
-        }
+        })
     }
 
     /// Whether control starts only at an edge or a picture, because the
@@ -350,7 +357,7 @@ impl Inner {
         if event == Captured::Interrupted {
             // Ends controlling a peer, in the controller below. Being
             // controlled ends only with the hotkey.
-            info!("local input moved to a secure screen");
+            info!("local input was taken back or moved to a secure screen");
         }
         let actions = st.kvm.on_captured(event);
         self.apply(st, actions);

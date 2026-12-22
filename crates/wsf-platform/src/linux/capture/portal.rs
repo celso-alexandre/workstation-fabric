@@ -17,7 +17,7 @@ use ashpd::desktop::input_capture::{
     ActivatedBarrier, Barrier, Capabilities, CreateSession2Options, CreateSessionOptions,
     InputCapture, ReleaseOptions, StartOptions,
 };
-use ashpd::desktop::{PersistMode, Session};
+use ashpd::desktop::{PersistMode, ResponseError, Session};
 use futures_util::{Stream, StreamExt};
 use reis::ei;
 use reis::event::{DeviceCapability, EiEvent};
@@ -39,6 +39,8 @@ const TOKEN_FILE: &str = "input-capture-token";
 const HELD: Duration = Duration::from_millis(10);
 /// And, while the input is here, whether devices are placed elsewhere.
 const IDLE: Duration = Duration::from_millis(500);
+/// How long the portal may take where it asks nobody.
+const ANSWER: Duration = Duration::from_secs(2);
 /// Before a session that ended is started again.
 const AGAIN: Duration = Duration::from_secs(5);
 
@@ -76,18 +78,25 @@ enum End {
 
 /// Sessions one after the other, until the capture is stopped.
 async fn run(home: PathBuf, task: Arc<Task>, mut asks: mpsc::UnboundedReceiver<Ask>) {
+    let mut refused = Vec::new();
     loop {
-        // Waits for a reason to ask the user.
+        // Waits for a reason to ask the user: a device beside this one, and
+        // after a refusal another place for it than the one refused.
         let sides = loop {
-            let sides = (task.crossings)().sides;
-            if !sides.is_empty() {
+            let sides = task.crossings(&[]).sides;
+            if !sides.is_empty() && sides != refused {
                 break sides;
             }
             if pause(IDLE, &mut asks).await {
                 return;
             }
         };
-        let end = match Capturing::open(&home).await {
+        // The user may leave the question open and stop the program.
+        let opened = tokio::select! {
+            opened = Capturing::open(&home) => opened,
+            () = stopped(&mut asks) => return,
+        };
+        let end = match opened {
             Ok(session) => session.run(&task, &mut asks).await,
             Err(e) => End::Failed(e),
         };
@@ -96,17 +105,20 @@ async fn run(home: PathBuf, task: Arc<Task>, mut asks: mpsc::UnboundedReceiver<A
             End::Failed(e) => tracing::warn!("control from this keyboard and mouse ended: {e}"),
         }
         // Without a stored permission the desktop would ask again and again
-        // what the user may just have refused: only for another arrangement.
-        let may_ask = read_token(&home, TOKEN_FILE).is_some();
+        // what the user may just have refused.
+        refused = match read_token(&home, TOKEN_FILE) {
+            Some(_) => Vec::new(),
+            None => sides,
+        };
         if pause(AGAIN, &mut asks).await {
             return;
         }
-        while !may_ask && (task.crossings)().sides == sides {
-            if pause(IDLE, &mut asks).await {
-                return;
-            }
-        }
     }
+}
+
+/// Returns once the capture is stopped.
+async fn stopped(asks: &mut mpsc::UnboundedReceiver<Ask>) {
+    while !matches!(asks.recv().await, Some(Ask::Stop) | None) {}
 }
 
 /// Waits; `true`: the capture is stopped.
@@ -165,7 +177,13 @@ impl Capturing {
                     .set_restore_token(token);
                 let started = portal.start(&session, None, options).await;
                 let started = started.and_then(|r| r.response());
-                let started = started.map_err(|e| failed("not allowed", e))?;
+                let started = started.map_err(|e| {
+                    // Revoked in the desktop's settings, and now refused.
+                    if matches!(e, ashpd::Error::Response(ResponseError::Cancelled)) {
+                        let _ = std::fs::remove_file(home.join(TOKEN_FILE));
+                    }
+                    failed("not allowed", e)
+                })?;
                 // Tokens are single use: keep the one for the next start.
                 if let Some(token) = started.restore_token()
                     && let Err(e) = write_token(home, TOKEN_FILE, token)
@@ -214,7 +232,8 @@ impl Capturing {
         };
         // Whatever ended it, a peer must not keep an input that is gone.
         task.report(edge.taken());
-        let _ = self.session.close().await;
+        // Without an answer the session ends with the connections, dropped here.
+        let _ = tokio::time::timeout(ANSWER, self.session.close()).await;
         end
     }
 
@@ -238,7 +257,7 @@ impl Capturing {
             if !edge.is_held() {
                 let sides = match self.locked {
                     true => Vec::new(),
-                    false => (task.crossings)().sides,
+                    false => task.crossings(&self.sides).sides,
                 };
                 if self.stale || sides != self.sides {
                     self.set_barriers(sides).await?;
@@ -272,7 +291,7 @@ impl Capturing {
                         _ => None,
                     };
                     let at = self.entry(signal.cursor_position(), barrier);
-                    task.report(edge.enter(at, &self.screens));
+                    task.report(edge.enter(at));
                 }
                 signal = deactivated.next() => {
                     let signal = signal.ok_or_else(|| gone("the bus closed"))?;
@@ -293,10 +312,14 @@ impl Capturing {
                 _ = closed.next() => return Err(gone("the desktop closed it")),
                 () = tokio::time::sleep(next) => {}
             }
-            if edge.is_held()
-                && let Some((x, y)) = edge.check((task.crossings)().away, &self.screens)
-            {
-                self.release(Some((f64::from(x), f64::from(y)))).await?;
+            if edge.is_held() {
+                task.report(edge.repeat());
+                let away = task.crossings(&self.sides).away;
+                if let Some(back) = edge.check(away, &self.screens) {
+                    task.report(back.event);
+                    let (x, y) = (f64::from(back.to.0), f64::from(back.to.1));
+                    self.release(Some((x, y))).await?;
+                }
             }
         }
     }
@@ -306,8 +329,11 @@ impl Capturing {
         let options = ReleaseOptions::default()
             .set_activation_id(self.activation)
             .set_cursor_position(at);
-        let released = self.portal.release(&self.session, options).await;
-        released.map_err(|e| failed("the input is not given back", e))
+        let release = self.portal.release(&self.session, options);
+        let released = tokio::time::timeout(ANSWER, release).await;
+        released
+            .unwrap_or(Err(ashpd::Error::NoResponse))
+            .map_err(|e| failed("the input is not given back", e))
     }
 
     /// Reads the screens and sets a barrier at each outer edge on `sides`.

@@ -62,6 +62,9 @@ pub enum Captured {
     /// Proposed cursor position. While suppressed the cursor stays parked and
     /// the core takes the offset from the parking point as the motion.
     Motion { x: i32, y: i32, suppressed: bool },
+    /// The cursor was away from every edge and picture, from a capture that sees
+    /// it only at those: the next crossing counts.
+    Elsewhere,
     /// The emergency hotkey (Ctrl+Alt+Shift+F12). Suppression is already off.
     Hotkey,
     /// Local input moved to another desktop, such as the security screen of
@@ -203,6 +206,13 @@ impl CaptureFilter {
         }
         self.was_active = active;
         active
+    }
+
+    /// A key that was down already when this capture got the keyboard. It stays
+    /// local, and counts for the hotkey.
+    pub fn already_down(&mut self, usage: u16) {
+        self.keys_down.insert(usage);
+        self.local_keys.insert(usage);
     }
 
     /// The keys that are down, as far as the hook saw.

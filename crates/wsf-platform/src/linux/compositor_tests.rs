@@ -362,10 +362,7 @@ fn wlroots_sway_injects_and_places() {
     let home = temp_home("wlroots");
     // No portal and no session bus here: the wlroots way.
     let mut injector = super::injector(&home).unwrap();
-    assert!(
-        format!("{injector:?}").starts_with("Wlroots"),
-        "{injector:?}"
-    );
+    assert!(format!("{injector:?}").contains("Wlroots"), "{injector:?}");
     window.wait("the keyboard focus and a pointer", |w| {
         w.focused && w.pointer.is_some()
     });
@@ -667,12 +664,13 @@ fn wlroots_sway_gives_its_input_away() {
     let lease = Arc::new(Lease::default());
     let crossings = Arc::new(Mutex::new(Crossings::default()));
     let asked = crossings.clone();
-    let asked = move || asked.lock().unwrap().clone();
+    let asked = move || Some(asked.lock().unwrap().clone());
     let home = temp_home("capture");
     let (capture, mut events) = super::Capture::start(&home, lease.clone(), asked).unwrap();
     assert!(capture.starts_at_edges());
     let mut user = super::wlroots::Wlroots::connect().unwrap().unwrap();
-    let mut act = |event| user.inject(&event).unwrap();
+    let user = std::cell::RefCell::new(&mut user);
+    let act = |event| user.borrow_mut().inject(&event).unwrap();
     let away = |on: bool, sides: &[Side]| {
         let sides = sides.to_vec();
         *crossings.lock().unwrap() = Crossings { sides, away: on };
@@ -695,18 +693,31 @@ fn wlroots_sway_gives_its_input_away() {
     away(false, &[Side::Right]);
     std::thread::sleep(Duration::from_millis(700));
     act(InjectEvent::MoveTo { x: 1279, y: 300 });
-    await_event(&mut events, "the crossing", moved((1280, 300), false));
+    // The pointer rests on the edge, and moves along it: that is no crossing.
+    user.borrow_mut().push(0.0, 5.0);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(events.try_recv().is_err());
+    user.borrow_mut().push(4.0, 0.0);
+    await_event(&mut events, "the crossing", moved((1280, 305), false));
     // The peer accepted.
     away(true, &[Side::Right]);
     lease.renew(Duration::from_secs(60));
     super::warp_cursor(640, 360).unwrap();
     std::thread::sleep(Duration::from_millis(300));
-    act(InjectEvent::MoveTo { x: 1259, y: 310 });
+    user.borrow_mut().push(-20.0, 10.0);
     await_event(&mut events, "motion", moved((620, 370), true));
-    for down in [true, false] {
-        act(InjectEvent::Key { usage: 4, down });
-        await_event(&mut events, "a key", |e| *e == key(down));
+    act(InjectEvent::Key {
+        usage: 4,
+        down: true,
+    });
+    for what in ["a key", "it held", "it still held"] {
+        await_event(&mut events, what, |e| *e == key(true));
     }
+    act(InjectEvent::Key {
+        usage: 4,
+        down: false,
+    });
+    await_event(&mut events, "its release", |e| *e == key(false));
     // It comes back, and the desktop has its input again.
     super::warp_cursor(1279, 500).unwrap();
     lease.clear();

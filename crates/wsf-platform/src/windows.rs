@@ -586,7 +586,7 @@ impl Capture {
     pub fn start(
         _home: &Path,
         lease: Arc<Lease>,
-        _crossings: impl Fn() -> Crossings + Send + Sync + 'static,
+        _crossings: impl Fn() -> Option<Crossings> + Send + Sync + 'static,
     ) -> Result<(Capture, mpsc::Receiver<Captured>)> {
         dpi_aware();
         let (tx, rx) = mpsc::channel(CAPTURE_QUEUE);
@@ -943,7 +943,7 @@ mod tests {
         let screens = screens().unwrap();
         assert!(screens.iter().any(|s| s.primary), "{screens:?}");
         let lease = Arc::new(Lease::default());
-        let (capture, mut rx) = Capture::start(Path::new(""), lease, Crossings::default).unwrap();
+        let (capture, mut rx) = Capture::start(Path::new(""), lease, || None).unwrap();
         let primary = screens.iter().find(|s| s.primary).unwrap();
         let (cx, cy) = (
             primary.x + primary.width as i32 / 2,

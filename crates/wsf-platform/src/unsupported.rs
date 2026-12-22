@@ -57,7 +57,7 @@ impl Capture {
     pub fn start(
         _home: &Path,
         _lease: Arc<Lease>,
-        _crossings: impl Fn() -> Crossings + Send + Sync + 'static,
+        _crossings: impl Fn() -> Option<Crossings> + Send + Sync + 'static,
     ) -> Result<(Capture, mpsc::Receiver<Captured>)> {
         Err(unsupported("input capture"))
     }

@@ -50,6 +50,7 @@ pub use host::display_host;
 pub use keys::key_store;
 pub use viewer::display_viewer;
 
+use std::collections::BTreeSet;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
@@ -143,6 +144,39 @@ fn output_screens() -> Result<Vec<ScreenInfo>> {
 /// in `home`). A Wayland compositor without the portal gets the wlroots
 /// virtual devices if it has them.
 pub fn injector(home: &Path) -> Result<Box<dyn InputInjector>> {
+    let inner = any_injector(home)?;
+    Ok(Box::new(NoRepeats {
+        inner,
+        down: BTreeSet::new(),
+    }))
+}
+
+/// Peers send a held key again and again, as their systems do. This desktop
+/// repeats a held key by itself, so it gets each press once.
+#[derive(Debug)]
+struct NoRepeats {
+    inner: Box<dyn InputInjector>,
+    down: BTreeSet<u16>,
+}
+
+impl InputInjector for NoRepeats {
+    fn inject(&mut self, event: &InjectEvent) -> Result<()> {
+        let again = match *event {
+            InjectEvent::Key { usage, down: true } => !self.down.insert(usage),
+            InjectEvent::Key { usage, down: false } => {
+                self.down.remove(&usage);
+                false
+            }
+            _ => false,
+        };
+        match again {
+            true => Ok(()),
+            false => self.inner.inject(event),
+        }
+    }
+}
+
+fn any_injector(home: &Path) -> Result<Box<dyn InputInjector>> {
     match session() {
         Some(SessionKind::X11) => Ok(Box::new(X11Injector::connect()?)),
         Some(SessionKind::Wayland) => match wayland_injector(home) {
