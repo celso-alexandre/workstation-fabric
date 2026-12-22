@@ -17,7 +17,7 @@ use crate::topology::{Action, clamp_to_screens};
 pub(super) type Warp = Box<dyn Fn(i32, i32) + Send + Sync>;
 
 /// Why the `control` command does nothing on Wayland.
-const EDGES_ONLY: &str = "this desktop gives the keyboard and mouse away only where the pointer is pushed over the edge of the screen, or onto a picture of the device: do that instead";
+const EDGES_ONLY: &str = "push the pointer past the edge of the screen toward it instead, or onto its picture. This desktop lets no program take the keyboard and mouse from a button";
 
 /// Largest scroll step injected per frame, in 1/120 notch units.
 const MAX_SCROLL: i32 = 120 * 100;

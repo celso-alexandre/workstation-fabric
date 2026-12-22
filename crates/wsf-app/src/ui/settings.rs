@@ -220,7 +220,7 @@ impl MainWindow {
             .debug_selector(|| "quit".into())
             .aria_label("Quit Workstation Fabric")
             .on_click(cx.listener(|this, _, _, cx| super::quit(&this.store.clone(), cx)));
-        ui.group().child(ui.setting(
+        ui.group().mt(px(16.)).child(ui.setting(
             true,
             "Quit Workstation Fabric",
             "Closing the window keeps the connections running. This ends them",

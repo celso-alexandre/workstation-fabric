@@ -526,7 +526,7 @@ fn nothing_is_asked_before_the_place_is_found() {
         (Kind::Archive, WINDOWS, "no archive's install-kind beside"),
         (Kind::Archive, LINUX_ARM, "no archive's install-kind beside"),
         (Kind::Deb, LINUX, "apt manages this copy: download https://"),
-        (Kind::Rpm, LINUX, "rpm manages this copy: download https://"),
+        (Kind::Rpm, LINUX, "dnf manages this copy: download https://"),
         (
             Kind::Pacman,
             LINUX,

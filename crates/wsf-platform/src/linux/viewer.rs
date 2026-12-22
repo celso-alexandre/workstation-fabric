@@ -1,4 +1,4 @@
-//! Shows displays of peers on Wayland: NVDEC, or VA-API when asked for, and a
+//! Shows displays of peers on Wayland: NVDEC, or VA-API, and a
 //! wgpu window behind the core's traits.
 
 use wsf_core::protocol::ScreenInfo;
@@ -13,8 +13,8 @@ use super::vaapi::decode::{self as vaapi, VaDecoder};
 use super::{session, wayland};
 use crate::linux_state::SessionKind;
 
-/// Shows displays of peers. Needs a Wayland session and an NVIDIA GPU, or
-/// VA-API with `WSF_VAAPI_DECODE=1`.
+/// Shows displays of peers. Needs a Wayland session and a GPU with NVDEC or
+/// VA-API.
 pub fn display_viewer() -> Result<Box<dyn DisplayViewer>> {
     match session() {
         Some(SessionKind::Wayland) => {}
@@ -35,19 +35,14 @@ enum Backend {
     Vaapi,
 }
 
-/// NVDEC where it decodes anything. Else VA-API, but only when asked for: it
-/// has not run on a GPU yet (D47).
+/// NVDEC where it decodes anything, else VA-API for AMD and Intel GPUs. The
+/// latter has not run on a GPU of the project yet (D47, D80).
 fn backend() -> Result<(Backend, Vec<CodecCaps>)> {
     let nvdec = match nvdec::decoders() {
         Ok(found) if !found.is_empty() => return Ok((Backend::Nvdec, found)),
         Ok(_) => "NVDEC decodes neither H.264 nor HEVC on this GPU".to_string(),
         Err(why) => format!("no NVDEC ({why})"),
     };
-    if std::env::var("WSF_VAAPI_DECODE").as_deref() != Ok("1") {
-        return Err(Error::Unsupported(format!(
-            "showing displays of peers: {nvdec}; decoding with VA-API for AMD and Intel GPUs has not run on a GPU yet, set WSF_VAAPI_DECODE=1 to try it"
-        )));
-    }
     let found = vaapi::decoders()
         .map_err(|why| Error::Unsupported(format!("showing displays of peers: {nvdec}; {why}")))?;
     Ok((Backend::Vaapi, found))

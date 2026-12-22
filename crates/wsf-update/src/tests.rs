@@ -513,10 +513,10 @@ fn each_install_kind_updates_from_its_own_release_file() {
             Kind::Rpm,
             linux,
             Ok(Asset::Notice {
-                manager: "rpm",
+                manager: "dnf",
                 name: "workstation-fabric-0.2.0-1.x86_64.rpm".into(),
                 url: "https://github.com/gabaeba/workstation-fabric/releases/download/v0.2.0/workstation-fabric-0.2.0-1.x86_64.rpm".into(),
-                command: "sudo rpm -U ./workstation-fabric-0.2.0-1.x86_64.rpm".into(),
+                command: "sudo dnf install ./workstation-fabric-0.2.0-1.x86_64.rpm".into(),
             }),
         ),
         (

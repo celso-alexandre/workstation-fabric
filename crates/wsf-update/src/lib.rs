@@ -348,7 +348,7 @@ impl Kind {
     pub fn manager(self) -> Option<&'static str> {
         match self {
             Self::Deb => Some("apt"),
-            Self::Rpm => Some("rpm"),
+            Self::Rpm => Some("dnf"),
             Self::Pacman => Some("pacman"),
             Self::Nsis | Self::AppImage | Self::App | Self::Archive => None,
         }
@@ -413,12 +413,17 @@ pub fn asset(kind: Kind, target: &str, version: &str) -> Result<Asset, String> {
             format!("workstation-fabric-{version}-{target}.tar.gz")
         }
         (Kind::Deb | Kind::Rpm | Kind::Pacman, LINUX) => {
-            // `rpm -U` is the one command that Fedora and openSUSE share. This copy is installed,
-            // so what it needs is there; rpm names whatever a new version needs besides.
+            // Not `rpm -U`, which Fedora 45 lets install only signed packages.
+            let suse = Path::new("/usr/bin/zypper").exists();
             let (manager, command, name) = match kind {
+                Kind::Rpm if suse => (
+                    "zypper",
+                    "zypper install --allow-unsigned-rpm",
+                    format!("workstation-fabric-{version}-1.x86_64.rpm"),
+                ),
                 Kind::Rpm => (
-                    "rpm",
-                    "rpm -U",
+                    "dnf",
+                    "dnf install",
                     format!("workstation-fabric-{version}-1.x86_64.rpm"),
                 ),
                 Kind::Pacman => (
