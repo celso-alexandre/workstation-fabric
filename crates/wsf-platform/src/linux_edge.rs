@@ -275,28 +275,47 @@ impl Over {
         events
     }
 
-    pub fn motion(&mut self, x: f64, y: f64) -> Option<Captured> {
+    pub fn motion(&mut self, x: f64, y: f64) -> Vec<Captured> {
         if !x.is_finite() || !y.is_finite() {
-            return None;
+            return Vec::new();
         }
         self.at = Some((x, y));
         let now = self.spot(x, y);
-        let (dx, dy) = (now.0 - self.told.0, now.1 - self.told.1);
+        let by = (now.0 - self.told.0, now.1 - self.told.1);
         self.told = now;
-        let (x, y) = match self.parked.filter(|_| self.lease.active()) {
-            None => now,
-            Some(_) if (dx, dy) == (0, 0) => return None,
-            Some(park) => (park.0 + dx, park.1 + dy),
-        };
-        self.filter.motion(x, y, &self.lease).report
+        match self.parked.filter(|_| self.lease.active()) {
+            None => {
+                let verdict = self.filter.motion(now.0, now.1, &self.lease);
+                verdict.report.into_iter().collect()
+            }
+            Some(park) => self.steps(park, by),
+        }
+    }
+
+    /// Motion around the parking point, in steps the core takes for a hand's.
+    /// One that it drops would leave the peer's pointer beside ours for good.
+    fn steps(&mut self, park: (i32, i32), by: (i32, i32)) -> Vec<Captured> {
+        const MOST: i32 = STEP as i32;
+        let (mut dx, mut dy) = by;
+        let mut events = Vec::new();
+        // No monitor is wider than this many steps.
+        while (dx, dy) != (0, 0) && events.len() < 400 {
+            let (x, y) = (dx.clamp(-MOST, MOST), dy.clamp(-MOST, MOST));
+            (dx, dy) = (dx - x, dy - y);
+            let verdict = self.filter.motion(park.0 + x, park.1 + y, &self.lease);
+            events.extend(verdict.report);
+        }
+        events
     }
 
     /// The pointer went to something else: another monitor, or a window over
     /// this one. Where is not said, so a peer that is controlled gets the
     /// pointer over the nearest edge, which is where it most likely went.
-    pub fn leave(&mut self) -> Option<Captured> {
-        self.at.take()?;
-        let park = self.parked.filter(|_| self.lease.active())?;
+    pub fn leave(&mut self) -> Vec<Captured> {
+        let parked = self.parked.filter(|_| self.lease.active());
+        let (Some(_), Some(park)) = (self.at.take(), parked) else {
+            return Vec::new();
+        };
         self.left = true;
         let m = &self.monitor;
         let beyond = [
@@ -305,10 +324,10 @@ impl Over {
             (self.told.1 - m.y, (0, -1)),
             (m.bottom() - 1 - self.told.1, (0, 1)),
         ];
-        let (far, (x, y)) = beyond.into_iter().min_by_key(|(far, _)| *far)?;
+        let nearest = beyond.into_iter().min_by_key(|(far, _)| *far);
+        let (far, (x, y)) = nearest.unwrap_or_default();
         let far = far.max(0) + 1;
-        let to = (park.0 + x * far, park.1 + y * far);
-        self.filter.motion(to.0, to.1, &self.lease).report
+        self.steps(park, (x * far, y * far))
     }
 
     /// Asked now and then: if a peer is still controlled after the pointer

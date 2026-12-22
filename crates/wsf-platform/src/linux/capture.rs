@@ -6,6 +6,7 @@
 //! window that shows a peer's screen gets its input like any other (`picture`).
 
 mod layer;
+mod lock;
 pub(super) mod picture;
 mod portal;
 mod x11;
@@ -27,6 +28,9 @@ use crate::CAPTURE_QUEUE;
 enum Ask {
     /// Move the cursor, or remember where it should be.
     Warp(i32, i32),
+    /// The screen was locked: the input goes back at once, and nothing is given
+    /// to a peer until it is unlocked.
+    Lock(bool),
     Stop,
 }
 
@@ -72,6 +76,8 @@ impl Task {
 
 /// The running capture; dropping it gives the input back and ends it.
 pub struct Capture {
+    /// First, as it calls `tell`.
+    lock: Option<lock::LockWatch>,
     tell: Arc<Tell>,
     thread: Option<JoinHandle<()>>,
     dropped: Arc<AtomicU64>,
@@ -106,7 +112,10 @@ impl Capture {
         };
         let tell = Arc::new(tell);
         *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) = Some((tell.clone(), task));
+        let locks = tell.clone();
+        let lock = lock::LockWatch::start(move |locked| locks(Ask::Lock(locked)))?;
         let capture = Capture {
+            lock: Some(lock),
             tell,
             thread: Some(thread),
             dropped,
@@ -132,6 +141,7 @@ impl Capture {
 impl Drop for Capture {
     fn drop(&mut self) {
         *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        drop(self.lock.take());
         (self.tell)(Ask::Stop);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();

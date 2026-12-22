@@ -116,7 +116,7 @@ async fn pause(time: Duration, asks: &mut mpsc::UnboundedReceiver<Ask>) -> bool 
     loop {
         tokio::select! {
             () = &mut end => return false,
-            ask = asks.recv() => if !matches!(ask, Some(Ask::Warp(..))) {
+            ask = asks.recv() => if !matches!(ask, Some(Ask::Warp(..) | Ask::Lock(_))) {
                 return true;
             },
         }
@@ -137,6 +137,8 @@ struct Capturing {
     /// The barriers have to be set (again).
     stale: bool,
     enabled: bool,
+    /// The screen is locked.
+    locked: bool,
     /// The number of the running activation.
     activation: Option<u32>,
     /// Scrolled pixels that make no 1/120 notch yet.
@@ -198,6 +200,7 @@ impl Capturing {
             sides: Vec::new(),
             stale: true,
             enabled: false,
+            locked: false,
             activation: None,
             pixels: (0.0, 0.0),
         })
@@ -233,7 +236,10 @@ impl Capturing {
         let gone = |what: &str| failed("the session ended", what);
         loop {
             if !edge.is_held() {
-                let sides = (task.crossings)().sides;
+                let sides = match self.locked {
+                    true => Vec::new(),
+                    false => (task.crossings)().sides,
+                };
                 if self.stale || sides != self.sides {
                     self.set_barriers(sides).await?;
                 }
@@ -249,6 +255,13 @@ impl Capturing {
                 },
                 ask = asks.recv() => match ask {
                     Some(Ask::Warp(x, y)) => edge.warped((x, y)),
+                    Some(Ask::Lock(locked)) => {
+                        self.locked = locked;
+                        if locked && edge.is_held() {
+                            task.report(edge.taken());
+                            self.release(None).await?;
+                        }
+                    }
                     Some(Ask::Stop) | None => return Ok(()),
                 },
                 signal = activated.next() => {
@@ -283,13 +296,18 @@ impl Capturing {
             if edge.is_held()
                 && let Some((x, y)) = edge.check((task.crossings)().away, &self.screens)
             {
-                let options = ReleaseOptions::default()
-                    .set_activation_id(self.activation)
-                    .set_cursor_position((f64::from(x), f64::from(y)));
-                let released = self.portal.release(&self.session, options).await;
-                released.map_err(|e| failed("the input is not given back", e))?;
+                self.release(Some((f64::from(x), f64::from(y)))).await?;
             }
         }
+    }
+
+    /// Gives the input back, with the cursor at a place if one is known.
+    async fn release(&self, at: Option<(f64, f64)>) -> Result<()> {
+        let options = ReleaseOptions::default()
+            .set_activation_id(self.activation)
+            .set_cursor_position(at);
+        let released = self.portal.release(&self.session, options).await;
+        released.map_err(|e| failed("the input is not given back", e))
     }
 
     /// Reads the screens and sets a barrier at each outer edge on `sides`.

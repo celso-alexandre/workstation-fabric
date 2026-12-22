@@ -45,6 +45,8 @@ struct X11 {
     hidden: Cursor,
     filter: CaptureFilter,
     grabbed: bool,
+    /// The screen is locked: what happens then is not looked at.
+    locked: bool,
     /// Where the core parked the cursor, and where it was seen last since.
     parked: Option<(i32, i32)>,
     last: (i32, i32),
@@ -104,6 +106,7 @@ impl X11 {
             hidden,
             filter: CaptureFilter::default(),
             grabbed: false,
+            locked: false,
             parked: None,
             last: (0, 0),
         })
@@ -143,6 +146,9 @@ impl X11 {
         loop {
             let mut moved = false;
             while let Some(event) = self.watch.poll_for_event().map_err(failed)? {
+                if self.locked {
+                    continue;
+                }
                 // One question for the cursor answers for all moves so far.
                 moved |= matches!(event, Event::XinputRawMotion(_));
                 self.event(&event, task)?;
@@ -153,6 +159,7 @@ impl X11 {
             while let Ok(ask) = asks.try_recv() {
                 match ask {
                     Ask::Warp(x, y) => self.warp((x, y), task)?,
+                    Ask::Lock(locked) => self.lock(locked, task)?,
                     Ask::Stop => return self.release(),
                 }
             }
@@ -237,6 +244,16 @@ impl X11 {
         }
         self.parked = Some(to);
         self.put(to)
+    }
+
+    /// Without the grab, which a locker needs for itself.
+    fn lock(&mut self, locked: bool, task: &Task) -> Result<()> {
+        self.locked = locked;
+        if locked && self.grabbed {
+            task.report(self.filter.interrupt(&task.lease).report);
+            return self.release();
+        }
+        Ok(())
     }
 
     fn put(&mut self, to: (i32, i32)) -> Result<()> {

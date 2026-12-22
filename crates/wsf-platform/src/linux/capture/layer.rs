@@ -172,6 +172,8 @@ struct Strips {
     queue: EventQueue<State>,
     state: State,
     sides: Vec<Side>,
+    /// The screen is locked.
+    locked: bool,
 }
 
 impl Strips {
@@ -225,6 +227,7 @@ impl Strips {
             queue,
             state,
             sides: Vec::new(),
+            locked: false,
         })
     }
 
@@ -238,6 +241,12 @@ impl Strips {
             while let Ok(ask) = asks.try_recv() {
                 match ask {
                     Ask::Warp(x, y) => self.state.edge.warped((x, y)),
+                    Ask::Lock(locked) => {
+                        self.locked = locked;
+                        if locked {
+                            self.state.taken();
+                        }
+                    }
                     Ask::Stop => {
                         self.state.taken();
                         self.state.strips.clear();
@@ -247,6 +256,10 @@ impl Strips {
                 }
             }
             let crossings = (self.state.task.crossings)();
+            let sides = match self.locked {
+                true => Vec::new(),
+                false => crossings.sides,
+            };
             if self.state.lost_keyboard() {
                 self.state.taken();
             }
@@ -255,8 +268,8 @@ impl Strips {
                 if let Some(to) = state.edge.check(crossings.away, &state.screens) {
                     state.give_back(Some(to));
                 }
-            } else if self.state.changed || crossings.sides != self.sides {
-                self.sides = crossings.sides;
+            } else if self.state.changed || sides != self.sides {
+                self.sides = sides;
                 self.state.lay(&self.sides, &self.queue.handle());
             }
             self.connection.flush().map_err(|e| lost(&e))?;
