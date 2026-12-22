@@ -6,94 +6,63 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
+The app has a new window with themes, and the clipboard now carries images,
+formatted text and files. Install this version on each computer: the new
+clipboard and several fixes need it on both ends. The new window has been
+tested only with drawn pictures and simulated input, not yet on a real
+desktop, and the new clipboard not yet between two computers.
+
 ### Added
 
-- **Settings > Appearance.** Dark, light, or following the system, with a theme
-  of its own for each. 19 themes, among them Catppuccin, Dracula, Nord, Tokyo
-  Night, Gruvbox and Solarized. Changing a color makes a copy of your own, which
-  can be renamed, exported and imported. Also the fonts, the text size, the line
-  spacing, the density, the corners, the zoom and the animations. Each change
-  shows at once. A color that would make the text unreadable is not applied.
+- Settings > Appearance: dark, light or following the system, with 19 themes,
+  colors of your own, import and export, and settings for fonts, text size,
+  spacing, corners, zoom and animations.
+- The shared clipboard carries formatted text, images such as screenshots, and
+  files, in both directions on Windows and macOS. Copied files may be 200 MB
+  together and need "Send files here" allowed on the receiving computer.
+  Folders are not shared.
+- A Clipboard page: files on their way with progress and Cancel, the last 100
+  files sent and received, and the last 50 copies, to copy again. The copies
+  are kept in memory only and never include what a password manager marks as
+  private.
+- Undo after placing a device on the Arrangement page, and Revoke access on
+  the Displays page for a screen of this computer that another one sees.
 - The app follows the system's settings for reduced motion and high contrast.
-- Undo after a device was placed beside another edge on **Arrangement**.
-- **Revoke access** on **Displays**, for a screen of this computer that another
-  one sees.
-- A Clipboard page in the app. It shows files on their way with a progress
-  bar, the speed and the time left, and the last 100 files sent and received,
-  also after a restart. "Clear finished" empties that list. It replaces the
-  "Files with" card on the Devices page.
-- The shared clipboard carries more than plain text: formatted text, images
-  such as screenshots, and files. Copy on one computer and paste on the other,
-  both ways, on Windows and macOS. Both need this version; an older one still
-  gets the text.
-- Copied files may be 200 MB together, and go only to a computer that also
-  allows "Send files here". Larger ones go with "Send a file…". Folders are not
-  shared.
-- "Copied" on the Clipboard page lists the last 50 copies, from here and from
-  the other computers, with where each went or why it did not, and copies one
-  again. The list is in memory only and gone when the background service
-  stops. Content that a password manager marks as private is never in it.
-- Console: `clipboard`, `clipboard copy <n>`, `clipboard cancel <n>` and
-  `clipboard clear`.
 
 ### Changed
 
-- The app's window has a new design. **Devices** shows who controls whom, what
-  runs with a device now, and separately what it may do here. Pairing, all
-  permissions and the connection's details open as dialogs. The sidebar always
-  shows the emergency release keys.
-- **Sound** has a section for each direction, a slider for the volume and an
-  explanation when the echo guard holds a microphone back.
-- A switch for access or sound is dimmed until the background service confirms
-  the change.
-- Messages about things that went well appear at the bottom of the window and
-  no longer move the page.
+- The window has a new design. Devices shows what runs with a device now and,
+  separately, what it may do here. The sidebar always shows the emergency
+  release keys.
+- A switch for access or sound stays dimmed until the change is confirmed, and
+  messages about things that went well no longer move the page.
 - "Control other devices from this keyboard and mouse" is on by default on
-  Windows and macOS, so the pointer moves to a connected device without a
-  visit to Settings. It stays off where a setting was changed before with
-  this one off. A Mac asks for Input Monitoring and Accessibility at the next
-  start.
+  Windows and macOS, except where a setting was changed before while it was
+  off. A Mac asks for Input Monitoring and Accessibility at the next start.
 - Opening the app opens its window. "Start when I sign in" still starts it only
-  in the tray, also when an older version turned it on. After going back to
-  0.2.0, turn that switch off and on again, or the app does not start at
-  sign-in.
+  in the tray. After going back to 0.2.0, turn that switch off and on again, or
+  the app does not start at sign-in.
 - A Mac no longer plays its sound on its own speakers while another computer
-  plays it. It plays there again as soon as the other computer stops. Needs
-  this version on the Mac.
+  plays it. Needs this version on the Mac.
 
 ### Fixed
 
-- After "Send a file…" the message "queued for" stayed on the screen although
-  the file had arrived. One message now follows the files to their end: the
-  percent sent, then "Sent", which goes away by itself, or why a file was not
-  sent, which stays until it is dismissed. Other messages that are not errors
-  go away by themselves too.
-
-- A file that waited for a lost connection could be shown as "was not sent", or
-  arrive with "(1)" in its name, when both computers connected again at the same
-  moment. It is now sent again. Needs this version on both computers.
-
-- Choppy sound from another computer: up to a third of it arrived too late to
-  be played, even on a good network. Needs this version on the computer that
+- Choppy sound from another computer. Needs this version on the computer that
   plays the sound.
-
-- Windows: the right Shift key works on the computer being controlled. It
-  stayed on the Windows computer, so right Shift with `/` typed `/` there.
-  Needs this version on the Windows computer.
+- "Send a file…" ends with "Sent" or the reason it failed, instead of a message
+  that never went away.
+- A file waiting for a lost connection is sent again instead of being shown as
+  not sent. Needs this version on both computers.
+- Windows: the right Shift key works on the computer being controlled. Needs
+  this version on the Windows computer.
 - After an update the app's window comes back instead of only the tray icon.
-- Windows: the taskbar, the window's title bar and the shortcuts show the app's
-  icon instead of a generic one.
-- Windows and Linux: the tray icon is a simpler drawing that fills its place
-  and is sharp at any display scaling. The window's title bar on Windows shows
-  it too. The dot during a file transfer is green.
-- Every page of the app opens at its top instead of where the last one was
-  scrolled to.
-- macOS: opening the app again while it runs shows its window, and no longer
-  adds a second Dock icon for the background service.
-- macOS: the app's icon no longer shows as colored noise at small sizes, for
-  example in System Settings.
-- Every page of the app has the same width. In a wide window, Devices,
-  Arrangement and Diagnostics no longer stretch across all of it.
+- Windows: the taskbar, the title bar and the shortcuts show the app's icon.
+- Windows and Linux: the tray icon is simpler and sharp at any scaling.
+- macOS: opening the app again shows its window and no longer adds a second
+  Dock icon, and the app's icon is no longer noise at small sizes.
+- Every page opens at its top and has the same width.
 
 ## [0.2.0] - 2026-12-22
 

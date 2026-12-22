@@ -29,7 +29,7 @@ them. Then you can:
   edge of the screen and the keyboard follows it.
 - **Use a monitor of one computer as a monitor of the other**, or show a screen
   the other already has.
-- **Copy on one, paste on the other** (plain text).
+- **Copy on one, paste on the other**: text, images and files.
 - **Hear one computer on the other's speakers**, or use its microphone.
 - **Send files** between them.
 - **Save setups as contexts**, such as Work and Gaming, and switch all the
