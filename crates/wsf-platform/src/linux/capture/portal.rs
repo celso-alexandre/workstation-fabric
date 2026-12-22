@@ -141,6 +141,7 @@ struct Capturing {
     sides: Vec<Side>,
     /// The barriers have to be set (again).
     stale: bool,
+    enabled: bool,
     /// The number of the running activation.
     activation: Option<u32>,
     /// Scrolled pixels that make no 1/120 notch yet.
@@ -201,6 +202,7 @@ impl Capturing {
             lines: Vec::new(),
             sides: Vec::new(),
             stale: true,
+            enabled: false,
             activation: None,
             pixels: (0.0, 0.0),
         })
@@ -274,7 +276,7 @@ impl Capturing {
                 signal = disabled.next() => {
                     signal.ok_or_else(|| gone("the bus closed"))?;
                     task.report(edge.taken());
-                    self.stale = true;
+                    (self.stale, self.enabled) = (true, false);
                 }
                 signal = zones.next() => {
                     signal.ok_or_else(|| gone("the bus closed"))?;
@@ -297,6 +299,12 @@ impl Capturing {
 
     /// Reads the screens and sets a barrier at each outer edge on `sides`.
     async fn set_barriers(&mut self, sides: Vec<Side>) -> Result<()> {
+        // Setting barriers should do this by itself, but GNOME refuses barriers
+        // of a session that is enabled.
+        if std::mem::take(&mut self.enabled) {
+            let disabled = self.portal.disable(&self.session, Default::default());
+            disabled.await.map_err(|e| failed("not disabled", e))?;
+        }
         let zones = self.portal.zones(&self.session, Default::default()).await;
         let zones = zones.and_then(|r| r.response());
         let zones = zones.map_err(|e| failed("no screens", e))?;
@@ -341,6 +349,7 @@ impl Capturing {
         if !barriers.is_empty() {
             let enabled = self.portal.enable(&self.session, Default::default()).await;
             enabled.map_err(|e| failed("not enabled", e))?;
+            self.enabled = true;
         }
         tracing::debug!("barriers for {sides:?}: {:?}", self.lines);
         (self.sides, self.stale) = (sides, false);
