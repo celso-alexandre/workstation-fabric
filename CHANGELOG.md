@@ -8,9 +8,9 @@ publish a version without a section in this file.
 
 ### Added
 
-- Wake-on-LAN: `wake` starts the computer of a peer that is not connected, and with
-  `wol <id-prefix> on` so do `view` and `listen`. Its hardware address is learned while it
-  is connected, on Linux.
+- Wake-on-LAN: `wake`, and **Wake** in the app, start the computer of a peer that is not
+  connected, and with `wol <id-prefix> on` so do `view` and `listen`. Its hardware address
+  is learned while it is connected, or given with `wol <id-prefix> <address>`.
 
 ## [0.5.0] - 2026-12-22
 

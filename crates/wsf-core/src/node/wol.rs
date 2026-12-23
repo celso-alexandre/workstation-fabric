@@ -14,7 +14,7 @@ pub type Mac = [u8; 6];
 /// Whether a peer's computer can be started from here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WolStatus {
-    /// `None` until the peer was connected from the same network.
+    /// `None` until the peer was connected from the same network, or the user gave it.
     pub mac: Option<Mac>,
     pub auto: bool,
 }
@@ -23,24 +23,17 @@ pub fn format_mac(mac: Mac) -> String {
     mac.map(|b| format!("{b:02x}")).join(":")
 }
 
-fn parse_mac(text: &str) -> Option<Mac> {
+/// `30:de:4b:00:00:01`, also with `-` or without leading zeros. `None` if it is not the address
+/// of one device.
+pub fn parse_mac(text: &str) -> Option<Mac> {
     let mut mac = [0; 6];
-    let mut parts = text.split(':');
+    let mut parts = text.split([':', '-']);
     for byte in &mut mac {
-        let hex = |p: &&str| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit());
+        let hex = |p: &&str| p.len() <= 2 && p.bytes().all(|b| b.is_ascii_hexdigit());
         *byte = u8::from_str_radix(parts.next().filter(hex)?, 16).ok()?;
     }
     let usable = mac != [0; 6] && mac[0] & 1 == 0;
     (parts.next().is_none() && usable).then_some(mac)
-}
-
-/// The hardware address of `ip` in the text of `/proc/net/arp`.
-fn neighbour(table: &str, ip: Ipv4Addr) -> Option<Mac> {
-    table.lines().skip(1).find_map(|line| {
-        let mut columns = line.split_whitespace();
-        let same = columns.next()?.parse() == Ok(ip);
-        same.then(|| columns.nth(2).and_then(parse_mac)).flatten()
-    })
 }
 
 fn magic_packet(mac: Mac) -> Vec<u8> {
@@ -94,6 +87,14 @@ impl Node {
         })
     }
 
+    /// Remembers the hardware address of the computer of `id`.
+    pub fn set_wol_mac(&self, id: DeviceId, mac: Mac) -> Result<()> {
+        let known = self.inner.lock().trust.set_wol(id, Some(mac), None)?;
+        known
+            .then_some(())
+            .ok_or_else(|| Error::UnknownDevice(id.to_string()))
+    }
+
     /// Whether asking for something of `id` starts its computer without a question.
     pub fn set_wol_auto(&self, id: DeviceId, auto: bool) -> Result<()> {
         let known = self.inner.lock().trust.set_wol(id, None, Some(auto))?;
@@ -104,19 +105,6 @@ impl Node {
 }
 
 impl Inner {
-    /// Remembers the hardware address of a peer that just connected from `addr`.
-    pub(super) fn learn_mac(&self, st: &mut State, peer: DeviceId, addr: SocketAddr) {
-        let IpAddr::V4(ip) = addr.ip().to_canonical() else {
-            return;
-        };
-        let table = std::fs::read_to_string("/proc/net/arp").unwrap_or_default();
-        if let Some(mac) = neighbour(&table, ip)
-            && let Err(e) = st.trust.set_wol(peer, Some(mac), None)
-        {
-            warn!("cannot save peers.json: {e}");
-        }
-    }
-
     /// [`Inner::rouse`] for a peer whose computer may be started without a question.
     pub(super) fn rouse_if_auto(self: &Arc<Self>, peer: DeviceId) {
         if self.lock().trust.get(peer).is_some_and(|p| p.wol_auto) {
@@ -171,26 +159,18 @@ impl Inner {
 mod tests {
     use super::*;
 
-    const TABLE: &str = "\
-IP address       HW type     Flags       HW address            Mask     Device
-192.168.0.1      0x1         0x2         30:de:4b:00:00:01     *        eno1
-192.168.0.238    0x1         0x2         3c:7c:3f:78:88:7e     *        eno1
-192.168.0.50     0x1         0x0         00:00:00:00:00:00     *        eno1
-";
-
-    #[test]
-    fn the_neighbour_table_gives_the_hardware_address() {
-        let mac = |ip: [u8; 4]| neighbour(TABLE, ip.into()).map(format_mac);
-        assert_eq!(mac([192, 168, 0, 238]).unwrap(), "3c:7c:3f:78:88:7e");
-        assert_eq!(mac([192, 168, 0, 50]), None);
-        assert_eq!(mac([192, 168, 0, 23]), None);
-    }
-
     #[test]
     fn only_addresses_of_one_device_are_taken() {
+        let mac = [0x3c, 0x7c, 0x3f, 0, 0, 0x7e];
+        for text in ["3c:7c:3f:00:00:7e", "3C-7C-3F-00-00-7E", "3c:7c:3f:0:0:7e"] {
+            assert_eq!(parse_mac(text), Some(mac), "{text}");
+        }
+        assert_eq!(format_mac(mac), "3c:7c:3f:00:00:7e");
         for text in [
             "",
             "3c:7c:3f:78:88",
+            "3c:7c::78:88:7e",
+            "03c:7c:3f:78:88:7e",
             "3c:7c:3f:78:88:7e:00",
             "3c:7c:3f:78:88:zz",
             "+c:7c:3f:78:88:7e",

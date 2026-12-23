@@ -101,7 +101,8 @@ control of a device turns its display on too.
 If the device is not connected, `wake` starts its computer with wake-on-LAN, which must be on
 in its firmware and network settings. `wol <id-prefix> on` makes `view` and `listen` do that by
 themselves. The magic packet goes to UDP port 9 of the shared network's broadcast address,
-every 5 seconds for at most 3 minutes.
+every 5 seconds for at most 3 minutes. The computer's hardware address is learned while it is
+connected; `wol <id-prefix> 30:de:4b:00:00:01` gives it by hand.
 
 ## The lock screen of a Windows PC
 

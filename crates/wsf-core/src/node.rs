@@ -21,7 +21,7 @@ mod history;
 mod input;
 mod wol;
 
-pub use wol::{WolStatus, format_mac};
+pub use wol::{WolStatus, format_mac, parse_mac};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
@@ -1291,7 +1291,6 @@ impl Inner {
         {
             warn!("cannot save peers.json: {e}");
         }
-        self.learn_mac(&mut st, peer, addr);
         drop(st);
         info!(peer = %peer.short(), name = %session.hello.device_name, %addr, "connected");
         self.emit(NodeEvent::Connected {

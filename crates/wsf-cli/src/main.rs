@@ -475,6 +475,7 @@ async fn serve(
     let poll = needs_screens.then(|| tokio::spawn(poll_screens(svc.clone(), args.test_display)));
     let awake = tokio::spawn(keep_awake(svc.clone()));
     let wake = tokio::spawn(wake_display(svc.clone(), node.subscribe()));
+    let addresses = tokio::spawn(learn_addresses(node.clone(), node.subscribe()));
     let control = tokio::spawn(accept_clients(listener, svc.clone()));
     println!("listening {}", node.local_addr());
     println!("id {} {}", node.id(), node.name());
@@ -498,6 +499,7 @@ async fn serve(
     forward.abort();
     awake.abort();
     wake.abort();
+    addresses.abort();
     if let Some(poll) = poll {
         poll.abort();
     }
@@ -746,6 +748,31 @@ async fn poll_screens(svc: Service, test: bool) {
             }]);
         }
         return;
+    }
+}
+
+/// Remembers the hardware address of each peer that connects, so that its computer can be
+/// started later.
+async fn learn_addresses(node: Arc<Node>, mut events: broadcast::Receiver<NodeEvent>) {
+    loop {
+        for peer in node.peers() {
+            let Some(IpAddr::V4(ip)) = peer.session.map(|s| s.addr.ip()) else {
+                continue;
+            };
+            let found = tokio::task::spawn_blocking(move || wsf_platform::hardware_address(ip));
+            if let Ok(Some(mac)) = found.await
+                && let Err(e) = node.set_wol_mac(peer.peer.id, mac)
+            {
+                tracing::warn!("cannot keep a hardware address: {e}");
+            }
+        }
+        loop {
+            match events.recv().await {
+                Ok(NodeEvent::Connected { .. }) => break,
+                Err(broadcast::error::RecvError::Closed) => return,
+                _ => {}
+            }
+        }
     }
 }
 
