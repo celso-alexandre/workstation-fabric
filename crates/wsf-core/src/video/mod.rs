@@ -30,8 +30,9 @@ pub use negotiate::{default_bitrate_kbps, negotiate};
 pub use packet::{Feedback, MAX_FRAME_BYTES, MediaHeader, Nack, VideoHeader};
 pub use pipeline::{
     CameraHost, Capture, Captured, Decoder, DisplayHost, DisplayTarget, DisplayViewer, Encoded,
-    Encoder, Pipeline, Player, Presented, Presenter, SourceFrame, VideoSink, VideoSource,
-    VirtualCamera, VirtualCameraState, VirtualDisplay, VirtualDisplayDriver, monitor_mode, play,
+    Encoder, Pipeline, Player, Presented, Presenter, STILL_PRESENT, SourceFrame, VideoSink,
+    VideoSource, VirtualCamera, VirtualCameraState, VirtualDisplay, VirtualDisplayDriver,
+    monitor_mode, play,
 };
 pub use pool::{Acquired, DisplayPool, LINGER, Lease};
 pub use receive::{ReadyFrame, Receiver, Recovery};

@@ -234,14 +234,14 @@ impl State {
 }
 
 impl Node {
-    /// Shows `target` of `peer` on the local screen `monitor`, instead of what
-    /// it shows now, whenever both are there. Stored in `layout.json`.
     /// Sets the size in percent of the bar on pictures of `peer`, 0 for none, from the next
     /// one on.
     pub fn set_bar(&self, peer: DeviceId, percent: u16) -> Result<()> {
         self.inner.lock().trust.set_bar(peer, percent)
     }
 
+    /// Shows `target` of `peer` on the local screen `monitor`, instead of what
+    /// it shows now, whenever both are there. Stored in `layout.json`.
     pub fn view(&self, peer: DeviceId, monitor: ScreenInfo, target: DisplayTarget) -> Result<()> {
         self.inner.view(peer, monitor, target)
     }
@@ -594,8 +594,8 @@ struct Attempt {
     reason: String,
     /// The assignment itself is over.
     cancelled: bool,
-    /// The user closed the window.
-    closed: bool,
+    /// The window was closed on purpose, and whether the display is forgotten with it.
+    closed: Option<bool>,
 }
 
 /// Shows something of a peer while the peer and the monitor are there, and
@@ -657,7 +657,7 @@ async fn supervise_view(
                         ran: None,
                         reason: why.into(),
                         cancelled: false,
-                        closed: false,
+                        closed: None,
                     });
                     reported = why.into();
                 }
@@ -673,8 +673,11 @@ async fn supervise_view(
         if attempt.cancelled {
             break attempt;
         }
-        if let (true, On::Monitor(monitor)) = (attempt.closed, view.on) {
-            if let Err(e) = inner.unview(&monitor) {
+        if let Some(forget) = attempt.closed {
+            if forget
+                && let On::Monitor(monitor) = view.on
+                && let Err(e) = inner.unview(&monitor)
+            {
                 warn!("cannot forget a closed display: {e}");
             }
             break attempt;
@@ -848,7 +851,9 @@ enum ViewEnd {
     /// The source may say why on the request stream.
     MediaLost(Error),
     Other(String),
-    WindowClosed,
+    WindowClosed {
+        forget: bool,
+    },
 }
 
 /// One attempt: asks for the display and shows it until something ends it.
@@ -869,7 +874,7 @@ async fn show(
         ran: None,
         reason,
         cancelled: false,
-        closed: false,
+        closed: None,
     };
     let guard = ViewGuard {
         inner: inner.clone(),
@@ -992,7 +997,7 @@ async fn show(
             Some(frame) = undecodable.recv() => lock(&viewing.receiver).decode_failed(frame),
             error = first_error(&mut threads) => {
                 break match error {
-                    Some(Error::WindowClosed) => ViewEnd::WindowClosed,
+                    Some(Error::WindowClosed { forget }) => ViewEnd::WindowClosed { forget },
                     Some(e) => ViewEnd::Other(e.to_string()),
                     None => ViewEnd::Other("the window was closed".into()),
                 };
@@ -1044,9 +1049,12 @@ async fn show(
     media.close(close::DONE, b"");
     drop(frames);
     while threads.join_next().await.is_some() {}
-    let closed = matches!(end, ViewEnd::WindowClosed);
+    let closed = match end {
+        ViewEnd::WindowClosed { forget } => Some(forget),
+        _ => None,
+    };
     let (reason, cancelled) = match end {
-        ViewEnd::WindowClosed => ("the window was closed".into(), false),
+        ViewEnd::WindowClosed { .. } => ("the window was closed".into(), false),
         ViewEnd::Cancelled(why) => (why.into(), true),
         ViewEnd::Other(reason) => (reason, false),
         ViewEnd::MediaLost(e) => {

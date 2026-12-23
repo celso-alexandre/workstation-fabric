@@ -79,8 +79,8 @@ struct Log {
     fault: Mutex<Fault>,
     /// The window reports that it was closed.
     closed: Mutex<bool>,
-    /// The window reports that the user closed it.
-    dismissed: Mutex<bool>,
+    /// The window reports that it was closed on purpose, and whether for good.
+    dismissed: Mutex<Option<bool>>,
     /// The source's `open` waits while this is true, like for a dialog.
     dialog: (Mutex<bool>, Condvar),
     /// Where the streamed screen moved.
@@ -279,8 +279,8 @@ impl VideoSink for Window {
         if *self.log.closed.lock().unwrap() {
             return Ok(Presented::Closed);
         }
-        if *self.log.dismissed.lock().unwrap() {
-            return Ok(Presented::Dismissed);
+        if let Some(forget) = *self.log.dismissed.lock().unwrap() {
+            return Ok(Presented::Dismissed { forget });
         }
         self.log.shown.fetch_add(1, Ordering::SeqCst);
         self.log.changed.notify_waiters();
@@ -932,20 +932,23 @@ async fn losing_the_picture_gives_local_input_back() {
 }
 
 #[tokio::test]
-async fn a_display_that_the_user_closes_stays_closed() {
+async fn a_display_whose_window_is_closed_on_purpose_stays_closed() {
     let pair = Pair::new(&[Capability::Extend]).await;
+    // Closed by the desktop, which is also what the end of its session looks like: the
+    // assignment is still there for the next start. Closed with the bar it is forgotten.
+    for forget in [false, true] {
+        pair.showing().await;
+        let mut ev = pair.viewer.subscribe();
+        *pair.log.dismissed.lock().unwrap() = Some(forget);
+        assert_eq!(ended(&mut ev).await, "the window was closed");
+        pair.until("the closed display is over", || {
+            pair.viewer.displays().is_empty()
+        })
+        .await;
+        *pair.log.dismissed.lock().unwrap() = None;
+        assert_eq!(pair.viewer.unview(&monitor(1)).is_err(), forget);
+    }
     pair.showing().await;
-    let mut ev = pair.viewer.subscribe();
-    *pair.log.dismissed.lock().unwrap() = true;
-    assert_eq!(ended(&mut ev).await, "the window was closed");
-    pair.until("the closed display is forgotten", || {
-        pair.viewer.displays().is_empty()
-    })
-    .await;
-    *pair.log.dismissed.lock().unwrap() = false;
-    let source = pair.source.id();
-    pair.viewer.view(source, monitor(1), VIRTUAL).unwrap();
-    pair.frames(3).await;
     pair.stop().await;
 }
 

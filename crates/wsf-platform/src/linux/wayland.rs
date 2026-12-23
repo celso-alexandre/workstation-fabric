@@ -27,7 +27,7 @@ use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::{
-    Mode, ZxdgToplevelDecorationV1,
+    self, Mode, ZxdgToplevelDecorationV1,
 };
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
@@ -35,6 +35,7 @@ use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1;
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_v1::{self, ZxdgOutputV1};
 use wsf_core::protocol::ScreenInfo;
+use wsf_core::video::Presented;
 use wsf_core::{Error, Result};
 
 use super::bar::{Bar, Shared, Size};
@@ -310,6 +311,22 @@ impl Dispatch<XdgToplevel, ()> for State {
     }
 }
 
+impl Dispatch<ZxdgToplevelDecorationV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZxdgToplevelDecorationV1,
+        event: zxdg_toplevel_decoration_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_toplevel_decoration_v1::Event::Configure { mode } = event {
+            let framed = mode == WEnum::Value(Mode::ServerSide);
+            state.shared.framed.store(framed, Ordering::Relaxed);
+        }
+    }
+}
+
 impl Dispatch<WlSeat, ()> for State {
     fn event(
         state: &mut Self,
@@ -372,7 +389,6 @@ delegate_noop!(State: WpViewporter);
 delegate_noop!(State: WpViewport);
 delegate_noop!(State: WpFractionalScaleManagerV1);
 delegate_noop!(State: ZxdgDecorationManagerV1);
-delegate_noop!(State: ignore ZxdgToplevelDecorationV1);
 
 /// A connection with its outputs.
 struct Display {
@@ -504,8 +520,16 @@ impl Window {
             applied: None,
         };
         window.display.state.surface = Some(window.surface.clone());
-        let size = Size::of(bar);
-        window.bar = size.and_then(|size| {
+        let Display { queue, state, .. } = &mut window.display;
+        queue
+            .roundtrip(state)
+            .map_err(|e| wayland_error("no answer", e))?;
+        if !state.configured {
+            return Err(wayland_error("the window", "not configured"));
+        }
+        // Neither before: a second reader could take the answer the round trip above
+        // waits for.
+        window.bar = Size::of(bar).and_then(|size| {
             Bar::open(
                 &window.display.connection,
                 &window.display.globals,
@@ -515,16 +539,7 @@ impl Window {
                 size,
             )
         });
-        let Display { queue, state, .. } = &mut window.display;
-        queue
-            .roundtrip(state)
-            .map_err(|e| wayland_error("no answer", e))?;
-        if !state.configured {
-            return Err(wayland_error("the window", "not configured"));
-        }
         window.apply();
-        // Not before: a second reader could take the answer the round trip above
-        // waits for.
         window.input = PictureInput::watch(
             &window.display.connection,
             &window.display.globals,
@@ -613,9 +628,9 @@ impl Window {
             .picture = size;
     }
 
-    /// Reads what the compositor sent, without waiting. Returns whether the
-    /// window was closed; its output removed is an error.
-    pub fn poll(&mut self) -> Result<bool> {
+    /// Reads what the compositor sent, without waiting, and says whether the
+    /// window is still there; its output removed is an error.
+    pub fn poll(&mut self) -> Result<Presented> {
         let Display {
             connection,
             queue,
@@ -643,9 +658,15 @@ impl Window {
         if state.removed.contains(&self.output.1) {
             return Err(wayland_error("the window", "its monitor is gone"));
         }
-        let closed = state.closed || state.shared.closed.load(Ordering::Relaxed);
+        let now = if state.shared.closed.load(Ordering::Relaxed) {
+            Presented::Dismissed { forget: true }
+        } else if state.closed {
+            Presented::Dismissed { forget: false }
+        } else {
+            Presented::Shown
+        };
         self.apply();
-        Ok(closed)
+        Ok(now)
     }
 }
 

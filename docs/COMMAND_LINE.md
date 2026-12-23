@@ -114,8 +114,11 @@ its existing screen 2 and needs `view`. `displays` lists what is shown and
 `unview 1` ends it.
 
 On Wayland, `bar <id-prefix> on` gives the pictures of that device a bar at the top, behind a
-thin tab, to minimize, restore and close them, from the next one on. Closing one is the same as
-`unview`. `bar <id-prefix> 200%` makes the bar larger (50% to 400%) and `off` removes it.
+thin tab, to minimize, restore and close them, from the next one on. Closing one with the bar is
+the same as `unview`. `bar <id-prefix> 200%` makes the bar larger (50% to 400%) and `off` removes
+it. The bar stays on a restored picture where the desktop gives it no title bar, as on GNOME.
+A picture that the desktop closes, from its title bar for example or when you log out, stays
+closed until the service starts again or `view` shows it.
 
 A Windows PC can only create virtual displays with the driver in
 [drivers/windows-display](../drivers/windows-display/README.md).

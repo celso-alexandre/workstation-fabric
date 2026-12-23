@@ -50,8 +50,9 @@ pub enum Error {
     AlreadyRunning(PathBuf),
     #[error("address {0} is already in use")]
     AddrInUse(SocketAddr),
+    /// See [`video::Presented::Dismissed`].
     #[error("the window was closed")]
-    WindowClosed,
+    WindowClosed { forget: bool },
     #[error("invalid file {path}: {reason}")]
     InvalidFile { path: PathBuf, reason: String },
     #[error("identity error: {0}")]
