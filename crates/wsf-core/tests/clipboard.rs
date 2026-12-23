@@ -622,11 +622,14 @@ async fn what_cannot_go_is_listed_with_the_reason() {
 async fn a_newer_copy_wins_over_files_that_still_arrive() {
     let pair = Pair::new(true, true).await;
     pair.files_on_their_way().await;
+    let (mut ea, mut eb) = (pair.a.subscribe(), pair.b.subscribe());
     copy_arrives(&pair.fa, &pair.fb, "newer").await;
-    let states: Vec<ClipState> = pair.a.clips().iter().map(|c| c.peers[0].state).collect();
-    assert_eq!(states.last(), Some(&ClipState::Replaced));
-    let list = pair.b.clips();
-    assert_eq!(list.len(), 1, "{list:?}");
+    // Each end stops the files in a task of their own, which may come after
+    // the newer copy is written.
+    let sent = || pair.a.clips().last().unwrap().peers[0].state;
+    until(&mut ea, "the end of the files", || !sent().is_running()).await;
+    assert_eq!(sent(), ClipState::Replaced);
+    until(&mut eb, "only the newer copy", || pair.b.clips().len() == 1).await;
     assert_eq!(pair.fb.written(), ["newer"]);
     assert!(in_folder(&pair.folder).is_empty());
     pair.stop().await;
