@@ -3289,3 +3289,22 @@ PipeWire cameras unevenly. New crates, for macOS only: `objc2-av-foundation` (ca
 
 Would change: OBS closing or changing the interface; a Developer ID for another reason,
 which would allow a camera with the project's name.
+
+## D88. Several controllers at once, if the controlled device allows it (2026-12-23)
+
+Decided on 2026-12-23. A second peer that wants control while another has it is told `Busy`.
+With two people, or two desks, an idle pointer on one computer then locks out the other.
+
+- **A setting of the controlled device**, off by default, on top of the `control` permission
+  of each peer. Up to eight at once.
+- **One pointer, one keyboard.** The last one to move decides where the pointer is, and a key
+  that one holds counts for all. A pointer for each peer would need every OS to have several.
+- **An episode for each peer.** The first is the owner as before; the next takes its place when
+  it leaves. What a peer holds is released when its own episode ends.
+- **A click or a scroll is injected in one step with its position.** In two steps the move of
+  another peer came in between, and in a test up to one click in ten landed there.
+- **Everyone is named** in the app, the tray and `peers`: the user of the device must see who
+  controls it.
+- **Nothing changes on the wire**, so controllers need no update.
+
+Chains stay refused (D15).

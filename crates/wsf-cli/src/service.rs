@@ -339,6 +339,7 @@ impl Service {
                 Ownership::Controlling { peer, .. } => OwnershipInfo::Controlling { peer },
                 Ownership::ControlledBy { peer, .. } => OwnershipInfo::ControlledBy { peer },
             },
+            also_controlling: node.controllers().into_iter().skip(1).collect(),
             displays: node
                 .displays()
                 .into_iter()

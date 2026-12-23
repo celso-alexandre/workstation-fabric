@@ -486,6 +486,27 @@ pub fn peer_name(snapshot: &Snapshot, id: &DeviceId) -> String {
     peer.map_or_else(|| id.short(), |p| p.peer.name.clone())
 }
 
+/// Every device that controls this one now.
+pub fn controllers(s: &Snapshot) -> Vec<DeviceId> {
+    match s.ownership {
+        OwnershipInfo::ControlledBy { peer } => {
+            let others = s.also_controlling.iter().filter(|id| **id != peer);
+            std::iter::once(&peer).chain(others).copied().collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The names of [`controllers`]: `Mac`, `Mac and Laptop`, `Mac, Laptop and TV`.
+pub fn controllers_words(s: &Snapshot) -> String {
+    let names: Vec<String> = controllers(s).iter().map(|id| peer_name(s, id)).collect();
+    match names.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
 /// A paired device's name, with its short ID if another one has the same.
 pub fn peer_label(snapshot: &Snapshot, peer: &PeerInfo) -> String {
     let mut others = snapshot.peers.iter();
@@ -1850,10 +1871,9 @@ pub fn tray_menu(service: ServiceView<'_>, os: &str) -> Vec<MenuEntry> {
     entries.push(MenuEntry::Separator);
     entries.push(contexts_submenu(s));
     entries.push(MenuEntry::Separator);
-    if let OwnershipInfo::ControlledBy { peer } = s.ownership {
-        let name = peer_name(s, &peer);
+    if !controllers(s).is_empty() {
         entries.push(item(
-            format!("Release control by {name}"),
+            format!("Release control by {}", controllers_words(s)),
             run(Command::Release),
         ));
     }
@@ -4686,6 +4706,7 @@ pub(crate) mod tests {
             peers,
             discovered: Vec::new(),
             ownership: OwnershipInfo::Local,
+            also_controlling: Vec::new(),
             displays: Vec::new(),
             local_screens: vec![screen(0), screen(2560)],
             native_modes: Vec::new(),
@@ -5964,6 +5985,13 @@ pub(crate) mod tests {
             line_of(find(&menu, "Release control by Laptop")),
             Some("release".into())
         );
+        // Everyone who controls this PC is named, not only the first.
+        s.also_controlling = vec![DeviceId([MAC; 32])];
+        let menu = tray_menu(ServiceView::Connected(&s), "windows");
+        assert!(find(&menu, "Release control by Laptop and Mac").is_some());
+        s.also_controlling.push(DeviceId([0xbb; 32]));
+        assert_eq!(controllers_words(&s), "Laptop, Mac and Linux box");
+        s.also_controlling.clear();
         s.peers.truncate(1);
         let menu = tray_menu(ServiceView::Connected(&s), "windows");
         assert_eq!(

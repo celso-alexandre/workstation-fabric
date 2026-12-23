@@ -11,7 +11,7 @@ use gpui::{
     img, prelude::*, relative, rgba,
 };
 use wsf_core::DeviceId;
-use wsf_core::control::{OwnershipInfo, PeerInfo, Snapshot};
+use wsf_core::control::{PeerInfo, Snapshot};
 
 use super::art;
 use super::icons::Icon;
@@ -385,12 +385,18 @@ impl MainWindow {
             }
         }
         if let Some(s) = store.live()
-            && let OwnershipInfo::ControlledBy { peer } = s.ownership
-            && !(quiet && self.selected == Some(peer))
+            && let controllers = model::controllers(s)
+            && !controllers.is_empty()
+            // The page of the only one says it already.
+            && !(quiet && self.selected.as_slice() == controllers)
         {
-            let name = model::peer_name(s, &peer);
+            let names = model::controllers_words(s);
             let kind = model::device_kind(std::env::consts::OS);
-            let text = format!("{name} controls this {kind}");
+            let verb = match controllers.len() {
+                1 => "controls",
+                _ => "control",
+            };
+            let text = format!("{names} {verb} this {kind}");
             banners.push(
                 ui.banner("controlled", text, None, false)
                     .child(

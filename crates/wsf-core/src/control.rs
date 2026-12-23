@@ -212,6 +212,10 @@ pub struct Snapshot {
     pub peers: Vec<PeerInfo>,
     pub discovered: Vec<DiscoveredPeer>,
     pub ownership: OwnershipInfo,
+    /// Others that control this device at the same time as the one in `ownership`. Missing from
+    /// a service that lets in only one.
+    #[serde(default)]
+    pub also_controlling: Vec<DeviceId>,
     pub displays: Vec<DisplayInfo>,
     pub local_screens: Vec<ScreenInfo>,
     /// For each local screen, in the same order, the virtual display that it

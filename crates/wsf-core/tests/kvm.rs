@@ -5,6 +5,8 @@
 
 mod support;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use support::*;
@@ -209,6 +211,7 @@ async fn two_peers_control_a_device_at_once_if_it_shares_control() {
     let (mut one, mut two) = (FakeCapture::attach(&a), FakeCapture::attach(&c));
     take_control(&a, &b).await;
     take_control(&c, &b).await;
+    assert_eq!(b.controllers(), [a_id, c_id]);
 
     one.key(SHIFT, true);
     recorder
@@ -228,6 +231,7 @@ async fn two_peers_control_a_device_at_once_if_it_shares_control() {
     wait_for(&mut eb, "a ended", is_control_ended(a_id)).await;
     assert_eq!(recorder.actions()[2..], [key(SHIFT, false)]);
     assert_eq!(b.ownership().peer(), Some(c_id));
+    assert_eq!(b.controllers(), [c_id]);
     two.button(Button::Left, false);
     recorder
         .wait_for("the second goes on", |_| {
@@ -246,6 +250,64 @@ async fn two_peers_control_a_device_at_once_if_it_shares_control() {
     for n in [a, b, c] {
         n.shutdown().await;
     }
+}
+
+/// Others move the pointer all the time, and still a click goes where its own peer points.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_click_lands_where_its_peer_points() {
+    let homes = ["clicks", "moves", "moves too", "and moves"].map(new_home);
+    let (b_home, b_id) = new_home("rcv");
+    let (b, recorder) = start_shared(b_home, "rcv", &homes.each_ref().map(|h| h.1)).await;
+    let mut peers = Vec::new();
+    for (home, id) in homes {
+        let (peer, _) = start_kvm(home, "peer", true, &[b_id], &[b.local_addr()]).await;
+        ready(&peer, b_id).await;
+        ready(&b, id).await;
+        b.set_allow(id, Capability::Control, true).unwrap();
+        let capture = FakeCapture::attach(&peer);
+        take_control(&peer, &b).await;
+        peers.push((peer, capture));
+    }
+    let (clicker, mut clicks) = peers.remove(0);
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let movers: Vec<_> = (peers.into_iter())
+        .map(|(peer, mut capture)| {
+            let stop = stop.clone();
+            let turn = move || {
+                // Offsets from the parking point: down once, then right and left.
+                capture.motion(960, 600);
+                while !stop.load(Ordering::Relaxed) {
+                    for x in [970, 950] {
+                        capture.motion(x, 540);
+                        std::thread::sleep(Duration::from_micros(300));
+                    }
+                }
+                peer
+            };
+            std::thread::spawn(turn)
+        })
+        .collect();
+    for down in [true, false].repeat(200) {
+        clicks.button(Button::Left, down);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    recorder
+        .wait_for("every click", |_| recorder.actions().len() == 400)
+        .await;
+    stop.store(true, Ordering::Relaxed);
+
+    let here = InjectEvent::MoveTo { x: 960, y: 540 };
+    let events = recorder.events();
+    let clicks = events.windows(2);
+    let clicks = clicks.filter(|e| matches!(e[1], InjectEvent::Button { .. }));
+    let astray = clicks.filter(|e| e[0] != here).count();
+    assert_eq!(astray, 0, "of 400 presses and releases");
+    for mover in movers {
+        mover.join().unwrap().shutdown().await;
+    }
+    clicker.shutdown().await;
+    b.shutdown().await;
 }
 
 #[tokio::test]

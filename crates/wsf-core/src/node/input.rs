@@ -145,6 +145,19 @@ impl Node {
         self.inner.lock().ownership
     }
 
+    /// Every peer that controls this device now, the one of [`ownership`](Node::ownership)
+    /// first.
+    pub fn controllers(&self) -> Vec<DeviceId> {
+        let st = self.inner.lock();
+        match st.ownership {
+            Ownership::ControlledBy { peer, .. } => {
+                let others = st.guests.keys().copied();
+                std::iter::once(peer).chain(others).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Whether this node can be controlled (has an injector).
     pub fn can_inject(&self) -> bool {
         self.inner.can_inject
@@ -546,16 +559,23 @@ impl Inner {
     }
 
     fn inject(&self, event: InjectEvent) {
+        self.inject_together(&[event]);
+    }
+
+    /// Injects `events` with nothing of another peer in between.
+    fn inject_together(&self, events: &[InjectEvent]) {
         let mut injector = lock(&self.injector);
         let Some(injector) = injector.as_mut() else {
             return;
         };
         self.note_own_input();
-        if let Err(e) = injector.inject(&event) {
-            if self.inject_warned.swap(true, Ordering::Relaxed) {
-                debug!("input injection failed: {e}");
-            } else {
-                warn!("input injection failed: {e}");
+        for event in events {
+            if let Err(e) = injector.inject(event) {
+                if self.inject_warned.swap(true, Ordering::Relaxed) {
+                    debug!("input injection failed: {e}");
+                } else {
+                    warn!("input injection failed: {e}");
+                }
             }
         }
     }
@@ -877,18 +897,22 @@ pub(super) async fn serve_input(
                             }
                             InputFrame::Button { button, down, x, y } => {
                                 let (x, y) = inner.clamp_local(x, y);
-                                inner.inject(InjectEvent::MoveTo { x, y });
+                                let at = InjectEvent::MoveTo { x, y };
                                 if guard.held.button(button, down) {
-                                    inner.inject(InjectEvent::Button { button, down });
+                                    let press = InjectEvent::Button { button, down };
+                                    inner.inject_together(&[at, press]);
+                                } else {
+                                    inner.inject(at);
                                 }
                             }
                             InputFrame::Scroll { dx, dy, x, y } => {
                                 let (x, y) = inner.clamp_local(x, y);
-                                inner.inject(InjectEvent::MoveTo { x, y });
-                                inner.inject(InjectEvent::Scroll {
+                                let at = InjectEvent::MoveTo { x, y };
+                                let scroll = InjectEvent::Scroll {
                                     dx: dx.clamp(-MAX_SCROLL, MAX_SCROLL),
                                     dy: dy.clamp(-MAX_SCROLL, MAX_SCROLL),
-                                });
+                                };
+                                inner.inject_together(&[at, scroll]);
                             }
                             InputFrame::Keepalive => {}
                             InputFrame::Stop => return ("stopped by peer".to_string(), None),
