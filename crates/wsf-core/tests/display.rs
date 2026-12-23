@@ -202,7 +202,10 @@ struct Capture {
 
 impl VideoSource for Capture {
     fn next(&mut self, request: &EncodeRequest) -> Result<Option<SourceFrame>> {
-        match *self.log.fault.lock().unwrap() {
+        // Not in the `match`: it would hold the lock while the next picture is
+        // waited for, and two captures share it.
+        let fault = *self.log.fault.lock().unwrap();
+        match fault {
             Fault::Next => return Err(Error::Video("capture lost".into())),
             Fault::Panic => {}
             Fault::None | Fault::Open => return self.inner.next(request),
