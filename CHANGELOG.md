@@ -10,21 +10,24 @@ publish a version without a section in this file.
 
 - On Wayland, a picture that covers a monitor has a bar at the top, behind a thin tab, to
   minimize, restore and close it. Restored, it is a normal window; maximizing it covers
-  the monitor again.
+  the monitor again. Closing it ends the display, as `unview` does. `bar <id-prefix>` sets
+  its size for each device, or turns it off.
 - Wake-on-LAN: `wake` starts the computer of a peer that is not connected, and with
   `wol <id-prefix> on` so do `view` and `listen`. Its hardware address is learned while it
   is connected, on Linux.
+- On Linux, a notification counts up while an image or files arrive on the shared
+  clipboard and says when they can be pasted, or why a copy did not get across.
+- With `WSF_LOCAL_SHORTCUTS=1` in the environment of the service, shortcuts of a Wayland
+  desktop, such as Alt+Tab, stay on this computer while a peer is controlled through its
+  picture.
+- For those who build it themselves: the `lan-only` feature drops every packet to and from
+  addresses that are not loopback, private or link-local, and without the default feature
+  `updates` the programs hold no HTTP client.
 
-### Changed
+### Fixed
 
-- Closing the window of a display ends it. Before, it opened again.
-- On Wayland, shortcuts of the desktop, such as Alt+Tab, stay on this computer while a
-  peer is controlled through its picture, unless the service runs with
-  `WSF_PEER_SHORTCUTS=1`.
-- The service talks only to loopback, private and link-local addresses. Packets to or
-  from any other address are dropped, and such addresses are not dialed or remembered.
-- Checking for updates is left out unless the programs are built with the `updates`
-  feature.
+- Pointer positions on a picture with another shape than its monitor were off by the black
+  bars, on Wayland.
 
 ## [0.5.0] - 2026-12-22
 

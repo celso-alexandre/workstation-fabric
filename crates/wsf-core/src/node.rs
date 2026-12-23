@@ -48,7 +48,7 @@ use crate::discovery::{self, DiscoveredPeer, Discovery};
 use crate::files::{Disk, StandInDisk, TransferInfo};
 use crate::identity::KeyStore;
 use crate::kvm::{InputInjector, Layout, Lease, Ownership, Side};
-use crate::lan::{LanSocket, is_local};
+use crate::lan::{LanSocket, allowed};
 use crate::pairing::{self, Exchange, Local, PendingPairing, format_code};
 use crate::protocol::{
     ALPN_MEDIA, ALPN_PAIR, ALPN_SESSION, APP_VERSION, AudioEnd, Control, DisplayEnd, GoodbyeReason,
@@ -1088,7 +1088,7 @@ impl Inner {
     }
 
     fn connect(&self, client: quinn::ClientConfig, addr: SocketAddr) -> Result<quinn::Connecting> {
-        if !is_local(addr.ip()) {
+        if !allowed(addr.ip()) {
             return Err(Error::NotLocal(addr));
         }
         Ok(self.endpoint()?.connect_with(client, addr, SERVER_NAME)?)
@@ -1200,7 +1200,7 @@ impl Inner {
             .unwrap_or_default();
         for addr in known.iter().chain(found).chain(&self.manual_addrs) {
             let addr = canonical(*addr);
-            if is_local(addr.ip()) && !list.contains(&addr) {
+            if allowed(addr.ip()) && !list.contains(&addr) {
                 list.push(addr);
             }
         }

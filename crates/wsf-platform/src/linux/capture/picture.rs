@@ -86,8 +86,8 @@ impl PictureInput {
             monitor,
             shown,
             surface: surface.clone(),
-            inhibit: std::env::var_os("WSF_PEER_SHORTCUTS")
-                .is_some_and(|v| v == "1")
+            inhibit: std::env::var_os("WSF_LOCAL_SHORTCUTS")
+                .is_none_or(|v| v != "1")
                 .then(|| globals.bind(&handle, 1..=1, ()).ok())
                 .flatten(),
             seat,

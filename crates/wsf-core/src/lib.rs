@@ -51,6 +51,8 @@ pub enum Error {
     AlreadyRunning(PathBuf),
     #[error("address {0} is already in use")]
     AddrInUse(SocketAddr),
+    #[error("the window was closed")]
+    WindowClosed,
     #[error("{0} is not an address of the local network")]
     NotLocal(SocketAddr),
     #[error("invalid file {path}: {reason}")]

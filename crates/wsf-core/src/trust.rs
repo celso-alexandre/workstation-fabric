@@ -56,6 +56,18 @@ pub struct PairedPeer {
     /// Its computer is started without a question when something of it is asked for.
     #[serde(default)]
     pub wol_auto: bool,
+    /// The size in percent of the bar on a picture of this peer that covers a monitor; 0: none.
+    #[serde(default = "usual_bar")]
+    pub bar_percent: u16,
+}
+
+/// The size of the bar on a picture unless the user chose another.
+pub const USUAL_BAR: u16 = 100;
+/// The sizes that can be chosen, beside 0 for none.
+pub const BAR_SIZES: std::ops::RangeInclusive<u16> = 50..=400;
+
+fn usual_bar() -> u16 {
+    USUAL_BAR
 }
 
 impl PairedPeer {
@@ -77,6 +89,7 @@ impl PairedPeer {
             allow_awake: false,
             wol_mac: None,
             wol_auto: false,
+            bar_percent: USUAL_BAR,
         }
     }
 
@@ -256,6 +269,24 @@ impl TrustStore {
         Ok(true)
     }
 
+    /// Sets the size of the bar on pictures of `id`, 0 for none, and saves.
+    pub fn set_bar(&mut self, id: DeviceId, percent: u16) -> Result<()> {
+        if percent != 0 && !BAR_SIZES.contains(&percent) {
+            return Err(Error::Config(format!(
+                "the size of the bar is {} to {} percent",
+                BAR_SIZES.start(),
+                BAR_SIZES.end()
+            )));
+        }
+        let peer = self.peers.iter_mut().find(|p| p.id == id);
+        let peer = peer.ok_or_else(|| Error::UnknownDevice(id.to_string()))?;
+        if peer.bar_percent != percent {
+            peer.bar_percent = percent;
+            self.save()?;
+        }
+        Ok(())
+    }
+
     pub fn resolve_prefix(&self, prefix: &str) -> Result<DeviceId> {
         DeviceId::resolve_prefix(prefix, self.peers.iter().map(|p| p.id))
     }
@@ -270,6 +301,14 @@ pub fn canonical(addr: SocketAddr) -> SocketAddr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_peer_of_an_older_file_has_the_usual_bar() {
+        let mut old = serde_json::to_value(peer(1)).unwrap();
+        old.as_object_mut().unwrap().remove("bar_percent");
+        let read: PairedPeer = serde_json::from_value(old).unwrap();
+        assert_eq!(read, peer(1));
+    }
 
     fn peer(byte: u8) -> PairedPeer {
         PairedPeer::new(DeviceId([byte; 32]), &format!("peer {byte}"), vec![])

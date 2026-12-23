@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use super::send::{EncodeRequest, Refresh};
 use super::stats::PlayStats;
 use super::{CodecCaps, DisplayMode, EncodedFrame, ReadyFrame, StreamConfig};
-use crate::Result;
 use crate::protocol::ScreenInfo;
+use crate::{Error, Result};
 
 /// How often an unchanged picture is encoded again so that it becomes sharp.
 const STILL_REFINEMENTS: u32 = 10;
@@ -134,6 +134,8 @@ pub enum Presented {
     Shown,
     /// The user or the OS closed the window.
     Closed,
+    /// The user closed the window, and the display ends with it.
+    Dismissed,
 }
 
 pub trait Presenter {
@@ -213,9 +215,11 @@ pub fn play(
             Some(ready) => ready,
             None => match frames.recv_timeout(STILL_PRESENT) {
                 Ok(ready) => ready,
-                Err(mpsc::RecvTimeoutError::Timeout) if sink.present()? == Presented::Shown => {
-                    continue;
-                }
+                Err(mpsc::RecvTimeoutError::Timeout) => match sink.present()? {
+                    Presented::Shown => continue,
+                    Presented::Closed => break,
+                    Presented::Dismissed => return Err(Error::WindowClosed),
+                },
                 Err(_) => break,
             },
         };
@@ -245,8 +249,10 @@ pub fn play(
             stats().skipped += 1;
             continue;
         }
-        if sink.present()? == Presented::Closed {
-            break;
+        match sink.present()? {
+            Presented::Shown => {}
+            Presented::Closed => break,
+            Presented::Dismissed => return Err(Error::WindowClosed),
         }
         let shown = start.elapsed();
         let mut stats = stats();
@@ -326,6 +332,17 @@ pub trait DisplayViewer: Send + Sync {
         monitor: &ScreenInfo,
         title: &str,
     ) -> Result<Box<dyn VideoSink>>;
+    /// As [`open`](Self::open), with a bar of `bar` percent of its usual size to minimize,
+    /// restore and close the window, 0 for none. An adapter without a bar ignores it.
+    fn open_with_bar(
+        &self,
+        config: &StreamConfig,
+        monitor: &ScreenInfo,
+        title: &str,
+        _bar: u16,
+    ) -> Result<Box<dyn VideoSink>> {
+        self.open(config, monitor, title)
+    }
 }
 
 #[cfg(test)]

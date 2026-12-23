@@ -175,7 +175,7 @@ fn parse(svc: &ResolvedService) -> Option<DiscoveredPeer> {
         .map(|ip| ip.to_ip_addr())
         // Link-local IPv6 needs a scope ID this address form does not carry.
         .filter(|ip| !matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local()))
-        .filter(|ip| crate::lan::is_local(*ip))
+        .filter(|ip| crate::lan::allowed(*ip))
         .map(|ip| SocketAddr::new(ip, svc.get_port()))
         .collect();
     addrs.sort_by_key(|a| (a.is_ipv6(), *a));

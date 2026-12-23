@@ -31,13 +31,56 @@ use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
 
 use super::capture::picture::wait;
 
-const BUTTON: i32 = 48;
-const WIDTH: i32 = 3 * BUTTON;
-const HEIGHT: i32 = 32;
-const TAB: i32 = 5;
+/// The usual size, in logical units.
+const BUTTON: f32 = 72.0;
+const BUTTONS: f32 = 3.0;
+const HEIGHT: f32 = 44.0;
+const TAB: f32 = 7.0;
 const SCALE: i32 = 2;
 const LEFT_BUTTON: u32 = 0x110;
 const TURN: Duration = Duration::from_millis(50);
+
+/// How large a bar is, in logical units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Size {
+    factor: f32,
+    width: i32,
+    height: i32,
+    tab: i32,
+}
+
+impl Size {
+    /// `None` for 0 percent: no bar.
+    pub fn of(percent: u16) -> Option<Size> {
+        let factor = f32::from(percent) / 100.0;
+        let side = |v: f32| (v * factor).round().max(1.0) as i32;
+        (percent > 0).then(|| Size {
+            factor,
+            width: side(BUTTON * BUTTONS),
+            height: side(HEIGHT),
+            tab: side(TAB),
+        })
+    }
+
+    fn button_at(self, x: f64, y: f64) -> Option<usize> {
+        let (width, height) = (f64::from(self.width), f64::from(self.height));
+        let inside = (0.0..width).contains(&x) && (0.0..height).contains(&y);
+        inside.then(|| (x * f64::from(BUTTONS) / width) as usize)
+    }
+
+    fn images(self) -> Vec<u8> {
+        let units = |v: i32| (v as f32 + 0.5) / (self.factor * SCALE as f32);
+        let mut bytes = Vec::new();
+        for look in LOOKS {
+            for y in 0..self.height * SCALE {
+                for x in 0..self.width * SCALE {
+                    bytes.extend(pixel(look, units(x), units(y)));
+                }
+            }
+        }
+        bytes
+    }
+}
 
 /// What the window and its bar tell each other.
 #[derive(Debug, Default)]
@@ -72,49 +115,42 @@ const LOOKS: [Look; 5] = [
     Look::Open(Some(2)),
 ];
 
-fn button_at(x: f64, y: f64) -> Option<usize> {
-    let inside = (0.0..f64::from(WIDTH)).contains(&x) && (0.0..f64::from(HEIGHT)).contains(&y);
-    inside.then(|| (x / f64::from(BUTTON)) as usize)
-}
-
-/// The color of a pixel of the bar, blue, green, red and alpha, premultiplied.
-fn pixel(look: Look, x: i32, y: i32) -> [u8; 4] {
+/// The color at a point of the usual bar: blue, green, red and alpha, premultiplied.
+fn pixel(look: Look, x: f32, y: f32) -> [u8; 4] {
     const NOTHING: [u8; 4] = [0; 4];
     const BACK: [u8; 4] = [0x30, 0x2a, 0x26, 0xff];
     const HOVER: [u8; 4] = [0x5c, 0x52, 0x4a, 0xff];
     const CLOSE: [u8; 4] = [0x23, 0x11, 0xe8, 0xff];
+    const LIGHT: [u8; 4] = [0xc0, 0xb8, 0xb0, 0xff];
     const ICON: [u8; 4] = [0xff; 4];
-    const RADIUS: i32 = 8 * SCALE;
-    let (width, height) = (WIDTH * SCALE, HEIGHT * SCALE);
+    const RADIUS: f32 = 10.0;
+    const WIDTH: f32 = BUTTON * BUTTONS;
     let hovered = match look {
         Look::Hidden => return NOTHING,
-        Look::Tab => {
-            let edge = 1;
-            return match y {
-                _ if y >= TAB * SCALE => NOTHING,
-                _ if y >= TAB * SCALE - edge || x < edge || x >= width - edge => BACK,
-                _ => [0xc0, 0xb8, 0xb0, 0xff],
-            };
-        }
+        Look::Tab if y >= TAB => return NOTHING,
+        Look::Tab if y >= TAB - 1.0 || !(1.0..WIDTH - 1.0).contains(&x) => return BACK,
+        Look::Tab => return LIGHT,
         Look::Open(hovered) => hovered,
     };
-    let (cx, cy) = (x.clamp(RADIUS, width - 1 - RADIUS), height - 1 - RADIUS);
-    if y > cy && (x - cx).pow(2) + (y - cy).pow(2) > RADIUS.pow(2) {
+    let corner = (
+        x - x.clamp(RADIUS, WIDTH - RADIUS),
+        y - (HEIGHT - RADIUS).min(y),
+    );
+    if corner.0.hypot(corner.1) > RADIUS {
         return NOTHING;
     }
-    let button = x / (BUTTON * SCALE);
-    let (dx, dy) = (
-        x - button * BUTTON * SCALE - BUTTON * SCALE / 2,
-        y - height / 2,
-    );
-    let square = |x: i32, y: i32| (6..=7).contains(&x.abs().max(y.abs()));
-    let within = |x: i32, y: i32| x.abs().max(y.abs()) <= 7;
+    let button = (x / BUTTON) as usize;
+    let (dx, dy) = (x - (button as f32 + 0.5) * BUTTON, y - HEIGHT / 2.0);
+    let square = |x: f32, y: f32| (5.5..7.5).contains(&x.abs().max(y.abs()));
+    let within = |x: f32, y: f32| x.abs().max(y.abs()) < 7.5;
     let icon = match button {
-        0 => dy.abs() <= 1 && dx.abs() <= 10,
-        1 => square(dx + 3, dy - 3) || square(dx - 3, dy + 3) && !within(dx + 3, dy - 3),
-        _ => dx.abs() <= 9 && (dx.abs() - dy.abs()).abs() <= 1,
+        0 => dy.abs() < 1.0 && dx.abs() < 9.0,
+        1 => {
+            square(dx + 2.5, dy - 2.5) || square(dx - 2.5, dy + 2.5) && !within(dx + 2.5, dy - 2.5)
+        }
+        _ => dx.abs() < 8.0 && (dx.abs() - dy.abs()).abs() < 1.4,
     };
-    match hovered.map(|h| h as i32) {
+    match hovered {
         _ if icon => ICON,
         Some(2) if button == 2 => CLOSE,
         Some(h) if button == h => HOVER,
@@ -122,22 +158,11 @@ fn pixel(look: Look, x: i32, y: i32) -> [u8; 4] {
     }
 }
 
-fn images() -> Vec<u8> {
-    let mut bytes = Vec::new();
-    for look in LOOKS {
-        for y in 0..HEIGHT * SCALE {
-            for x in 0..WIDTH * SCALE {
-                bytes.extend(pixel(look, x, y));
-            }
-        }
-    }
-    bytes
-}
-
 pub struct Bar {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     subsurface: WlSubsurface,
+    size: Size,
 }
 
 impl Bar {
@@ -147,6 +172,7 @@ impl Bar {
         parent: &WlSurface,
         toplevel: &XdgToplevel,
         shared: Arc<Shared>,
+        size: Size,
     ) -> Option<Bar> {
         let mut queue: EventQueue<State> = connection.new_event_queue();
         let handle = queue.handle();
@@ -156,11 +182,11 @@ impl Bar {
         let cursors: WpCursorShapeManagerV1 = globals.bind(&handle, 1..=1, ()).ok()?;
         let seat: WlSeat = globals.bind(&handle, 5..=8, ()).ok()?;
 
-        let bytes = images();
+        let bytes = size.images();
         let mut file = File::from(memfd_create("wsf-bar", MemfdFlags::CLOEXEC).ok()?);
         file.write_all(&bytes).ok()?;
         let pool = shm.create_pool(file.as_fd(), i32::try_from(bytes.len()).ok()?, &handle, ());
-        let (width, height) = (WIDTH * SCALE, HEIGHT * SCALE);
+        let (width, height) = (size.width * SCALE, size.height * SCALE);
         let buffers = (0..LOOKS.len() as i32).map(|image| {
             let offset = image * width * height * 4;
             let format = Format::Argb8888;
@@ -171,16 +197,17 @@ impl Bar {
 
         let region = |height| {
             let region = compositor.create_region(&handle, ());
-            region.add(0, 0, WIDTH, height);
+            region.add(0, 0, size.width, height);
             region
         };
-        let regions = [region(TAB), region(HEIGHT)];
+        let regions = [region(size.tab), region(size.height)];
         let surface = compositor.create_surface(&handle, ());
         let subsurface = subcompositor.get_subsurface(&surface, parent, &handle, ());
         subsurface.set_desync();
         surface.set_buffer_scale(SCALE);
 
         let mut state = State {
+            size,
             surface,
             buffers,
             regions,
@@ -219,13 +246,15 @@ impl Bar {
             stop,
             thread: Some(thread),
             subsurface,
+            size,
         })
     }
 
     /// Puts the bar in the middle of a window this wide, from its next commit on.
     pub fn place(&self, width: u32) {
         let width = i32::try_from(width).unwrap_or(i32::MAX);
-        self.subsurface.set_position((width - WIDTH) / 2, 0);
+        self.subsurface
+            .set_position((width - self.size.width) / 2, 0);
     }
 }
 
@@ -240,6 +269,7 @@ impl Drop for Bar {
 }
 
 struct State {
+    size: Size,
     surface: WlSurface,
     buffers: Vec<WlBuffer>,
     regions: [WlRegion; 2],
@@ -256,7 +286,7 @@ struct State {
 
 impl State {
     fn hovered(&self) -> Option<usize> {
-        self.over.and_then(|(x, y)| button_at(x, y))
+        self.over.and_then(|(x, y)| self.size.button_at(x, y))
     }
 
     fn draw(&mut self) {
@@ -273,7 +303,7 @@ impl State {
         let region = &self.regions[usize::from(look != Look::Tab)];
         self.surface.attach(buffer, 0, 0);
         self.surface.set_input_region(Some(region));
-        self.surface.damage(0, 0, WIDTH, HEIGHT);
+        self.surface.damage(0, 0, self.size.width, self.size.height);
         self.surface.commit();
     }
 
@@ -373,25 +403,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_third_of_the_bar_is_a_button() {
-        assert_eq!(button_at(0.0, 0.0), Some(0));
-        assert_eq!(button_at(47.9, 31.0), Some(0));
-        assert_eq!(button_at(48.0, 10.0), Some(1));
-        assert_eq!(button_at(143.9, 10.0), Some(2));
-        for (x, y) in [(-0.1, 1.0), (144.0, 1.0), (10.0, 32.0), (f64::NAN, 1.0)] {
-            assert_eq!(button_at(x, y), None);
+    fn each_third_of_the_bar_is_a_button_at_every_size() {
+        for percent in [50, 100, 175, 400] {
+            let size = Size::of(percent).unwrap();
+            let (width, height) = (f64::from(size.width), f64::from(size.height));
+            for (part, button) in [
+                (0.01, 0),
+                (0.32, 0),
+                (0.35, 1),
+                (0.65, 1),
+                (0.68, 2),
+                (0.99, 2),
+            ] {
+                assert_eq!(size.button_at(width * part, height / 2.0), Some(button));
+            }
+            for (x, y) in [(-0.1, 1.0), (width, 1.0), (1.0, height), (f64::NAN, 1.0)] {
+                assert_eq!(size.button_at(x, y), None);
+            }
         }
+        assert_eq!(Size::of(0), None);
     }
 
     #[test]
     fn the_images_are_one_after_the_other_and_differ() {
-        let bytes = images();
-        let one = (WIDTH * HEIGHT * SCALE * SCALE * 4) as usize;
-        assert_eq!(bytes.len(), one * LOOKS.len());
-        let mut parts: Vec<&[u8]> = bytes.chunks(one).collect();
-        parts.sort();
-        parts.dedup();
-        assert_eq!(parts.len(), LOOKS.len());
+        for percent in [50, 100, 400] {
+            let size = Size::of(percent).unwrap();
+            let pictures = size.images();
+            let one = (size.width * size.height * SCALE * SCALE * 4) as usize;
+            assert_eq!(pictures.len(), one * LOOKS.len());
+            let mut parts: Vec<&[u8]> = pictures.chunks(one).collect();
+            parts.sort();
+            parts.dedup();
+            assert_eq!(parts.len(), LOOKS.len());
+        }
         for (i, look) in LOOKS.into_iter().enumerate() {
             assert_eq!(look.image(), Some(i));
         }

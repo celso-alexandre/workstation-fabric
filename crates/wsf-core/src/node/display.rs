@@ -17,6 +17,7 @@ use super::*;
 use crate::kvm::ViewAssignment;
 use crate::protocol::{DisplayReject, DisplayReply, DisplayRequest, MediaOpen};
 use crate::topology::{Action, Projection};
+use crate::trust::USUAL_BAR;
 use crate::video::{
     CodecCaps, DisplayMode, EncodedFrame, Feedback, Next, PlayStats, Receiver, Sender, SourceStats,
     StreamStats, VideoSink, VideoSource, default_bitrate_kbps, monitor_mode, negotiate, play,
@@ -184,6 +185,12 @@ impl State {
 impl Node {
     /// Shows `target` of `peer` on the local screen `monitor`, instead of what
     /// it shows now, whenever both are there. Stored in `layout.json`.
+    /// Sets the size in percent of the bar on pictures of `peer`, 0 for none, from the next
+    /// one on.
+    pub fn set_bar(&self, peer: DeviceId, percent: u16) -> Result<()> {
+        self.inner.lock().trust.set_bar(peer, percent)
+    }
+
     pub fn view(&self, peer: DeviceId, monitor: ScreenInfo, target: DisplayTarget) -> Result<()> {
         self.inner.view(peer, monitor, target)?;
         self.inner.rouse_if_auto(peer);
@@ -746,13 +753,14 @@ async fn show(
         Err(reason) => return failed(reason),
     };
 
-    let name = inner.lock().trust.get(peer).map(|p| p.name.clone());
+    let known = inner.lock().trust.get(peer).cloned();
+    let (name, bar) = known.map_or((String::new(), USUAL_BAR), |p| (p.name, p.bar_percent));
     let adapter = inner.clone();
     let open = move || {
         let _one = lock(&adapter.opening);
         let viewer = lock(&adapter.display_viewer).clone();
         let viewer = viewer.ok_or_else(|| Error::Closed("node stopped".into()))?;
-        viewer.open(&config, &monitor, &name.unwrap_or_default())
+        viewer.open_with_bar(&config, &monitor, &name, bar)
     };
     // Not interrupted by an end, so that the window closes before the next
     // one opens.
@@ -829,8 +837,9 @@ async fn show(
             Some(frame) = undecodable.recv() => lock(&viewing.receiver).decode_failed(frame),
             error = first_error(&mut threads) => {
                 break match error {
+                    Some(Error::WindowClosed) => ViewEnd::WindowClosed,
                     Some(e) => ViewEnd::Other(e.to_string()),
-                    None => ViewEnd::WindowClosed,
+                    None => ViewEnd::Other("the window was closed".into()),
                 };
             }
             datagram = media.read_datagram() => match datagram {

@@ -119,6 +119,8 @@ its existing screen 2 and needs `view`. `displays` lists what is shown and
 
 On Wayland the picture has a bar at the top, behind a thin tab, to minimize, restore and
 close it. Closing it is the same as `unview`.
+`bar <id-prefix> 200%` makes the bar of one device larger (50% to 400%) and `bar <id-prefix>
+off` removes it, from the next picture on.
 
 A Windows PC can only create virtual displays with the driver in
 [drivers/windows-display](../drivers/windows-display/README.md).

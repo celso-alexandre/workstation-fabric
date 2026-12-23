@@ -37,7 +37,7 @@ use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_v1::{self, Zxdg
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::{Error, Result};
 
-use super::bar::{Bar, Shared};
+use super::bar::{Bar, Shared, Size};
 use super::capture::picture::{PictureInput, Shown, readable};
 
 /// An output: where it lies in logical units, and its size in pixels.
@@ -438,7 +438,7 @@ pub struct Window {
 }
 
 impl Window {
-    pub fn open(monitor: &ScreenInfo, title: &str) -> Result<Window> {
+    pub fn open(monitor: &ScreenInfo, title: &str, bar: u16) -> Result<Window> {
         let display = Display::connect()?;
         let outputs: Vec<(usize, Output)> = (display.state.outputs.iter().enumerate())
             .filter_map(|(i, o)| Some((i, o.output()?)))
@@ -504,13 +504,17 @@ impl Window {
             applied: None,
         };
         window.display.state.surface = Some(window.surface.clone());
-        window.bar = Bar::open(
-            &window.display.connection,
-            &window.display.globals,
-            &window.surface,
-            &window.toplevel,
-            window.display.state.shared.clone(),
-        );
+        let size = Size::of(bar);
+        window.bar = size.and_then(|size| {
+            Bar::open(
+                &window.display.connection,
+                &window.display.globals,
+                &window.surface,
+                &window.toplevel,
+                window.display.state.shared.clone(),
+                size,
+            )
+        });
         let Display { queue, state, .. } = &mut window.display;
         queue
             .roundtrip(state)

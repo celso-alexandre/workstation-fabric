@@ -119,9 +119,7 @@ impl Window {
         while let Some(event) = self.conn.poll_for_event().map_err(lost)? {
             self.closed |= match event {
                 Event::DestroyNotify(_) => true,
-                Event::RandrScreenChangeNotify(_) if !super::monitor_is_there(&self.monitor) => {
-                    return Err(Error::Video("the window's monitor is gone".into()));
-                }
+                Event::RandrScreenChangeNotify(_) => !super::monitor_is_there(&self.monitor),
                 _ => false,
             };
         }

@@ -14,7 +14,9 @@ path = "src/main.rs"
 workspace = true
 
 [features]
+default = ["updates"]
 updates = ["wsf-update/online"]
+lan-only = ["wsf-core/lan-only"]
 
 [dependencies]
 anyhow = "1.0.105"

@@ -92,7 +92,7 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{
     Capture, KeepAwake, Presence, audio_host, clipboard, desktop, display_host, display_viewer,
-    injector, keep_awake, key_store, permissions, screens, wake_display, warp_cursor,
+    injector, keep_awake, key_store, notify, permissions, screens, wake_display, warp_cursor,
 };
 
 mod unsupported;
@@ -108,6 +108,8 @@ pub use unsupported::display_host;
 pub use unsupported::display_viewer;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::key_store;
+#[cfg(not(target_os = "linux"))]
+pub use unsupported::notify;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::{Capture, warp_cursor};
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]

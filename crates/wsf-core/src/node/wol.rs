@@ -4,6 +4,7 @@
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 
 use super::*;
+use crate::lan::is_local;
 
 const AGAIN: Duration = Duration::from_secs(5);
 const GIVE_UP: Duration = Duration::from_secs(180);

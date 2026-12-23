@@ -1,5 +1,5 @@
-//! Keeps the node on the local network: only loopback, private and link-local addresses are
-//! dialed, answered or remembered.
+//! With the `lan-only` feature the node stays on the local network: only loopback, private and
+//! link-local addresses are dialed, answered or remembered.
 
 use std::io::{self, IoSliceMut};
 use std::net::{IpAddr, SocketAddr};
@@ -17,7 +17,12 @@ pub fn is_local(ip: IpAddr) -> bool {
     }
 }
 
-/// Drops datagrams to and from addresses that are not local, also those of a connection that
+/// Whether the node may talk to `ip`.
+pub fn allowed(ip: IpAddr) -> bool {
+    !cfg!(feature = "lan-only") || is_local(ip)
+}
+
+/// Drops datagrams to and from addresses that are not [`allowed`], also those of a connection that
 /// migrates.
 #[derive(Debug)]
 pub(crate) struct LanSocket(pub(crate) Arc<dyn AsyncUdpSocket>);
@@ -28,7 +33,7 @@ impl AsyncUdpSocket for LanSocket {
     }
 
     fn try_send(&self, transmit: &Transmit<'_>) -> io::Result<()> {
-        if is_local(transmit.destination.ip()) {
+        if allowed(transmit.destination.ip()) {
             self.0.try_send(transmit)
         } else {
             Ok(())
@@ -44,7 +49,7 @@ impl AsyncUdpSocket for LanSocket {
         let received = self.0.poll_recv(cx, bufs, meta);
         if let Poll::Ready(Ok(count)) = &received {
             for m in &mut meta[..*count] {
-                if !is_local(m.addr.ip()) {
+                if !allowed(m.addr.ip()) {
                     m.len = 0;
                 }
             }
@@ -170,10 +175,15 @@ mod tests {
     }
 
     #[test]
-    fn other_addresses_are_dropped() {
+    fn other_addresses_are_dropped_only_when_asked() {
+        let passes = if cfg!(feature = "lan-only") {
+            (0, 0)
+        } else {
+            (5, 1)
+        };
         for ip in ELSEWHERE {
             assert!(!is_local(ip.parse().unwrap()), "{ip}");
-            assert_eq!((received(ip), sent(ip)), (0, 0), "{ip}");
+            assert_eq!((received(ip), sent(ip)), passes, "{ip}");
         }
     }
 }
