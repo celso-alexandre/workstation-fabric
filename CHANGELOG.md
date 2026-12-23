@@ -26,6 +26,20 @@ It ran on one Windows PC, not yet between two computers, in a call app or on a M
 - For those who build it themselves: the `lan-only` feature drops every packet to and from
   addresses that are not loopback, private or link-local, and without the default feature
   `updates` the programs hold no HTTP client.
+- `bar <id-prefix> on` gives the pictures of a device a bar on Wayland, at the top behind a
+  thin tab, to minimize, restore and close them. Restored, a picture is a normal window;
+  maximizing it covers the monitor again. Closing it there ends the display, as `unview`
+  does. `bar <id-prefix> 200%` makes the bar larger. It is off at first.
+- With `WSF_LOCAL_SHORTCUTS=1` in the environment of the service, shortcuts of a Wayland
+  desktop, such as Alt+Tab, stay on this computer while a peer is controlled through its
+  picture.
+
+### Fixed
+
+- Pointer positions on a picture with another shape than its monitor were off by the black
+  bars, on Wayland.
+- On Wayland, a picture that you close with the desktop's own means stays closed until the
+  next start, instead of opening again after a moment.
 
 ## [0.5.0] - 2026-12-22
 

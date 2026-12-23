@@ -10,14 +10,14 @@ use serde::{Deserialize, Serialize};
 use super::send::{EncodeRequest, Refresh};
 use super::stats::PlayStats;
 use super::{CodecCaps, DisplayMode, EncodedFrame, ReadyFrame, StreamConfig};
-use crate::Result;
 use crate::protocol::ScreenInfo;
+use crate::{Error, Result};
 
 /// How often an unchanged picture is encoded again so that it becomes sharp.
 const STILL_REFINEMENTS: u32 = 10;
 /// Without frames for this long the last picture is shown again: only that
 /// tells whether the window is still open.
-const STILL_PRESENT: Duration = Duration::from_millis(500);
+pub const STILL_PRESENT: Duration = Duration::from_millis(500);
 
 #[derive(Debug)]
 pub struct Captured<F> {
@@ -134,8 +134,14 @@ pub trait Decoder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Presented {
     Shown,
-    /// The user or the OS closed the window.
+    /// The window is gone. The display opens again when it can.
     Closed,
+    /// The window was closed on purpose, and the display ends with it. `forget`: for good, as
+    /// with `unview`. Otherwise the next start shows it again: a desktop closes every window at
+    /// the end of its session, and says no more than when the user closes one.
+    Dismissed {
+        forget: bool,
+    },
 }
 
 pub trait Presenter {
@@ -227,9 +233,11 @@ pub fn play(
             Some(ready) => ready,
             None => match frames.recv_timeout(sink.repeat_after()) {
                 Ok(ready) => ready,
-                Err(mpsc::RecvTimeoutError::Timeout) if sink.present()? == Presented::Shown => {
-                    continue;
-                }
+                Err(mpsc::RecvTimeoutError::Timeout) => match sink.present()? {
+                    Presented::Shown => continue,
+                    Presented::Closed => break,
+                    Presented::Dismissed { forget } => return Err(Error::WindowClosed { forget }),
+                },
                 Err(_) => break,
             },
         };
@@ -259,8 +267,10 @@ pub fn play(
             stats().skipped += 1;
             continue;
         }
-        if sink.present()? == Presented::Closed {
-            break;
+        match sink.present()? {
+            Presented::Shown => {}
+            Presented::Closed => break,
+            Presented::Dismissed { forget } => return Err(Error::WindowClosed { forget }),
         }
         let shown = start.elapsed();
         let mut stats = stats();
@@ -343,6 +353,17 @@ pub trait DisplayViewer: Send + Sync {
         monitor: &ScreenInfo,
         title: &str,
     ) -> Result<Box<dyn VideoSink>>;
+    /// As [`open`](Self::open), with a bar of `bar` percent of its usual size to minimize,
+    /// restore and close the window, 0 for none. An adapter without a bar ignores it.
+    fn open_with_bar(
+        &self,
+        config: &StreamConfig,
+        monitor: &ScreenInfo,
+        title: &str,
+        _bar: u16,
+    ) -> Result<Box<dyn VideoSink>> {
+        self.open(config, monitor, title)
+    }
 }
 
 /// Opens this device's camera for a peer.

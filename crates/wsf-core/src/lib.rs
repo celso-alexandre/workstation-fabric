@@ -53,6 +53,9 @@ pub enum Error {
     AddrInUse(SocketAddr),
     #[error("{0} is not an address of the local network")]
     NotLocal(SocketAddr),
+    /// See [`video::Presented::Dismissed`].
+    #[error("the window was closed")]
+    WindowClosed { forget: bool },
     #[error("invalid file {path}: {reason}")]
     InvalidFile { path: PathBuf, reason: String },
     #[error("identity error: {0}")]

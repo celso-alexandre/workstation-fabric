@@ -616,7 +616,11 @@ and `fit` (the largest area with the picture's aspect).
   thread and reads the compositor's events there without waiting.
 - `wayland`: the outputs (logical place from xdg-output, size in pixels from
   the current mode) and the window: a fullscreen xdg-shell toplevel on the
-  output that shows the monitor, the cursor hidden over it.
+  output that shows the monitor, the cursor hidden over it. A close that the
+  desktop asks for ends the display until the next start, because a Plasma
+  session closes every window when it ends.
+- `bar`: the bar on that window, a subsurface with an event queue and a thread
+  of its own. Its close button ends the display like `unview`.
 - `viewer`: the factory, and the monitor's size in pixels for
   `DisplayViewer::native_mode`.
 

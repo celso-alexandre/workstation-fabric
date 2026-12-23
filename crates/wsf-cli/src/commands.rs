@@ -25,6 +25,8 @@ use wsf_core::{
     AudioRole, Capability, DeviceId, DiscoveredPeer, DisplayRole, Node, NodeEvent, PairedPeer,
 };
 
+use wsf_core::trust::{BAR_SIZES, USUAL_BAR};
+
 use crate::service::Service;
 
 /// Appends a line; writing to a `String` cannot fail.
@@ -1286,6 +1288,9 @@ pub const HELP: &str = "commands:
   release                   end the control of this device by a peer
   wake <id-prefix>          turn the device's display on (needs its `control` or
                             `awake` permission; it says nothing back)
+  bar <id-prefix> [off|on|<50-400>%]  the bar on a picture of the device that
+                            covers a monitor, and its size, from the next one
+                            on (Wayland)
   view <id-prefix> on <n> [WxH[@Hz][x2]]  show a new virtual display of the
                             device on local screen n, by default of its size at
                             60 Hz; x2: HiDPI (needs its `extend` permission)
@@ -1490,6 +1495,27 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
         ("stop", []) => node.stop_control()?,
         ("release", []) => node.release()?,
         ("wake", [prefix]) => node.wake(node.resolve(prefix)?).await?,
+        ("bar", [prefix, rest @ ..]) => {
+            let id = node.resolve(prefix)?;
+            let usage = "usage: bar <id-prefix> [off|on|<50-400>%]";
+            match rest {
+                [] => {}
+                ["off"] => node.set_bar(id, 0)?,
+                ["on"] => node.set_bar(id, USUAL_BAR)?,
+                [size] => {
+                    let percent = size.trim_end_matches('%').parse().ok();
+                    let percent = percent.filter(|p| BAR_SIZES.contains(p));
+                    node.set_bar(id, percent.context(usage)?)?;
+                }
+                _ => bail!(usage),
+            }
+            let peers = node.peers();
+            let peer = peers.iter().find(|p| p.peer.id == id);
+            match peer.map_or(0, |p| p.peer.bar_percent) {
+                0 => say!(out, "bar on pictures of {}: off", id.short()),
+                size => say!(out, "bar on pictures of {}: {size}%", id.short()),
+            }
+        }
         ("view", [prefix, "on", number, what @ ..]) => view(svc, prefix, number, what)?,
         ("unview", [number]) => node.unview(&screen_number(&node.screens().0, number)?)?,
         ("camera", ["off"]) => node.stop_camera()?,

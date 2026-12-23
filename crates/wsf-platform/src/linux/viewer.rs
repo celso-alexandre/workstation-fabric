@@ -69,6 +69,16 @@ impl DisplayViewer for LinuxViewer {
         monitor: &ScreenInfo,
         title: &str,
     ) -> Result<Box<dyn VideoSink>> {
+        self.open_with_bar(config, monitor, title, 0)
+    }
+
+    fn open_with_bar(
+        &self,
+        config: &StreamConfig,
+        monitor: &ScreenInfo,
+        title: &str,
+        bar: u16,
+    ) -> Result<Box<dyn VideoSink>> {
         if config.chroma != Chroma::Yuv420 {
             return Err(Error::Unsupported("decoding 4:4:4".into()));
         }
@@ -76,12 +86,12 @@ impl DisplayViewer for LinuxViewer {
         Ok(match backend()?.0 {
             Backend::Nvdec => {
                 let decoder = NvDecoder::new(codec, chroma)?;
-                let presenter = WindowPresenter::open(monitor, title)?;
+                let presenter = WindowPresenter::open_with_bar(monitor, title, bar)?;
                 Box::new(Player::new(decoder, presenter))
             }
             Backend::Vaapi => {
                 let decoder = VaDecoder::new(codec, chroma)?;
-                let presenter = WindowPresenter::open(monitor, title)?;
+                let presenter = WindowPresenter::open_with_bar(monitor, title, bar)?;
                 Box::new(Player::new(decoder, presenter))
             }
         })
