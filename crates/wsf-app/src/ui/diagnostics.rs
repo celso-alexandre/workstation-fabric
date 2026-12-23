@@ -1,10 +1,10 @@
 //! The Diagnostics page: what this device can do, and the recent events.
 
-use gpui::{AnyElement, ClipboardItem, Context, Role, SharedString, div, prelude::*};
+use gpui::{AnyElement, ClipboardItem, Context, Div, Role, SharedString, div, prelude::*};
 use jiff::tz::TimeZone;
 
 use super::icons::Icon;
-use super::kit::{Kind, Tone, Type, Ui, eid, px};
+use super::kit::{COLUMN, Kind, Tone, Type, Ui, eid, px};
 use super::{MainWindow, Notice, Page};
 use crate::model::{self, LineFilter, Status};
 
@@ -19,8 +19,10 @@ impl MainWindow {
         let copy = ui
             .action("copy-report", Icon::Copy, "Copy report", Kind::Normal)
             .on_click(cx.listener(|this, _, _, cx| this.copy_report(cx)));
-        let abilities = model::ability_rows(&s, os).into_iter().enumerate();
-        let abilities = abilities.map(|(i, row)| {
+        let abilities = model::ability_rows(&s, os);
+        // In a wide window the list goes on beside itself.
+        let share = abilities.len().div_ceil(ui.columns(COLUMN)).max(1);
+        let abilities = abilities.into_iter().enumerate().map(|(i, row)| {
             let spoken = format!("{}: {}, {}", row.title, row.status.word(), row.reason);
             let (icon, tone, live) = match row.status {
                 Status::Ok => (Icon::Check, Tone::Muted, true),
@@ -32,7 +34,7 @@ impl MainWindow {
                 "Running" => String::new(),
                 _ => row.reason,
             };
-            ui.item(i == 0)
+            ui.item(i % share == 0)
                 .py(ui.pad(9.))
                 .child(ui.tile(icon, live))
                 .child(ui.words(&format!("ability-{i}"), row.title, detail, tone))
@@ -41,6 +43,13 @@ impl MainWindow {
                         .aria_label(SharedString::from(spoken)),
                 )
         });
+        let abilities: Vec<Div> = abilities.collect();
+        let mut abilities = abilities.into_iter().peekable();
+        let mut groups = Vec::new();
+        while abilities.peek().is_some() {
+            let some = abilities.by_ref().take(share);
+            groups.push((share, ui.group().children(some)));
+        }
 
         let filter = self.events;
         let filters =
@@ -84,7 +93,7 @@ impl MainWindow {
         let detail = model::diagnostics_header(&s, os);
         div()
             .child(ui.header("Diagnostics", Some(detail), [copy.into_any_element()]))
-            .child(ui.group().children(abilities))
+            .child(ui.flow(COLUMN, groups))
             .child(
                 div()
                     .mt(px(20.))

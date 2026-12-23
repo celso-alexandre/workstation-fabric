@@ -9,13 +9,14 @@ use wsf_core::control::{PeerInfo, Snapshot};
 use wsf_core::kvm::Side;
 
 use super::icons::Icon;
-use super::kit::{Kind, Tone, Type, Ui, eid, px};
+use super::kit::{COLUMN, Kind, Tone, Type, Ui, eid, px};
 use super::shell::device_icon;
 use super::{MainWindow, Page, on_run};
 use crate::model::{self, Command, Rect};
 
-/// The drawing's height, and what is left of it under a monitor for its stand.
-const HEIGHT: f32 = 240.;
+/// The least and the most height of the drawing, which grows with the page, and
+/// what is left of it under a monitor for its stand.
+const HEIGHT: (f32, f32) = (240., 440.);
 const STAND: f32 = 18.;
 
 /// The ribbon's wave at the foot of a monitor that shows another device.
@@ -39,9 +40,9 @@ impl MainWindow {
                 .child(ui.muted("no-monitors", format!("This {kind} reported no monitors."))),
             false => self.drawing(ui, &s),
         };
-        let devices: Vec<Div> = paired
+        let devices: Vec<(usize, Div)> = paired
             .iter()
-            .map(|peer| self.placement(ui, &s, peer, cx))
+            .map(|peer| (1, self.placement(ui, &s, peer, cx)))
             .collect();
         let none = devices.is_empty().then(|| {
             div()
@@ -62,7 +63,7 @@ impl MainWindow {
         div()
             .child(ui.header("Arrangement", Some(detail.into()), None))
             .child(drawing)
-            .children(devices)
+            .child(ui.flow(COLUMN, devices).mt(px(22.)))
             .children(none)
             .into_any_element()
     }
@@ -75,7 +76,10 @@ impl MainWindow {
         let kind = model::device_kind(os);
         let caption = model::crossing_caption(s, os);
         // The model lays out without the zoom; `px` puts it back.
-        let c = model::canvas(s, ui.page_width() - 2., HEIGHT - STAND);
+        let height = (ui.page_width() / 4.)
+            .min(ui.window.height * 0.4)
+            .clamp(HEIGHT.0, HEIGHT.1);
+        let c = model::canvas(s, ui.page_width() - 2., height - STAND);
         let at = |r: Rect| {
             div()
                 .absolute()
@@ -229,7 +233,7 @@ impl MainWindow {
             .border_color(t.grid)
             .bg(t.accent_soft)
             .child(ui.dots(false))
-            .child(div().relative().w_full().h(px(HEIGHT)).children(drawn))
+            .child(div().relative().w_full().h(px(height)).children(drawn))
             .child(
                 div()
                     .relative()
@@ -305,7 +309,6 @@ impl MainWindow {
             .on_click(cx.listener(|this, _, _, cx| this.go(Page::Displays, cx)));
         let ink = if online { ui.t.fg } else { ui.t.muted };
         div()
-            .mt(px(22.))
             .child(
                 div()
                     .flex()
@@ -336,12 +339,8 @@ impl MainWindow {
                     ))
                     .child(
                         ui.item(false)
-                            .flex_wrap()
                             .child(ui.tile(Icon::Display, !showing.is_empty()))
-                            .child(
-                                ui.words(&format!("shown-{id}"), "Display", state, Tone::Muted)
-                                    .min_w(px(170.)),
-                            )
+                            .child(ui.words(&format!("shown-{id}"), "Display", state, Tone::Muted))
                             .children(actions)
                             .child(manage),
                     ),

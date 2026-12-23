@@ -7,7 +7,7 @@ use wsf_core::control::Snapshot;
 use wsf_core::desktop::Area;
 
 use super::icons::Icon;
-use super::kit::{Kind, Tone, Ui, eid, px};
+use super::kit::{COLUMN, Kind, Tone, Ui, eid, px};
 use super::shell::{Choice, device_icon};
 use super::{ActionChooser, EditFor, MainWindow, NameEdit, Page};
 use crate::model::{self, Command, NameFor};
@@ -75,7 +75,12 @@ impl MainWindow {
                 true => report.take(),
                 false => None,
             };
-            cards.push(self.context_card(ui, card, last, &s, can_send, live, window, cx));
+            let open = self
+                .unfolded
+                .contains(format!("context-{}", card.id).as_str());
+            let rows = 1 + 6 * usize::from(open) + last.as_ref().map_or(0, |(_, r)| r.len());
+            let card = self.context_card(ui, card, last, &s, can_send, live, window, cx);
+            cards.push((rows, card));
         }
         let report = report.map(|(title, rows)| {
             div()
@@ -96,7 +101,7 @@ impl MainWindow {
             .children(save_row)
             .children(busy)
             .children(none)
-            .child(div().flex().flex_col().gap(px(12.)).children(cards))
+            .child(ui.flow(COLUMN, cards))
             .children(report)
             .into_any_element()
     }
@@ -186,9 +191,8 @@ impl MainWindow {
         };
         let top = ui
             .item(true)
-            .flex_wrap()
             .child(ui.tile(Icon::Layers, c.active))
-            .child(ui.words(&key, c.name.clone(), detail, tone).min_w(px(200.)))
+            .child(ui.words(&key, c.name.clone(), detail, tone))
             .child(button)
             .child(more);
 
@@ -713,6 +717,7 @@ impl MainWindow {
                     let mut rows = vec![
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(px(12.))
                             .child(find)
@@ -826,7 +831,14 @@ impl MainWindow {
             .gap(px(10.))
             .child(ui.heading(eid(format!("{key}-chooser-title")), title, 3))
             .children(rows)
-            .child(div().flex().gap(px(10.)).child(add).child(cancel))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(10.))
+                    .child(add)
+                    .child(cancel),
+            )
     }
 }
 

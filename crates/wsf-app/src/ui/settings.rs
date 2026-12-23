@@ -5,7 +5,7 @@ use gpui::{AnyElement, Context, Div, SharedString, Stateful, div, prelude::*, re
 
 use super::devices::WAITING;
 use super::icons::Icon;
-use super::kit::{Kind, Tone, Type, Ui, eid, px};
+use super::kit::{COLUMN, Kind, Tone, Type, Ui, eid, px};
 use super::{MainWindow, Page, Store, install_buttons, on_run};
 use crate::appearance::Mode;
 use crate::bridge::ToService;
@@ -21,28 +21,26 @@ impl MainWindow {
         let appearance = self.appearance_row(ui, cx);
         let quit = self.quit_row(ui, cx);
         let store = self.store.read(cx);
-        let page = div()
-            .child(ui.header("Settings", Some(format!("For this {kind}.")), None))
-            .child(ui.group().child(appearance))
-            .child(ui.section("this-pc-label", format!("This {kind}")));
+        let page = div().child(ui.header("Settings", Some(format!("For this {kind}.")), None));
+        let appearance = ui.group().child(appearance);
+        let this_label = format!("This {kind}");
+        let updates = ui.part("updates-label", "Updates", updates);
         let Some(s) = store.snapshot.clone() else {
-            return page
-                .child(ui.group().child(start(true)))
-                .child(
-                    ui.muted(
-                        "no-data",
-                        "The rest of the settings needs the background service.",
-                    )
-                    .mt(px(10.)),
+            let rest = ui
+                .muted(
+                    "no-data",
+                    "The rest of the settings needs the background service.",
                 )
-                .child(ui.section("updates-label", "Updates"))
-                .child(updates)
-                .child(quit)
-                .into_any_element();
+                .mt(px(10.));
+            let start = div().child(ui.group().child(start(true))).child(rest);
+            let this_pc = ui.part("this-pc-label", this_label, start);
+            let parts = vec![(1, appearance), (2, this_pc), (2, updates), (1, quit)];
+            return page.child(ui.flow(COLUMN, parts)).into_any_element();
         };
         let live = store.live().is_some();
         let bridge = store.bridge.clone();
         let rows = model::settings_rows(&s, os);
+        let count = rows.len();
         let restart = rows.iter().any(|r| r.restart);
         let value = |id: &str, text: String| {
             ui.text(eid(id.to_string()), text)
@@ -96,16 +94,12 @@ impl MainWindow {
         if let Some(row) = model::lock_screen_row(&store.lock_screen, os) {
             this_pc = this_pc.child(
                 ui.item(false)
-                    .flex_wrap()
-                    .child(
-                        ui.words(
-                            "lock-screen",
-                            model::LOCK_SCREEN,
-                            row.detail.clone(),
-                            Tone::Muted,
-                        )
-                        .min_w(px(220.)),
-                    )
+                    .child(ui.words(
+                        "lock-screen",
+                        model::LOCK_SCREEN,
+                        row.detail.clone(),
+                        Tone::Muted,
+                    ))
                     .children(install_buttons(
                         ui,
                         "lock-screen",
@@ -221,18 +215,17 @@ impl MainWindow {
                 value("bind-value", s.device.listen.ip().to_string()),
             ));
 
-        page.child(this_pc)
-            .children(restart)
-            .child(ui.section("safety-label", "Safety"))
-            .child(safety)
-            .child(ui.section("files-settings-label", "Files"))
-            .child(files)
-            .child(ui.section("network-label", "Network"))
-            .child(network)
-            .child(ui.section("updates-label", "Updates"))
-            .child(updates)
-            .child(quit)
-            .into_any_element()
+        let this_pc = div().child(this_pc).children(restart);
+        let parts = vec![
+            (1, appearance),
+            (2 + count, ui.part("this-pc-label", this_label, this_pc)),
+            (3, ui.part("safety-label", "Safety", safety)),
+            (2, ui.part("files-settings-label", "Files", files)),
+            (2, ui.part("network-label", "Network", network)),
+            (2, updates),
+            (1, quit),
+        ];
+        page.child(ui.flow(COLUMN, parts)).into_any_element()
     }
 
     /// Quit, also without a tray icon (GNOME shows none by itself) and without the service.
@@ -242,7 +235,7 @@ impl MainWindow {
             .debug_selector(|| "quit".into())
             .aria_label("Quit Workstation Fabric")
             .on_click(cx.listener(|this, _, _, cx| super::quit(&this.store.clone(), cx)));
-        ui.group().mt(px(16.)).child(ui.setting(
+        ui.group().child(ui.setting(
             true,
             "Quit Workstation Fabric",
             "Closing the window keeps the connections running. This ends them",

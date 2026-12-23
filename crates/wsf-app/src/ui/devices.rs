@@ -570,27 +570,15 @@ impl MainWindow {
         self.frame(ui, "Connection details", 560., cx)
             .children(rows.into_iter().enumerate().map(|(i, (key, value, mono))| {
                 let spoken = SharedString::from(format!("{key}: {value}"));
-                div()
-                    .flex()
-                    .gap(px(12.))
+                let value = ui
+                    .text(eid(format!("kv-{i}")), value)
+                    .aria_label(spoken)
+                    .when(mono, |d| {
+                        d.font_family(ui.mono.clone()).text_size(ui.size(Type::Small))
+                    });
+                ui.labeled(132., key, value)
                     .py(ui.pad(6.))
                     .when(i > 0, |d| d.border_t_1().border_color(ui.t.line))
-                    .child(
-                        div()
-                            .w(px(118.))
-                            .flex_none()
-                            .text_color(ui.t.muted)
-                            .child(key),
-                    )
-                    .child(
-                        ui.text(eid(format!("kv-{i}")), value)
-                            .aria_label(spoken)
-                            .flex_1()
-                            .min_w(px(0.))
-                            .when(mono, |d| {
-                                d.font_family(ui.mono.clone()).text_size(ui.size(Type::Small))
-                            }),
-                    )
             }))
             .children(ping.map(|text| ui.muted("ping-result", text).mt(px(8.))))
             .child(

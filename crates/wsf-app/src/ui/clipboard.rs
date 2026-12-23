@@ -189,7 +189,7 @@ impl MainWindow {
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.))
+                        .min_w(ui.least_words() + px(30.))
                         .child(
                             div()
                                 .flex()
@@ -263,7 +263,7 @@ impl MainWindow {
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.))
+                        .min_w(ui.least_words())
                         .child(
                             ui.text(eid(format!("{key}-title")), row.title)
                                 .font_weight(FontWeight::SEMIBOLD)

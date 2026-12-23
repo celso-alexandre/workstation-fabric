@@ -39,18 +39,33 @@ impl MainWindow {
                 this.color = None;
                 this.change_look(true, cx, Appearance::restore);
             }));
-        let editor = div()
-            .child(self.color_part(ui, &theme, window, cx))
-            .child(self.text_part(ui, &look.text, cx))
-            .child(self.layout_part(ui, &look.layout, cx));
+        let colors = self.color_part(ui, &theme, window, cx);
+        let text = self.text_part(ui, &look.text, cx);
+        let layout = self.layout_part(ui, &look.layout, cx);
         let preview = self.preview(ui, &theme, cx);
+        let three = ui.columns(400.) > 2;
+        let editor = match three {
+            true => div()
+                .flex()
+                .gap(px(28.))
+                .child(div().flex_1().min_w(px(0.)).child(colors))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(text.mt(px(0.)).pt(px(0.)).border_t_0())
+                        .child(layout),
+                ),
+            false => div().child(colors).child(text).child(layout),
+        };
+        let share = if three { 0.33 } else { 0.47 };
         let columns = match ui.wide() {
             true => div()
                 .flex()
                 .items_start()
                 .gap(px(28.))
                 .child(div().flex_1().min_w(px(0.)).child(editor))
-                .child(div().w(relative(0.47)).flex_none().child(preview)),
+                .child(div().w(relative(share)).flex_none().child(preview)),
             false => div()
                 .flex()
                 .flex_col()
@@ -115,7 +130,7 @@ impl MainWindow {
         picked: &Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let columns = ((ui.page_width() + 10.) / 134.).clamp(3., 6.) as u16;
+        let columns = ((ui.page_width() + 10.) / 134.).clamp(3., 12.) as u16;
         let themes = look.themes(self.dark);
         let count = themes.len();
         let tiles = themes.into_iter().enumerate().map(|(i, theme)| {
@@ -458,7 +473,7 @@ impl MainWindow {
                         .gap(px(8.))
                         .child(
                             div()
-                                .w(px(78.))
+                                .w(px(100.))
                                 .flex_none()
                                 .text_color(ui.t.muted)
                                 .child(label),
@@ -735,7 +750,7 @@ impl MainWindow {
             .child(
                 div()
                     .flex_none()
-                    .w(px(92.))
+                    .w(px(120.))
                     .font_weight(MEDIUM)
                     .child(label),
             )
@@ -743,7 +758,8 @@ impl MainWindow {
             .child(
                 div()
                     .flex_none()
-                    .w(px(48.))
+                    .min_w(px(48.))
+                    .whitespace_nowrap()
                     .text_right()
                     .font_family(ui.mono.clone())
                     .text_size(ui.size(Type::Small))
@@ -806,13 +822,14 @@ impl MainWindow {
         );
         let device = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(12.))
             .child(ui.tile(Icon::Laptop, true).size(px(42.)))
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(0.))
+                    .min_w(ui.least_words())
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Laptop"))
                     .child(
                         div()

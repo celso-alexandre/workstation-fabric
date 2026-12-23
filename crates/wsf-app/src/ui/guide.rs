@@ -10,7 +10,7 @@ use gpui::{
 
 use super::art::{self, Link};
 use super::icons::Icon;
-use super::kit::{Kind, MEDIUM, Tone, Type, Ui, eid, px};
+use super::kit::{COLUMN, Kind, MEDIUM, Tone, Type, Ui, eid, px};
 use super::shell::picture;
 use super::{MainWindow, Page};
 use crate::model::{self, Status};
@@ -714,12 +714,18 @@ impl MainWindow {
                 .on_click(cx.listener(move |this, _, _, cx| this.open_topic(n, cx)))
             }))
         };
+        let problems = list(PROBLEMS_FROM, TOPICS.len());
+        let parts = vec![
+            (PROBLEMS_FROM, list(0, PROBLEMS_FROM)),
+            (
+                TOPICS.len() - PROBLEMS_FROM,
+                ui.part("problems-label", "Something does not work", problems),
+            ),
+        ];
         let detail = "Short steps with pictures. Pick what you want to do.";
         div()
             .child(ui.header(Page::Guide.title(), Some(detail.into()), None))
-            .child(list(0, PROBLEMS_FROM))
-            .child(ui.section("problems-label", "Something does not work"))
-            .child(list(PROBLEMS_FROM, TOPICS.len()))
+            .child(ui.flow(COLUMN, parts))
             .into_any_element()
     }
 
@@ -736,7 +742,9 @@ impl MainWindow {
             .debug_selector(|| "guide-back".into())
             .ml(px(-8.))
             .on_click(cx.listener(|this, _, _, cx| this.go(Page::Guide, cx)));
-        let beside = ui.text_room() >= 600.;
+        // In a wide window two or more steps stand side by side, each over its picture.
+        let columns = ui.columns(COLUMN).min(topic.steps.len());
+        let beside = columns == 1 && ui.text_room() >= 600.;
         let steps = topic.steps.iter().enumerate().map(|(i, step)| {
             let number = div()
                 .flex()
@@ -785,7 +793,7 @@ impl MainWindow {
                 .flex()
                 .gap(px(if beside { 28. } else { 14. }))
                 .py(ui.pad(20.))
-                .when(i > 0, |d| d.border_t_1().border_color(ui.t.line))
+                .when(i >= columns, |d| d.border_t_1().border_color(ui.t.line))
                 .map(|d| match beside {
                     true => d
                         .items_start()
@@ -813,7 +821,13 @@ impl MainWindow {
         div()
             .child(ui.alone(back).mb(px(6.)))
             .child(ui.header(topic.title, Some(topic.about.into()), None))
-            .children(steps)
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(columns as u16)
+                    .gap_x(px(28.))
+                    .children(steps),
+            )
             .when(!topic.stuck.is_empty(), |d| {
                 d.child(ui.section("stuck-label", "If it does not work"))
                     .child(ui.group().children(stuck))

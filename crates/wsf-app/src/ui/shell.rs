@@ -15,7 +15,7 @@ use wsf_core::control::{PeerInfo, Snapshot};
 
 use super::art;
 use super::icons::Icon;
-use super::kit::{Kind, MEDIUM, PAGE_WIDTH, Scroll, Slide, Tone, Type, Ui, eid, px};
+use super::kit::{Kind, MEDIUM, Scroll, Slide, Tone, Type, Ui, eid, px};
 use super::{FocusNext, FocusPrev, MainWindow, Page, on_run};
 use crate::bridge::{ServiceState, ToService};
 use crate::model::{self, Command};
@@ -136,12 +136,7 @@ impl Render for MainWindow {
             .pt(px(if ui.low() { 20. } else { 28. }))
             // Room to scroll the page's end out from under the messages.
             .pb(px(36. + 58. * count as f32))
-            .child(
-                div()
-                    .debug_selector(|| "page".into())
-                    .max_w(px(PAGE_WIDTH))
-                    .child(page),
-            );
+            .child(div().debug_selector(|| "page".into()).child(page));
         let content = ui.scrolls(content, &self.scroll);
         // Above the scrolling page, so a problem is seen wherever one reads.
         let banners = self.banners(&ui, cx);
@@ -153,7 +148,7 @@ impl Render for MainWindow {
                 .max_h(relative(0.45))
                 .px(px(ui.gutter()))
                 .pt(px(14.))
-                .child(div().max_w(px(PAGE_WIDTH)).children(banners));
+                .children(banners);
             ui.scrolls(banners, &self.banner_scroll)
         });
         let dialog = match &prompt {
@@ -209,6 +204,7 @@ impl MainWindow {
         });
         let moving = store.live().is_some_and(model::files_running);
         let low = ui.low();
+        let compact = ui.compact();
         let shown = match self.page {
             Page::Appearance => Page::Settings,
             page => page,
@@ -228,7 +224,7 @@ impl MainWindow {
                 .items_center()
                 .gap(px(12.))
                 .min_h(px(if low { 33. } else { 37. }))
-                .px(px(11.))
+                .px(px(if compact { 10. } else { 11. }))
                 .rounded(ui.radius())
                 .cursor_pointer()
                 .font_weight(if on {
@@ -243,38 +239,53 @@ impl MainWindow {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.go(page, cx)))
                 .child(ui.icon(page_icon(page), 18., ink))
-                .child(div().flex_1().min_w(px(0.)).child(page.title()))
+                .map(|d| match compact {
+                    // Without its words an icon says them under the pointer.
+                    true => d.relative().tooltip(ui.tip(page.title())),
+                    false => d.child(div().flex_1().min_w(px(0.)).child(page.title())),
+                })
                 .when(page == Page::Clipboard && moving, |d| {
+                    let dot = ui.dot(true);
                     d.aria_description("A file is on its way")
-                        .child(ui.dot(true))
+                        .child(match compact {
+                            true => dot.absolute().top(px(5.)).right(px(4.)),
+                            false => dot,
+                        })
                 })
         };
         let (system, workspace): (Vec<Page>, Vec<Page>) = (Page::ALL.into_iter())
             .partition(|p| matches!(p, Page::Guide | Page::Diagnostics | Page::Settings));
         let group = |title: &str| {
-            ui.cap(title)
-                .mx(px(12.))
-                .mt(px(if low { 9. } else { 18. }))
-                .mb(px(if low { 3. } else { 6. }))
+            let room = px(if low { 9. } else { 18. });
+            match compact {
+                true => div().h(room).flex_none(),
+                false => ui
+                    .cap(title)
+                    .mx(px(12.))
+                    .mt(room)
+                    .mb(px(if low { 3. } else { 6. })),
+            }
         };
         let brand = div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(11.))
-            .px(px(8.))
+            .px(px(if compact { 3. } else { 8. }))
             .child(
                 img(app_icon())
                     .flex_none()
-                    .size(px(if low { 32. } else { 37. })),
+                    .size(px(if low || compact { 32. } else { 37. })),
             )
-            .child(
-                div()
-                    .line_height(relative(1.2))
-                    .font_weight(FontWeight::BOLD)
-                    .child("Workstation")
-                    .child("Fabric"),
-            );
+            .when(!compact, |d| {
+                d.child(
+                    div()
+                        .line_height(relative(1.2))
+                        .font_weight(FontWeight::BOLD)
+                        .child("Workstation")
+                        .child("Fabric"),
+                )
+            });
         let rail = div()
             .id("rail")
             .role(Role::TabList)
@@ -284,7 +295,7 @@ impl MainWindow {
             .h_full()
             .flex()
             .flex_col()
-            .px(px(12.))
+            .px(px(if compact { 10. } else { 12. }))
             .pt(px(if low { 12. } else { 18. }))
             .pb(px(8.))
             .bg(t.side)
@@ -296,7 +307,7 @@ impl MainWindow {
             .child(group("System"))
             .children(system.into_iter().map(&item))
             .child(div().flex_1().min_h(px(10.)))
-            .when_some(me, |d, (name, about)| {
+            .when_some(me.filter(|_| !compact), |d, (name, about)| {
                 d.child(
                     div()
                         .px(px(9.))
@@ -707,14 +718,17 @@ impl MainWindow {
                         .child(model::peer_label(s, p)),
                 )
                 .child(ui.dot(online))
-                .child(
-                    div()
-                        .flex_none()
-                        .font_weight(FontWeight::NORMAL)
-                        .text_size(ui.size(Type::Small))
-                        .text_color(t.muted)
-                        .child(status),
-                )
+                // In a compact window the dot says it.
+                .when(!ui.compact(), |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .font_weight(FontWeight::NORMAL)
+                            .text_size(ui.size(Type::Small))
+                            .text_color(t.muted)
+                            .child(status),
+                    )
+                })
                 .when(on, |d| {
                     d.child(
                         div()

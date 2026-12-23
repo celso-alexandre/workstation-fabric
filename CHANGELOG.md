@@ -61,6 +61,13 @@ It ran on one Windows PC, not yet between two computers, in a call app or on a M
 - On Wayland, a picture that you close with the desktop's own means stays closed until the
   next start, instead of opening again after a moment.
 
+### Changed
+
+- The window uses its whole width: on a wide screen the parts of a page stand side by side
+  instead of ending at 960 pixels.
+- The window can be made much smaller, down to 460x420. Rows and buttons fold instead of
+  being cut off, and the sidebar shows only its icons.
+
 ## [0.5.0] - 2026-12-22
 
 Wake another computer's display from here, and keep it from locking while you work.

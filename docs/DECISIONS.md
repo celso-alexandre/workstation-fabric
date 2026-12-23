@@ -3327,3 +3327,22 @@ and a refused `control` looked like a success, to people and to scripts.
 
 Rejected: reading the lines that the console prints for people, which a change of a text would
 break; an option to wait, which nobody would find.
+
+## D90. Pages use the width of the window (2026-12-22)
+
+Decided on 2026-12-22, after use in a full screen window: the pages stopped at 960 px and
+left more than half of a 2560 px window empty, and no window could be narrower than 900 px.
+
+- **No widest page.** Parts of a page (a title and its rows) stand in one to four columns,
+  as many as fit at 560 px each. A part goes where the page is shortest so far, so the
+  columns end at about the same height. `Ui::flow` in `ui/kit.rs` does it for every page.
+- **Rows fold.** What stands at the end of a row (a button, a state) goes under the words
+  when they would have less than 160 px, and a button's label may take two lines. This also
+  gives room to languages with longer words (D91).
+- **A compact window**, under 760 px at the default text size: the sidebar shows icons with
+  their names under the pointer, labels stand above their fields, and the smallest window is
+  460x420 instead of 900x600.
+- **The drawing of the monitors** grows with the page, from 240 to 440 px in height.
+
+Rejected: a wider limit, which moves the problem to the next larger screen; centering the
+pages, which leaves the space empty on both sides.

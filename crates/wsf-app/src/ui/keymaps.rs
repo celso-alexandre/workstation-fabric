@@ -3,7 +3,7 @@
 use gpui::{AnyElement, Context, FontWeight, Role, SharedString, div, prelude::*};
 
 use super::icons::Icon;
-use super::kit::{Kind, Tone, Type, Ui, eid, px};
+use super::kit::{COLUMN, Kind, Tone, Type, Ui, eid, px};
 use super::{MainWindow, Page, on_run};
 use crate::model::{self, Command};
 
@@ -88,7 +88,11 @@ impl MainWindow {
                         .child(function.clone()),
                 )
         });
-        let columns = if ui.wide() { 6 } else { 4 };
+        let columns = match (ui.compact(), ui.wide()) {
+            (true, _) => 3,
+            (_, true) => 6,
+            _ => 4,
+        };
         let functions = ui
             .group()
             .child(ui.setting(
@@ -137,6 +141,31 @@ impl MainWindow {
                 )
             });
 
+        let presets = div().child(ui.group().children(presets)).child(
+            ui.muted(
+                "presets-note",
+                "Turning a preset on or off builds the map again from the presets that are \
+                 on, and replaces single keys changed one by one.",
+            )
+            .mt(px(10.)),
+        );
+        let keys = div().child(keys).child(
+            ui.muted(
+                "keys-add",
+                format!(
+                    "To change a single key, use the console on this {kind}: \
+                     wsf console keymap {} set <key> <key>",
+                    id.short()
+                ),
+            )
+            .mt(px(8.)),
+        );
+        let parts = vec![
+            (4, ui.part("presets-label", "Presets", presets)),
+            (2, ui.part("fkeys-label", "Function keys", functions)),
+            (4, ui.part("keys-label", "Single keys", keys)),
+        ];
+
         let detail = format!(
             "Choose how this keyboard works on {name}. Changes apply the next time control starts."
         );
@@ -145,31 +174,7 @@ impl MainWindow {
             .when(s.peers.len() > 1, |d| {
                 d.child(self.device_tabs(ui, &s, id, cx))
             })
-            .child(ui.section("presets-label", "Presets").mt(px(4.)))
-            .child(ui.group().children(presets))
-            .child(
-                ui.muted(
-                    "presets-note",
-                    "Turning a preset on or off builds the map again from the presets that are \
-                     on, and replaces single keys changed one by one.",
-                )
-                .mt(px(10.)),
-            )
-            .child(ui.section("fkeys-label", "Function keys"))
-            .child(functions)
-            .child(ui.section("keys-label", "Single keys"))
-            .child(keys)
-            .child(
-                ui.muted(
-                    "keys-add",
-                    format!(
-                        "To change a single key, use the console on this {kind}: \
-                         wsf console keymap {} set <key> <key>",
-                        id.short()
-                    ),
-                )
-                .mt(px(8.)),
-            )
+            .child(ui.flow(COLUMN, parts))
             .into_any_element()
     }
 }

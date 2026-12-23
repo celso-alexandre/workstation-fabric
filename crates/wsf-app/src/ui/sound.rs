@@ -9,7 +9,7 @@ use wsf_core::control::{PeerInfo, Snapshot};
 
 use super::devices::{WAITING, permission_icon};
 use super::icons::Icon;
-use super::kit::{Kind, Slide, Tone, Ui, eid, px};
+use super::kit::{COLUMN, Kind, Slide, Tone, Ui, eid, px};
 use super::shell::Choice;
 use super::{Dialog, MainWindow, Page, Store, install_buttons, on_run};
 use crate::model::{self, CameraRow, SoundRow};
@@ -43,8 +43,12 @@ impl MainWindow {
                 );
         }
         for (n, peer) in paired.into_iter().enumerate() {
+            let both = || {
+                let [played, heard] = self.sound_of(ui, &s, n, peer, cx);
+                ui.flow(COLUMN, vec![(1, played), (1, heard)])
+            };
             if peer.session.is_some() {
-                page = page.children(self.sound_of(ui, &s, n, peer, cx));
+                page = page.child(both().mt(px(if n == 0 { 4. } else { 26. })));
                 continue;
             }
             // An offline device keeps its settings, folded until it is needed.
@@ -52,7 +56,7 @@ impl MainWindow {
             let (head, open) = self.fold(ui, format!("sound-{}", peer.peer.id), title, cx);
             page = page
                 .child(head.mt(px(18.)))
-                .when(open, |d| d.children(self.sound_of(ui, &s, n, peer, cx)));
+                .when(open, |d| d.child(both().mt(px(8.))));
         }
         page.children(camera_setup(ui, &s, os))
             .child(self.sound_diagnostics(ui, &s, cx))
@@ -82,7 +86,6 @@ impl MainWindow {
                 .flex_wrap()
                 .items_center()
                 .gap(px(12.))
-                .mt(px(if n == 0 && key == "in" { 4. } else { 26. }))
                 .mb(px(8.))
                 .text_size(ui.size(super::kit::Type::Heading))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -267,8 +270,9 @@ impl MainWindow {
         });
         let number = ui
             .text(eid(format!("{key}-percent")), format!("{volume}%"))
-            .w(px(48.))
+            .min_w(px(48.))
             .flex_none()
+            .whitespace_nowrap()
             .text_right()
             .font_weight(FontWeight::SEMIBOLD);
         let output = row.play_on.clone().map(|locked| {
@@ -347,34 +351,20 @@ impl MainWindow {
             let detail = format!("{state}. {}", row.detail);
             ui.group().mt(px(26.)).child(
                 ui.item(true)
-                    .flex_wrap()
                     .child(ui.tile(Icon::Microphone, state == "Ready"))
-                    .child(
-                        ui.words("microphone", model::VIRTUAL_MICROPHONE, detail, Tone::Muted)
-                            .min_w(px(220.)),
-                    )
+                    .child(ui.words("microphone", model::VIRTUAL_MICROPHONE, detail, Tone::Muted))
                     .children(actions),
             )
         });
         let (head, open) = self.fold(ui, "sound-diagnostics", "Audio diagnostics", cx);
         let line = |i: usize, title: String, value: String| -> Stateful<Div> {
             let spoken = SharedString::from(format!("{title}: {value}"));
-            div()
+            ui.labeled(190., title, div().child(value))
                 .id(eid(format!("this-{i}")))
                 .role(gpui::Role::Label)
                 .aria_label(spoken)
-                .flex()
-                .gap(px(12.))
                 .py(px(3.))
                 .text_size(ui.size(super::kit::Type::Small))
-                .child(
-                    div()
-                        .w(px(190.))
-                        .flex_none()
-                        .text_color(ui.t.muted)
-                        .child(title),
-                )
-                .child(div().flex_1().min_w(px(0.)).child(value))
         };
         let abilities = model::sound_abilities(s, os).into_iter();
         let lines = abilities.chain(model::sound_counters(s)).enumerate();

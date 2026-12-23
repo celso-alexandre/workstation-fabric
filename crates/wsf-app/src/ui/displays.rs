@@ -5,7 +5,7 @@ use gpui::{AnyElement, Context, Div, Stateful, div, prelude::*};
 use wsf_core::control::Snapshot;
 
 use super::icons::Icon;
-use super::kit::{Kind, Tone, Type, Ui, eid, px};
+use super::kit::{COLUMN, Kind, Tone, Type, Ui, eid, px};
 use super::{MainWindow, Page, on_run};
 use crate::model::{self, DisplayRow, ShowWhat};
 
@@ -36,27 +36,20 @@ impl MainWindow {
         let detail = format!(
             "What the monitors of this {kind} show of other devices, and who sees its screens."
         );
+        let shown = self.display_rows(ui, "shown", Icon::Display, shown, cx);
+        let shown = ui.group().children(shown_none).children(shown);
+        let viewed = self.display_rows(ui, "viewed", Icon::Eye, viewed, cx);
+        let viewed = ui.group().children(viewed_none).children(viewed);
+        let parts = vec![
+            (1, ui.part("shown-label", format!("On this {kind}"), shown)),
+            (
+                1,
+                ui.part("viewed-label", "Visible to other devices", viewed),
+            ),
+        ];
         div()
             .child(ui.header("Displays", Some(detail), [show.into_any_element()]))
-            .child(
-                ui.section("shown-label", format!("On this {kind}"))
-                    .mt(px(4.)),
-            )
-            .child(ui.group().children(shown_none).children(self.display_rows(
-                ui,
-                "shown",
-                Icon::Display,
-                shown,
-                cx,
-            )))
-            .child(ui.section("viewed-label", "Visible to other devices"))
-            .child(ui.group().children(viewed_none).children(self.display_rows(
-                ui,
-                "viewed",
-                Icon::Eye,
-                viewed,
-                cx,
-            )))
+            .child(ui.flow(COLUMN, parts))
             .child(
                 ui.alone(
                     ui.more("edit-arrangement", "Edit arrangement")

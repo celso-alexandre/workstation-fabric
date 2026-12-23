@@ -759,7 +759,7 @@ pub fn open_main_window(store: &Entity<Store>, cx: &mut App) {
         focus,
         show: true,
         display_id: display,
-        window_min_size: Some(size(gpui::px(900.), gpui::px(600.))),
+        window_min_size: Some(size(gpui::px(460.), gpui::px(420.))),
         // The installers' desktop entry is `wsf-app.desktop`; docks match windows to it by name.
         app_id: Some("wsf-app".into()),
         ..Default::default()
@@ -1820,17 +1820,22 @@ mod tests {
         store.read_with(cx, |s, _| assert_eq!(texts(s, Page::Devices, 9).len(), 0));
     }
 
-    /// The drawing of the monitors computes its own width in pixels: it must end
-    /// where the page ends, in a maximized window and in the smallest one.
+    /// A page uses the whole window beside the sidebar and never runs past it, in
+    /// a maximized window, in the smallest one and with the largest zoom. The
+    /// drawing of the monitors computes its own width in pixels: it must end
+    /// where the page ends.
     #[gpui::test]
     #[cfg_attr(
         not(debug_assertions),
         ignore = "GPUI records element bounds only in debug builds"
     )]
-    fn the_drawing_of_the_monitors_is_as_wide_as_the_page(cx: &mut TestAppContext) {
-        for width in [2560., 900.] {
+    fn a_page_is_as_wide_as_the_window_and_its_drawing_as_wide_as_the_page(
+        cx: &mut TestAppContext,
+    ) {
+        for (width, zoom) in [(2560., 100), (900., 100), (460., 100), (460., 125)] {
             let store = cx.new(|_| {
                 let mut store = Store::new(Bridge::detached(), None, true);
+                store.appearance.layout.zoom = zoom;
                 let snapshot = crate::model::tests::snapshot(Vec::new());
                 store.apply(FromService::Snapshot(Box::new(snapshot)));
                 store
@@ -1845,6 +1850,12 @@ mod tests {
             let page = cx.debug_bounds("page").unwrap();
             let canvas = cx.debug_bounds("canvas").unwrap();
             assert_eq!((canvas.left(), canvas.right()), (page.left(), page.right()));
+            let margin = gpui::px(width) - page.right();
+            assert!(
+                margin > px(0.) && margin <= px(40.),
+                "{margin:?} at {width}"
+            );
+            assert!(page.left() <= gpui::px(width) * 0.3);
         }
     }
 
