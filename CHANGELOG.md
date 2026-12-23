@@ -6,6 +6,13 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- The service talks only to loopback, private and link-local addresses. Packets to or
+  from any other address are dropped, and such addresses are not dialed or remembered.
+- Checking for updates is left out unless the programs are built with the `updates`
+  feature.
+
 ## [0.5.0] - 2026-12-22
 
 Wake another computer's display from here, and keep it from locking while you work.

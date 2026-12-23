@@ -24,7 +24,10 @@ has not been audited by a third party.
 ## Trust boundaries
 
 1. The local network. Untrusted. Anyone on it can send packets, advertise
-   over mDNS, and attempt connections. The only connection beyond it is an
+   over mDNS, and attempt connections. The node's socket drops every datagram to or
+   from an address that is not loopback, private or link-local (`wsf-core/src/lan.rs`);
+   private addresses reached through a VPN still pass. The only connection beyond it,
+   and only in builds with the `updates` feature, is an
    update check or download the user asks for (`wsf update`, or Check for
    updates and Install in the app), over HTTPS to
    GitHub only; what it returns is untrusted text until a file's signature

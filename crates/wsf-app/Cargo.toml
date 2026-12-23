@@ -18,6 +18,7 @@ required-features = ["render"]
 workspace = true
 
 [features]
+updates = ["wsf-update/online"]
 # Offscreen renders of the pages for review (`examples/render_pages.rs`, Linux).
 render = ["gpui/test-support", "gpui_platform/test-support", "dep:gpui_renderer_wgpu", "dep:image"]
 
