@@ -1474,7 +1474,7 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
             }
             let peers = node.peers();
             let peer = peers.iter().find(|p| p.peer.id == id);
-            match peer.map_or(USUAL_BAR, |p| p.peer.bar_percent) {
+            match peer.map_or(0, |p| p.peer.bar_percent) {
                 0 => say!(out, "bar on pictures of {}: off", id.short()),
                 size => say!(out, "bar on pictures of {}: {size}%", id.short()),
             }

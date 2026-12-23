@@ -17,7 +17,6 @@ use super::*;
 use crate::kvm::ViewAssignment;
 use crate::protocol::{DisplayReject, DisplayReply, DisplayRequest, MediaOpen};
 use crate::topology::{Action, Projection};
-use crate::trust::USUAL_BAR;
 use crate::video::{
     CodecCaps, DisplayMode, EncodedFrame, Feedback, Next, PlayStats, Receiver, Sender, SourceStats,
     StreamStats, VideoSink, VideoSource, default_bitrate_kbps, monitor_mode, negotiate, play,
@@ -752,7 +751,7 @@ async fn show(
     };
 
     let known = inner.lock().trust.get(peer).cloned();
-    let (name, bar) = known.map_or((String::new(), USUAL_BAR), |p| (p.name, p.bar_percent));
+    let (name, bar) = known.map_or((String::new(), 0), |p| (p.name, p.bar_percent));
     let adapter = inner.clone();
     let open = move || {
         let _one = lock(&adapter.opening);

@@ -8,10 +8,10 @@ publish a version without a section in this file.
 
 ### Added
 
-- On Wayland, a picture that covers a monitor has a bar at the top, behind a thin tab, to
-  minimize, restore and close it. Restored, it is a normal window; maximizing it covers
-  the monitor again. Closing it ends the display, as `unview` does. `bar <id-prefix>` sets
-  its size for each device, or turns it off.
+- `bar <id-prefix> on` gives the pictures of a device a bar on Wayland, at the top behind a
+  thin tab, to minimize, restore and close them. Restored, a picture is a normal window;
+  maximizing it covers the monitor again. Closing it ends the display, as `unview` does.
+  `bar <id-prefix> 200%` makes the bar larger. It is off at first.
 - With `WSF_LOCAL_SHORTCUTS=1` in the environment of the service, shortcuts of a Wayland
   desktop, such as Alt+Tab, stay on this computer while a peer is controlled through its
   picture.
