@@ -56,8 +56,6 @@ pub struct PairedPeer {
     /// Its computer is started without a question when something of it is asked for.
     #[serde(default)]
     pub wol_auto: bool,
-    /// The size in percent of the bar on a picture of this peer that covers a monitor; 0: none.
-    #[serde(default = "usual_bar")]
     /// The size in percent of the bar on a picture of this peer that covers a monitor; 0, as at
     /// first: none.
     #[serde(default)]
@@ -88,7 +86,6 @@ impl PairedPeer {
             allow_awake: false,
             wol_mac: None,
             wol_auto: false,
-            bar_percent: USUAL_BAR,
             bar_percent: 0,
         }
     }

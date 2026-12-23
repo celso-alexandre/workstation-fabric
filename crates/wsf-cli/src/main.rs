@@ -478,7 +478,6 @@ async fn serve(
     let poll = needs_screens.then(|| tokio::spawn(poll_screens(svc.clone(), args.test_display)));
     let awake = tokio::spawn(keep_awake(svc.clone()));
     let wake = tokio::spawn(wake_display(svc.clone(), node.subscribe()));
-    let notices = tokio::spawn(clip_notice::show(node.clone(), node.subscribe()));
     let addresses = tokio::spawn(learn_addresses(node.clone(), node.subscribe()));
     let notices = settings
         .notices
@@ -506,7 +505,6 @@ async fn serve(
     forward.abort();
     awake.abort();
     wake.abort();
-    notices.abort();
     addresses.abort();
     if let Some(notices) = notices {
         notices.abort();
