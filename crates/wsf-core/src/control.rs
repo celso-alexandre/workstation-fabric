@@ -167,6 +167,8 @@ pub struct ServiceSettings {
     pub inject: bool,
     /// Advertise and browse over mDNS.
     pub discovery: bool,
+    /// Let several peers with permission control this device at the same time.
+    pub shared_control: bool,
 }
 
 impl Default for ServiceSettings {
@@ -175,6 +177,7 @@ impl Default for ServiceSettings {
             kvm: true,
             inject: true,
             discovery: true,
+            shared_control: false,
         }
     }
 }

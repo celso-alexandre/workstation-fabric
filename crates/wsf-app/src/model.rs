@@ -239,6 +239,7 @@ pub enum Setting {
     Kvm,
     Inject,
     Discovery,
+    SharedControl,
 }
 
 fn capability_word(what: Capability) -> &'static str {
@@ -352,6 +353,7 @@ impl Command {
                     Setting::Kvm => "kvm",
                     Setting::Inject => "inject",
                     Setting::Discovery => "discovery",
+                    Setting::SharedControl => "shared-control",
                 };
                 format!("settings {what} {}", if *on { "on" } else { "off" })
             }
@@ -2175,6 +2177,13 @@ pub fn settings_rows(snapshot: &Snapshot, os: &str) -> Vec<SettingRow> {
             on: saved.discovery,
             restart: saved.discovery != running.discovery,
         },
+        SettingRow {
+            what: Setting::SharedControl,
+            title: format!("Let several devices control this {kind} at once"),
+            detail: "Each needs the Control permission; the last one to move wins".into(),
+            on: saved.shared_control,
+            restart: saved.shared_control != running.shared_control,
+        },
     ]
 }
 
@@ -3393,10 +3402,11 @@ pub fn report(snapshot: &Snapshot, tz: &TimeZone) -> String {
     let on = |b: bool| if b { "on" } else { "off" };
     let settings = |x: ServiceSettings| {
         format!(
-            "kvm {}, inject {}, discovery {}",
+            "kvm {}, inject {}, discovery {}, shared-control {}",
             on(x.kvm),
             on(x.inject),
-            on(x.discovery)
+            on(x.discovery),
+            on(x.shared_control)
         )
     };
     let r = s.running;
@@ -6050,11 +6060,13 @@ pub(crate) mod tests {
             kvm: true,
             inject: false,
             discovery: true,
+            shared_control: false,
         };
         s.settings = ServiceSettings {
             kvm: false,
             inject: false,
             discovery: true,
+            shared_control: false,
         };
         let rows = settings_rows(&s, "windows");
         let (kvm, inject, discovery) = (&rows[0], &rows[1], &rows[2]);
@@ -6065,6 +6077,9 @@ pub(crate) mod tests {
         assert_eq!(inject.toggle().line(), "settings inject on");
         assert!(discovery.on && !discovery.restart);
         assert_eq!(discovery.toggle().line(), "settings discovery off");
+        // Off at first.
+        assert!(!rows[3].on && !rows[3].restart);
+        assert_eq!(rows[3].toggle().line(), "settings shared-control on");
     }
 
     #[test]

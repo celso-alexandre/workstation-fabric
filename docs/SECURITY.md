@@ -103,6 +103,11 @@ the rules below (separate "send input" and "receive input" capabilities per
 peer) is a later refinement; a device needs no permission to control a peer
 that allows it.
 
+With `settings shared-control on`, off at first, up to eight peers that have the permission may
+control this device at once. Each keeps its own episode: what it holds is released when it ends,
+and withdrawing the permission, unpairing, `release` and the emergency hotkey end every one
+that they concern.
+
 ### Release guarantees
 
 - A receiver tracks every key and button it injected as down. Whenever an

@@ -188,12 +188,14 @@ fn effective(file: Option<ServiceSettings>, args: &NodeArgs) -> ServiceSettings 
         kvm: args.kvm,
         inject: !args.no_inject,
         discovery: !args.no_discovery,
+        shared_control: false,
     };
     let Some(file) = file else { return flags };
     ServiceSettings {
         kvm: file.kvm || flags.kvm,
         inject: file.inject && flags.inject,
         discovery: file.discovery && flags.discovery,
+        shared_control: file.shared_control,
     }
 }
 
@@ -450,6 +452,7 @@ async fn serve(
     let cfg = NodeConfig {
         bind: bind_addr(args.bind.as_deref(), args.port)?,
         device_name: args.name,
+        shared_control: settings.shared_control,
         discovery: settings.discovery,
         manual_addrs: args.peer_addrs,
         injector,
@@ -1054,11 +1057,13 @@ mod tests {
             kvm: true,
             inject: true,
             discovery: true,
+            shared_control: false,
         };
         let all_off = ServiceSettings {
             kvm: false,
             inject: false,
             discovery: false,
+            shared_control: false,
         };
         let none = args(&[]);
         let all = args(&["--kvm", "--no-inject", "--no-discovery"]);

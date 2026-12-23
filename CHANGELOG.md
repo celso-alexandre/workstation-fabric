@@ -19,6 +19,9 @@ It ran on one Windows PC, not yet between two computers, in a call app or on a M
   only while the switch on the other computer is on, and the switch goes back to off when
   the program restarts.
 - A Guide topic for a webcam in a call on the other computer.
+- **Settings > Let several devices control this PC at once**, and `settings shared-control on`:
+  a second computer with the Control permission is let in while another controls this one,
+  instead of being told that it is busy. Off at first.
 
 ## [0.5.0] - 2026-12-22
 
