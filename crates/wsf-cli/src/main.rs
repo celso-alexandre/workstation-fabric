@@ -1,5 +1,6 @@
 //! `wsf`: command-line front end, background service and test console.
 
+mod clip_notice;
 mod commands;
 mod service;
 mod update;
@@ -475,6 +476,7 @@ async fn serve(
     let poll = needs_screens.then(|| tokio::spawn(poll_screens(svc.clone(), args.test_display)));
     let awake = tokio::spawn(keep_awake(svc.clone()));
     let wake = tokio::spawn(wake_display(svc.clone(), node.subscribe()));
+    let notices = tokio::spawn(clip_notice::show(node.clone(), node.subscribe()));
     let control = tokio::spawn(accept_clients(listener, svc.clone()));
     println!("listening {}", node.local_addr());
     println!("id {} {}", node.id(), node.name());
@@ -498,6 +500,7 @@ async fn serve(
     forward.abort();
     awake.abort();
     wake.abort();
+    notices.abort();
     if let Some(poll) = poll {
         poll.abort();
     }

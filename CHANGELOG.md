@@ -6,6 +6,12 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
+### Added
+
+- On Linux, the computer where an image or files are copied shows a notification that counts
+  up while they go to the shared clipboard, and says when they can be pasted on the other
+  one, or why not.
+
 ## [0.5.0] - 2026-12-22
 
 Wake another computer's display from here, and keep it from locking while you work.

@@ -547,7 +547,7 @@ fn with_failures(counts: String, items: &[ItemReport]) -> String {
 }
 
 /// A paired device's name, else its short ID.
-fn peer_name(node: &Node, id: DeviceId) -> String {
+pub fn peer_name(node: &Node, id: DeviceId) -> String {
     let peer = node.peers().into_iter().find(|p| p.peer.id == id);
     peer.map_or_else(|| id.short(), |p| p.peer.name)
 }
