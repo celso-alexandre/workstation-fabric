@@ -5,6 +5,7 @@
 //! it, off the async threads. The viewer takes the projection away, which
 //! gives local input back, before anything that may block.
 
+use std::collections::BTreeSet;
 use std::sync::Condvar;
 use std::sync::mpsc::sync_channel;
 
@@ -158,6 +159,14 @@ impl State {
     ) {
         self.end_views(why, |v| peer.is_none_or(|p| p == v.peer));
         self.end_sources(reason, |s| peer.is_none_or(|p| p == s.peer));
+    }
+
+    /// Peers with a picture running, shown here or there.
+    pub(super) fn viewed_peers(&self) -> BTreeSet<DeviceId> {
+        let views = self.views.values().filter(|v| v.stream.is_some());
+        let sources = self.sources.values().filter(|s| s.stream.is_some());
+        let views = views.map(|v| v.assignment.peer);
+        views.chain(sources.map(|s| s.peer)).collect()
     }
 
     pub(super) fn wake_views(&self, which: impl Fn(&ViewAssignment) -> bool) {
@@ -333,6 +342,7 @@ impl Inner {
         if let Some(view) = st.views.get_mut(&id) {
             change(view);
         }
+        self.refresh_viewed(&mut st);
         let actions = st.update_projections();
         self.apply(st, actions);
     }
@@ -451,7 +461,10 @@ struct ViewEntry {
 
 impl Drop for ViewEntry {
     fn drop(&mut self) {
-        self.inner.lock().views.remove(&self.id);
+        let mut st = self.inner.lock();
+        st.views.remove(&self.id);
+        self.inner.refresh_viewed(&mut st);
+        drop(st);
         self.inner.display_ended.notify_waiters();
     }
 }
@@ -1055,9 +1068,11 @@ struct SourceEntry {
 
 impl SourceEntry {
     fn update(&self, change: impl FnOnce(&mut Source)) {
-        if let Some(source) = self.inner.lock().sources.get_mut(&self.id) {
+        let mut st = self.inner.lock();
+        if let Some(source) = st.sources.get_mut(&self.id) {
             change(source);
         }
+        self.inner.refresh_viewed(&mut st);
     }
 }
 
@@ -1066,7 +1081,10 @@ impl Drop for SourceEntry {
         if let Some(stream) = &self.stream {
             stream.stop();
         }
-        self.inner.lock().sources.remove(&self.id);
+        let mut st = self.inner.lock();
+        st.sources.remove(&self.id);
+        self.inner.refresh_viewed(&mut st);
+        drop(st);
         self.inner.display_ended.notify_waiters();
     }
 }

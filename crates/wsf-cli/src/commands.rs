@@ -147,12 +147,13 @@ pub fn describe_discovered(d: &DiscoveredPeer) -> String {
 fn describe_settings(s: &ServiceSettings) -> String {
     let word = |on| if on { "on" } else { "off" };
     format!(
-        "kvm {}, inject {}, discovery {}, notices {}, shared-control {}",
+        "kvm {}, inject {}, discovery {}, notices {}, shared-control {}, clipboard-viewing {}",
         word(s.kvm),
         word(s.inject),
         word(s.discovery),
         word(s.notices),
-        word(s.shared_control)
+        word(s.shared_control),
+        word(s.clipboard_viewing)
     )
 }
 
@@ -1205,7 +1206,10 @@ fn settings(out: &mut String, svc: &Service, args: &[&str]) -> Result<()> {
                 "discovery" => file.discovery = on,
                 "notices" => file.notices = on,
                 "shared-control" => file.shared_control = on,
-                _ => bail!("usage: settings [kvm|inject|discovery|notices|shared-control on|off]"),
+                "clipboard-viewing" => file.clipboard_viewing = on,
+                _ => bail!(
+                    "usage: settings [kvm|inject|discovery|notices|shared-control|clipboard-viewing on|off]"
+                ),
             }
             file.save(&svc.home)?;
             say!(
@@ -1213,7 +1217,9 @@ fn settings(out: &mut String, svc: &Service, args: &[&str]) -> Result<()> {
                 "{what} {value} in service.json; applies at the next start of `wsf service`"
             );
         }
-        _ => bail!("usage: settings [kvm|inject|discovery|notices|shared-control on|off]"),
+        _ => bail!(
+            "usage: settings [kvm|inject|discovery|notices|shared-control|clipboard-viewing on|off]"
+        ),
     }
     Ok(())
 }
@@ -1344,7 +1350,8 @@ pub const HELP: &str = "commands:
   clipboard clear           forget all of them
   settings                  what `wsf service` starts with (service.json) and
                             what is in effect now
-  settings kvm|inject|discovery|notices|shared-control on|off  change service.json; applies at the
+  settings kvm|inject|discovery|notices|shared-control|clipboard-viewing on|off
+                            change service.json; applies at the
                             next start of `wsf service`
   shutdown                  stop the node and everything connected to it
   quit                      leave the console (in `wsf run`: shut down)

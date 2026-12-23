@@ -189,6 +189,7 @@ fn effective(file: Option<ServiceSettings>, args: &NodeArgs) -> ServiceSettings 
         discovery: !args.no_discovery,
         notices: true,
         shared_control: false,
+        clipboard_viewing: false,
     };
     let Some(file) = file else { return flags };
     ServiceSettings {
@@ -197,6 +198,7 @@ fn effective(file: Option<ServiceSettings>, args: &NodeArgs) -> ServiceSettings 
         discovery: file.discovery && flags.discovery,
         notices: file.notices,
         shared_control: file.shared_control,
+        clipboard_viewing: file.clipboard_viewing,
     }
 }
 
@@ -452,6 +454,7 @@ async fn serve(
         bind: bind_addr(args.bind.as_deref(), args.port)?,
         device_name: args.name,
         shared_control: settings.shared_control,
+        clipboard_viewing: settings.clipboard_viewing,
         discovery: settings.discovery,
         manual_addrs: args.peer_addrs,
         injector,
@@ -1076,6 +1079,7 @@ mod tests {
             discovery: true,
             notices: true,
             shared_control: false,
+            clipboard_viewing: false,
         };
         let all_off = ServiceSettings {
             kvm: false,
@@ -1083,6 +1087,7 @@ mod tests {
             discovery: false,
             notices: true,
             shared_control: false,
+            clipboard_viewing: false,
         };
         let none = args(&[]);
         let all = args(&["--kvm", "--no-inject", "--no-discovery"]);

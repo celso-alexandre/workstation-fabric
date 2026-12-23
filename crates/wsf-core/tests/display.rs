@@ -13,6 +13,7 @@ use std::time::Duration;
 use support::*;
 use tokio::sync::{Notify, broadcast};
 use tokio::time::timeout;
+use wsf_core::clip::Clip;
 use wsf_core::kvm::{Captured, InjectEvent, Ownership};
 use wsf_core::protocol::{
     ALPN_MEDIA, DisplayEnd, DisplayReject, DisplayReply, DisplayRequest, MediaOpen, ScreenInfo,
@@ -24,8 +25,8 @@ use wsf_core::video::{
     SyntheticViewer, VideoSink, VideoSource,
 };
 use wsf_core::{
-    Capability, DeviceId, DisplayRole, DisplayState, DisplayStats, DisplayStatus, Error, Identity,
-    Node, NodeEvent, Result,
+    Capability, Clipboard, DeviceId, DisplayRole, DisplayState, DisplayStats, DisplayStatus, Error,
+    Identity, Node, NodeEvent, Result,
 };
 
 /// Small pictures: the bitrate stays at the minimum of 5 Mbit/s.
@@ -1115,4 +1116,97 @@ async fn the_source_checks_and_bounds_requests() {
     let reason = DisplayReject::Unsupported;
     assert_eq!(reply, DisplayReply::Rejected { reason });
     source.shutdown().await;
+}
+
+/// A clipboard that holds what the test copies and what the node writes.
+#[derive(Clone, Default)]
+struct Board(Arc<Mutex<(u64, Option<Clip>)>>);
+
+impl Board {
+    fn copy(&self, text: &str) {
+        let mut board = self.0.lock().unwrap();
+        *board = (board.0 + 1, Some(Clip::text(text)));
+    }
+
+    fn has(&self, text: &str) -> bool {
+        self.0.lock().unwrap().1 == Some(Clip::text(text))
+    }
+}
+
+impl Clipboard for Board {
+    fn changes(&mut self) -> u64 {
+        self.0.lock().unwrap().0
+    }
+
+    fn read(&mut self) -> Result<Option<Clip>> {
+        Ok(self.0.lock().unwrap().1.clone())
+    }
+
+    fn write(&mut self, clip: &Clip) -> Result<()> {
+        let mut board = self.0.lock().unwrap();
+        *board = (board.0 + 1, Some(clip.clone()));
+        Ok(())
+    }
+}
+
+/// The setting is on at one side only, the viewer's or the source's.
+#[tokio::test]
+async fn the_clipboard_is_shared_only_while_a_display_is_shown() {
+    for viewer_has_it in [true, false] {
+        let (viewer_home, viewer_id) = new_home("viewer");
+        let (source_home, source_id) = new_home("source");
+        trust(&viewer_home, source_id);
+        trust(&source_home, viewer_id);
+        let log = Arc::new(Log::default());
+        let (here, there) = (Board::default(), Board::default());
+
+        let mut cfg = config(source_home, localhost(), "source");
+        cfg.display_host = Some(Box::new(Host(log.clone())));
+        cfg.clipboard = Some(Box::new(there.clone()));
+        cfg.clipboard_viewing = !viewer_has_it;
+        let source = Node::start(cfg).await.unwrap();
+        source.set_local_screens(vec![screen()]);
+
+        let mut cfg = config(viewer_home, localhost(), "viewer");
+        cfg.manual_addrs = vec![source.local_addr()];
+        cfg.display_viewer = Some(Box::new(Viewer(log.clone())));
+        cfg.clipboard = Some(Box::new(here.clone()));
+        cfg.clipboard_viewing = viewer_has_it;
+        let viewer = Node::start(cfg).await.unwrap();
+        viewer.set_local_screens((0..3).map(monitor).collect());
+
+        ready(&viewer, source_id).await;
+        ready(&source, viewer_id).await;
+        source
+            .set_allow(viewer_id, Capability::Extend, true)
+            .unwrap();
+        for (node, peer) in [(&viewer, source_id), (&source, viewer_id)] {
+            node.set_allow(peer, Capability::Clipboard, true).unwrap();
+        }
+        let shared = |on: bool| {
+            let is = |n: &Node| n.peers()[0].clipboard_shared == on;
+            is(&viewer) && is(&source)
+        };
+        viewer.ping(source_id, 2).await.unwrap();
+        source.ping(viewer_id, 2).await.unwrap();
+        assert!(shared(false), "connected, but nothing is shown");
+
+        // Twice: it comes back with the next picture.
+        for round in 0..2 {
+            here.copy("copied before");
+            viewer.view(source_id, monitor(1), VIRTUAL).unwrap();
+            log.until("sharing", || shared(true)).await;
+            assert!(!there.has("copied before"));
+            let (out, back) = (format!("out {round}"), format!("back {round}"));
+            here.copy(&out);
+            log.until("a copy there", || there.has(&out)).await;
+            there.copy(&back);
+            log.until("a copy here", || here.has(&back)).await;
+
+            viewer.unview(&monitor(1)).unwrap();
+            log.until("no more sharing", || shared(false)).await;
+        }
+        viewer.shutdown().await;
+        source.shutdown().await;
+    }
 }

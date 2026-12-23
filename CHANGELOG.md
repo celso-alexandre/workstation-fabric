@@ -24,6 +24,9 @@ publish a version without a section in this file.
   it off.
 - `settings shared-control on` lets several devices with the Control permission control this one
   at the same time, instead of telling the second that it is busy. It is off at first.
+- `settings clipboard-viewing on` shares the clipboard with a device only while one of the two
+  shows the other's screen, in both directions, even if only one of them has it on. It is off
+  at first.
 - For those who build it themselves: the `lan-only` feature drops every packet to and from
   addresses that are not loopback, private or link-local, and without the default feature
   `updates` the programs hold no HTTP client.

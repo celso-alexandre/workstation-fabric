@@ -236,6 +236,7 @@ pub enum Setting {
     Discovery,
     Notices,
     SharedControl,
+    ClipboardViewing,
 }
 
 fn capability_word(what: Capability) -> &'static str {
@@ -347,6 +348,7 @@ impl Command {
                     Setting::Discovery => "discovery",
                     Setting::Notices => "notices",
                     Setting::SharedControl => "shared-control",
+                    Setting::ClipboardViewing => "clipboard-viewing",
                 };
                 format!("settings {what} {}", if *on { "on" } else { "off" })
             }
@@ -2059,6 +2061,13 @@ pub fn settings_rows(snapshot: &Snapshot, os: &str) -> Vec<SettingRow> {
             on: saved.shared_control,
             restart: saved.shared_control != running.shared_control,
         },
+        SettingRow {
+            what: Setting::ClipboardViewing,
+            title: "Share the clipboard only while a screen is shown".into(),
+            detail: "While this device shows the other's screen, or the other way round".into(),
+            on: saved.clipboard_viewing,
+            restart: saved.clipboard_viewing != running.clipboard_viewing,
+        },
     ]
 }
 
@@ -3265,12 +3274,13 @@ pub fn report(snapshot: &Snapshot, tz: &TimeZone) -> String {
     let on = |b: bool| if b { "on" } else { "off" };
     let settings = |x: ServiceSettings| {
         format!(
-            "kvm {}, inject {}, discovery {}, notices {}, shared-control {}",
+            "kvm {}, inject {}, discovery {}, notices {}, shared-control {}, clipboard-viewing {}",
             on(x.kvm),
             on(x.inject),
             on(x.discovery),
             on(x.notices),
-            on(x.shared_control)
+            on(x.shared_control),
+            on(x.clipboard_viewing)
         )
     };
     let r = s.running;
@@ -5836,6 +5846,7 @@ pub(crate) mod tests {
             discovery: true,
             notices: true,
             shared_control: false,
+            clipboard_viewing: false,
         };
         s.settings = ServiceSettings {
             kvm: false,
@@ -5843,6 +5854,7 @@ pub(crate) mod tests {
             discovery: true,
             notices: true,
             shared_control: false,
+            clipboard_viewing: false,
         };
         let rows = settings_rows(&s, "windows");
         let (kvm, inject, discovery) = (&rows[0], &rows[1], &rows[2]);
