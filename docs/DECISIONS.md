@@ -2663,14 +2663,16 @@ Decided without review on 2026-12-21. Research in
      loaded by the camera service, macOS a Camera Extension, which needs a
      Developer ID (D70); a Linux PipeWire camera node would need no driver,
      but a camera stream is a new pipeline end to end for one OS.
+     (Superseded on 2026-12-22 by D87: cameras go through the virtual camera
+     of OBS Studio.)
    - USB over IP: a kernel driver on every OS.
 
 Amended on 2026-12-21 when built: Stop is also a named function that a key
 map can send; the macOS receiver skips it, since macOS has no
 system-defined event for it.
 
-Would change: a request for a camera of another device in calls; a
-user-mode virtual gamepad on Windows.
+Would change: a user-mode virtual gamepad on Windows. (The other condition, a
+request for a camera of another device in calls, came true: D87.)
 
 ## D70. Code signing: none planned, macOS stays self-signed (2026-12-21)
 
@@ -2680,6 +2682,9 @@ feature needs it. The updater trusts the project's own minisign key (D41),
 not a publisher certificate, and the features that would need one are out of
 scope for other reasons too (the Windows display driver and virtual
 microphone, D57; the macOS data protection keychain and Camera Extensions).
+Corrected on 2026-12-22: cameras are in scope since D87, which uses the Camera
+Extension of OBS Studio, so that this project still needs none of its own and
+no Developer ID.
 The cost is the question Windows and macOS ask at the first start of a
 browser download, and that a PC with Smart App Control turned on refuses
 unsigned programs. Would change: people outside the project installing it in
@@ -3233,3 +3238,54 @@ Rejected:
 
 The cost: a fix of Microsoft's in the runtime reaches users with our next release
 instead of Windows Update. The rest of the C library (`ucrtbase`) goes in with it.
+
+## D87. Cameras through the virtual camera of OBS Studio (2026-12-22)
+
+Decided on 2026-12-22. The webcam often hangs on another computer than the one the call
+runs on. Call apps only list cameras of the system, so the picture has to come out of a
+virtual camera. Making one of its own needs, on macOS, a Camera Extension with a paid
+Developer ID (D70), and on Windows a COM component that an administrator installs for
+the whole machine (D69).
+
+- **The virtual camera of OBS Studio**, on both systems. It is free, signed by its
+  makers, widely used, and takes pictures from any program. Users install it themselves,
+  once; it does not have to run.
+- **Interface facts only.** OBS Studio is under the GPL. None of its code is copied,
+  linked or shipped, and nothing is downloaded. What is used are names and a memory
+  layout, in `windows/virtual_camera.rs`, `macos/virtual_camera.rs` and `camera.rs`.
+- **The interface belongs to OBS and may change.** Its files are the same in 32.0.1 and
+  33.0.3. If it changes, cameras stop working or are reported as not installed; nothing
+  else depends on it.
+- **A camera is a display stream** with another target, not a stream kind of its own: the
+  packets, the recovery, the rate control and the teardown are the same.
+- **A permission of its own**, off for every peer, those paired before included.
+- **Not stored**, neither in the layout nor in a context: a webcam must not come on by
+  itself because a program was started. While it is on, it is asked for again after an
+  interruption.
+- **One at a time.** A device uses one camera, since there is one virtual camera to feed,
+  and gives its own to one peer.
+- **No choice of a camera yet:** the default one on macOS, the first one on Windows,
+  never OBS's own.
+- **Always 1920x1080.** Chromium reads the virtual camera on Windows as BT.709 at that
+  size but as BT.601 at 1280x720 (measured: a red of 181 came back as 163), and a call app
+  that has the camera open should not see its size change. Other sizes are scaled onto
+  black. On macOS it is the only size the camera has.
+- **The format of the webcam** is the largest of at least 24 pictures a second, then the
+  one nearest 30: many webcams give 1080p uncompressed at only 5. At most 8 Mbit/s.
+- **Three reasons of their own** in the protocol, no camera, busy and blocked, because the
+  user looks at the other computer and cannot see what is wrong with the webcam there.
+
+Rejected:
+
+- A virtual camera of its own on Windows through `MFCreateVirtualCamera`: it needs
+  Windows 11 and the administrator install, for one system.
+- A paid Developer ID for a Camera Extension: nothing in the release costs money (D40).
+- Turning the webcam on only while a call app reads the virtual camera: OBS's interface
+  does not tell.
+
+Linux is left out: OBS uses `v4l2loopback` there, a kernel module, and call apps read
+PipeWire cameras unevenly. New crates, for macOS only: `objc2-av-foundation` (cameras) and
+`objc2-core-media-io` (the sink of a camera extension), of the family already in use.
+
+Would change: OBS closing or changing the interface; a Developer ID for another reason,
+which would allow a camera with the project's name.

@@ -9,7 +9,7 @@ edit by hand; see docs/RELEASING.md.
 
 ## Overview
 
-- MIT License: 549
+- MIT License: 551
 - Apache License 2.0: 29
 - ISC License: 24
 - Unicode License v3: 23
@@ -9338,10 +9338,12 @@ Used by:
 - objc2-app-kit 0.2.2
 - objc2-app-kit 0.3.2
 - objc2-application-services 0.3.2
+- objc2-av-foundation 0.3.2
 - objc2-core-audio-types 0.3.2
 - objc2-core-audio 0.3.2
 - objc2-core-foundation 0.3.2
 - objc2-core-graphics 0.3.2
+- objc2-core-media-io 0.3.2
 - objc2-core-media 0.3.2
 - objc2-core-text 0.3.2
 - objc2-core-video 0.3.2

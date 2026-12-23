@@ -28,6 +28,7 @@ pub fn permission_icon(what: Capability) -> Icon {
         Capability::Files => Icon::Receive,
         Capability::Contexts => Icon::Layers,
         Capability::Awake => Icon::Sun,
+        Capability::Camera => Icon::Camera,
     }
 }
 
@@ -373,6 +374,7 @@ impl MainWindow {
                     ActivityKind::Viewed => (Icon::Eye, Page::Displays),
                     ActivityKind::Sound => (Icon::Sound, Page::Sound),
                     ActivityKind::Microphone => (Icon::Microphone, Page::Sound),
+                    ActivityKind::Camera => (Icon::Camera, Page::Sound),
                     ActivityKind::Clipboard => (Icon::Clipboard, Page::Clipboard),
                 };
                 let tone = if row.warn { Tone::Warn } else { Tone::Muted };

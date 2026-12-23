@@ -25,7 +25,7 @@ use wsf_core::files::{Direction, KEEP_FREE, LIMITS_GB, Problem, TransferInfo, Tr
 use wsf_core::keymap::{self, PRESETS};
 use wsf_core::kvm::Side;
 use wsf_core::protocol::ScreenInfo;
-use wsf_core::video::{DisplayMode, DisplayTarget};
+use wsf_core::video::{DisplayMode, DisplayTarget, VirtualCameraState};
 use wsf_core::{AudioRole, Capability, DeviceId, DiscoveredPeer, DisplayRole};
 pub use wsf_platform::mac_microphone::Change;
 use wsf_platform::{lock_screen, mac_microphone};
@@ -142,6 +142,11 @@ pub enum Command {
         source: AudioSource,
         to: Destination,
     },
+    /// Use the camera of the device here, or stop.
+    Camera {
+        peer: DeviceId,
+        on: bool,
+    },
     Pair(DeviceId),
     /// Open the pairing window for this many seconds.
     Accept(u64),
@@ -247,6 +252,7 @@ fn capability_word(what: Capability) -> &'static str {
         Capability::Contexts => "contexts",
         Capability::Files => "files",
         Capability::Awake => "awake",
+        Capability::Camera => "camera",
     }
 }
 
@@ -264,6 +270,7 @@ impl Command {
                 | Command::Unpair(_)
                 | Command::Listen { .. }
                 | Command::Mute { .. }
+                | Command::Camera { .. }
                 | Command::Setting { .. }
         )
     }
@@ -333,6 +340,8 @@ impl Command {
             Command::PlayOn { peer, source, to } => {
                 format!("listen {peer} {} {}", source.word(), to.word())
             }
+            Command::Camera { peer, on: true } => format!("camera {peer}"),
+            Command::Camera { on: false, .. } => "camera off".into(),
             Command::Pair(id) => format!("pair {id}"),
             Command::Accept(secs) => format!("accept {secs}"),
             Command::Unpair(id) => format!("unpair {id}"),
@@ -565,6 +574,7 @@ pub enum ActivityKind {
     Viewed,
     Sound,
     Microphone,
+    Camera,
     Clipboard,
 }
 
@@ -574,7 +584,7 @@ pub struct ActivityRow {
     pub kind: ActivityKind,
     pub title: String,
     pub detail: String,
-    /// The device hears this one's microphone.
+    /// The device hears this one's microphone or sees through its camera.
     pub warn: bool,
 }
 
@@ -598,6 +608,19 @@ pub fn activity_rows(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Vec<Acti
     for d in displays.filter(|d| d.peer == id && runs(&d.state)) {
         let monitor = d.screen.as_ref().and_then(|s| monitor_number(snapshot, s));
         rows.push(match (d.role, &d.target) {
+            (DisplayRole::Viewer, DisplayTarget::Camera) => row(
+                ActivityKind::Camera,
+                format!("{name}'s camera on this {kind}"),
+                "Call apps get it from the OBS Virtual Camera".into(),
+            ),
+            (DisplayRole::Source, DisplayTarget::Camera) => ActivityRow {
+                warn: true,
+                ..row(
+                    ActivityKind::Camera,
+                    format!("Uses this {kind}'s camera"),
+                    format!("{name} can see through it"),
+                )
+            },
             (DisplayRole::Viewer, target) => row(
                 ActivityKind::Shown,
                 match monitor {
@@ -734,6 +757,16 @@ pub fn permission_rows(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Vec<Pe
             on: p.allow_microphone,
             locked: !captures(AudioSource::Microphone),
         },
+        PermissionRow {
+            what: Capability::Camera,
+            title: format!("Use this {kind}'s camera"),
+            detail: match snapshot.running.camera {
+                true => format!("Turned on and seen on {} when it asks", p.name),
+                false => "This device cannot share a camera".into(),
+            },
+            on: p.allow_camera,
+            locked: !snapshot.running.camera,
+        },
         files_permission(snapshot, peer),
         PermissionRow {
             what: Capability::Contexts,
@@ -815,15 +848,13 @@ fn stream_state(state: &str, running: &str) -> String {
         Some(why) if why.starts_with("refused: ") || why.starts_with("would make a loop") => {
             capitalized(why)
         }
-        Some("the peer's version cannot stream audio") => {
-            "The peer's version cannot stream audio".into()
-        }
+        Some(why) if why.starts_with("the peer's version cannot") => capitalized(why),
         Some(why) => format!("Waiting: {why}"),
         None => capitalized(state),
     }
 }
 
-/// A sound of a paired device on the Sound page: its sound or its
+/// A sound of a paired device on the "Sound and camera" page: its sound or its
 /// microphone.
 pub struct SoundRow {
     pub peer: DeviceId,
@@ -874,7 +905,7 @@ impl SoundRow {
     }
 }
 
-/// "Played here" of the Sound page: the sound and the microphone of each
+/// "Played here" of the "Sound and camera" page: the sound and the microphone of each
 /// paired device, online first.
 pub fn sound_rows(snapshot: &Snapshot) -> Vec<SoundRow> {
     let play_on = match &snapshot.virtual_microphone {
@@ -911,17 +942,94 @@ pub fn sound_rows(snapshot: &Snapshot) -> Vec<SoundRow> {
     rows
 }
 
-/// Whether a device may hear a sound of this one, and whether it does now.
+/// The camera of a paired device on the "Sound and camera" page.
+pub struct CameraRow {
+    pub peer: DeviceId,
+    pub on: bool,
+    /// Nothing here takes a camera: the switch cannot be turned on.
+    pub locked: bool,
+    pub running: bool,
+    /// The state in plain words, or why it is locked.
+    pub detail: String,
+    /// Said below while it can be turned on.
+    pub note: Option<&'static str>,
+}
+
+impl CameraRow {
+    pub fn toggle(&self) -> Command {
+        Command::Camera {
+            peer: self.peer,
+            on: !self.on,
+        }
+    }
+}
+
+pub fn camera_row(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> CameraRow {
+    let camera = camera_stream(snapshot, &peer.peer.id, DisplayRole::Viewer);
+    let ready = snapshot.virtual_camera == VirtualCameraState::Ready;
+    CameraRow {
+        peer: peer.peer.id,
+        on: camera.is_some(),
+        locked: !ready && camera.is_none(),
+        running: camera.is_some_and(|c| c.state == "running"),
+        detail: match (camera, &snapshot.virtual_camera) {
+            (Some(camera), _) => stream_state(
+                &camera.state,
+                "On. Choose OBS Virtual Camera in your call app",
+            ),
+            (None, VirtualCameraState::Ready) => "Off".into(),
+            (None, VirtualCameraState::NotInstalled) => "Needs OBS Studio, see below".into(),
+            (None, VirtualCameraState::Unsupported(_)) => {
+                format!("This {} cannot use cameras of peers", device_kind(os))
+            }
+        },
+        // Unless OBS started its own camera once, call apps cannot open it on
+        // Windows while nothing feeds it.
+        note: (ready && os == "windows")
+            .then_some("Turn this on before you choose the camera in a call."),
+    }
+}
+
+/// The camera of `peer` used here, or the one of this device that it uses.
+fn camera_stream<'a>(
+    snapshot: &'a Snapshot,
+    peer: &DeviceId,
+    role: DisplayRole,
+) -> Option<&'a DisplayInfo> {
+    let mut streams = snapshot.displays.iter();
+    streams.find(|d| d.role == role && d.peer == *peer && d.target == DisplayTarget::Camera)
+}
+
+pub const VIRTUAL_CAMERA: &str = "Virtual camera";
+
+/// How to get the virtual camera; `None` while it is there or cannot be.
+pub fn camera_setup(snapshot: &Snapshot, os: &str) -> Option<String> {
+    if snapshot.virtual_camera != VirtualCameraState::NotInstalled {
+        return None;
+    }
+    let mut text = "Call apps see a camera of another device through OBS Studio, a free program. \
+                    Install it, open it once, click Start Virtual Camera and then Stop Virtual \
+                    Camera, and close it. It does not have to run afterwards."
+        .to_string();
+    if os == "macos" {
+        text.push_str(" macOS asks you to allow its camera extension in System Settings.");
+    }
+    Some(text)
+}
+
+/// Whether a device may hear a sound of this one or use its camera, and whether
+/// it does now.
 pub struct HeardRow {
     pub permission: PermissionRow,
     /// "Allow this PC's microphone".
     pub title: String,
     pub detail: String,
-    /// It hears it now.
+    /// It hears or sees it now.
     pub live: bool,
 }
 
-/// What a device may hear of this one: its sound, then its microphone.
+/// What a device may have of this one: its sound, its microphone, then its
+/// camera.
 pub fn heard_rows(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Vec<HeardRow> {
     let kind = device_kind(os);
     let name = &peer.peer.name;
@@ -930,6 +1038,20 @@ pub fn heard_rows(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Vec<HeardRo
         let source = match permission.what {
             Capability::Audio => AudioSource::System,
             Capability::Microphone => AudioSource::Microphone,
+            Capability::Camera => {
+                let camera = camera_stream(snapshot, &peer.peer.id, DisplayRole::Source);
+                return Some(HeardRow {
+                    title: format!("Allow this {kind}'s camera"),
+                    detail: match camera {
+                        Some(camera) => stream_state(&camera.state, "In use now"),
+                        None if permission.locked => permission.detail.clone(),
+                        None if permission.on => "Allowed".into(),
+                        None => "Off for this device".into(),
+                    },
+                    live: camera.is_some_and(|c| c.state == "running"),
+                    permission,
+                });
+            }
             _ => return None,
         };
         let mut streams = snapshot.audio.iter();
@@ -955,7 +1077,7 @@ pub fn heard_rows(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Vec<HeardRo
 }
 
 /// The configuration and counters of every sound that runs, for the
-/// diagnostics of the Sound page.
+/// diagnostics of the "Sound and camera" page.
 pub fn sound_counters(snapshot: &Snapshot) -> Vec<(String, String)> {
     let running = snapshot.audio.iter().filter(|a| !a.stats.is_empty());
     running
@@ -973,7 +1095,7 @@ pub fn sound_counters(snapshot: &Snapshot) -> Vec<(String, String)> {
         .collect()
 }
 
-/// "This device" of the Sound page: what it can do with sound, and the gaps
+/// "This device" of the "Sound and camera" page: what it can do with sound, and the gaps
 /// of each open destination.
 pub fn sound_abilities(snapshot: &Snapshot, os: &str) -> Vec<(String, String)> {
     let kind = device_kind(os);
@@ -1016,7 +1138,7 @@ pub fn sound_abilities(snapshot: &Snapshot, os: &str) -> Vec<(String, String)> {
     rows
 }
 
-/// The row of the virtual microphone in "This device" of the Sound page.
+/// The row of the virtual microphone in "This device" of the "Sound and camera" page.
 pub const VIRTUAL_MICROPHONE: &str = "Virtual microphone";
 
 /// The macOS virtual microphone's plug-in as the app reads it from disk
@@ -1033,7 +1155,7 @@ pub struct MicrophonePlugIn {
     pub busy: bool,
     /// Why the last change failed or was cancelled.
     pub error: Option<String>,
-    /// Until when the Sound page asks for the service's state every second
+    /// Until when the "Sound and camera" page asks for the service's state every second
     /// after a change, while `coreaudiod` starts again.
     pub settle_until: Option<std::time::Instant>,
 }
@@ -1090,7 +1212,7 @@ pub fn microphone_row(
     })
 }
 
-/// Whether the Sound page should ask for the service's state every second:
+/// Whether the "Sound and camera" page should ask for the service's state every second:
 /// for a while after a change of the plug-in.
 pub fn microphone_settling(plugin: &MicrophonePlugIn, now: std::time::Instant) -> bool {
     plugin.settle_until.is_some_and(|until| now < until)
@@ -1794,6 +1916,12 @@ fn device_submenu(s: &Snapshot, peer: &PeerInfo, os: &str) -> MenuEntry {
             action: (!locked).then_some(TrayAction::Run(command)),
         });
     }
+    let camera = camera_row(s, peer, os);
+    entries.push(MenuEntry::Check {
+        label: "Use its camera here".into(),
+        checked: camera.on,
+        action: (!camera.locked).then(|| TrayAction::Run(camera.toggle())),
+    });
     for listen in [AudioSource::System, AudioSource::Microphone]
         .into_iter()
         .filter_map(|source| listen_of(s, &id, source))
@@ -1832,6 +1960,12 @@ fn device_submenu(s: &Snapshot, peer: &PeerInfo, os: &str) -> MenuEntry {
         Capability::Microphone,
         p.allow_microphone,
         !captures(AudioSource::Microphone),
+    ));
+    entries.push(check(
+        format!("May use this {kind}'s camera"),
+        Capability::Camera,
+        p.allow_camera,
+        !s.running.camera,
     ));
     MenuEntry::Submenu { label, entries }
 }
@@ -2338,6 +2472,7 @@ fn shown_words(snapshot: &Snapshot, id: &DeviceId, target: &DisplayTarget) -> St
                 None => format!("a screen of {}", size_label(screen.width, screen.height)),
             }
         }
+        DisplayTarget::Camera => "camera".into(),
     }
 }
 
@@ -2536,6 +2671,7 @@ pub fn canvas(snapshot: &Snapshot, width: f32, height: f32) -> Canvas {
                     let what = match d.target {
                         DisplayTarget::Virtual(_) => "virtual",
                         DisplayTarget::Screen(_) => "its screen",
+                        DisplayTarget::Camera => "its camera",
                     };
                     format!("{} · {what}", peer_name(snapshot, &d.peer))
                 }),
@@ -2712,11 +2848,17 @@ pub struct DisplayRow {
     pub running: bool,
 }
 
+/// The snapshot lists cameras among the displays; the Displays page does not.
+fn is_display(d: &&DisplayInfo) -> bool {
+    d.target != DisplayTarget::Camera
+}
+
 /// The displays this device shows, by monitor.
 pub fn shown_here(snapshot: &Snapshot) -> Vec<DisplayRow> {
     let mut rows: Vec<(usize, DisplayRow)> = snapshot
         .displays
         .iter()
+        .filter(is_display)
         .filter(|d| d.role == DisplayRole::Viewer)
         .map(|d| {
             let name = peer_name(snapshot, &d.peer);
@@ -2754,6 +2896,7 @@ pub fn viewed_by_peers(snapshot: &Snapshot, os: &str) -> Vec<DisplayRow> {
     snapshot
         .displays
         .iter()
+        .filter(is_display)
         .filter(|d| d.role == DisplayRole::Source)
         .map(|d| {
             let name = peer_name(snapshot, &d.peer);
@@ -2773,10 +2916,12 @@ pub fn viewed_by_peers(snapshot: &Snapshot, os: &str) -> Vec<DisplayRow> {
                     },
                     size_label(s.width, s.height),
                 ),
+                DisplayTarget::Camera => (format!("the camera of this {kind}"), String::new()),
             };
             let permission = match &d.target {
                 DisplayTarget::Virtual(_) => Capability::Extend,
                 DisplayTarget::Screen(_) => Capability::View,
+                DisplayTarget::Camera => Capability::Camera,
             };
             let mut row = display_row(d, format!("{name} sees {what}"), target);
             row.revoke = Some(Command::Allow {
@@ -2811,7 +2956,8 @@ pub fn viewed_by_peers_none(snapshot: &Snapshot, os: &str) -> String {
 
 /// Whether any display runs, so its counters change.
 pub fn displays_running(snapshot: &Snapshot) -> bool {
-    snapshot.displays.iter().any(|d| d.state == "running")
+    let mut displays = snapshot.displays.iter().filter(is_display);
+    displays.any(|d| d.state == "running")
 }
 
 /// What "Show a display…" shows.
@@ -4526,6 +4672,7 @@ pub(crate) mod tests {
             audio: Vec::new(),
             audio_capture: Vec::new(),
             virtual_microphone: VirtualMicrophone::default(),
+            virtual_camera: Default::default(),
             audio_outputs: Vec::new(),
             pairing: PairingInfo {
                 window_open: false,
@@ -4641,6 +4788,17 @@ pub(crate) mod tests {
                     to: Destination::VirtualMicrophone,
                 },
                 format!("listen {full} microphone virtual-mic"),
+            ),
+            (
+                Command::Camera { peer: id, on: true },
+                format!("camera {full}"),
+            ),
+            (
+                Command::Camera {
+                    peer: id,
+                    on: false,
+                },
+                "camera off".into(),
             ),
             (Command::Pair(id), format!("pair {full}")),
             (Command::Unpair(id), format!("unpair {full}")),
@@ -5228,7 +5386,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// The Sound page: a row for the sound and the microphone of each paired
+    /// The "Sound and camera" page: a row for the sound and the microphone of each paired
     /// device, online first, with its state in plain words, volume steps of
     /// 10, mute and the destination, each the console line it sends.
     #[test]
@@ -5413,7 +5571,7 @@ pub(crate) mod tests {
         ));
     }
 
-    /// The states the node gives, in the words of the Sound page.
+    /// The states the node gives, in the words of the "Sound and camera" page.
     #[test]
     fn sound_states_are_plain_words() {
         let cases = [
@@ -5462,7 +5620,8 @@ pub(crate) mod tests {
             titles,
             [
                 ("Allow this PC's sound", true, true),
-                ("Allow this PC's microphone", false, false)
+                ("Allow this PC's microphone", false, false),
+                ("Allow this PC's camera", false, true)
             ]
         );
         assert_eq!(heard[0].detail, "This device cannot capture its sound");
@@ -5492,6 +5651,85 @@ pub(crate) mod tests {
         );
         assert_eq!(value("Speakers"), Some("Open, 3 gaps"));
         assert!(sound_running(&s));
+    }
+
+    /// The camera of a device used here, and this device's camera used there.
+    #[test]
+    fn the_camera_rows_say_what_is_on_and_why_not() {
+        let id = DeviceId([MAC; 32]);
+        let mut s = snapshot(vec![peer(MAC, "Mac", true), peer(LINUX, "Linux", true)]);
+        let camera = |role, state: &str| DisplayInfo {
+            role,
+            target: DisplayTarget::Camera,
+            screen: None,
+            state: state.into(),
+            ..virtual_display(id, screen(0))
+        };
+        let row = |s: &Snapshot, os| {
+            let row = camera_row(s, &s.peers[0], os);
+            let tray = tray_menu(ServiceView::Connected(s), os);
+            let tray = line_of(find(submenu(&tray, "Mac ·"), "Use its camera here"));
+            // The tray offers what the switch does.
+            assert_eq!(tray, (!row.locked).then(|| row.toggle().line()));
+            (row.on, row.locked, row.detail, row.note.is_some())
+        };
+        // Nothing here takes a camera, as on Linux; then OBS is missing.
+        let missing = "This PC cannot use cameras of peers";
+        assert_eq!(row(&s, "linux"), (false, true, missing.into(), false));
+        assert_eq!(camera_setup(&s, "linux"), None);
+        s.virtual_camera = VirtualCameraState::NotInstalled;
+        let needs = "Needs OBS Studio, see below";
+        assert_eq!(row(&s, "windows"), (false, true, needs.into(), false));
+        let extension = "camera extension";
+        assert!(!camera_setup(&s, "windows").unwrap().contains(extension));
+        assert!(camera_setup(&s, "macos").unwrap().contains(extension));
+
+        s.virtual_camera = VirtualCameraState::Ready;
+        assert_eq!(camera_setup(&s, "macos"), None);
+        assert_eq!(row(&s, "windows"), (false, false, "Off".into(), true));
+        assert_eq!(row(&s, "macos"), (false, false, "Off".into(), false));
+        for (state, words) in [
+            ("running", "On. Choose OBS Virtual Camera in your call app"),
+            ("opening", "Starting"),
+            (
+                "waiting (refused: its privacy settings block the camera, or its screen asks about it)",
+                "Refused: its privacy settings block the camera, or its screen asks about it",
+            ),
+            (
+                "waiting (the peer's version cannot share its camera)",
+                "The peer's version cannot share its camera",
+            ),
+        ] {
+            s.displays = vec![camera(DisplayRole::Viewer, state)];
+            assert_eq!(row(&s, "macos"), (true, false, words.into(), false));
+        }
+        // It can be turned off after OBS is gone. The other device's is off.
+        s.virtual_camera = VirtualCameraState::NotInstalled;
+        assert!(!camera_row(&s, &s.peers[0], "windows").locked);
+        assert!(!camera_row(&s, &s.peers[1], "windows").on);
+
+        let there = |s: &Snapshot| {
+            let rows = heard_rows(s, &s.peers[0], "windows").into_iter();
+            let mut rows = rows.filter(|r| r.permission.what == Capability::Camera);
+            let row = rows.next().unwrap();
+            (row.detail, row.live)
+        };
+        let cannot = "This device cannot share a camera";
+        assert_eq!(there(&s), (cannot.into(), false));
+        s.running.camera = true;
+        assert_eq!(there(&s), ("Off for this device".into(), false));
+        s.peers[0].peer.allow_camera = true;
+        assert_eq!(there(&s), ("Allowed".into(), false));
+        s.displays = vec![camera(DisplayRole::Source, "running")];
+        assert_eq!(there(&s), ("In use now".into(), true));
+        let activity = activity_rows(&s, &s.peers[0], "windows");
+        assert_eq!(
+            (activity[0].title.as_str(), activity[0].warn),
+            ("Uses this PC's camera", true)
+        );
+        let menu = tray_menu(ServiceView::Connected(&s), "windows");
+        let entry = find(submenu(&menu, "Mac ·"), "May use this PC's camera");
+        assert_eq!(line_of(entry), Some(format!("deny {id} camera")));
     }
 
     #[test]
@@ -6099,6 +6337,16 @@ pub(crate) mod tests {
     fn displays_page_rows_and_why_none_is_viewed() {
         let id = DeviceId([MAC; 32]);
         let mut s = snapshot(vec![peer(MAC, "Mac", true)]);
+        // The Displays page shows no camera.
+        for role in [DisplayRole::Viewer, DisplayRole::Source] {
+            s.displays.push(DisplayInfo {
+                role,
+                target: DisplayTarget::Camera,
+                screen: None,
+                ..virtual_display(id, screen(0))
+            });
+        }
+        assert!(shown_here(&s).is_empty() && viewed_by_peers(&s, "windows").is_empty());
         assert!(!displays_running(&s));
         assert_eq!(
             viewed_by_peers_none(&s, "windows"),

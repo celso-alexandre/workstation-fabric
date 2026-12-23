@@ -378,6 +378,7 @@ impl Service {
                 .collect(),
             audio_capture: node.audio_sources().to_vec(),
             virtual_microphone: node.virtual_microphone(),
+            virtual_camera: node.virtual_camera(),
             audio_outputs: node
                 .audio_outputs()
                 .into_iter()

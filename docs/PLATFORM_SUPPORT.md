@@ -116,7 +116,7 @@ it, as a picture only.
 Started 2026-12-20 with the core, the node, the console and the app, then the
 adapters that capture and play on each OS the same day. None of them has
 played or recorded a sound on a real machine. D48 to D56 in
-[DECISIONS.md](DECISIONS.md). The rows added on 2026-12-20 for the Sound page,
+[DECISIONS.md](DECISIONS.md). The rows added on 2026-12-20 for the Sound page (since D87 "Sound and camera"),
 the audio threads, destinations and the echo guard ran on Windows; in WSL2
 they were only compiled (the Sound page also rendered offscreen) until the
 Linux gate runs them. System audio needs Windows build 20348 or later
@@ -211,6 +211,19 @@ OS. Pass 3b: the app's part of the actions.
 | Media keys go to the peer only with the key map preset `media-keys` (D69) | 5 | 3 | 5 | Capture filter unit tests and a loopback test (stays local without the preset, reaches the peer with it), run on Windows and in WSL on 2026-12-21. macOS: type-checked only |
 | Media keys captured | 4 | 3 | 4 | Windows: the hook's virtual key code (table unit-tested); compiled only. macOS: system-defined events in the tap (decoding unit-tested); type-checked only. Linux: their evdev codes, compiled |
 | Media keys performed | 4 | 3 | 5 | Windows: `SendInput` with the virtual key; compiled only. macOS: the system-defined events it already posted; type-checked only. Linux: evdev codes through EI, XTest and the wlroots keyboard (unit-tested; Play/Pause reached a window on the private sway); EI and XTest never ran |
+
+### Cameras
+
+D87. Level 6 here means a real camera and the real virtual camera of OBS Studio on the
+test PC, between two `wsf` programs over 127.0.0.1: not two machines, one webcam, and no
+call app.
+
+| Capability | Windows | macOS | Linux | Evidence |
+|---|---|---|---|---|
+| Camera streams between nodes (request, protocol minor 6 and the gate for older peers, permission, one peer at a time, retries, never stored, teardown) | 5 | 3 | 1 | Loopback tests with synthetic adapters (`tests/display.rs`) on Windows on 2026-12-22 |
+| Capture of the camera | 6 | 3 | 1 | Windows: a Logitech C920 through Media Foundation, at 1920x1080 and 30 Hz. Off without the permission, on 0.6 s after it, off 0.4 s after `camera off` or `deny` and 8.4 s after the other program was killed, by the power state that a separate program read from the camera's USB device. Off after a restart. macOS: AVFoundation, type-checked |
+| Feeding the OBS Virtual Camera | 6 | 3 | 1 | Windows, OBS Studio 33.0.3: a hidden Chromium read 1920x1080, upright, with 22 to 29 new pictures a second of the 30 that were fed: the camera of OBS reads at a rhythm of its own. The byte layout and the colors are tested on the CPU against numbers written down by hand. While nothing fed it, Chromium could not open the camera, because OBS had never started its own there. macOS: Core Media I/O, type-checked |
+| The app: the "Sound and camera" page, the tray, the Guide | 5 | 3 | 1 | Unit tests on Windows of the rows, their words and the console lines they send |
 
 ## Later phases
 
