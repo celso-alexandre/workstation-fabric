@@ -23,6 +23,7 @@
 
 mod audio;
 mod awake;
+mod bar;
 mod capture;
 mod clipboard;
 #[cfg(test)]
@@ -52,7 +53,7 @@ pub use audio::audio_host;
 pub use awake::{Presence, wake_display};
 pub use capture::{Capture, warp_cursor};
 pub use clipboard::clipboard;
-pub use desktop::desktop;
+pub use desktop::{desktop, notify};
 pub use host::display_host;
 pub use keys::key_store;
 pub use viewer::display_viewer;

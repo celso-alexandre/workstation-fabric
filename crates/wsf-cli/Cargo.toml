@@ -13,6 +13,11 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+default = ["updates"]
+updates = ["wsf-update/online"]
+lan-only = ["wsf-core/lan-only"]
+
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }

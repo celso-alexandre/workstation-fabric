@@ -312,6 +312,7 @@ impl MainWindow {
             Kind::Normal,
         );
         let check = match card.check {
+            _ if !wsf_update::ONLINE => ui.off(check, "Updates are left out of this build"),
             false => ui.off(check, "Checking or installing"),
             true => check.on_click(cx.listener(|this, _, _, cx| {
                 this.store.update(cx, |s, cx| {

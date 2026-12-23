@@ -15,6 +15,7 @@ pub mod files;
 pub mod identity;
 pub mod keymap;
 pub mod kvm;
+pub mod lan;
 mod node;
 pub mod pairing;
 pub mod platform;
@@ -51,6 +52,11 @@ pub enum Error {
     AlreadyRunning(PathBuf),
     #[error("address {0} is already in use")]
     AddrInUse(SocketAddr),
+    #[error("{0} is not an address of the local network")]
+    NotLocal(SocketAddr),
+    /// See [`video::Presented::Dismissed`].
+    #[error("the window was closed")]
+    WindowClosed { forget: bool },
     #[error("invalid file {path}: {reason}")]
     InvalidFile { path: PathBuf, reason: String },
     #[error("identity error: {0}")]

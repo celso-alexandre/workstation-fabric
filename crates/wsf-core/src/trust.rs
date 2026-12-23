@@ -50,6 +50,10 @@ pub struct PairedPeer {
     /// is, and tells it when this one is, while it allows this device too.
     #[serde(default)]
     pub allow_awake: bool,
+    /// The size in percent of the bar on a picture of this peer that covers a monitor; 0, as at
+    /// first: none.
+    #[serde(default)]
+    pub bar_percent: u16,
     /// Its hardware address, for starting its computer.
     #[serde(default)]
     pub wol_mac: Option<[u8; 6]>,
@@ -60,6 +64,11 @@ pub struct PairedPeer {
     #[serde(default)]
     pub allow_camera: bool,
 }
+
+/// The size of the bar on a picture once it is on, unless the user chose another.
+pub const USUAL_BAR: u16 = 100;
+/// The sizes that can be chosen, beside 0 for none.
+pub const BAR_SIZES: std::ops::RangeInclusive<u16> = 50..=400;
 
 impl PairedPeer {
     /// A peer paired now, without any permission.
@@ -78,6 +87,7 @@ impl PairedPeer {
             allow_contexts: false,
             allow_files: false,
             allow_awake: false,
+            bar_percent: 0,
             wol_mac: None,
             wol_auto: false,
             allow_camera: false,
@@ -247,6 +257,24 @@ impl TrustStore {
         Ok(true)
     }
 
+    /// Sets the size of the bar on pictures of `id`, 0 for none, and saves.
+    pub fn set_bar(&mut self, id: DeviceId, percent: u16) -> Result<()> {
+        if percent != 0 && !BAR_SIZES.contains(&percent) {
+            return Err(Error::Config(format!(
+                "the size of the bar is {} to {} percent",
+                BAR_SIZES.start(),
+                BAR_SIZES.end()
+            )));
+        }
+        let peer = self.peers.iter_mut().find(|p| p.id == id);
+        let peer = peer.ok_or_else(|| Error::UnknownDevice(id.to_string()))?;
+        if peer.bar_percent != percent {
+            peer.bar_percent = percent;
+            self.save()?;
+        }
+        Ok(())
+    }
+
     /// Changes what is given and saves if that is new. Returns whether the peer is paired.
     pub fn set_wol(
         &mut self,
@@ -279,6 +307,14 @@ pub fn canonical(addr: SocketAddr) -> SocketAddr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_peer_of_an_older_file_has_no_bar() {
+        let mut old = serde_json::to_value(peer(1)).unwrap();
+        old.as_object_mut().unwrap().remove("bar_percent");
+        let read: PairedPeer = serde_json::from_value(old).unwrap();
+        assert_eq!(read, peer(1));
+    }
 
     fn peer(byte: u8) -> PairedPeer {
         PairedPeer::new(DeviceId([byte; 32]), &format!("peer {byte}"), vec![])

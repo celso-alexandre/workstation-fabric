@@ -234,6 +234,12 @@ impl State {
 }
 
 impl Node {
+    /// Sets the size in percent of the bar on pictures of `peer`, 0 for none, from the next
+    /// one on.
+    pub fn set_bar(&self, peer: DeviceId, percent: u16) -> Result<()> {
+        self.inner.lock().trust.set_bar(peer, percent)
+    }
+
     /// Shows `target` of `peer` on the local screen `monitor`, instead of what
     /// it shows now, whenever both are there. Stored in `layout.json`.
     pub fn view(&self, peer: DeviceId, monitor: ScreenInfo, target: DisplayTarget) -> Result<()> {
@@ -590,6 +596,8 @@ struct Attempt {
     reason: String,
     /// The assignment itself is over.
     cancelled: bool,
+    /// The window was closed on purpose, and whether the display is forgotten with it.
+    closed: Option<bool>,
 }
 
 /// Shows something of a peer while the peer and the monitor are there, and
@@ -651,6 +659,7 @@ async fn supervise_view(
                         ran: None,
                         reason: why.into(),
                         cancelled: false,
+                        closed: None,
                     });
                     reported = why.into();
                 }
@@ -664,6 +673,15 @@ async fn supervise_view(
         inner.update_view(id, |v| v.state = DisplayState::Opening);
         let attempt = show(&inner, id, &view, session, on, &wake, &mut cancelled).await;
         if attempt.cancelled {
+            break attempt;
+        }
+        if let Some(forget) = attempt.closed {
+            if forget
+                && let On::Monitor(monitor) = view.on
+                && let Err(e) = inner.unview(&monitor)
+            {
+                warn!("cannot forget a closed display: {e}");
+            }
             break attempt;
         }
         // A stream that ran is reported each time, a failure to get one only
@@ -835,6 +853,9 @@ enum ViewEnd {
     /// The source may say why on the request stream.
     MediaLost(Error),
     Other(String),
+    WindowClosed {
+        forget: bool,
+    },
 }
 
 /// One attempt: asks for the display and shows it until something ends it.
@@ -855,6 +876,7 @@ async fn show(
         ran: None,
         reason,
         cancelled: false,
+        closed: None,
     };
     let guard = ViewGuard {
         inner: inner.clone(),
@@ -881,7 +903,8 @@ async fn show(
         Err(reason) => return failed(reason),
     };
 
-    let name = inner.lock().trust.get(peer).map(|p| p.name.clone());
+    let known = inner.lock().trust.get(peer).cloned();
+    let (name, bar) = known.map_or((String::new(), 0), |p| (p.name, p.bar_percent));
     let adapter = inner.clone();
     let open = move || {
         let stopped = || Error::Closed("node stopped".into());
@@ -895,7 +918,7 @@ async fn show(
         let _one = lock(&adapter.opening);
         let viewer = lock(&adapter.display_viewer).clone();
         let viewer = viewer.ok_or_else(stopped)?;
-        viewer.open(&config, &monitor, &name.unwrap_or_default())
+        viewer.open_with_bar(&config, &monitor, &name, bar)
     };
     // Not interrupted by an end, so that the window closes before the next
     // one opens.
@@ -975,8 +998,11 @@ async fn show(
             },
             Some(frame) = undecodable.recv() => lock(&viewing.receiver).decode_failed(frame),
             error = first_error(&mut threads) => {
-                let error = error.map(|e| e.to_string());
-                break ViewEnd::Other(error.unwrap_or("the window was closed".into()));
+                break match error {
+                    Some(Error::WindowClosed { forget }) => ViewEnd::WindowClosed { forget },
+                    Some(e) => ViewEnd::Other(e.to_string()),
+                    None => ViewEnd::Other("the window was closed".into()),
+                };
             }
             datagram = media.read_datagram() => match datagram {
                 Ok(datagram) => {
@@ -1025,7 +1051,12 @@ async fn show(
     media.close(close::DONE, b"");
     drop(frames);
     while threads.join_next().await.is_some() {}
+    let closed = match end {
+        ViewEnd::WindowClosed { forget } => Some(forget),
+        _ => None,
+    };
     let (reason, cancelled) = match end {
+        ViewEnd::WindowClosed { .. } => ("the window was closed".into(), false),
         ViewEnd::Cancelled(why) => (why.into(), true),
         ViewEnd::Other(reason) => (reason, false),
         ViewEnd::MediaLost(e) => {
@@ -1049,6 +1080,7 @@ async fn show(
         ran: Some(ran),
         reason,
         cancelled,
+        closed,
     }
 }
 
@@ -1370,7 +1402,7 @@ pub(super) async fn dial_media(
     stream: u32,
 ) -> Result<quinn::Connection> {
     let client = inner.media_client.clone();
-    let connecting = inner.endpoint()?.connect_with(client, addr, SERVER_NAME)?;
+    let connecting = inner.connect(client, addr)?;
     let dialed = timeout(inner.timeouts.handshake, async {
         let media = connecting.await?;
         expect_peer(&media, peer)?;

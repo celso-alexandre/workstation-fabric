@@ -239,6 +239,7 @@ pub enum Setting {
     Kvm,
     Inject,
     Discovery,
+    Notices,
 }
 
 fn capability_word(what: Capability) -> &'static str {
@@ -352,6 +353,7 @@ impl Command {
                     Setting::Kvm => "kvm",
                     Setting::Inject => "inject",
                     Setting::Discovery => "discovery",
+                    Setting::Notices => "notices",
                 };
                 format!("settings {what} {}", if *on { "on" } else { "off" })
             }
@@ -2175,6 +2177,13 @@ pub fn settings_rows(snapshot: &Snapshot, os: &str) -> Vec<SettingRow> {
             on: saved.discovery,
             restart: saved.discovery != running.discovery,
         },
+        SettingRow {
+            what: Setting::Notices,
+            title: "Notify me about copied files".into(),
+            detail: "When images and files copied here can be pasted on the other device".into(),
+            on: saved.notices,
+            restart: saved.notices != running.notices,
+        },
     ]
 }
 
@@ -3393,10 +3402,11 @@ pub fn report(snapshot: &Snapshot, tz: &TimeZone) -> String {
     let on = |b: bool| if b { "on" } else { "off" };
     let settings = |x: ServiceSettings| {
         format!(
-            "kvm {}, inject {}, discovery {}",
+            "kvm {}, inject {}, discovery {}, notices {}",
             on(x.kvm),
             on(x.inject),
-            on(x.discovery)
+            on(x.discovery),
+            on(x.notices)
         )
     };
     let r = s.running;
@@ -6052,11 +6062,13 @@ pub(crate) mod tests {
             kvm: true,
             inject: false,
             discovery: true,
+            notices: true,
         };
         s.settings = ServiceSettings {
             kvm: false,
             inject: false,
             discovery: true,
+            notices: true,
         };
         let rows = settings_rows(&s, "windows");
         let (kvm, inject, discovery) = (&rows[0], &rows[1], &rows[2]);
@@ -6067,6 +6079,8 @@ pub(crate) mod tests {
         assert_eq!(inject.toggle().line(), "settings inject on");
         assert!(discovery.on && !discovery.restart);
         assert_eq!(discovery.toggle().line(), "settings discovery off");
+        assert!(rows[3].on && !rows[3].restart);
+        assert_eq!(rows[3].toggle().line(), "settings notices off");
     }
 
     #[test]

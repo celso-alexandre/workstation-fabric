@@ -26,6 +26,8 @@ use wsf_core::{
     format_mac, parse_mac,
 };
 
+use wsf_core::trust::{BAR_SIZES, USUAL_BAR};
+
 use crate::service::Service;
 
 /// Appends a line; writing to a `String` cannot fail.
@@ -147,10 +149,11 @@ pub fn describe_discovered(d: &DiscoveredPeer) -> String {
 fn describe_settings(s: &ServiceSettings) -> String {
     let word = |on| if on { "on" } else { "off" };
     format!(
-        "kvm {}, inject {}, discovery {}",
+        "kvm {}, inject {}, discovery {}, notices {}",
         word(s.kvm),
         word(s.inject),
-        word(s.discovery)
+        word(s.discovery),
+        word(s.notices)
     )
 }
 
@@ -566,7 +569,7 @@ fn with_failures(counts: String, items: &[ItemReport]) -> String {
 }
 
 /// A paired device's name, else its short ID.
-fn peer_name(node: &Node, id: DeviceId) -> String {
+pub fn peer_name(node: &Node, id: DeviceId) -> String {
     let peer = node.peers().into_iter().find(|p| p.peer.id == id);
     peer.map_or_else(|| id.short(), |p| p.peer.name)
 }
@@ -1225,7 +1228,8 @@ fn settings(out: &mut String, svc: &Service, args: &[&str]) -> Result<()> {
                 "kvm" => file.kvm = on,
                 "inject" => file.inject = on,
                 "discovery" => file.discovery = on,
-                _ => bail!("usage: settings [kvm|inject|discovery on|off]"),
+                "notices" => file.notices = on,
+                _ => bail!("usage: settings [kvm|inject|discovery|notices on|off]"),
             }
             file.save(&svc.home)?;
             say!(
@@ -1233,7 +1237,7 @@ fn settings(out: &mut String, svc: &Service, args: &[&str]) -> Result<()> {
                 "{what} {value} in service.json; applies at the next start of `wsf service`"
             );
         }
-        _ => bail!("usage: settings [kvm|inject|discovery on|off]"),
+        _ => bail!("usage: settings [kvm|inject|discovery|notices on|off]"),
     }
     Ok(())
 }
@@ -1290,6 +1294,9 @@ pub const HELP: &str = "commands:
                             themselves when it is not connected
   wol <id-prefix> <address>  its hardware address, 30:de:4b:00:00:01, if it was
                             not learned while it was connected
+  bar <id-prefix> [off|on|<50-400>%]  the bar on a picture of the device that
+                            covers a monitor, and its size, from the next one
+                            on (Wayland)
   view <id-prefix> on <n> [WxH[@Hz][x2]]  show a new virtual display of the
                             device on local screen n, by default of its size at
                             60 Hz; x2: HiDPI (needs its `extend` permission)
@@ -1367,7 +1374,7 @@ pub const HELP: &str = "commands:
   clipboard clear           forget all of them
   settings                  what `wsf service` starts with (service.json) and
                             what is in effect now
-  settings kvm|inject|discovery on|off  change service.json; applies at the
+  settings kvm|inject|discovery|notices on|off  change service.json; applies at the
                             next start of `wsf service`
   shutdown                  stop the node and everything connected to it
   quit                      leave the console (in `wsf run`: shut down)
@@ -1494,6 +1501,27 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
         ("stop", []) => node.stop_control()?,
         ("release", []) => node.release()?,
         ("wake", [prefix]) => node.wake(node.resolve(prefix)?).await?,
+        ("bar", [prefix, rest @ ..]) => {
+            let id = node.resolve(prefix)?;
+            let usage = "usage: bar <id-prefix> [off|on|<50-400>%]";
+            match rest {
+                [] => {}
+                ["off"] => node.set_bar(id, 0)?,
+                ["on"] => node.set_bar(id, USUAL_BAR)?,
+                [size] => {
+                    let percent = size.trim_end_matches('%').parse().ok();
+                    let percent = percent.filter(|p| BAR_SIZES.contains(p));
+                    node.set_bar(id, percent.context(usage)?)?;
+                }
+                _ => bail!(usage),
+            }
+            let peers = node.peers();
+            let peer = peers.iter().find(|p| p.peer.id == id);
+            match peer.map_or(0, |p| p.peer.bar_percent) {
+                0 => say!(out, "bar on pictures of {}: off", id.short()),
+                size => say!(out, "bar on pictures of {}: {size}%", id.short()),
+            }
+        }
         ("wol", [prefix, rest @ ..]) => {
             let id = node.resolve(prefix)?;
             match rest {

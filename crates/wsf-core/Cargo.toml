@@ -9,6 +9,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Drops every packet to and from addresses that are not loopback, private or link-local.
+lan-only = []
+
 [dependencies]
 bytes = "1.12.2"
 gethostname = "1.1.0"
