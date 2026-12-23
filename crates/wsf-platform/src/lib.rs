@@ -65,11 +65,13 @@ pub mod mac_microphone;
 /// and `wsf` share; the plug-in's own file.
 #[path = "../../wsf-microphone/src/names.rs"]
 pub mod microphone_names;
+mod neighbour;
 #[cfg(any(test, windows, target_os = "macos"))]
 mod notify;
 
 pub use accessibility::{Accessibility, accessibility};
 pub use leave::leave;
+pub use neighbour::hardware_address;
 
 #[cfg(windows)]
 mod windows;

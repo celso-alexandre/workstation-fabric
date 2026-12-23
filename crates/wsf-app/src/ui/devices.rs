@@ -250,7 +250,10 @@ impl MainWindow {
         };
         let wake = ui
             .action("wake", Icon::Sun, "Wake", Kind::Normal)
-            .aria_label(format!("Turn the display of {name} on"));
+            .aria_label(match peer.session {
+                Some(_) => format!("Turn the display of {name} on"),
+                None => format!("Start {name}"),
+            });
         let wake = match model::wake_block(peer) {
             Some(why) => ui.off(wake, why),
             None => wake.on_click(on_run(&self.store, Command::Wake(id))),

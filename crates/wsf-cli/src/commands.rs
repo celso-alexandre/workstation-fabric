@@ -23,6 +23,7 @@ use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{DisplayMode, DisplayTarget, StreamConfig};
 use wsf_core::{
     AudioRole, Capability, DeviceId, DiscoveredPeer, DisplayRole, Node, NodeEvent, PairedPeer,
+    format_mac, parse_mac,
 };
 
 use wsf_core::trust::{BAR_SIZES, USUAL_BAR};
@@ -1287,7 +1288,12 @@ pub const HELP: &str = "commands:
   stop                      stop controlling
   release                   end the control of this device by a peer
   wake <id-prefix>          turn the device's display on (needs its `control` or
-                            `awake` permission; it says nothing back)
+                            `awake` permission; it says nothing back), or start
+                            its computer over the network if it is not connected
+  wol <id-prefix> [on|off]  whether `view` and `listen` start its computer by
+                            themselves when it is not connected
+  wol <id-prefix> <address>  its hardware address, 30:de:4b:00:00:01, if it was
+                            not learned while it was connected
   bar <id-prefix> [off|on|<50-400>%]  the bar on a picture of the device that
                             covers a monitor, and its size, from the next one
                             on (Wayland)
@@ -1515,6 +1521,28 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
                 0 => say!(out, "bar on pictures of {}: off", id.short()),
                 size => say!(out, "bar on pictures of {}: {size}%", id.short()),
             }
+        }
+        ("wol", [prefix, rest @ ..]) => {
+            let id = node.resolve(prefix)?;
+            match rest {
+                [] => {}
+                ["on"] => node.set_wol_auto(id, true)?,
+                ["off"] => node.set_wol_auto(id, false)?,
+                [mac] => {
+                    let mac =
+                        parse_mac(mac).context("usage: wol <id-prefix> [on|off|<address>]")?;
+                    node.set_wol_mac(id, mac)?;
+                }
+                _ => bail!("usage: wol <id-prefix> [on|off|<address>]"),
+            }
+            let status = node.wol(id)?;
+            let mac = status.mac.map_or("address unknown".into(), format_mac);
+            let auto = if status.auto { "on" } else { "off" };
+            say!(
+                out,
+                "wake-on-LAN of {}: {mac}, automatic {auto}",
+                id.short()
+            );
         }
         ("view", [prefix, "on", number, what @ ..]) => view(svc, prefix, number, what)?,
         ("unview", [number]) => node.unview(&screen_number(&node.screens().0, number)?)?,

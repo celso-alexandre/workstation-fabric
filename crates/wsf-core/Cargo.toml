@@ -16,6 +16,7 @@ lan-only = []
 [dependencies]
 bytes = "1.12.2"
 gethostname = "1.1.0"
+if-addrs = "0.15.0"
 mdns-sd = "0.23.0"
 opus-pure = "0.2.6"
 # Images on the shared clipboard, a peer's included (D75); already in the

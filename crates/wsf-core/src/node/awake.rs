@@ -70,10 +70,13 @@ impl Node {
         }
     }
 
-    /// Asks `id` to turn its display on. Only ever because a user asked.
+    /// Asks `id` to turn its display on, or starts its computer if it is not connected.
+    /// Only ever because a user asked.
     pub async fn wake(&self, id: DeviceId) -> Result<()> {
         let session = self.inner.lock().sessions.get(&id).cloned();
-        let session = session.ok_or(Error::NotConnected(id))?;
+        let Some(session) = session else {
+            return self.inner.rouse(id);
+        };
         if !awake_supported(session.hello.protocol_minor) {
             return Err(Error::Config(
                 "its version of Workstation Fabric cannot be woken; update it first".into(),

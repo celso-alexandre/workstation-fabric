@@ -33,6 +33,9 @@ It ran on one Windows PC, not yet between two computers, in a call app or on a M
 - With `WSF_LOCAL_SHORTCUTS=1` in the environment of the service, shortcuts of a Wayland
   desktop, such as Alt+Tab, stay on this computer while a peer is controlled through its
   picture.
+- Wake-on-LAN: `wake`, and **Wake** in the app, start the computer of a peer that is not
+  connected, and with `wol <id-prefix> on` so do `view` and `listen`. Its hardware address
+  is learned while it is connected, or given with `wol <id-prefix> <address>`.
 
 ### Fixed
 

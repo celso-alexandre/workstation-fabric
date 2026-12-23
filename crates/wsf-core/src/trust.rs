@@ -54,6 +54,12 @@ pub struct PairedPeer {
     /// first: none.
     #[serde(default)]
     pub bar_percent: u16,
+    /// Its hardware address, for starting its computer.
+    #[serde(default)]
+    pub wol_mac: Option<[u8; 6]>,
+    /// Its computer is started without a question when something of it is asked for.
+    #[serde(default)]
+    pub wol_auto: bool,
     /// This peer may turn this device's camera on and see it.
     #[serde(default)]
     pub allow_camera: bool,
@@ -82,6 +88,8 @@ impl PairedPeer {
             allow_files: false,
             allow_awake: false,
             bar_percent: 0,
+            wol_mac: None,
+            wol_auto: false,
             allow_camera: false,
         }
     }
@@ -265,6 +273,24 @@ impl TrustStore {
             self.save()?;
         }
         Ok(())
+    }
+
+    /// Changes what is given and saves if that is new. Returns whether the peer is paired.
+    pub fn set_wol(
+        &mut self,
+        id: DeviceId,
+        mac: Option<[u8; 6]>,
+        auto: Option<bool>,
+    ) -> Result<bool> {
+        let Some(peer) = self.peers.iter_mut().find(|p| p.id == id) else {
+            return Ok(false);
+        };
+        let now = (mac.or(peer.wol_mac), auto.unwrap_or(peer.wol_auto));
+        if now != (peer.wol_mac, peer.wol_auto) {
+            (peer.wol_mac, peer.wol_auto) = now;
+            self.save()?;
+        }
+        Ok(true)
     }
 
     pub fn resolve_prefix(&self, prefix: &str) -> Result<DeviceId> {

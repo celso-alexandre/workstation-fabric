@@ -35,7 +35,8 @@ pub use identity::{DeviceId, Identity};
 pub use node::{
     AudioRole, AudioStats, AudioStatus, Clipboard, ContextStatus, ContextsStatus, ControlRole,
     DEFAULT_PORT, DisplayRole, DisplayState, DisplayStats, DisplayStatus, FilesStatus, Node,
-    NodeConfig, NodeEvent, PeerStatus, SessionInfo, Timeouts, device_name,
+    NodeConfig, NodeEvent, PeerStatus, SessionInfo, Timeouts, WolStatus, device_name, format_mac,
+    parse_mac,
 };
 pub use pairing::PendingPairing;
 pub use platform::PlatformInfo;

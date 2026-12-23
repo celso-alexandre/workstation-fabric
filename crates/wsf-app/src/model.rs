@@ -3520,9 +3520,11 @@ fn files_permission(snapshot: &Snapshot, peer: &PeerInfo) -> PermissionRow {
 /// The permission `awake`.
 const STAY_AWAKE: &str = "Stay awake together";
 
-/// Why "Wake" is off for `peer`, or `None` when it is on.
+/// Why "Wake" is off for `peer`, or `None` when it is on: also for one that is not connected,
+/// if its computer can be started over the network.
 pub fn wake_block(peer: &PeerInfo) -> Option<&'static str> {
     match &peer.session {
+        None if peer.peer.wol_mac.is_some() => None,
         None => Some("The device is offline"),
         Some(s) if !wsf_core::protocol::awake_supported(s.protocol_minor) => {
             Some("Its version cannot be woken")
@@ -7170,6 +7172,11 @@ pub(crate) mod tests {
         assert_eq!(wake(&s, "Mac ·"), Some(format!("wake {id}")));
         assert_eq!(wake_block(&s.peers[1]), Some("The device is offline"));
         assert_eq!(wake(&s, "Linux ·"), None);
+        // Its computer can be started.
+        s.peers[1].peer.wol_mac = Some([0x30, 0xde, 0x4b, 0, 0, 1]);
+        assert_eq!(wake_block(&s.peers[1]), None);
+        let id = DeviceId([LINUX; 32]);
+        assert_eq!(wake(&s, "Linux ·"), Some(format!("wake {id}")));
     }
 
     #[test]
