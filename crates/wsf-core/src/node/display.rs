@@ -1,5 +1,6 @@
 //! Display streams: assignments, the request stream, the media connection
-//! and the threads of both ends. See PROTOCOL.md, "Display streams".
+//! and the threads of both ends. See PROTOCOL.md, "Display streams". A camera
+//! is streamed the same way, into a virtual camera instead of a window.
 //!
 //! Safety rules: whatever ends a stream, its capture and its window end with
 //! it, off the async threads. The viewer takes the projection away, which
@@ -14,12 +15,14 @@ use tokio::task::JoinSet;
 
 use super::input::send_frame;
 use super::*;
-use crate::kvm::ViewAssignment;
-use crate::protocol::{DisplayReject, DisplayReply, DisplayRequest, MediaOpen};
+use crate::CameraProblem;
+use crate::kvm::{CAMERA_SLOT, ViewAssignment};
+use crate::protocol::{DisplayReject, DisplayReply, DisplayRequest, MediaOpen, camera_supported};
 use crate::topology::{Action, Projection};
 use crate::video::{
     CodecCaps, DisplayMode, EncodedFrame, Feedback, Next, PlayStats, Receiver, Sender, SourceStats,
-    StreamStats, VideoSink, VideoSource, default_bitrate_kbps, monitor_mode, negotiate, play,
+    StreamStats, VideoSink, VideoSource, VirtualCameraState, default_bitrate_kbps, monitor_mode,
+    negotiate, play,
 };
 
 /// Streams of this device's displays, per peer and in total.
@@ -34,6 +37,9 @@ pub(super) const STEADY: Duration = Duration::from_secs(10);
 const PLAY_QUEUE: usize = 32;
 /// Shorter waits sleep: more precise than a condition variable on Windows.
 const SHORT_WAIT: Duration = Duration::from_millis(2);
+/// Plenty for one person in front of a camera at 1080p.
+const MAX_CAMERA_KBPS: u32 = 8_000;
+const OLD_CAMERA_PEER: &str = "the peer's version cannot share its camera";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -72,7 +78,7 @@ pub struct DisplayStatus {
     pub role: DisplayRole,
     pub target: DisplayTarget,
     /// Viewer: the local monitor that shows it. Source: the streamed screen,
-    /// once it is open.
+    /// once it is open. A camera has none.
     pub screen: Option<ScreenInfo>,
     pub state: DisplayState,
     pub config: Option<StreamConfig>,
@@ -94,9 +100,54 @@ impl std::fmt::Display for DisplayStats {
     }
 }
 
-/// An assignment and what its supervisor makes of it.
+/// What this device shows of a peer.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Showing {
+    pub(super) peer: DeviceId,
+    slot: u32,
+    target: DisplayTarget,
+    on: On,
+}
+
+/// Where it shows it.
+#[derive(Debug, Clone, Copy)]
+enum On {
+    /// Applies while a local screen has this position and size.
+    Monitor(ScreenInfo),
+    VirtualCamera,
+}
+
+impl From<ViewAssignment> for Showing {
+    fn from(view: ViewAssignment) -> Showing {
+        Showing {
+            peer: view.peer,
+            slot: view.slot,
+            target: view.target,
+            on: On::Monitor(view.monitor),
+        }
+    }
+}
+
+impl On {
+    fn monitor(&self) -> Option<&ScreenInfo> {
+        match self {
+            On::Monitor(monitor) => Some(monitor),
+            On::VirtualCamera => None,
+        }
+    }
+
+    fn same_place(&self, other: &On) -> bool {
+        match (self, other) {
+            (On::Monitor(a), On::Monitor(b)) => a.same_place(b),
+            (On::VirtualCamera, On::VirtualCamera) => true,
+            _ => false,
+        }
+    }
+}
+
+/// What this device shows and what its supervisor makes of it.
 pub(super) struct View {
-    assignment: ViewAssignment,
+    showing: Showing,
     wake: Arc<Notify>,
     /// Ends it for good; taken once it was told to.
     cancel: Option<oneshot::Sender<&'static str>>,
@@ -127,6 +178,7 @@ fn needed(target: &DisplayTarget) -> Capability {
     match target {
         DisplayTarget::Virtual(_) => Capability::Extend,
         DisplayTarget::Screen(_) => Capability::View,
+        DisplayTarget::Camera => Capability::Camera,
     }
 }
 
@@ -143,8 +195,8 @@ impl State {
         }
     }
 
-    fn end_views(&mut self, why: &'static str, which: impl Fn(&ViewAssignment) -> bool) {
-        for view in self.views.values_mut().filter(|v| which(&v.assignment)) {
+    fn end_views(&mut self, why: &'static str, which: impl Fn(&Showing) -> bool) {
+        for view in self.views.values_mut().filter(|v| which(&v.showing)) {
             tell(&mut view.cancel, why);
         }
     }
@@ -160,8 +212,8 @@ impl State {
         self.end_sources(reason, |s| peer.is_none_or(|p| p == s.peer));
     }
 
-    pub(super) fn wake_views(&self, which: impl Fn(&ViewAssignment) -> bool) {
-        for view in self.views.values().filter(|v| which(&v.assignment)) {
+    pub(super) fn wake_views(&self, which: impl Fn(&Showing) -> bool) {
+        for view in self.views.values().filter(|v| which(&v.showing)) {
             view.wake.notify_one();
         }
     }
@@ -209,8 +261,52 @@ impl Node {
         self.inner.unview(monitor)
     }
 
-    /// Displays of peers shown here, then displays of this device shown by
-    /// peers.
+    /// Feeds the camera of `peer` to the virtual camera of this device
+    /// whenever the peer is there, instead of the one it gets now. Not stored:
+    /// a restart does not turn a camera on.
+    pub fn use_camera(&self, peer: DeviceId) -> Result<()> {
+        if !self.inner.can_use_camera {
+            return Err(Error::Unsupported("using cameras of peers".into()));
+        }
+        let mut st = self.inner.lock();
+        if !st.trust.contains(peer) {
+            return Err(Error::UnknownDevice(peer.to_string()));
+        }
+        let showing = Showing {
+            peer,
+            slot: CAMERA_SLOT,
+            target: DisplayTarget::Camera,
+            on: On::VirtualCamera,
+        };
+        st.end_views("replaced", |v| v.on.same_place(&showing.on));
+        self.inner.start_view(&mut st, showing);
+        Ok(())
+    }
+
+    /// Stops using the camera of a peer, which turns it off.
+    pub fn stop_camera(&self) -> Result<()> {
+        let mut st = self.inner.lock();
+        let used = |v: &View| v.cancel.is_some() && v.showing.on.same_place(&On::VirtualCamera);
+        if !st.views.values().any(used) {
+            return Err(Error::Config("no camera of a peer is used here".into()));
+        }
+        st.end_views("stopped", |v| v.on.same_place(&On::VirtualCamera));
+        Ok(())
+    }
+
+    /// Whether cameras of peers can feed a virtual camera here.
+    pub fn virtual_camera(&self) -> VirtualCameraState {
+        let camera = lock(&self.inner.virtual_camera).clone();
+        camera.map(|c| c.state()).unwrap_or_default()
+    }
+
+    /// Whether peers may use this device's camera, if it has one.
+    pub fn can_share_camera(&self) -> bool {
+        self.inner.can_share_camera
+    }
+
+    /// Displays and the camera of peers shown here, then those of this device
+    /// shown by peers.
     pub fn displays(&self) -> Vec<DisplayStatus> {
         let mut list = Vec::new();
         let mut viewing = Vec::new();
@@ -218,10 +314,10 @@ impl Node {
         let st = self.inner.lock();
         for v in st.views.values() {
             list.push(DisplayStatus {
-                peer: v.assignment.peer,
+                peer: v.showing.peer,
                 role: DisplayRole::Viewer,
-                target: v.assignment.target,
-                screen: Some(v.assignment.monitor),
+                target: v.showing.target,
+                screen: v.showing.on.monitor().copied(),
                 state: match v.cancel {
                     Some(_) => v.state.clone(),
                     None => DisplayState::Ending,
@@ -276,13 +372,17 @@ impl Inner {
         if matches!(target, DisplayTarget::Virtual(mode) if !mode.is_valid()) {
             return Err(Error::Config("display mode out of range".into()));
         }
+        if target == DisplayTarget::Camera {
+            return Err(Error::Config("a screen cannot show a camera".into()));
+        }
         let mut st = self.lock();
         if !st.trust.contains(peer) {
             return Err(Error::UnknownDevice(peer.to_string()));
         }
         let view = st.layout.view(peer, monitor, target)?;
-        st.end_views("replaced", |v| v.monitor.same_place(&monitor));
-        self.start_view(&mut st, view);
+        let showing = Showing::from(view);
+        st.end_views("replaced", |v| v.on.same_place(&showing.on));
+        self.start_view(&mut st, showing);
         Ok(())
     }
 
@@ -292,21 +392,25 @@ impl Inner {
         if !st.layout.unview(monitor)? {
             return Err(Error::Config("no display is shown on that screen".into()));
         }
-        st.end_views("stopped", |v| v.monitor.same_place(monitor));
+        st.end_views("stopped", |v| v.on.same_place(&On::Monitor(*monitor)));
         Ok(())
     }
 
     /// Starts the supervisor of an assignment. One for a device that is not
     /// paired any more stays unused.
-    pub(super) fn start_view(self: &Arc<Self>, st: &mut State, assignment: ViewAssignment) {
-        if st.closing || !self.can_view || !st.trust.contains(assignment.peer) {
+    pub(super) fn start_view(self: &Arc<Self>, st: &mut State, showing: Showing) {
+        let able = match showing.on {
+            On::Monitor(_) => self.can_view,
+            On::VirtualCamera => self.can_use_camera,
+        };
+        if st.closing || !able || !st.trust.contains(showing.peer) {
             return;
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let wake = Arc::new(Notify::new());
         let (cancel, cancelled) = oneshot::channel();
         let view = View {
-            assignment,
+            showing,
             wake: wake.clone(),
             cancel: Some(cancel),
             state: DisplayState::Opening,
@@ -314,7 +418,7 @@ impl Inner {
             projection: None,
         };
         st.views.insert(id, view);
-        let supervisor = supervise_view(self.clone(), id, assignment, wake, cancelled);
+        let supervisor = supervise_view(self.clone(), id, showing, wake, cancelled);
         self.rt.spawn(supervisor);
     }
 
@@ -361,6 +465,9 @@ impl Inner {
             let host = lock(&inner.display_host).take();
             let viewer = lock(&inner.display_viewer).take();
             drop((host, viewer));
+            let camera = lock(&inner.camera_host).take();
+            let virtual_camera = lock(&inner.virtual_camera).take();
+            drop((camera, virtual_camera));
             inner.close_audio();
         };
         let _ = self.rt.spawn_blocking(close).await;
@@ -491,12 +598,12 @@ struct Attempt {
     closed: bool,
 }
 
-/// Shows an assignment while the peer and the monitor are there, and tries
-/// again after every end.
+/// Shows something of a peer while the peer and the monitor are there, and
+/// tries again after every end.
 async fn supervise_view(
     inner: Arc<Inner>,
     id: u64,
-    view: ViewAssignment,
+    view: Showing,
     wake: Arc<Notify>,
     mut cancelled: oneshot::Receiver<&'static str>,
 ) {
@@ -511,14 +618,15 @@ async fn supervise_view(
             id: view.peer,
             role: DisplayRole::Viewer,
             stream,
+            target: view.target,
             reason,
         });
     };
-    // What this one replaces on the monitor closes its window first.
+    // What this one replaces in its place ends first.
     inner
         .once(|st| {
             let mut older = st.views.range(..id);
-            !older.any(|(_, v)| v.assignment.monitor.same_place(&view.monitor))
+            !older.any(|(_, v)| v.showing.on.same_place(&view.on))
         })
         .await;
     let t = &inner.timeouts;
@@ -527,16 +635,32 @@ async fn supervise_view(
     let last = loop {
         let ready = {
             let st = inner.lock();
-            let session = st.sessions.get(&view.peer).map(|s| s.conn.clone());
-            match (session, st.local_screen(&view.monitor)) {
+            let session = st.sessions.get(&view.peer);
+            match (session, view.on) {
                 (None, _) => Err("not connected"),
-                (_, None) => Err("the local screen is gone"),
-                (Some(session), Some(monitor)) => Ok((session, monitor)),
+                (Some(s), On::VirtualCamera) if !camera_supported(s.hello.protocol_minor) => {
+                    Err(OLD_CAMERA_PEER)
+                }
+                (Some(s), On::VirtualCamera) => Ok((s.conn.clone(), On::VirtualCamera)),
+                (Some(s), On::Monitor(monitor)) => match st.local_screen(&monitor) {
+                    Some(monitor) => Ok((s.conn.clone(), On::Monitor(monitor))),
+                    None => Err("the local screen is gone"),
+                },
             }
         };
-        let (session, monitor) = match ready {
+        let (session, on) = match ready {
             Ok(ready) => ready,
             Err(why) => {
+                if why == OLD_CAMERA_PEER && reported != why {
+                    report(&Attempt {
+                        stream: 0,
+                        ran: None,
+                        reason: why.into(),
+                        cancelled: false,
+                        closed: false,
+                    });
+                    reported = why.into();
+                }
                 inner.update_view(id, |v| v.state = DisplayState::Waiting(why.into()));
                 select! {
                     () = wake.notified() => continue,
@@ -545,12 +669,12 @@ async fn supervise_view(
             }
         };
         inner.update_view(id, |v| v.state = DisplayState::Opening);
-        let attempt = show(&inner, id, &view, session, monitor, &wake, &mut cancelled).await;
+        let attempt = show(&inner, id, &view, session, on, &wake, &mut cancelled).await;
         if attempt.cancelled {
             break attempt;
         }
-        if attempt.closed {
-            if let Err(e) = inner.unview(&view.monitor) {
+        if let (true, On::Monitor(monitor)) = (attempt.closed, view.on) {
+            if let Err(e) = inner.unview(&monitor) {
                 warn!("cannot forget a closed display: {e}");
             }
             break attempt;
@@ -621,10 +745,24 @@ impl<T: serde::de::DeserializeOwned + Send + 'static> Replies<T> {
     }
 }
 
+/// The words for a refused request.
+fn refused(target: &DisplayTarget, reason: DisplayReject) -> String {
+    let why = match (target, reason) {
+        (DisplayTarget::Camera, DisplayReject::TooMany) => "another device uses its camera",
+        (_, DisplayReject::CameraBusy) => "another program there is using its camera",
+        (_, DisplayReject::CameraBlocked) => {
+            "its privacy settings block the camera, or its screen asks about it"
+        }
+        (DisplayTarget::Camera, DisplayReject::Failed) => "its camera cannot be opened",
+        _ => return format!("refused: {reason}"),
+    };
+    format!("refused: {why}")
+}
+
 /// Asks the source for a display and waits for its media connection.
 async fn request(
     inner: &Arc<Inner>,
-    view: &ViewAssignment,
+    view: &Showing,
     stream: u32,
     session: quinn::Connection,
 ) -> Result<Granted, String> {
@@ -632,12 +770,20 @@ async fn request(
     let key = (view.peer, stream);
     inner.lock().pending_media.insert(key, tx);
     let adapter = inner.clone();
-    let probe = move || {
-        let viewer = lock(&adapter.display_viewer).clone();
-        viewer.map(|v| v.decoders()).unwrap_or_default()
+    let on = view.on;
+    let probe = move || match on {
+        On::Monitor(_) => {
+            let viewer = lock(&adapter.display_viewer).clone();
+            Ok(viewer.map(|v| v.decoders()).unwrap_or_default())
+        }
+        On::VirtualCamera => match lock(&adapter.virtual_camera).clone() {
+            Some(camera) => camera.check().map(|()| camera.decoders()),
+            None => Ok(Vec::new()),
+        },
     };
     let decoders = inner.rt.spawn_blocking(probe).await;
-    let decoders: Vec<CodecCaps> = decoders.map_err(|e| e.to_string())?;
+    let decoders: Result<Vec<CodecCaps>> = decoders.map_err(|e| e.to_string())?;
+    let decoders = decoders.map_err(|e| e.to_string())?;
     let open = StreamOpen::Display(DisplayRequest {
         stream,
         slot: view.slot,
@@ -655,7 +801,7 @@ async fn request(
     let (request, mut replies, reply) = answer.map_err(|e| e.to_string())?;
     let (config, mut screen) = match reply {
         Some(DisplayReply::Accepted { config, screen }) => (config, screen),
-        Some(DisplayReply::Rejected { reason }) => return Err(format!("refused: {reason}")),
+        Some(DisplayReply::Rejected { reason }) => return Err(refused(&view.target, reason)),
         Some(DisplayReply::Ended { reason }) => return Err(format!("ended by peer: {reason}")),
         Some(reply) => return Err(format!("unexpected reply {reply:?}")),
         None => return Err(NO_REPLY.into()),
@@ -709,9 +855,9 @@ enum ViewEnd {
 async fn show(
     inner: &Arc<Inner>,
     id: u64,
-    view: &ViewAssignment,
+    view: &Showing,
     session: quinn::Connection,
-    monitor: ScreenInfo,
+    on: On,
     wake: &Notify,
     cancelled: &mut oneshot::Receiver<&'static str>,
 ) -> Attempt {
@@ -754,9 +900,17 @@ async fn show(
     let (name, bar) = known.map_or((String::new(), 0), |p| (p.name, p.bar_percent));
     let adapter = inner.clone();
     let open = move || {
+        let stopped = || Error::Closed("node stopped".into());
+        let monitor = match on {
+            On::Monitor(monitor) => monitor,
+            On::VirtualCamera => {
+                let camera = lock(&adapter.virtual_camera).clone();
+                return camera.ok_or_else(stopped)?.open(&config);
+            }
+        };
         let _one = lock(&adapter.opening);
         let viewer = lock(&adapter.display_viewer).clone();
-        let viewer = viewer.ok_or_else(|| Error::Closed("node stopped".into()))?;
+        let viewer = viewer.ok_or_else(stopped)?;
         viewer.open_with_bar(&config, &monitor, &name, bar)
     };
     // Not interrupted by an end, so that the window closes before the next
@@ -797,11 +951,12 @@ async fn show(
         target: view.target,
     });
 
-    let mut projection = Projection {
-        monitor,
+    // A camera has none.
+    let mut projection = on.monitor().map(|monitor| Projection {
+        monitor: *monitor,
         peer,
         screen,
-    };
+    });
     let mut projected = false;
     let mut last_heard = Duration::ZERO;
     let end = loop {
@@ -813,16 +968,19 @@ async fn show(
             biased;
             why = &mut *cancelled => break ViewEnd::Cancelled(why.unwrap_or("stopped")),
             () = wake.notified() => {
-                if inner.lock().local_screen(&monitor).is_none() {
+                let gone = |monitor| inner.lock().local_screen(monitor).is_none();
+                if on.monitor().is_some_and(gone) {
                     break ViewEnd::Other("the local screen is gone".into());
                 }
             }
             reply = replies.next() => match reply {
                 Some(DisplayReply::Stats(stats)) => *lock(&viewing.source) = stats,
                 Some(DisplayReply::Screen(screen)) if screen.is_valid() => {
-                    projection.screen = screen;
+                    if let Some(projection) = &mut projection {
+                        projection.screen = screen;
+                    }
                     if projected {
-                        inner.update_view(id, |v| v.projection = Some(projection));
+                        inner.update_view(id, |v| v.projection = projection);
                     }
                 }
                 Some(DisplayReply::Ended { reason }) => {
@@ -870,7 +1028,7 @@ async fn show(
         };
         if arrived && !projected {
             projected = true;
-            inner.update_view(id, |v| v.projection = Some(projection));
+            inner.update_view(id, |v| v.projection = projection);
         }
         if let Some(feedback) = feedback
             && let Some(max) = media.max_datagram_size()
@@ -1069,8 +1227,8 @@ impl Drop for SourceEntry {
     }
 }
 
-/// An open display.
-type Opened = (StreamConfig, ScreenInfo, Box<dyn VideoSource>);
+/// An open display with its screen, or the open camera.
+type Opened = (StreamConfig, Option<ScreenInfo>, Box<dyn VideoSource>);
 
 /// Names a virtual display to the OS: the same one for the same viewer and
 /// slot.
@@ -1116,6 +1274,7 @@ impl Inner {
         let able = match request.target {
             DisplayTarget::Virtual(_) => self.can_extend,
             DisplayTarget::Screen(_) => self.can_stream,
+            DisplayTarget::Camera => self.can_share_camera,
         };
         if !able || st.closing {
             return Err(DisplayReject::Unsupported);
@@ -1128,11 +1287,15 @@ impl Inner {
         if of_peer >= MAX_STREAMS_PER_PEER || st.sources.len() >= MAX_STREAMS {
             return Err(DisplayReject::TooMany);
         }
+        let camera = |s: &Source| s.target == DisplayTarget::Camera;
+        if request.target == DisplayTarget::Camera && st.sources.values().any(camera) {
+            return Err(DisplayReject::TooMany);
+        }
         match &mut request.target {
             DisplayTarget::Virtual(mode) if !mode.is_valid() => {
                 return Err(DisplayReject::Unsupported);
             }
-            DisplayTarget::Virtual(_) => {}
+            DisplayTarget::Virtual(_) | DisplayTarget::Camera => {}
             DisplayTarget::Screen(screen) => {
                 *screen =
                     current_screen(&st.local_screens, screen).ok_or(DisplayReject::NoSuchScreen)?;
@@ -1162,6 +1325,9 @@ impl Inner {
         let decoders = request.decoders.iter().take(MAX_DECODERS);
         let decoders: Vec<CodecCaps> = decoders.copied().collect();
         self.rt.spawn_blocking(move || {
+            if target == DisplayTarget::Camera {
+                return inner.open_camera(peer, &decoders);
+            }
             let mut host = lock(&inner.display_host);
             let host = host.as_mut().ok_or(DisplayReject::Unsupported)?;
             let failed = |e: Error| {
@@ -1171,19 +1337,51 @@ impl Inner {
             let mode = match target {
                 DisplayTarget::Virtual(mode) => mode,
                 DisplayTarget::Screen(screen) => host.mode(&screen).map_err(failed)?,
+                DisplayTarget::Camera => return Err(DisplayReject::Unsupported),
             };
-            let (codec, chroma) = negotiate(&host.encoders(), &decoders, &mode)
-                .ok_or(DisplayReject::NoCommonCodec)?;
-            let config = StreamConfig {
-                codec,
-                chroma,
-                mode,
-                max_bitrate_kbps: default_bitrate_kbps(&mode, chroma),
-            };
+            let config = stream_config(&host.encoders(), &decoders, mode)?;
             let (screen, source) = host.open(&target, &config, key).map_err(failed)?;
-            Ok((config, screen, source))
+            Ok((config, Some(screen), source))
         })
     }
+
+    /// Turns the camera on. Called on a blocking thread.
+    fn open_camera(&self, peer: DeviceId, decoders: &[CodecCaps]) -> Result<Opened, DisplayReject> {
+        let mut host = lock(&self.camera_host);
+        let host = host.as_mut().ok_or(DisplayReject::Unsupported)?;
+        let failed = |e: Error| {
+            warn!(peer = %peer.short(), "cannot open the camera: {e}");
+            match e {
+                Error::Camera { problem, .. } => match problem {
+                    CameraProblem::Busy => DisplayReject::CameraBusy,
+                    CameraProblem::Blocked => DisplayReject::CameraBlocked,
+                    CameraProblem::Other => DisplayReject::Failed,
+                },
+                _ => DisplayReject::Failed,
+            }
+        };
+        let mode = host.mode().map_err(failed)?;
+        let mode = mode.ok_or(DisplayReject::NoCamera)?;
+        let mut config = stream_config(&host.encoders(), decoders, mode)?;
+        config.max_bitrate_kbps = config.max_bitrate_kbps.min(MAX_CAMERA_KBPS);
+        let source = host.open(&config).map_err(failed)?;
+        Ok((config, None, source))
+    }
+}
+
+fn stream_config(
+    encoders: &[CodecCaps],
+    decoders: &[CodecCaps],
+    mode: DisplayMode,
+) -> Result<StreamConfig, DisplayReject> {
+    let common = negotiate(encoders, decoders, &mode);
+    let (codec, chroma) = common.ok_or(DisplayReject::NoCommonCodec)?;
+    Ok(StreamConfig {
+        codec,
+        chroma,
+        mode,
+        max_bitrate_kbps: default_bitrate_kbps(&mode, chroma),
+    })
 }
 
 /// Dials the media connection of `stream` to where the session comes from.
@@ -1278,7 +1476,16 @@ pub(super) async fn serve(
     entry.stream = Some(stream.clone());
     entry.update(|s| {
         s.stream = Some(stream.clone());
-        s.screen = Some(screen);
+        s.screen = screen;
+    });
+    // On the wire a camera has a screen as well, of the size of its pictures.
+    let screen = screen.unwrap_or(ScreenInfo {
+        x: 0,
+        y: 0,
+        width: config.mode.width,
+        height: config.mode.height,
+        scale_milli: 1000,
+        primary: false,
     });
     info!(peer = %peer.short(), stream = request.stream, ?config, "display started (source)");
     inner.emit(NodeEvent::DisplayStarted {
@@ -1372,6 +1579,7 @@ pub(super) async fn serve(
         id: peer,
         role: DisplayRole::Source,
         stream: request.stream,
+        target: request.target,
         reason,
     });
 }

@@ -20,7 +20,9 @@ use wsf_core::control::{
 };
 use wsf_core::kvm::Ownership;
 use wsf_core::protocol::ScreenInfo;
-use wsf_core::video::{DisplayHost, DisplayViewer, SyntheticHost, SyntheticViewer};
+use wsf_core::video::{
+    CameraHost, DisplayHost, DisplayViewer, SyntheticHost, SyntheticViewer, VirtualCamera,
+};
 use wsf_core::{
     ControlRole, DEFAULT_PORT, DeviceId, DisplayState, Identity, Node, NodeConfig, NodeEvent,
     TrustStore, discovery, lock_home,
@@ -432,6 +434,7 @@ async fn serve(
         .inspect_err(|e| println!("the clipboard cannot be shared: {e}"))
         .ok();
     let audio_host = audio_host(args.test_audio);
+    let (camera_host, virtual_camera) = camera_adapters();
     let mut running = Running {
         capture: false,
         inject: injector.is_some(),
@@ -440,6 +443,7 @@ async fn serve(
         clipboard: clipboard.is_some(),
         discovery: settings.discovery,
         audio: audio_host.is_some(),
+        camera: camera_host.is_some(),
     };
     let displays = running.display_host || running.display_viewer;
     let needs_screens = settings.kvm || running.inject || displays;
@@ -451,6 +455,8 @@ async fn serve(
         injector,
         display_host,
         display_viewer,
+        camera_host,
+        virtual_camera,
         clipboard,
         audio_host,
         // Touches nothing until an action runs or `monitors` asks.
@@ -701,6 +707,19 @@ fn display_adapters(home: &Path, test: bool) -> DisplayAdapters {
     let viewer = wsf_platform::display_viewer()
         .inspect_err(|e| println!("this device cannot show displays of peers: {e}"));
     (host.ok(), viewer.ok())
+}
+
+type CameraAdapters = (Option<Box<dyn CameraHost>>, Option<Box<dyn VirtualCamera>>);
+
+/// The two ends of sharing a camera, or a line for each that is missing. The
+/// real ones also with `--test-display`: they do nothing until a camera is
+/// used.
+fn camera_adapters() -> CameraAdapters {
+    let host = wsf_platform::camera_host()
+        .inspect_err(|e| println!("peers cannot use this device's camera: {e}"));
+    let camera = wsf_platform::virtual_camera()
+        .inspect_err(|e| println!("this device cannot use cameras of peers: {e}"));
+    (host.ok(), camera.ok())
 }
 
 /// Announces this device's screens and re-reads them periodically. `test`: a

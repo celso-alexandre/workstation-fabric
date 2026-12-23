@@ -536,6 +536,9 @@ pub const MAX_LISTENS: usize = 16;
 pub const MAX_PLACEMENTS: usize = 4;
 /// Local monitors that show a peer.
 pub const MAX_VIEWS: usize = 16;
+/// The [`DisplayRequest::slot`](crate::protocol::DisplayRequest::slot) of a
+/// camera, which no assignment gets.
+pub const CAMERA_SLOT: u32 = u32::MAX;
 /// Key maps, one per peer.
 pub const MAX_KEYMAPS: usize = 64;
 
@@ -553,12 +556,15 @@ pub struct Setup {
 }
 
 impl Setup {
-    /// Bounds a setup from a file that may have been edited by hand: at most
+    /// Bounds a setup from a file that may have been edited by hand: no camera
+    /// among the views, because one must never turn on by itself, at most
     /// [`MAX_PLACEMENTS`], [`MAX_VIEWS`] and [`MAX_KEYMAPS`], no empty key
     /// maps, one listen per peer and source (the first), at most
     /// [`MAX_LISTENS`], volumes up to 100.
     pub fn normalize(&mut self) {
         self.peers.truncate(MAX_PLACEMENTS);
+        let display = |v: &ViewAssignment| v.target != DisplayTarget::Camera;
+        self.views.retain(|v| display(v) && v.slot != CAMERA_SLOT);
         self.views.truncate(MAX_VIEWS);
         // Left empty by names that were skipped.
         self.keys.retain(|k| !k.map.is_empty());

@@ -72,6 +72,7 @@ this one, and `deny` takes it back at once:
 | `extend` | Add virtual displays and view them |
 | `clipboard` | Share the clipboard, while it allows this device too |
 | `audio`, `microphone` | Hear this device's sound or its microphone |
+| `camera` | Turn this device's camera on and see through it |
 | `files` | Send files here |
 | `contexts` | Switch contexts here |
 | `awake` | Keep this device from locking by inactivity while it is in use, and know when this one is, while it allows this device too |
@@ -139,7 +140,19 @@ After `allow <id-prefix> audio` or `microphone` on the device to be heard, type
 lists the sounds, and `volume <id-prefix> 50`, `mute <id-prefix>` and `unlisten
 <id-prefix>` change them. `listen <id-prefix> microphone virtual-mic` plays it on
 a virtual microphone that other apps can pick, on Linux and macOS. On a Mac,
-install that microphone from the app's Sound page first.
+install that microphone from the app's "Sound and camera" page first.
+
+## Camera
+
+After `allow <id-prefix> camera` on the device with the camera, type `camera
+<id-prefix>` on the other. The camera turns on, and its picture goes to the OBS
+Virtual Camera, which call apps can pick. That one comes with OBS Studio: install it,
+open it, click Start Virtual Camera and then Stop Virtual Camera, and close it. On a
+Mac also allow its camera extension in System Settings.
+
+`camera off` turns the camera off. A restart does too: it is not stored. One camera is
+used at a time, and a device gives its camera to one other device at a time. `displays`
+says whether it runs, or why it waits. Linux can do neither yet.
 
 ## Files
 

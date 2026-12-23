@@ -56,19 +56,32 @@ pub struct Picture {
 unsafe impl Send for Picture {}
 
 #[derive(Default)]
-struct State {
-    newest: Option<Captured<Picture>>,
-    /// Why ScreenCaptureKit ended the stream.
-    stopped: Option<String>,
+pub(super) struct State {
+    pub newest: Option<Captured<Picture>>,
+    /// Why macOS ended the stream.
+    pub stopped: Option<String>,
 }
 
 #[derive(Default)]
-struct Slot {
+pub(super) struct Slot {
     state: Mutex<State>,
     changed: Condvar,
 }
 
 impl Slot {
+    /// Releases the picture that nobody took.
+    pub fn put(&self, picture: Captured<Picture>) {
+        self.lock().newest = Some(picture);
+        self.changed.notify_one();
+    }
+
+    /// Waits for a picture or the end.
+    pub fn wait(&self, timeout: Duration) -> MutexGuard<'_, State> {
+        let nothing = |state: &mut State| state.newest.is_none() && state.stopped.is_none();
+        let waited = (self.changed).wait_timeout_while(self.lock(), timeout, nothing);
+        waited.unwrap_or_else(|e| e.into_inner()).0
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -89,10 +102,7 @@ define_class!(
                 return;
             }
             if let Some(picture) = picture(sample) {
-                let slot = self.ivars();
-                // Releases the one that nobody took.
-                slot.lock().newest = Some(picture);
-                slot.changed.notify_one();
+                self.ivars().put(picture);
             }
         }
     }
@@ -117,6 +127,13 @@ fn picture(sample: &CMSampleBuffer) -> Option<Captured<Picture>> {
     if status != SCFrameStatus::Complete && status != SCFrameStatus::Started {
         return None;
     }
+    let picture = arrived(sample)?;
+    tag(&picture.frame.buffer);
+    Some(picture)
+}
+
+/// The picture of a sample that has one.
+pub(super) fn arrived(sample: &CMSampleBuffer) -> Option<Captured<Picture>> {
     // SAFETY: plain getters of a valid sample, and the clock of the host.
     let (buffer, age) = unsafe {
         let age = CMClock::host_time_clock().time().seconds()
@@ -126,7 +143,6 @@ fn picture(sample: &CMSampleBuffer) -> Option<Captured<Picture>> {
     let now = Instant::now();
     let age = Duration::try_from_secs_f64(age).unwrap_or_default();
     let presented = now.checked_sub(age).unwrap_or(now);
-    tag(&buffer);
     Some(Captured {
         frame: Picture {
             buffer,
@@ -171,7 +187,7 @@ pub(super) fn tag(buffer: &CVPixelBuffer) {
     }
 }
 
-fn describe(error: &NSError) -> String {
+pub(super) fn describe(error: &NSError) -> String {
     format!("{} ({})", error.localizedDescription(), error.code())
 }
 
@@ -355,12 +371,7 @@ impl Capture for ScreenCapture {
     }
 
     fn next_frame(&mut self, timeout: Duration) -> Result<Option<Captured<Picture>>> {
-        let nothing = |state: &mut State| state.newest.is_none() && state.stopped.is_none();
-        let (mut state, _) = self
-            .slot
-            .changed
-            .wait_timeout_while(self.slot.lock(), timeout, nothing)
-            .unwrap_or_else(|e| e.into_inner());
+        let mut state = self.slot.wait(timeout);
         match &state.stopped {
             Some(why) => Err(failed("macOS ended it", why)),
             None => Ok(state.newest.take()),

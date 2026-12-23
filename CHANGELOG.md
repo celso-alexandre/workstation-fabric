@@ -6,8 +6,19 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
+Use the webcam of one computer in a call on another. Install this version on both.
+It ran on one Windows PC, not yet between two computers, in a call app or on a Mac.
+
 ### Added
 
+- **Camera** on the page that is now called **Sound and camera**, and in the tray: turns
+  on the webcam of another computer and feeds it to the OBS Virtual Camera of this one,
+  which call apps such as Slack and Zoom can pick. It needs OBS Studio, a free program,
+  on the computer with the call; the page says how to set it up once. Windows and macOS.
+- A permission for it, "Use this PC's camera", off until you allow it. The webcam is on
+  only while the switch on the other computer is on, and the switch goes back to off when
+  the program restarts.
+- A Guide topic for a webcam in a call on the other computer.
 - `bar <id-prefix> on` gives the pictures of a device a bar on Wayland, at the top behind a
   thin tab, to minimize, restore and close them. Restored, a picture is a normal window;
   maximizing it covers the monitor again. Closing it ends the display, as `unview` does.

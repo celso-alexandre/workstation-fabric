@@ -66,7 +66,7 @@ Windows PC, key maps, locking, pairing and reconnection.
 - The Linux virtual microphone: the PipeWire source on a desktop with call apps
   (D55). The macOS one (D56) worked in a Slack huddle on 2026-12-22; its Update
   and Remove, other call apps and long calls have not been tried.
-- The tray's sound entries: never clicked. The Sound page was used on both the
+- The tray's sound entries: never clicked. The Sound page (now "Sound and camera") was used on both the
   PC and the Mac on 2026-12-22.
 - Contexts between two machines (D58 to D60): save, switch, rename and
   delete across devices, the clipboard pause.
@@ -95,6 +95,9 @@ Windows PC, key maps, locking, pairing and reconnection.
   never ran, nor 0.57's Lua dispatch), placement on a real KDE Plasma.
 - Media keys (D69) on every OS: captured on Windows and macOS, performed on
   Windows, macOS and Linux.
+
+- Cameras (D87): between two machines, in any call app, with another webcam than the
+  C920 of the test PC, and everything on a Mac: see "Cameras" below.
 
 ## Linux in virtual machines (2026-12-22)
 
@@ -187,6 +190,44 @@ part of `wsf`:
 
 Not known: whether macOS lists no screen while its displays sleep, and how macOS 27
 treats typed passwords.
+
+## Cameras (2026-12-22)
+
+Built: `camera`, the permission `camera`, protocol minor version 6, the adapters of
+Windows and macOS, the app's rows, tray entries and Guide topic (D87).
+
+Two `wsf` programs on the test PC, both on 127.0.0.1: the webcam (Logitech C920) of one
+fed the OBS Virtual Camera (OBS Studio 33.0.3) of the other, which a hidden Chromium
+read. The state of the webcam is the power state of its USB device, read by a separate
+program.
+
+| Check | Observed |
+|---|---|
+| What the browser got | 1920x1080, upright, not mirrored, natural colors in the one still that was looked at; 22 to 29 new pictures a second over several runs, of about 30 that were fed: the camera of OBS reads at a rhythm of its own and misses some |
+| Without the permission | The webcam stayed off |
+| After `allow` | On 0.6 s later |
+| `camera off`, `deny` | Off 0.4 s later |
+| The receiving program killed | Off 8.4 s later, when the connection timed out; still off after the program was started again |
+| The cameras that Media Foundation lists | Only the webcam, not the one of OBS |
+| Encoded pictures from a camera of 30 a second | 42 a second at first: late ones were filled with repeats. Since the capture waits for the next picture, 30.3 and 30.5 |
+
+The interface of OBS, looked at with programs of its own before that:
+
+| Fed with | Chromium read | A red block |
+|---|---|---|
+| Nothing, OBS's own camera never started on this PC | An error: it could not start the camera | - |
+| 1920x1080 | 1920x1080, 29.0 new pictures a second | 181,0,0, right for BT.709 |
+| 1280x720 | 1280x720, 29.8 new pictures a second | 163,0,0: read as BT.601 |
+
+So the virtual camera always gets 1920x1080.
+
+| Item | Status | Evidence |
+|---|---|---|
+| Permission, teardown, one peer at a time, one camera at a time, retries, older peers, nothing stored | Done in simulation | Loopback tests in `tests/display.rs`, with the capture counted as gone at each end |
+| Choice of the format | Unit-tested | The largest of at least 24 pictures a second, then nearest 30 |
+| The shared memory on Windows | Unit-tested, and read by a browser | Read back in the test at the offsets of the interface; a full range 4:3 picture becomes limited range between black bars |
+| macOS: camera and virtual camera | Type-checked | Two gated tests are written (`live_camera_gives_pictures_and_goes_off`, `live_obs_camera_gives_back_what_it_gets`; `WSF_LIVE_CAMERA_TESTS=1`) and have not run |
+| The app | Unit-tested | The rows, their words, the setup text, the tray and the live activity. The pages were drawn offscreen in WSL2, light, dark, narrow and with large text; no window was opened |
 
 ## The Windows programs without the Visual C++ runtime (2026-12-22)
 
@@ -356,7 +397,7 @@ without it they stay on the controlling device, also while it controls.
 | The app's Key maps page lists the preset; `keymap <id> use media-keys` | Unit-tested | Model test of the preset rows and their console lines |
 
 Out of scope, with the reasons in D69: virtual gamepads, pen and touch,
-webcams, USB over IP.
+USB over IP. Webcams were, until D87.
 
 ### Code signing
 

@@ -12,7 +12,7 @@ use crate::{DeviceId, Error, Result};
 pub const ALPN_SESSION: &[u8] = b"wsf/1";
 pub const ALPN_PAIR: &[u8] = b"wsf-pair/1";
 pub const ALPN_MEDIA: &[u8] = b"wsf-media/1";
-pub const PROTOCOL_MINOR: u16 = 5;
+pub const PROTOCOL_MINOR: u16 = 6;
 /// The minor version that added audio streams (`StreamOpen::Audio`).
 pub const AUDIO_MINOR: u16 = 1;
 /// The minor version that added workstation contexts (`StreamOpen::Context`).
@@ -27,6 +27,8 @@ pub const CLIPS_MINOR: u16 = 4;
 /// The minor version that added staying awake together and waking a display
 /// (`Control::Awake`).
 pub const AWAKE_MINOR: u16 = 5;
+/// The minor version that added cameras (`DisplayTarget::Camera`).
+pub const CAMERA_MINOR: u16 = 6;
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Largest accepted frame payload.
@@ -249,6 +251,12 @@ pub fn clips_supported(peer_minor: u16) -> bool {
 /// [`Control::Awake`].
 pub fn awake_supported(peer_minor: u16) -> bool {
     peer_minor.min(PROTOCOL_MINOR) >= AWAKE_MINOR
+}
+
+/// Whether a peer that announced `peer_minor` in its `Hello` understands
+/// [`DisplayTarget::Camera`]. One that does not closes the session on it.
+pub fn camera_supported(peer_minor: u16) -> bool {
+    peer_minor.min(PROTOCOL_MINOR) >= CAMERA_MINOR
 }
 
 /// Longest file name accepted in an offer, in UTF-8 bytes. A longer one is
@@ -562,7 +570,8 @@ pub struct DisplayRequest {
 /// Source to viewer on the request stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DisplayReply {
-    /// `screen` is the streamed screen in the source's pointer units.
+    /// `screen` is the streamed screen in the source's pointer units. For a
+    /// camera it holds only the size and is not used.
     Accepted {
         config: StreamConfig,
         screen: ScreenInfo,
@@ -582,14 +591,21 @@ pub enum DisplayReply {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DisplayReject {
-    /// The peer lacks the permission to view or to extend.
+    /// The peer lacks the permission to view, to extend or to use the camera.
     NotAllowed,
     /// This device cannot stream that, or not in that mode.
     Unsupported,
     NoSuchScreen,
     NoCommonCodec,
+    /// For a camera: it streams already.
     TooMany,
     Failed,
+    /// Minor version 6, like the next two: this device has no camera now.
+    NoCamera,
+    /// Another program uses the camera.
+    CameraBusy,
+    /// The privacy settings block the camera, or its user was just asked.
+    CameraBlocked,
 }
 
 /// Why the source ended a stream.
@@ -612,6 +628,9 @@ impl std::fmt::Display for DisplayReject {
             DisplayReject::NoCommonCodec => "no common codec",
             DisplayReject::TooMany => "too many streams",
             DisplayReject::Failed => "failed",
+            DisplayReject::NoCamera => "no camera",
+            DisplayReject::CameraBusy => "camera in use",
+            DisplayReject::CameraBlocked => "camera blocked",
         })
     }
 }
@@ -1074,6 +1093,9 @@ mod tests {
                 .unwrap(),
             open
         );
+        // Cameras came after screens.
+        let camera = encode_frame(&DisplayTarget::Camera).unwrap();
+        assert_eq!(camera[4..], [2]);
         // Audio came last: an older peer knows the first three by their tags.
         let audio = StreamOpen::Audio(AudioRequest {
             stream: 8,
@@ -1169,6 +1191,12 @@ mod tests {
             DisplayReply::Rejected {
                 reason: DisplayReject::NoCommonCodec,
             },
+            DisplayReply::Rejected {
+                reason: DisplayReject::NoCamera,
+            },
+            DisplayReply::Rejected {
+                reason: DisplayReject::CameraBlocked,
+            },
             DisplayReply::Screen(screen(0, 320)),
             DisplayReply::Stats(SourceStats {
                 frames: 9,
@@ -1207,6 +1235,8 @@ mod tests {
         assert!(clips_supported(4));
         assert!(!awake_supported(4));
         assert!(awake_supported(5));
+        assert!(!camera_supported(5));
+        assert!(camera_supported(6));
     }
 
     #[test]

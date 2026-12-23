@@ -1591,6 +1591,10 @@ pub const MICROPHONE_USAGE: &str =
 pub const AUDIO_CAPTURE_USAGE: &str =
     "Peers that you allow can hear what this Mac plays, while they listen to it.";
 
+/// Why the app asks for the camera (`NSCameraUsageDescription`): without the key macOS ends
+/// a program that opens one.
+pub const CAMERA_USAGE: &str = "Shows the camera of another device in your calls, and gives this Mac's camera to peers that you allow.";
+
 /// The keys that cargo-packager merges into the `Info.plist` of the `.dmg`'s app bundle
 /// (`infoPlistPath`), and that `info_plist` carries for the archive.
 pub fn usage_plist() -> String {
@@ -1601,6 +1605,8 @@ pub fn usage_plist() -> String {
 <dict>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>{AUDIO_CAPTURE_USAGE}</string>
+	<key>NSCameraUsageDescription</key>
+	<string>{CAMERA_USAGE}</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>{MICROPHONE_USAGE}</string>
 </dict>
@@ -1632,6 +1638,8 @@ pub fn info_plist(version: &str) -> String {
 	<string>11.0</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>{AUDIO_CAPTURE_USAGE}</string>
+	<key>NSCameraUsageDescription</key>
+	<string>{CAMERA_USAGE}</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>

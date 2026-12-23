@@ -1,6 +1,7 @@
 //! Shows displays of peers: decoder and window behind the core's traits.
 
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_DECODER_PROFILE_H264_VLD_NOFGT, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN,
@@ -11,11 +12,11 @@ use windows::core::{GUID, Interface};
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{
     Chroma, Codec, CodecCaps, DisplayMode, DisplayViewer, EncodedFrame, Player, Presented,
-    StreamConfig, VideoSink,
+    Presenter, StreamConfig, VideoSink,
 };
 use wsf_core::{Error, Result};
 
-use super::decode::{MAX_SIDE, MfDecoder};
+use super::decode::{MAX_SIDE, MfDecoder, Picture};
 use super::gpu::Gpu;
 use super::mf::MediaFoundation;
 use super::present::WindowPresenter;
@@ -38,11 +39,8 @@ pub fn display_viewer() -> Result<Box<dyn DisplayViewer>> {
 struct WindowsViewer;
 
 impl DisplayViewer for WindowsViewer {
-    /// What the first adapter decodes. On a monitor of another one, the
-    /// decoder falls back to the CPU if it must.
     fn decoders(&self) -> Vec<CodecCaps> {
-        static DECODERS: OnceLock<Vec<CodecCaps>> = OnceLock::new();
-        DECODERS.get_or_init(probe).clone()
+        decoders()
     }
 
     fn open(
@@ -58,20 +56,26 @@ impl DisplayViewer for WindowsViewer {
         let gpu = Gpu::driving(monitor)?;
         let decoder = MfDecoder::new(gpu.clone(), config.codec, &config.mode)?;
         let presenter = WindowPresenter::open(gpu.clone(), monitor, title)?;
-        let player = Player::new(decoder, presenter);
-        Ok(Box::new(Sink { player, gpu }))
+        Ok(Box::new(Sink::new(gpu, decoder, presenter)))
     }
 }
 
 /// `play` takes every decoding error for a damaged frame and waits for a
 /// keyframe, which does not help when the device is lost. This reports it
 /// from `present`, which ends the stream.
-struct Sink {
-    player: Player<MfDecoder, WindowPresenter>,
+pub struct Sink<P> {
+    player: Player<MfDecoder, P>,
     gpu: Gpu,
 }
 
-impl VideoSink for Sink {
+impl<P> Sink<P> {
+    pub fn new(gpu: Gpu, decoder: MfDecoder, presenter: P) -> Sink<P> {
+        let player = Player::new(decoder, presenter);
+        Sink { player, gpu }
+    }
+}
+
+impl<P: Presenter<Frame = Picture> + Send> VideoSink for Sink<P> {
     fn decode(&mut self, frame: &EncodedFrame) -> Result<bool> {
         let decoded = self.player.decode(frame);
         if decoded.is_err() && self.gpu.check().is_err() {
@@ -84,6 +88,17 @@ impl VideoSink for Sink {
         self.gpu.check()?;
         self.player.present()
     }
+
+    fn repeat_after(&self) -> Duration {
+        self.player.repeat_after()
+    }
+}
+
+/// What the first adapter decodes. On a monitor of another one, the decoder
+/// falls back to the CPU if it must.
+pub fn decoders() -> Vec<CodecCaps> {
+    static DECODERS: OnceLock<Vec<CodecCaps>> = OnceLock::new();
+    DECODERS.get_or_init(probe).clone()
 }
 
 fn probe() -> Vec<CodecCaps> {

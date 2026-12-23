@@ -88,7 +88,7 @@ fn describe_ownership(node: &Node) -> String {
 fn describe_permissions(peer: &PairedPeer) -> String {
     let word = |allowed| if allowed { "allowed" } else { "denied" };
     format!(
-        "control {} view {} extend {} clipboard {} audio {} microphone {} contexts {} files {} awake {}",
+        "control {} view {} extend {} clipboard {} audio {} microphone {} contexts {} files {} awake {} camera {}",
         word(peer.allow_control),
         word(peer.allow_view),
         word(peer.allow_extend),
@@ -97,7 +97,8 @@ fn describe_permissions(peer: &PairedPeer) -> String {
         word(peer.allow_microphone),
         word(peer.allow_contexts),
         word(peer.allow_files),
-        word(peer.allow_awake)
+        word(peer.allow_awake),
+        word(peer.allow_camera)
     )
 }
 
@@ -105,6 +106,7 @@ fn describe_target(target: &DisplayTarget) -> &'static str {
     match target {
         DisplayTarget::Virtual(_) => "a virtual display",
         DisplayTarget::Screen(_) => "a screen",
+        DisplayTarget::Camera => "the camera",
     }
 }
 
@@ -203,24 +205,40 @@ pub fn describe_event(node: &Node, event: &NodeEvent) -> (LineKind, String) {
             ..
         } => {
             let peer = describe_peer(node, *id);
-            let (target, config) = (describe_target(target), describe_config(config));
-            let text = match role {
-                DisplayRole::Source => {
-                    format!("{peer} is viewing {target} of this device ({config})")
+            let (what, config) = (describe_target(target), describe_config(config));
+            let text = match (role, target) {
+                (DisplayRole::Source, DisplayTarget::Camera) => {
+                    format!("{peer} is using the camera of this device ({config})")
                 }
-                DisplayRole::Viewer => format!("showing {target} of {peer} ({config})"),
+                (DisplayRole::Viewer, DisplayTarget::Camera) => {
+                    format!("using the camera of {peer} ({config})")
+                }
+                (DisplayRole::Source, _) => {
+                    format!("{peer} is viewing {what} of this device ({config})")
+                }
+                (DisplayRole::Viewer, _) => format!("showing {what} of {peer} ({config})"),
             };
             (Displays, text)
         }
         NodeEvent::DisplayEnded {
-            id, role, reason, ..
+            id,
+            role,
+            target,
+            reason,
+            ..
         } => {
             let peer = describe_peer(node, *id);
-            let text = match role {
-                DisplayRole::Source => {
+            let text = match (role, target) {
+                (DisplayRole::Source, DisplayTarget::Camera) => {
+                    format!("{peer} stopped using the camera of this device: {reason}")
+                }
+                (DisplayRole::Viewer, DisplayTarget::Camera) => {
+                    format!("not using the camera of {peer}: {reason}")
+                }
+                (DisplayRole::Source, _) => {
                     format!("{peer} stopped viewing a display of this device: {reason}")
                 }
-                DisplayRole::Viewer => format!("not showing a display of {peer}: {reason}"),
+                (DisplayRole::Viewer, _) => format!("not showing a display of {peer}: {reason}"),
             };
             (Displays, text)
         }
@@ -1082,9 +1100,17 @@ fn print_displays(out: &mut String, node: &Node) {
         let place = d.screen.map_or("-".into(), |s| describe_screen(&s));
         let config = d.config.map(|c| format!(", {}", describe_config(&c)));
         let state = format!("{}{}", d.state, config.unwrap_or_default());
-        match d.role {
-            DisplayRole::Viewer => say!(out, "{target} of {peer} on screen {place}: {state}"),
-            DisplayRole::Source => {
+        match (d.role, d.target) {
+            (DisplayRole::Viewer, DisplayTarget::Camera) => {
+                say!(out, "the camera of {peer}: {state}");
+            }
+            (DisplayRole::Source, DisplayTarget::Camera) => {
+                say!(out, "{peer} uses the camera of this device: {state}");
+            }
+            (DisplayRole::Viewer, _) => {
+                say!(out, "{target} of {peer} on screen {place}: {state}");
+            }
+            (DisplayRole::Source, _) => {
                 say!(
                     out,
                     "{target} of this device ({place}) viewed by {peer}: {state}"
@@ -1222,7 +1248,7 @@ pub const HELP: &str = "commands:
   unpair <id-prefix>        remove a paired device
   ping <id-prefix> [count]  measure round-trip time
   allow <id-prefix> [control|view|extend|clipboard|audio|microphone|contexts|
-                            files|awake]
+                            files|awake|camera]
                             let the device control this keyboard and mouse
                             (default), view the screens, add virtual displays
                             and view those, share the clipboard (text with its
@@ -1236,9 +1262,10 @@ pub const HELP: &str = "commands:
                             or stay awake together: this device does not lock
                             from inactivity while the other is in use, and tells
                             it when it is in use itself (both ways, only while
-                            the device allows this one too)
+                            the device allows this one too), or turn this
+                            device's camera on and see it
   deny <id-prefix> [control|view|extend|clipboard|audio|microphone|contexts|
-                            files|awake]
+                            files|awake|camera]
                             withdraw that (takes effect at once)
   place <id-prefix> left|right|above|below  where the device sits
   unplace <id-prefix>       remove the placement
@@ -1267,7 +1294,12 @@ pub const HELP: &str = "commands:
                             60 Hz; x2: HiDPI (needs its `extend` permission)
   view <id-prefix> on <n> screen <k>  show its screen k (needs `view`)
   unview <n>                show nothing on local screen n any more
-  displays                  displays shown here and viewed by peers
+  camera <id-prefix>        turn the device's camera on and feed it to the OBS
+                            Virtual Camera of this device, which call apps can
+                            pick (needs its `camera` permission, and OBS Studio
+                            installed here). One at a time; off after a restart
+  camera off                stop using it, which turns it off
+  displays                  displays and cameras used here and by peers
   listen <id-prefix> [audio|microphone] [speakers|virtual-mic]  play the
                             device's sound (default) or microphone here whenever
                             it is connected (needs its `audio` or `microphone`
@@ -1447,6 +1479,9 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
                     "this device cannot capture its {source}: nothing is sent"
                 );
             }
+            if what == Capability::Camera && cmd == "allow" && !node.can_share_camera() {
+                say!(out, "this device cannot share a camera: nothing is sent");
+            }
         }
         ("place", [prefix, side]) => {
             let side = side.parse::<Side>()?;
@@ -1481,6 +1516,8 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
         }
         ("view", [prefix, "on", number, what @ ..]) => view(svc, prefix, number, what)?,
         ("unview", [number]) => node.unview(&screen_number(&node.screens().0, number)?)?,
+        ("camera", ["off"]) => node.stop_camera()?,
+        ("camera", [prefix]) => node.use_camera(node.resolve(prefix)?)?,
         ("displays", []) => print_displays(&mut out, node),
         ("listen", [_, ..]) => {
             let (peer, source, rest) = sound(node, &args)?;
