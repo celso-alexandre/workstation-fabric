@@ -6,6 +6,12 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Wake-on-LAN: `wake` starts the computer of a peer that is not connected, and with
+  `wol <id-prefix> on` so do `view` and `listen`. Its hardware address is learned while it
+  is connected, on Linux.
+
 ## [0.5.0] - 2026-12-22
 
 Wake another computer's display from here, and keep it from locking while you work.

@@ -19,8 +19,11 @@ mod display;
 mod files;
 mod history;
 mod input;
+mod wol;
 
-use std::collections::{BTreeMap, HashMap};
+pub use wol::{WolStatus, format_mac};
+
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::future::Future;
 use std::net::{Ipv6Addr, SocketAddr};
@@ -417,6 +420,8 @@ struct State {
     live: HashMap<u64, (DeviceId, quinn::Connection)>,
     supervisors: HashMap<DeviceId, (Arc<Notify>, JoinHandle<()>)>,
     discovered: HashMap<DeviceId, DiscoveredPeer>,
+    /// Peers whose computers are being started.
+    rousing: HashSet<DeviceId>,
     window: Window,
     window_generation: u64,
     closing: bool,
@@ -611,6 +616,7 @@ impl Node {
                 live: HashMap::new(),
                 supervisors: HashMap::new(),
                 discovered: HashMap::new(),
+                rousing: HashSet::new(),
                 window: Window::Closed,
                 window_generation: 0,
                 closing: false,
@@ -1285,6 +1291,7 @@ impl Inner {
         {
             warn!("cannot save peers.json: {e}");
         }
+        self.learn_mac(&mut st, peer, addr);
         drop(st);
         info!(peer = %peer.short(), name = %session.hello.device_name, %addr, "connected");
         self.emit(NodeEvent::Connected {

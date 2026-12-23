@@ -50,6 +50,12 @@ pub struct PairedPeer {
     /// is, and tells it when this one is, while it allows this device too.
     #[serde(default)]
     pub allow_awake: bool,
+    /// Its hardware address, for starting its computer.
+    #[serde(default)]
+    pub wol_mac: Option<[u8; 6]>,
+    /// Its computer is started without a question when something of it is asked for.
+    #[serde(default)]
+    pub wol_auto: bool,
 }
 
 impl PairedPeer {
@@ -69,6 +75,8 @@ impl PairedPeer {
             allow_contexts: false,
             allow_files: false,
             allow_awake: false,
+            wol_mac: None,
+            wol_auto: false,
         }
     }
 
@@ -225,6 +233,24 @@ impl TrustStore {
         };
         if *flag != allow {
             *flag = allow;
+            self.save()?;
+        }
+        Ok(true)
+    }
+
+    /// Changes what is given and saves if that is new. Returns whether the peer is paired.
+    pub fn set_wol(
+        &mut self,
+        id: DeviceId,
+        mac: Option<[u8; 6]>,
+        auto: Option<bool>,
+    ) -> Result<bool> {
+        let Some(peer) = self.peers.iter_mut().find(|p| p.id == id) else {
+            return Ok(false);
+        };
+        let now = (mac.or(peer.wol_mac), auto.unwrap_or(peer.wol_auto));
+        if now != (peer.wol_mac, peer.wol_auto) {
+            (peer.wol_mac, peer.wol_auto) = now;
             self.save()?;
         }
         Ok(true)

@@ -329,13 +329,17 @@ impl Node {
     /// Plays `source` of `peer` here whenever the peer is connected, on the
     /// destination it had, or the speakers. Stored in `layout.json`.
     pub fn listen(&self, peer: DeviceId, source: AudioSource) -> Result<()> {
-        self.inner.listen_where(peer, source, None)
+        self.inner.listen_where(peer, source, None)?;
+        self.inner.rouse_if_auto(peer);
+        Ok(())
     }
 
     /// As [`Node::listen`], on `to`. Another destination than before
     /// restarts the stream there, with its volume and mute.
     pub fn listen_on(&self, peer: DeviceId, source: AudioSource, to: Destination) -> Result<()> {
-        self.inner.listen_where(peer, source, Some(to))
+        self.inner.listen_where(peer, source, Some(to))?;
+        self.inner.rouse_if_auto(peer);
+        Ok(())
     }
 
     /// Stops playing `source` of `peer`.

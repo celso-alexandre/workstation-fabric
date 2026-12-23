@@ -185,7 +185,9 @@ impl Node {
     /// Shows `target` of `peer` on the local screen `monitor`, instead of what
     /// it shows now, whenever both are there. Stored in `layout.json`.
     pub fn view(&self, peer: DeviceId, monitor: ScreenInfo, target: DisplayTarget) -> Result<()> {
-        self.inner.view(peer, monitor, target)
+        self.inner.view(peer, monitor, target)?;
+        self.inner.rouse_if_auto(peer);
+        Ok(())
     }
 
     /// The virtual display that the local screen `monitor` shows one to one.
