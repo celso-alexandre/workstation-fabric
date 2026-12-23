@@ -15,8 +15,9 @@ publish a version without a section in this file.
 - Wake-on-LAN: `wake` starts the computer of a peer that is not connected, and with
   `wol <id-prefix> on` so do `view` and `listen`. Its hardware address is learned while it
   is connected, on Linux.
-- On Linux, a notification counts up while an image or files arrive on the shared
-  clipboard and says when they can be pasted, or why a copy did not get across.
+- On Linux, the computer where an image or files are copied shows a notification that counts
+  up while they go to the shared clipboard, and says when they can be pasted on the other
+  one, or why not.
 - With `WSF_LOCAL_SHORTCUTS=1` in the environment of the service, shortcuts of a Wayland
   desktop, such as Alt+Tab, stay on this computer while a peer is controlled through its
   picture.

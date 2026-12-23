@@ -1,5 +1,6 @@
-//! Tells the user of this device about images and files on their way to its clipboard, and
-//! about copies made here that did not get to a peer.
+//! Tells the user how far an image or files copied on this device are on their way to the
+//! clipboards of its peers. The device that receives them says nothing: the user is at the one
+//! where the copy was made.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -42,8 +43,11 @@ struct Notice {
     running: bool,
 }
 
-/// What to say about a copy now, if anything. `peer` names a device.
+/// What to say about a copy now, if anything. `peer` names the device at a place in its list.
 fn notice(clip: &ClipInfo, language: Language, peer: impl Fn(usize) -> String) -> Option<Notice> {
+    if clip.from.is_some() {
+        return None;
+    }
     let portuguese = language == Language::Portuguese;
     let say = |english: &str, other: &str| if portuguese { other } else { english }.to_string();
     let what = match clip.kind {
@@ -53,53 +57,67 @@ fn notice(clip: &ClipInfo, language: Language, peer: impl Fn(usize) -> String) -
         ClipKind::Files => format!("{} {}", clip.count, say("files", "arquivos")),
     };
     let what = format!("{what}, {}", describe_size(clip.size));
-    let failed = |at: usize, why: String| {
-        let (from, to) = (say("from", "de"), say("to", "para"));
-        let way = if clip.from.is_some() { from } else { to };
-        Notice {
-            title: say("Copy failed", "A cópia falhou"),
-            body: format!("{what}, {way} {}: {why}", peer(at)),
+    if let Some(why) = clip.problem {
+        return Some(Notice {
+            title: say("Copy not shared", "Cópia não compartilhada"),
+            body: format!("{what}: {why}"),
             running: false,
-        }
+        });
+    }
+    let names = |of: &dyn Fn(ClipState) -> bool| {
+        let peers = clip.peers.iter().enumerate();
+        let found: Vec<String> = peers
+            .filter(|(_, p)| of(p.state))
+            .map(|(at, _)| peer(at))
+            .collect();
+        found.join(", ")
     };
-    if clip.from.is_none() {
-        if let Some(why) = clip.problem {
-            return Some(Notice {
-                title: say("Copy not shared", "Cópia não compartilhada"),
-                body: format!("{what}: {why}"),
-                running: false,
-            });
-        }
-        return clip
-            .peers
-            .iter()
-            .enumerate()
-            .find_map(|(at, p)| match p.state {
-                ClipState::Failed(why) => Some(failed(at, why.to_string())),
-                _ => None,
-            });
+    if clip.peers.iter().any(|p| p.state.is_running()) {
+        let sent = clip.peers.iter().map(|p| match p.state {
+            ClipState::Sending => p.done.min(clip.size),
+            _ => clip.size,
+        });
+        let all = u128::from(clip.size) * clip.peers.len() as u128;
+        let percent = (sent.map(u128::from).sum::<u128>() * 100)
+            .checked_div(all)
+            .unwrap_or(0);
+        return Some(Notice {
+            title: format!(
+                "{}: {percent}%",
+                say("Sending the copy", "Enviando a cópia")
+            ),
+            body: format!(
+                "{what}, {} {}",
+                say("to", "para"),
+                names(&ClipState::is_running)
+            ),
+            running: true,
+        });
     }
-    let arriving = clip.peers.first()?;
-    match arriving.state {
-        ClipState::Receiving => {
-            let percent = (arriving.done.min(clip.size) * 100)
-                .checked_div(clip.size)
-                .unwrap_or(0);
-            let title = say("Receiving a copy", "Recebendo cópia");
-            Some(Notice {
-                title: format!("{title}: {percent}%"),
-                body: format!("{what}, {} {}", say("from", "de"), peer(0)),
-                running: true,
-            })
-        }
-        ClipState::Pasted => Some(Notice {
-            title: say("Ready to paste", "Pronto para colar"),
-            body: format!("{what}, {} {}", say("from", "de"), peer(0)),
+    let failed = clip
+        .peers
+        .iter()
+        .enumerate()
+        .find_map(|(at, p)| match p.state {
+            ClipState::Failed(why) => Some((at, why)),
+            _ => None,
+        });
+    if let Some((at, why)) = failed {
+        return Some(Notice {
+            title: say("The copy failed", "A cópia falhou"),
+            body: format!("{what}, {} {}: {why}", say("to", "para"), peer(at)),
             running: false,
-        }),
-        ClipState::Failed(why) => Some(failed(0, why.to_string())),
-        _ => None,
+        });
     }
+    let there = names(&|state| state == ClipState::Pasted);
+    (!there.is_empty()).then(|| Notice {
+        title: format!(
+            "{} {there}",
+            say("Ready to paste on", "Pronto para colar em")
+        ),
+        body: what,
+        running: false,
+    })
 }
 
 pub async fn show(node: Arc<Node>, mut events: broadcast::Receiver<NodeEvent>) {
@@ -160,8 +178,11 @@ mod tests {
     use wsf_core::DeviceId;
     use wsf_core::clip::{ClipPeer, ClipProblem};
 
-    fn clip(kind: ClipKind, incoming: bool, state: ClipState, done: u64) -> ClipInfo {
+    fn clip(kind: ClipKind, incoming: bool, states: &[(ClipState, u64)]) -> ClipInfo {
         let peer = DeviceId([7; 32]);
+        let peers = states
+            .iter()
+            .map(|&(state, done)| ClipPeer { peer, state, done });
         ClipInfo {
             id: 1,
             at_ms: 0,
@@ -173,7 +194,7 @@ mod tests {
             size: 2_000_000,
             width: 0,
             height: 0,
-            peers: vec![ClipPeer { peer, state, done }],
+            peers: peers.collect(),
             problem: None,
             can_copy: true,
             thumbnail: false,
@@ -181,41 +202,55 @@ mod tests {
     }
 
     fn said(clip: &ClipInfo, language: Language) -> Option<(String, String, bool)> {
-        notice(clip, language, |_| "store".into()).map(|n| (n.title, n.body, n.running))
+        let name = |at: usize| ["store", "living room"][at].to_string();
+        notice(clip, language, name).map(|n| (n.title, n.body, n.running))
     }
 
     #[test]
-    fn an_arriving_file_counts_up_until_it_can_be_pasted() {
-        let half = clip(ClipKind::Files, true, ClipState::Receiving, 1_000_000);
+    fn a_copied_file_counts_up_until_it_can_be_pasted_there() {
+        let half = clip(ClipKind::Files, false, &[(ClipState::Sending, 1_000_000)]);
         let (title, body, running) = said(&half, Language::Portuguese).unwrap();
-        assert_eq!((title.as_str(), running), ("Recebendo cópia: 50%", true));
-        assert_eq!(body, "1 arquivo, 2.0 MB, de store");
-        let done = clip(ClipKind::Files, true, ClipState::Pasted, 2_000_000);
+        assert_eq!((title.as_str(), running), ("Enviando a cópia: 50%", true));
+        assert_eq!(body, "1 arquivo, 2.0 MB, para store");
+        let done = clip(ClipKind::Files, false, &[(ClipState::Pasted, 2_000_000)]);
         let (title, _, running) = said(&done, Language::English).unwrap();
-        assert_eq!((title.as_str(), running), ("Ready to paste", false));
+        assert_eq!(
+            (title.as_str(), running),
+            ("Ready to paste on store", false)
+        );
     }
 
     #[test]
-    fn the_sender_hears_only_of_failures() {
-        for state in [ClipState::Sending, ClipState::Pasted, ClipState::Kept] {
-            let sent = clip(ClipKind::Files, false, state, 0);
-            assert_eq!(said(&sent, Language::English), None);
-        }
+    fn two_peers_share_one_notice() {
+        let one = [(ClipState::Pasted, 2_000_000), (ClipState::Sending, 0)];
+        let (title, body, _) =
+            said(&clip(ClipKind::Image, false, &one), Language::English).unwrap();
+        assert_eq!(title, "Sending the copy: 50%");
+        assert!(body.ends_with("to living room"), "{body}");
+        let both = [(ClipState::Pasted, 0), (ClipState::Pasted, 0)];
+        let (title, ..) = said(&clip(ClipKind::Image, false, &both), Language::English).unwrap();
+        assert_eq!(title, "Ready to paste on store, living room");
+    }
+
+    #[test]
+    fn a_failure_says_why() {
         let refused = ClipState::Failed(ClipProblem::FilesNotAllowed);
-        let sent = clip(ClipKind::Files, false, refused, 0);
+        let sent = clip(ClipKind::Files, false, &[(refused, 0)]);
         let (title, body, _) = said(&sent, Language::English).unwrap();
-        assert_eq!(title, "Copy failed");
-        assert!(body.contains("to store: the receiver does not allow files"));
+        assert_eq!(title, "The copy failed");
+        assert!(body.ends_with("to store: the receiver does not allow files"));
     }
 
     #[test]
-    fn text_is_silent_and_nothing_names_the_content() {
-        let text = clip(ClipKind::Text, true, ClipState::Pasted, 0);
-        assert_eq!(said(&text, Language::English), None);
+    fn the_receiver_and_text_are_silent_and_nothing_names_the_content() {
         for state in [ClipState::Receiving, ClipState::Pasted] {
-            let file = clip(ClipKind::Files, true, state, 0);
-            assert!(!format!("{:?}", said(&file, Language::English)).contains("secret"));
+            let file = clip(ClipKind::Files, true, &[(state, 0)]);
+            assert_eq!(said(&file, Language::English), None);
         }
+        let text = clip(ClipKind::Text, false, &[(ClipState::Pasted, 0)]);
+        assert_eq!(said(&text, Language::English), None);
+        let file = clip(ClipKind::Files, false, &[(ClipState::Sending, 0)]);
+        assert!(!format!("{:?}", said(&file, Language::English)).contains("secret"));
     }
 
     #[test]
