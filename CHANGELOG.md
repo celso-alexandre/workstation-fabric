@@ -8,9 +8,10 @@ publish a version without a section in this file.
 
 ### Added
 
-- On Linux, the computer where an image or files are copied shows a notification that counts
-  up while they go to the shared clipboard, and says when they can be pasted on the other
-  one, or why not.
+- The computer where an image or files are copied shows a notification while they go to the
+  shared clipboard, and says when they can be pasted on the other one, or why not. On Linux
+  it counts up. **Settings > Notify me about copied files** and `settings notices off` turn
+  it off.
 
 ## [0.5.0] - 2026-12-22
 

@@ -187,12 +187,14 @@ fn effective(file: Option<ServiceSettings>, args: &NodeArgs) -> ServiceSettings 
         kvm: args.kvm,
         inject: !args.no_inject,
         discovery: !args.no_discovery,
+        notices: true,
     };
     let Some(file) = file else { return flags };
     ServiceSettings {
         kvm: file.kvm || flags.kvm,
         inject: file.inject && flags.inject,
         discovery: file.discovery && flags.discovery,
+        notices: file.notices,
     }
 }
 
@@ -476,7 +478,9 @@ async fn serve(
     let poll = needs_screens.then(|| tokio::spawn(poll_screens(svc.clone(), args.test_display)));
     let awake = tokio::spawn(keep_awake(svc.clone()));
     let wake = tokio::spawn(wake_display(svc.clone(), node.subscribe()));
-    let notices = tokio::spawn(clip_notice::show(node.clone(), node.subscribe()));
+    let notices = settings
+        .notices
+        .then(|| tokio::spawn(clip_notice::show(node.clone(), node.subscribe())));
     let control = tokio::spawn(accept_clients(listener, svc.clone()));
     println!("listening {}", node.local_addr());
     println!("id {} {}", node.id(), node.name());
@@ -500,7 +504,9 @@ async fn serve(
     forward.abort();
     awake.abort();
     wake.abort();
-    notices.abort();
+    if let Some(notices) = notices {
+        notices.abort();
+    }
     if let Some(poll) = poll {
         poll.abort();
     }
@@ -1038,11 +1044,13 @@ mod tests {
             kvm: true,
             inject: true,
             discovery: true,
+            notices: true,
         };
         let all_off = ServiceSettings {
             kvm: false,
             inject: false,
             discovery: false,
+            notices: true,
         };
         let none = args(&[]);
         let all = args(&["--kvm", "--no-inject", "--no-discovery"]);
