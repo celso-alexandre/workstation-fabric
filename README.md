@@ -171,6 +171,19 @@ Closing the window keeps the connections running. The tray or menu bar icon
 opens it again, and **Quit** there stops everything. To start the app with the
 computer, turn on **Settings > Start when I sign in**.
 
+### From a terminal
+
+`wsf` does the same without the app:
+
+```bash
+wsf restart                 # starts the service in the background
+wsf console help            # lists the commands
+wsf console help view       # explains one of them, with an example
+wsf console peers           # runs one
+```
+
+[Command line](docs/COMMAND_LINE.md) has the first steps and explains every command.
+
 ## Features by system
 
 | | Windows | macOS | Linux |

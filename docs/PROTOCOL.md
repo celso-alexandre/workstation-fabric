@@ -1286,6 +1286,7 @@ Client to service, `id` chosen by the client:
 {"id":6,"req":"raise"}
 {"id":7,"req":"shutdown"}
 {"id":8,"req":{"clip_thumbnail":{"id":12}}}
+{"id":9,"req":"wait"}
 ```
 
 Service to client:
@@ -1308,6 +1309,7 @@ Service to client:
 | `hello {version}` | Must come first; anything before it gets an `err`. A different version gets an `err` naming both versions, and the service closes the connection. The version is 1 |
 | `snapshot` | The whole state, below |
 | `run {line}` | One console command line, the same grammar as the console (`help` lists it). `ok` carries the text the console prints, `err` the error. Results that come later (pairing, unpairing, ping, contexts) arrive as `line` events |
+| `wait` | Replies when the last `run` of this connection has ended, if that comes after its reply: `ok` with a text, or `err`. At once with an empty text if there is nothing to wait for, as after `pair` and `accept`, which need an answer. Any other request during the wait closes the connection; the command goes on. A service that predates it closes the connection |
 | `pair_answer {prompt, accept}` | Answers the pending pairing prompt with that id. Any other id gets an `err` and changes nothing |
 | `clip_thumbnail {id}` | A PNG of at most 240 x 150 pixels, as an array of bytes: the largest fits a line. `err` if that clip has none or is gone. Asked only for an entry of `clips` that says it has one, so a service that predates it never gets it |
 | `subscribe` | Events follow on this connection, possibly before the reply. A client that falls behind gets `changed` in place of what it missed |

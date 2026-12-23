@@ -202,10 +202,18 @@ contexts) happens inside it, so a single writer owns the trust store. `id`,
 same lock and refuses while a node runs, pointing to `wsf console unpair <id>`.
 
 `wsf console` connects to the service of its home. With words it runs one
-command line and prints the reply, exiting with 1 on an error; without, it is
-an interactive client that prints events and answers pairing prompts with
-y/N. `quit` leaves it; `shutdown` stops the service. With no service running
-it says to start `wsf service` or the app.
+command line, prints the reply, waits for how the command ends (`wait`, D89)
+and exits with 1 on an error; `pair` and `accept` ask about the code there.
+Without words it is an interactive client that prints events and answers
+pairing prompts with y/N. `quit` leaves it; `shutdown` stops the service. With
+no service running it says to start one. `help` needs none: its texts, and the
+list in [COMMAND_LINE.md](COMMAND_LINE.md), come from `help.rs`, and tests fail
+if a command has no help or the list is out of date.
+
+`wsf restart` stops the service of the home, if one runs, and starts `wsf
+service` detached with the options it was given, as the app does
+(`wsf_platform::start_service`), then waits until it answers. An app that was
+connected looks for a service again every second and connects.
 
 Settings: `wsf run` takes them from its flags only. `wsf service` reads
 `service.json` (`{"kvm":true,"inject":true,"discovery":true,"notices":true,

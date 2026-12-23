@@ -104,7 +104,7 @@ impl MainWindow {
         let report = store
             .snapshot
             .as_ref()
-            .map(|s| model::report(s, &TimeZone::system()));
+            .map(|s| s.report(|ms| model::clock(ms, &TimeZone::system())));
         let Some(report) = report else {
             return;
         };

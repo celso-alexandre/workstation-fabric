@@ -2,10 +2,11 @@
 
 mod clip_notice;
 mod commands;
+mod help;
 mod service;
 mod update;
 
-use std::io;
+use std::io::{self, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use clap::{ArgAction, Args, Parser, Subcommand};
+use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use tokio::sync::{broadcast, mpsc};
 use wsf_core::audio::{AudioHost, AudioSource, SyntheticAudioHost};
 use wsf_core::control::{
@@ -56,52 +57,75 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Print this device's ID, name, home and where its key is. Creates the
-    /// identity if missing.
+    /// Print this device's ID, name, home and where its key is.
+    ///
+    /// Creates the identity if missing.
     Id,
-    /// This device's identity.
+    /// Delete this device's identity, to start anew.
     Identity {
         #[command(subcommand)]
         command: IdentityCommand,
     },
-    /// Browse the local network for other nodes.
+    /// Look for devices on the network, without the service.
     Discover {
         #[arg(long, default_value_t = 3)]
         secs: u64,
     },
-    /// List paired devices.
+    /// List paired devices, without the service.
     Peers,
-    /// Remove a paired device while no node is running.
+    /// Remove a paired device while no service runs.
     Unpair {
         /// Device ID or a unique prefix of at least 6 characters.
         id: String,
     },
-    /// Start the node and an interactive console on standard input. Takes
-    /// the settings from the flags only.
+    /// Run in this terminal, with a console.
+    ///
+    /// Takes the settings from the flags only.
     Run(NodeArgs),
-    /// Start the node in the background for `wsf console` and the app.
-    /// Reads service.json in the home; without it capture is on (Windows and
+    /// Run in this terminal, for `wsf console` and the app.
+    ///
+    /// For a service manager; `wsf restart` runs it in the background. Reads
+    /// service.json in the home; without it capture is on (Windows and
     /// macOS). The flags can only turn capture on and injection or discovery
     /// off.
     Service(NodeArgs),
-    /// Talk to the running service: run one command, or with none an
-    /// interactive console.
+    /// Start the service in the background, or start it again.
+    ///
+    /// Saved settings count from then on. Takes the options of `wsf service`.
+    Restart(NodeArgs),
+    /// Run a command of the service; `wsf console help` explains each one.
+    ///
+    /// Waits for how the command ends, and exits with 1 if it failed. Without
+    /// a command it opens an interactive console.
     Console {
-        /// A console command, for example `status` or `allow <id> clipboard`.
+        /// A console command, for example `status` or `allow <device> clipboard`.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
-    /// Typing on this PC's lock screen from a device that may control it:
-    /// install or remove the Windows service that takes. Needs a terminal of an
-    /// administrator; the app's settings do the same.
+    /// Whether the app starts when you sign in.
+    ///
+    /// It starts in the tray. Without `on` or `off` this only says whether it
+    /// does.
+    StartAtSignIn { switch: Option<Switch> },
+    /// Install the microphone that call apps can pick to hear another device.
+    ///
+    /// macOS asks for an administrator. Without `install` or `remove` this
+    /// only says whether it is there.
+    #[cfg(target_os = "macos")]
+    VirtualMicrophone { change: Option<MicrophoneChange> },
+    /// Let a device that may control this PC type on its lock screen.
+    ///
+    /// Installs or removes the Windows service that takes. Needs a terminal of
+    /// an administrator; the app's settings do the same.
     #[cfg(windows)]
     LockScreen {
         #[command(subcommand)]
         command: LockScreenCommand,
     },
-    /// Check GitHub for a newer release and install it, after a yes on
-    /// the terminal or with --yes. Stops the background service while it
-    /// replaces files; refused while the app is open. Contacts GitHub
+    /// Look for a newer release and install it.
+    ///
+    /// Asks before it installs, unless --yes. Stops the background service
+    /// while it replaces files; refused while the app is open. Contacts GitHub
     /// only, and only when run.
     Update {
         /// Only report, install nothing.
@@ -114,6 +138,20 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Switch {
+    On,
+    Off,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum MicrophoneChange {
+    /// Install it, or replace an older one.
+    Install,
+    Remove,
 }
 
 #[cfg(windows)]
@@ -374,10 +412,111 @@ async fn run(cli: Cli) -> Result<()> {
             let file = ServiceSettings::load(&home)?;
             serve(home, effective(Some(file), &args), args, false).await?;
         }
-        Command::Console { command } => console_client(&home, &command.join(" ")).await?,
+        Command::Restart(_) => restart(&home).await?,
+        Command::Console { command } => console_client(&home, &console_line(&command)).await?,
+        Command::StartAtSignIn { switch } => start_at_sign_in(switch)?,
+        #[cfg(target_os = "macos")]
+        Command::VirtualMicrophone { change } => virtual_microphone(change)?,
         #[cfg(windows)]
         Command::LockScreen { .. } => unreachable!("`main` runs it"),
         Command::Update { check, yes, json } => update::run(&home, check, yes, json).await?,
+    }
+    Ok(())
+}
+
+/// How long `wsf restart` waits for the service to answer. The first start may ask for
+/// permissions, which takes longer.
+const ANSWERS: Duration = Duration::from_secs(30);
+
+/// `wsf restart`: the options after it go to `wsf service` as they are.
+async fn restart(home: &Path) -> Result<()> {
+    let words = std::env::args_os().skip_while(|word| word != "restart");
+    let args: Vec<_> = words.skip(1).collect();
+    let (lock, ran) = update::stop_service(home).await?;
+    drop(lock);
+    let exe = std::env::current_exe().context("cannot find the running wsf")?;
+    let mut service = wsf_platform::start_service(&exe, home, &args)?;
+    let log = home.join("service.log");
+    let begun = Instant::now();
+    loop {
+        if let Ok(stream) = wsf_platform::ipc::connect(home).await {
+            // Of the service just started, or of one that the app started meanwhile.
+            Client::connect(stream).await?;
+            break;
+        }
+        if let Some(status) = service.try_wait()? {
+            let text = std::fs::read_to_string(&log).unwrap_or_default();
+            let why = text.lines().rfind(|line| !line.trim().is_empty());
+            anyhow::bail!(
+                "the service stopped at its start ({status}): {}",
+                why.map_or("it did not say why", |why| why
+                    .trim_start_matches("error: "))
+            );
+        }
+        if begun.elapsed() >= ANSWERS {
+            println!(
+                "the service was started but does not answer yet: the system may be asking for a \
+                 permission. See {}",
+                log.display()
+            );
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let done = if ran { "restarted" } else { "started" };
+    println!("{done}: the service runs in the background; `wsf console shutdown` stops it");
+    Ok(())
+}
+
+fn start_at_sign_in(switch: Option<Switch>) -> Result<()> {
+    let entry = wsf_platform::autostart::entry_of_app_beside()?;
+    if let Some(switch) = switch {
+        let set = entry.set(switch == Switch::On);
+        set.with_context(|| format!("cannot change {}", entry.location()))?;
+    }
+    let on = entry.is_set();
+    let on = on.with_context(|| format!("cannot read {}", entry.location()))?;
+    println!(
+        "the app {} when you sign in",
+        if on {
+            "starts in the tray"
+        } else {
+            "does not start"
+        }
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn virtual_microphone(change: Option<MicrophoneChange>) -> Result<()> {
+    use wsf_platform::mac_microphone::{self as plugin, Change};
+    let carried = std::env::current_exe().ok();
+    let carried = carried.and_then(|exe| plugin::bundled(&exe));
+    let bundled = carried.as_deref().and_then(plugin::version);
+    let offers = plugin::offers(
+        bundled.as_deref(),
+        plugin::version(&plugin::installed()).as_deref(),
+    );
+    let change = match change {
+        Some(MicrophoneChange::Remove) => {
+            offers.contains(&Change::Remove).then_some(Change::Remove)
+        }
+        Some(MicrophoneChange::Install) => {
+            let mut fits = offers.iter().copied();
+            let found = fits.find(|c| matches!(c, Change::Install | Change::Update));
+            if found.is_none() && bundled.is_none() {
+                anyhow::bail!("only the wsf inside Workstation Fabric.app carries it");
+            }
+            found
+        }
+        None => None,
+    };
+    if let Some(change) = change {
+        plugin::run(change, carried.as_deref()).map_err(anyhow::Error::msg)?;
+    }
+    match plugin::version(&plugin::installed()) {
+        Some(version) => println!("the virtual microphone is installed ({version})"),
+        None => println!("the virtual microphone is not installed"),
     }
     Ok(())
 }
@@ -595,7 +734,7 @@ async fn run_console(svc: &Service, mut events: broadcast::Receiver<Event>) {
                 match line.trim() {
                     "quit" | "exit" | "shutdown" => break,
                     line => match svc.run_line(line).await {
-                        Ok(text) => print!("{text}"),
+                        Ok(ran) => print!("{}", ran.text),
                         Err(e) => println!("error: {e:#}"),
                     },
                 }
@@ -609,15 +748,36 @@ async fn run_console(svc: &Service, mut events: broadcast::Receiver<Event>) {
     }
 }
 
+/// The console line of the words that the terminal passed on. One that held spaces was in quotes
+/// there, so it is again; a single one is a whole line.
+fn console_line(words: &[String]) -> String {
+    if let [line] = words {
+        return line.clone();
+    }
+    let quoted =
+        words.iter().map(
+            |word| match word.contains(char::is_whitespace) && !word.contains('"') {
+                true => format!("\"{word}\""),
+                false => word.clone(),
+            },
+        );
+    quoted.collect::<Vec<_>>().join(" ")
+}
+
 /// `wsf console`: one command line, or an interactive console without one.
 async fn console_client(home: &Path, line: &str) -> Result<()> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    if let ["help", what @ ..] = words.as_slice() {
+        print!("{}", help::text(what)?);
+        return Ok(());
+    }
     let stream = wsf_platform::ipc::connect(home).await.map_err(|e| {
         if matches!(
             e.kind(),
             io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
         ) {
             anyhow::anyhow!(
-                "no service runs for {}; start `wsf service` or the app",
+                "no service runs for {}; start it with `wsf restart` or the app",
                 home.display()
             )
         } else {
@@ -634,7 +794,19 @@ async fn console_client(home: &Path, line: &str) -> Result<()> {
             return Ok(());
         }
         line => {
+            let pairs = matches!(words[0], "pair" | "accept");
+            if pairs {
+                client.request(Request::Subscribe).await?;
+            }
             print!("{}", client.run(line).await?);
+            io::stdout().flush()?;
+            if pairs {
+                return finish_pairing(&mut client).await;
+            }
+            let end = client.wait().await?;
+            if !end.is_empty() {
+                println!("{end}");
+            }
             return Ok(());
         }
     }
@@ -678,6 +850,75 @@ async fn console_client(home: &Path, line: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// How long two devices may take to connect once they are paired.
+const CONNECTED: Duration = Duration::from_secs(10);
+
+/// Shows the code of the pairing that this client asked for, asks whether it matches, and waits
+/// for the end, and for the connection, which the next command may need. No answer is a no.
+async fn finish_pairing(client: &mut Client<wsf_platform::ipc::ClientStream>) -> Result<()> {
+    let mut pending = None;
+    let mut peer = None;
+    let mut input: Option<mpsc::Receiver<String>> = None;
+    loop {
+        let answer = async {
+            match &mut input {
+                Some(lines) => lines.recv().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            answer = answer, if pending.is_some() => {
+                let accept = answer.is_some_and(|line| is_yes(&line));
+                if let Some(prompt) = pending.take() {
+                    client.request(Request::PairAnswer { prompt, accept }).await?;
+                }
+            }
+            event = client.next_event() => {
+                let event = event?;
+                if pairing_ended(&event)? {
+                    break;
+                }
+                if let Event::Pairing { prompt } = event {
+                    if let Some(p) = &prompt {
+                        peer = Some(p.peer);
+                        println!("{}", prompt_line(p));
+                        input.get_or_insert_with(stdin_lines);
+                    }
+                    pending = prompt.map(|p| p.id);
+                }
+            }
+        }
+    }
+    let begun = Instant::now();
+    while begun.elapsed() < CONNECTED {
+        let peers = client.snapshot().await?.peers;
+        let mut peers = peers.iter().filter(|p| Some(p.peer.id) == peer);
+        if peers.any(|p| p.session.is_some()) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    println!("not connected yet; `peers` says when it is");
+    Ok(())
+}
+
+/// Whether `event` is the line that says how a pairing ended; an error if it failed.
+fn pairing_ended(event: &Event) -> Result<bool> {
+    let Event::Line(line) = event else {
+        return Ok(false);
+    };
+    let text = line.text.as_str();
+    if line.kind != LineKind::Pairing || !text.starts_with("pairing ") {
+        return Ok(false);
+    }
+    if text.starts_with("pairing succeeded") {
+        println!("{text}");
+        return Ok(true);
+    }
+    anyhow::ensure!(text.starts_with("pairing window"), "{text}");
+    Ok(false)
 }
 
 /// Why this OS offers no system audio where it does not (D50).
@@ -1078,6 +1319,17 @@ mod tests {
             "127.0.0.1:6000".parse().unwrap()
         );
         assert!(bind_addr(Some("nonsense"), 5000).is_err());
+    }
+
+    #[test]
+    fn a_word_with_spaces_from_the_terminal_stays_one() {
+        let line =
+            |words: &[&str]| console_line(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+        let sent = line(&["file", "send", "k7f2", r"D:\My Docs\a.pdf"]);
+        assert_eq!(commands::words(&sent)[3], r"D:\My Docs\a.pdf");
+        // A whole line in quotes is read as in the console.
+        assert_eq!(line(&["context save My Work"]), "context save My Work");
+        assert_eq!(line(&["status"]), "status");
     }
 
     #[test]

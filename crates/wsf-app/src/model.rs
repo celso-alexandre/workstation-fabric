@@ -3409,78 +3409,6 @@ pub fn clock(time_ms: u64, tz: &TimeZone) -> String {
     }
 }
 
-fn kind_word(kind: LineKind) -> &'static str {
-    match kind {
-        LineKind::Network => "network",
-        LineKind::Pairing => "pairing",
-        LineKind::Control => "control",
-        LineKind::Displays => "displays",
-        LineKind::Clipboard => "clipboard",
-        LineKind::Other => "other",
-        LineKind::Audio => "audio",
-        LineKind::Contexts => "contexts",
-        LineKind::Files => "files",
-    }
-}
-
-/// The text of "Copy a report": versions, settings, what runs, permissions
-/// and the event lines. Never the pending pairing prompt and its code; event
-/// lines carry no codes and no clipboard text.
-pub fn report(snapshot: &Snapshot, tz: &TimeZone) -> String {
-    let s = snapshot;
-    let on = |b: bool| if b { "on" } else { "off" };
-    let settings = |x: ServiceSettings| {
-        format!(
-            "kvm {}, inject {}, discovery {}, notices {}, shared-control {}",
-            on(x.kvm),
-            on(x.inject),
-            on(x.discovery),
-            on(x.notices),
-            on(x.shared_control)
-        )
-    };
-    let r = s.running;
-    let mut out = vec![
-        "Workstation Fabric report".to_string(),
-        format!("app version {}", s.device.app_version),
-        format!("protocol {}", s.device.protocol),
-        format!("platform {}", s.device.platform),
-        format!("settings in effect: {}", settings(s.settings)),
-        format!("settings saved: {}", settings(s.saved)),
-        format!(
-            "running: capture {}, inject {}, display host {}, display viewer {}, clipboard {}, audio {}, discovery {}",
-            on(r.capture),
-            on(r.inject),
-            on(r.display_host),
-            on(r.display_viewer),
-            on(r.clipboard),
-            on(r.audio),
-            on(r.discovery)
-        ),
-        "permissions:".into(),
-    ];
-    if s.permissions.is_empty() {
-        out.push("  none reported".into());
-    }
-    for p in &s.permissions {
-        let granted = if p.granted { "granted" } else { "not granted" };
-        out.push(format!(
-            "  {}: {granted}, needed for {}",
-            p.name, p.needed_for
-        ));
-    }
-    out.push("events (local time):".into());
-    for line in &s.lines {
-        out.push(format!(
-            "  {} {} {}",
-            clock(line.time_ms, tz),
-            kind_word(line.kind),
-            line.text
-        ));
-    }
-    out.join("\n") + "\n"
-}
-
 /// The permission to send files to this device, also those of a copy.
 const SEND_FILES_HERE: &str = "Send files here";
 
@@ -6644,7 +6572,7 @@ pub(crate) mod tests {
             names: vec!["copied.txt".into()],
             ..clip(1, ClipKind::Text, None, &[])
         }];
-        let report = report(&s, &TimeZone::UTC);
+        let report = s.report(|ms| clock(ms, &TimeZone::UTC));
         assert!(!report.contains("copied"), "{report}");
         assert!(!report.contains("418"), "{report}");
         assert!(!report.contains("207"), "{report}");

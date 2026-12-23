@@ -7591,6 +7591,7 @@ version = "0.5.0"
 dependencies = [
  "anyhow",
  "clap",
+ "jiff",
  "serde_json",
  "tokio",
  "tracing",

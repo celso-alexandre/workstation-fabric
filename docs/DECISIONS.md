@@ -3309,3 +3309,21 @@ With two people, or two desks, an idle pointer on one computer then locks out th
 - **Nothing changes on the wire**, so controllers need no update.
 
 Chains stay refused (D15).
+
+## D89. One command on the command line waits for its end (2026-12-23)
+
+Decided on 2026-12-23. Many commands are answered at once and end later: a peer refuses
+control, a display opens, a file arrives. The app and the interactive console show that as it
+happens. `wsf console <command>` printed the first answer and left, so `ping` printed nothing
+and a refused `control` looked like a success, to people and to scripts.
+
+- **The service says how it ended**, on a request of its own (`wait`), from the events of the
+  node. The reply to `run` stays immediate, so the app and older clients see no change, and a
+  file that takes long says at once that it is queued.
+- **Only looking.** Nothing depends on the client: when it leaves, the command goes on.
+- **A display, a sound or a camera that is not there yet is an error**, although it stays
+  assigned and is tried again; the text says so and names the command that ends it.
+- **`pair` and `accept` ask in the same terminal.** No answer is a no.
+
+Rejected: reading the lines that the console prints for people, which a change of a text would
+break; an option to wait, which nobody would find.

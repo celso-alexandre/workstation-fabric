@@ -274,15 +274,29 @@ impl Entry {
 /// The real entry for the running app: its own path, in the OS's per-user
 /// sign-in location.
 pub fn app_entry() -> io::Result<Entry> {
-    let exe = std::env::current_exe()?;
+    entry_of(&std::env::current_exe()?)
+}
+
+/// As [`app_entry`], for the app beside the running program. Fails if there is none.
+pub fn entry_of_app_beside() -> io::Result<Entry> {
+    let name = format!("wsf-app{}", std::env::consts::EXE_SUFFIX);
+    let app = std::env::current_exe()?.with_file_name(name);
+    if !app.is_file() {
+        let missing = format!("there is no app to start: {} is missing", app.display());
+        return Err(io::Error::new(io::ErrorKind::NotFound, missing));
+    }
+    entry_of(&app)
+}
+
+fn entry_of(exe: &Path) -> io::Result<Entry> {
     if cfg!(windows) {
-        Entry::registry(RUN_KEY, RUN_VALUE, &exe)
+        Entry::registry(RUN_KEY, RUN_VALUE, exe)
     } else if cfg!(target_os = "macos") {
         let home = std::env::var_os("HOME")
             .filter(|h| !h.is_empty())
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME is not set"))?;
         let folder = Path::new(&home).join("Library").join("LaunchAgents");
-        Entry::launch_agent(&folder, LABEL, &exe)
+        Entry::launch_agent(&folder, LABEL, exe)
     } else if cfg!(target_os = "linux") {
         let var = |key| std::env::var_os(key).map(PathBuf::from);
         let (config, home) = (var("XDG_CONFIG_HOME"), var("HOME"));
@@ -293,7 +307,7 @@ pub fn app_entry() -> io::Result<Entry> {
             )
         })?;
         let (image, dir) = (var("APPIMAGE"), var("APPDIR"));
-        let command = linux_command(&exe, image.as_deref(), dir.as_deref());
+        let command = linux_command(exe, image.as_deref(), dir.as_deref());
         Entry::desktop(&folder, command)
     } else {
         Err(io::Error::new(

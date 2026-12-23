@@ -55,6 +55,7 @@
 
 mod accessibility;
 pub mod autostart;
+mod background;
 pub mod files;
 pub mod ipc;
 mod leave;
@@ -70,6 +71,7 @@ mod neighbour;
 mod notify;
 
 pub use accessibility::{Accessibility, accessibility};
+pub use background::{start_service, wsf_command};
 pub use leave::leave;
 pub use neighbour::hardware_address;
 

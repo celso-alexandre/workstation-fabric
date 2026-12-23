@@ -13,7 +13,7 @@ use tokio::sync::{broadcast, watch};
 use wsf_core::control::{
     AudioInfo, AudioOutputInfo, ContextInfo, DeviceInfo, DisplayInfo, Event, EventLine, Handler,
     KeyMapInfo, LineKind, MAX_LINE_TEXT, MAX_LINES, OsPermission, OwnershipInfo, PairingInfo,
-    PairingPrompt, PeerInfo, PeerScreens, Running, ServiceSettings, SessionView, Snapshot,
+    PairingPrompt, PeerInfo, PeerScreens, Ran, Running, ServiceSettings, SessionView, Snapshot,
 };
 use wsf_core::keymap::key_name;
 use wsf_core::kvm::Ownership;
@@ -229,10 +229,10 @@ impl Service {
     }
 
     /// Runs a console command line; a success may have changed state.
-    pub async fn run_line(&self, line: &str) -> anyhow::Result<String> {
-        let text = commands::command(self, line).await?;
+    pub async fn run_line(&self, line: &str) -> anyhow::Result<Ran> {
+        let ran = commands::command(self, line).await?;
         self.changed();
-        Ok(text)
+        Ok(ran)
     }
 
     /// Turns node events into lines until the node stops.
@@ -432,7 +432,7 @@ impl Handler for Service {
         Service::snapshot(self)
     }
 
-    fn run(&self, line: String) -> impl Future<Output = Result<String, String>> + Send {
+    fn run(&self, line: String) -> impl Future<Output = Result<Ran, String>> + Send {
         let svc = self.clone();
         async move { svc.run_line(&line).await.map_err(|e| format!("{e:#}")) }
     }

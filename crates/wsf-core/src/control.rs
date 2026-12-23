@@ -10,6 +10,7 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -61,6 +62,9 @@ pub enum Request {
     Run {
         line: String,
     },
+    /// How the last `Run` of this connection ended, if that comes after its reply: waits for it.
+    /// An empty text if there is nothing to wait for.
+    Wait,
     /// Answers the pending pairing prompt with this id.
     PairAnswer {
         prompt: u64,
@@ -447,6 +451,81 @@ pub struct PairingInfo {
     pub prompt: Option<PairingPrompt>,
 }
 
+impl LineKind {
+    fn word(self) -> &'static str {
+        match self {
+            LineKind::Network => "network",
+            LineKind::Pairing => "pairing",
+            LineKind::Control => "control",
+            LineKind::Displays => "displays",
+            LineKind::Clipboard => "clipboard",
+            LineKind::Other => "other",
+            LineKind::Audio => "audio",
+            LineKind::Contexts => "contexts",
+            LineKind::Files => "files",
+        }
+    }
+}
+
+impl Snapshot {
+    /// The text of "Copy report" and of `diagnostics`: versions, settings, what runs, permissions
+    /// and the event lines, whose times `clock` writes. Never the pending pairing prompt and its
+    /// code; event lines carry no codes and no clipboard text.
+    pub fn report(&self, clock: impl Fn(u64) -> String) -> String {
+        let on = |b: bool| if b { "on" } else { "off" };
+        let settings = |x: ServiceSettings| {
+            format!(
+                "kvm {}, inject {}, discovery {}, notices {}, shared-control {}",
+                on(x.kvm),
+                on(x.inject),
+                on(x.discovery),
+                on(x.notices),
+                on(x.shared_control)
+            )
+        };
+        let r = self.running;
+        let mut out = vec![
+            "Workstation Fabric report".to_string(),
+            format!("app version {}", self.device.app_version),
+            format!("protocol {}", self.device.protocol),
+            format!("platform {}", self.device.platform),
+            format!("settings in effect: {}", settings(self.settings)),
+            format!("settings saved: {}", settings(self.saved)),
+            format!(
+                "running: capture {}, inject {}, display host {}, display viewer {}, clipboard {}, audio {}, discovery {}",
+                on(r.capture),
+                on(r.inject),
+                on(r.display_host),
+                on(r.display_viewer),
+                on(r.clipboard),
+                on(r.audio),
+                on(r.discovery)
+            ),
+            "permissions:".into(),
+        ];
+        if self.permissions.is_empty() {
+            out.push("  none reported".into());
+        }
+        for p in &self.permissions {
+            let granted = if p.granted { "granted" } else { "not granted" };
+            out.push(format!(
+                "  {}: {granted}, needed for {}",
+                p.name, p.needed_for
+            ));
+        }
+        out.push("events (local time):".into());
+        for line in &self.lines {
+            out.push(format!(
+                "  {} {} {}",
+                clock(line.time_ms),
+                line.kind.word(),
+                line.text
+            ));
+        }
+        out.join("\n") + "\n"
+    }
+}
+
 /// The name of the Windows named pipe for a node home:
 /// `\\.\pipe\workstation-fabric-` and the first 16 hex digits of the SHA-256
 /// of the absolute home path. On Windows the path is lowercased first, as
@@ -517,11 +596,21 @@ where
     w.flush().await
 }
 
+/// How a command ends that goes on after its reply: a text, or the error. It only looks: the
+/// command goes on without it.
+pub type Ending = Pin<Box<dyn Future<Output = Result<String, String>> + Send>>;
+
+/// What a console command printed, and how it ends if that comes later.
+pub struct Ran {
+    pub text: String,
+    pub ending: Option<Ending>,
+}
+
 /// What the service does for its clients. The server loop calls it.
 pub trait Handler: Send + Sync + 'static {
     fn snapshot(&self) -> Snapshot;
-    /// Runs one console command line: the printed text, or the error.
-    fn run(&self, line: String) -> impl Future<Output = Result<String, String>> + Send;
+    /// Runs one console command line: what it printed, or the error.
+    fn run(&self, line: String) -> impl Future<Output = Result<Ran, String>> + Send;
     /// Fails, changing nothing, unless `prompt` is the pending prompt.
     fn pair_answer(&self, prompt: u64, accept: bool) -> Result<(), String>;
     /// The thumbnail of a clip as PNG, if it has one.
@@ -583,6 +672,7 @@ where
     let mut lines = LineReader::new(read);
     let mut greeted = false;
     let mut forward = None;
+    let mut ending: Option<Ending> = None;
     loop {
         let line = match lines.next().await {
             Ok(Some(line)) => line,
@@ -613,7 +703,21 @@ where
             }
             _ if !greeted => Err("send hello first".to_string()),
             Request::Snapshot => Ok(Reply::Snapshot(Box::new(handler.snapshot()))),
-            Request::Run { line } => handler.run(line).await.map(Reply::Text),
+            Request::Run { line } => {
+                let ran = handler.run(line).await;
+                ran.map(|ran| {
+                    ending = ran.ending;
+                    Reply::Text(ran.text)
+                })
+            }
+            Request::Wait => match ending.take() {
+                None => Ok(Reply::Text(String::new())),
+                Some(ending) => tokio::select! {
+                    end = ending => end.map(Reply::Text),
+                    // The client is gone, or talks although it waits.
+                    _ = lines.next() => break,
+                },
+            },
             Request::PairAnswer { prompt, accept } => {
                 handler.pair_answer(prompt, accept).map(|()| Reply::Done)
             }
@@ -742,6 +846,14 @@ impl<S: AsyncRead + AsyncWrite> Client<S> {
         }
     }
 
+    /// Waits for how the last command ended; see [`Request::Wait`].
+    pub async fn wait(&mut self) -> Result<String> {
+        match self.request(Request::Wait).await? {
+            Reply::Text(text) => Ok(text),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     /// Asks the service to stop. It may close the connection before its
     /// reply arrives, which counts as done.
     pub async fn shutdown(&mut self) -> Result<()> {
@@ -792,8 +904,20 @@ mod tests {
         fn snapshot(&self) -> Snapshot {
             unreachable!("not used by these tests")
         }
-        async fn run(&self, line: String) -> Result<String, String> {
-            Ok(line)
+        /// `later <text>` ends with that text, `never` does not end.
+        async fn run(&self, line: String) -> Result<Ran, String> {
+            let ending: Option<Ending> = match line.strip_prefix("later ") {
+                Some(end) => {
+                    let end = Ok(end.to_string());
+                    Some(Box::pin(async move {
+                        tokio::task::yield_now().await;
+                        end
+                    }))
+                }
+                None if line == "never" => Some(Box::pin(std::future::pending())),
+                None => None,
+            };
+            Ok(Ran { text: line, ending })
         }
         fn pair_answer(&self, _: u64, _: bool) -> Result<(), String> {
             Err("no prompt".into())
@@ -906,6 +1030,35 @@ mod tests {
         assert!(rest.is_empty());
 
         assert_eq!(other.run("status").await.unwrap(), "status");
+    }
+
+    #[tokio::test]
+    async fn a_client_can_wait_for_the_end_of_its_command() {
+        let server = server();
+        let mut client = Client::connect(connection(&server)).await.unwrap();
+        let ran = client.run("later done").await.unwrap();
+        assert_eq!(ran, "later done", "the reply does not wait");
+        assert_eq!(client.wait().await.unwrap(), "done");
+        assert_eq!(client.wait().await.unwrap(), "", "it ended once");
+        client.run("status").await.unwrap();
+        assert_eq!(client.wait().await.unwrap(), "");
+
+        // Clients that leave while they wait give their places back.
+        for _ in 0..=MAX_CLIENTS {
+            let mut client = within(async {
+                loop {
+                    if let Ok(client) = Client::connect(connection(&server)).await {
+                        break client;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            client.run("never").await.unwrap();
+            let wait = std::time::Duration::from_millis(5);
+            let left = tokio::time::timeout(wait, client.wait()).await;
+            assert!(left.is_err());
+        }
     }
 
     #[tokio::test]

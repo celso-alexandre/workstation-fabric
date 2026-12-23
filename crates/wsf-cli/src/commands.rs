@@ -5,15 +5,17 @@ use std::env;
 use std::fmt::Write;
 use std::future::Future;
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use tokio::sync::broadcast;
+use tokio::task::JoinHandle;
 use wsf_core::audio::{AudioConfig, AudioSource, Destination};
 use wsf_core::clip::{ClipInfo, ClipKind, ClipState};
 use wsf_core::context::{
     Action, ContextAction, ContextId, ContextReport, DeviceOutcome, ItemReport, counts,
 };
-use wsf_core::control::{LineKind, PairingPrompt, ServiceSettings};
+use wsf_core::control::{Ending, LineKind, PairingPrompt, Ran, ServiceSettings};
 use wsf_core::ddc;
 use wsf_core::desktop::Area;
 use wsf_core::files::{Direction, TransferInfo, TransferState, queued_line};
@@ -22,12 +24,13 @@ use wsf_core::kvm::{Ownership, Side};
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{DisplayMode, DisplayTarget, StreamConfig};
 use wsf_core::{
-    AudioRole, Capability, DeviceId, DiscoveredPeer, DisplayRole, Node, NodeEvent, PairedPeer,
-    format_mac, parse_mac,
+    AudioRole, Capability, ControlRole, DeviceId, DiscoveredPeer, DisplayRole, DisplayState,
+    DisplayStatus, Node, NodeEvent, PairedPeer, format_mac, parse_mac,
 };
 
 use wsf_core::trust::{BAR_SIZES, USUAL_BAR};
 
+use crate::help;
 use crate::service::Service;
 
 /// Appends a line; writing to a `String` cannot fail.
@@ -515,15 +518,31 @@ fn print_files(out: &mut String, node: &Node) {
     );
 }
 
-const FILE_USAGE: &str = "usage: file send <id-prefix> \"<path>\" | cancel <n> | folder \"<path>\" | limit 1|4|16|64 | clear";
+const FILE_USAGE: &str = "usage: file send <device> \"<path>\" | cancel <n> | folder \"<path>\" | limit 1|4|16|64 | clear";
 
 /// `file ...`
-fn file(out: &mut String, node: &Node, args: &[&str]) -> Result<()> {
+fn file(out: &mut String, svc: &Service, args: &[&str]) -> Result<Option<Ending>> {
+    let node = &svc.node;
     match args {
         ["send", prefix, path] => {
             let peer = node.resolve(prefix)?;
+            let events = node.subscribe();
             let id = node.send_file(peer, std::path::Path::new(path))?;
             say!(out, "{}", queued_line(id, &peer_name(node, peer)));
+            let svc = svc.clone();
+            // As long as it takes: a large file, or a device that comes back.
+            let end = ending(events, Duration::MAX, String::new(), move |event| {
+                let NodeEvent::Transfer(t) = event else {
+                    return None;
+                };
+                let text = || describe_transfer(&svc.node, t);
+                match t.state {
+                    _ if t.id != id || !t.state.is_finished() => None,
+                    TransferState::Sent => Some(Ok(text())),
+                    _ => Some(Err(text())),
+                }
+            });
+            return Ok(Some(end));
         }
         ["cancel", n] => {
             let id = n.parse().context(FILE_USAGE)?;
@@ -543,7 +562,7 @@ fn file(out: &mut String, node: &Node, args: &[&str]) -> Result<()> {
         }
         _ => bail!(FILE_USAGE),
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Failures listed after an item count.
@@ -718,17 +737,27 @@ fn print_context(out: &mut String, node: &Node, id: ContextId) {
 
 /// Runs an operation on a context on a task of its own. Its report arrives
 /// as event lines; an error that stops it before any device is asked, as one.
-fn spawn_context<F, Fut>(svc: &Service, op: F)
+fn spawn_context<F, Fut>(svc: &Service, op: F) -> Option<Ending>
 where
     F: FnOnce(Service) -> Fut + Send + 'static,
     Fut: Future<Output = wsf_core::Result<ContextReport>> + Send,
 {
     let svc = svc.clone();
-    tokio::spawn(async move {
-        if let Err(e) = op(svc.clone()).await {
+    joined(tokio::spawn(async move {
+        let report = op(svc.clone()).await.map_err(|e| {
             svc.line(LineKind::Contexts, format!("context: {e}"));
+            e.to_string()
+        })?;
+        let done = |outcome: &DeviceOutcome| match outcome {
+            DeviceOutcome::Done { items } => items.iter().all(|i| i.error.is_none()),
+            _ => false,
+        };
+        let text = describe_report(&report).join("\n");
+        match report.devices.iter().all(|d| done(&d.outcome)) {
+            true => Ok(text),
+            false => Err(text),
         }
-    });
+    }))
 }
 
 fn context_name(node: &Node, id: ContextId) -> String {
@@ -737,52 +766,48 @@ fn context_name(node: &Node, id: ContextId) -> String {
     found.map_or_else(|| id.short(), |c| c.context.name)
 }
 
-const CONTEXT_USAGE: &str = "usage: context save <name> | update <ctx> | switch <ctx> | rename <ctx> <name> | delete <ctx> | show <ctx> | <ctx> clipboard <id-prefix> on|off | <ctx> forget <id-prefix> | <ctx> launch <program> [args...] | <ctx> place <program> on <n> [full|left|right] | <ctx> input <monitor> <input> | <ctx> quiet on|off | <ctx> remove <n>";
+const CONTEXT_USAGE: &str = "usage: context save <name> | update <ctx> | switch <ctx> | rename <ctx> <name> | delete <ctx> | show <ctx> | <ctx> clipboard <device> on|off | <ctx> forget <device> | <ctx> launch <program> [args...] | <ctx> place <program> on <n> [full|left|right] | <ctx> input <monitor> <input> | <ctx> quiet on|off | <ctx> remove <n>";
 
 /// `context ...`
-fn context(out: &mut String, svc: &Service, args: &[&str]) -> Result<()> {
+fn context(out: &mut String, svc: &Service, args: &[&str]) -> Result<Option<Ending>> {
     let node = &svc.node;
     let resolve = |words: &[&str]| node.resolve_context(&words.join(" "));
     match args {
         ["save", name @ ..] if !name.is_empty() => {
             let name = name.join(" ");
             say!(out, "saving context {name}");
-            spawn_context(
-                svc,
-                move |svc| async move { svc.node.save_context(&name).await },
-            );
+            return Ok(spawn_context(svc, move |svc| async move {
+                svc.node.save_context(&name).await
+            }));
         }
         ["update", ctx @ ..] if !ctx.is_empty() => {
             let id = resolve(ctx)?;
             say!(out, "saving context {} again", context_name(node, id));
-            spawn_context(
-                svc,
-                move |svc| async move { svc.node.update_context(id).await },
-            );
+            return Ok(spawn_context(svc, move |svc| async move {
+                svc.node.update_context(id).await
+            }));
         }
         ["switch", ctx @ ..] if !ctx.is_empty() => {
             let id = resolve(ctx)?;
             say!(out, "switching to context {}", context_name(node, id));
-            spawn_context(
-                svc,
-                move |svc| async move { svc.node.switch_context(id).await },
-            );
+            return Ok(spawn_context(svc, move |svc| async move {
+                svc.node.switch_context(id).await
+            }));
         }
         ["rename", ctx, name @ ..] if !name.is_empty() => {
             let id = resolve(&[ctx])?;
             let name = name.join(" ");
             say!(out, "renaming context {} to {name}", context_name(node, id));
-            spawn_context(svc, move |svc| async move {
+            return Ok(spawn_context(svc, move |svc| async move {
                 svc.node.rename_context(id, &name).await
-            });
+            }));
         }
         ["delete", ctx @ ..] if !ctx.is_empty() => {
             let id = resolve(ctx)?;
             say!(out, "deleting context {}", context_name(node, id));
-            spawn_context(
-                svc,
-                move |svc| async move { svc.node.delete_context(id).await },
-            );
+            return Ok(spawn_context(svc, move |svc| async move {
+                svc.node.delete_context(id).await
+            }));
         }
         ["show", ctx @ ..] if !ctx.is_empty() => print_context(out, node, resolve(ctx)?),
         _ => {
@@ -813,7 +838,7 @@ fn context(out: &mut String, svc: &Service, args: &[&str]) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 const ACTION_WORDS: [&str; 5] = ["launch", "place", "input", "quiet", "remove"];
@@ -992,8 +1017,8 @@ fn screen_number(screens: &[ScreenInfo], number: &str) -> Result<ScreenInfo> {
     screen.with_context(|| format!("no screen {number}; see `screens`"))
 }
 
-/// `view <id-prefix> on <n>`, followed by `what` to show there.
-fn view(svc: &Service, prefix: &str, number: &str, what: &[&str]) -> Result<()> {
+/// `view <device> on <n>`, followed by `what` to show there.
+fn view(svc: &Service, prefix: &str, number: &str, what: &[&str]) -> Result<Ending> {
     let node = &svc.node;
     let peer = node.resolve(prefix)?;
     let (local, peers) = node.screens();
@@ -1006,9 +1031,20 @@ fn view(svc: &Service, prefix: &str, number: &str, what: &[&str]) -> Result<()> 
             DisplayTarget::Screen(screen_number(&screens, number)?)
         }
         [mode] => DisplayTarget::Virtual(parse_mode(mode)?),
-        _ => bail!("usage: view <id-prefix> on <n> [WxH[@Hz][x2] | screen <k>]"),
+        _ => bail!("usage: view <device> on <n> [WxH[@Hz][x2] | screen <k>]"),
     };
-    Ok(node.view(peer, monitor, target)?)
+    node.view(peer, monitor, target)?;
+    let what = format!(
+        "showing {} of {} on monitor {number}",
+        describe_target(&target),
+        peer_name(node, peer)
+    );
+    let svc = svc.clone();
+    Ok(opening(what, format!("unview {number}"), move || {
+        shown(&svc.node, peer, |d| {
+            d.screen == Some(monitor) && d.target == target
+        })
+    }))
 }
 
 /// The peer's OS while it is connected, for key names.
@@ -1044,7 +1080,7 @@ fn print_keymap(out: &mut String, node: &Node, id: DeviceId) {
     say!(out, "  all other keys unchanged");
 }
 
-/// `keymap [presets | <id-prefix> [...]]`
+/// `keymap [presets | <device> [...]]`
 fn keymap(out: &mut String, node: &Node, args: &[&str]) -> Result<()> {
     let (prefix, change) = match args {
         [] => {
@@ -1087,7 +1123,7 @@ fn keymap(out: &mut String, node: &Node, args: &[&str]) -> Result<()> {
         ["fkeys", fkeys] => map.fkeys = fkeys.parse()?,
         ["clear"] => map = KeyMap::default(),
         _ => bail!(
-            "usage: keymap <id-prefix> [use <preset>... | set <key> <key> | unset <key> | fkeys plain|mac | clear]"
+            "usage: keymap <device> [use <preset>... | set <key> <key> | unset <key> | fkeys plain|mac | clear]"
         ),
     }
     node.set_keymap(id, Some(map))?;
@@ -1129,7 +1165,7 @@ fn print_displays(out: &mut String, node: &Node) {
     }
 }
 
-/// `<id-prefix> [audio|microphone]`, then the rest of the arguments.
+/// `<device> [audio|microphone]`, then the rest of the arguments.
 fn sound<'a>(node: &Node, args: &'a [&'a str]) -> Result<(DeviceId, AudioSource, &'a [&'a str])> {
     let [prefix, rest @ ..] = args else {
         bail!("name a device");
@@ -1247,160 +1283,100 @@ fn settings(out: &mut String, svc: &Service, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-pub const HELP: &str = "commands:
-  status                    this device
-  peers                     paired devices and sessions
-  discovered                devices seen on the network
-  pair <id-prefix|host:port>  pair with a device that has its window open
-  accept [secs]             open the pairing window (default 120 s)
-  unpair <id-prefix>        remove a paired device
-  ping <id-prefix> [count]  measure round-trip time
-  allow <id-prefix> [control|view|extend|clipboard|audio|microphone|contexts|
-                            files|awake|camera]
-                            let the device control this keyboard and mouse
-                            (default), view the screens, add virtual displays
-                            and view those, share the clipboard (text with its
-                            formatting, images, and files up to 200 MB for
-                            which `files` is needed too; both ways, only while
-                            the device allows this one too), hear this device's sound or its microphone,
-                            or save, switch, rename and delete this device's
-                            parts of contexts that name it (and run the
-                            actions this device saved in them), or send files,
-                            saved in the receiving folder without a question,
-                            or stay awake together: this device does not lock
-                            from inactivity while the other is in use, and tells
-                            it when it is in use itself (both ways, only while
-                            the device allows this one too), or turn this
-                            device's camera on and see it
-  deny <id-prefix> [control|view|extend|clipboard|audio|microphone|contexts|
-                            files|awake|camera]
-                            withdraw that (takes effect at once)
-  place <id-prefix> left|right|above|below  where the device sits
-  unplace <id-prefix>       remove the placement
-  keymap                    devices with a key map for the keys sent to them
-  keymap presets            the ready-made maps
-  keymap <id-prefix>        show the key map for keys sent to the device
-  keymap <id-prefix> use <preset> [preset...]  replace it with presets, merged
-                            in order
-  keymap <id-prefix> set <key> <key>  send the second key for the first
-                            (names such as KeyA, F4, left-ctrl, right-cmd,
-                            mission-control)
-  keymap <id-prefix> unset <key>  send that key unchanged again
-  keymap <id-prefix> fkeys plain|mac  F1 to F12 as F keys or Mac functions
-  keymap <id-prefix> clear  remove the key map
-                            key map changes apply from the next control
-  control <id-prefix>       control the device (needs its permission)
-  stop                      stop controlling
-  release                   end the control of this device by a peer
-  wake <id-prefix>          turn the device's display on (needs its `control` or
-                            `awake` permission; it says nothing back), or start
-                            its computer over the network if it is not connected
-  wol <id-prefix> [on|off]  whether `view` and `listen` start its computer by
-                            themselves when it is not connected
-  wol <id-prefix> <address>  its hardware address, 30:de:4b:00:00:01, if it was
-                            not learned while it was connected
-  bar <id-prefix> [off|on|<50-400>%]  the bar on a picture of the device that
-                            covers a monitor, and its size, from the next one
-                            on (Wayland)
-  view <id-prefix> on <n> [WxH[@Hz][x2]]  show a new virtual display of the
-                            device on local screen n, by default of its size at
-                            60 Hz; x2: HiDPI (needs its `extend` permission)
-  view <id-prefix> on <n> screen <k>  show its screen k (needs `view`)
-  unview <n>                show nothing on local screen n any more
-  camera <id-prefix>        turn the device's camera on and feed it to the OBS
-                            Virtual Camera of this device, which call apps can
-                            pick (needs its `camera` permission, and OBS Studio
-                            installed here). One at a time; off after a restart
-  camera off                stop using it, which turns it off
-  displays                  displays and cameras used here and by peers
-  listen <id-prefix> [audio|microphone] [speakers|virtual-mic]  play the
-                            device's sound (default) or microphone here whenever
-                            it is connected (needs its `audio` or `microphone`
-                            permission there), on the speakers (default) or a
-                            virtual microphone that other apps can pick; again
-                            with another destination moves it there. Not a
-                            peer's microphone while it hears this device's (a
-                            loop)
-  unlisten <id-prefix> [audio|microphone]  stop playing it
-  volume <id-prefix> [audio|microphone] <0-100>  how loud it plays here
-  mute <id-prefix> [audio|microphone]  silence it, keeping the volume
-  unmute <id-prefix> [audio|microphone]  play it again
-  audio                     sounds played here and heard by peers, open
-                            destinations and the virtual microphone
-  screens                   local and peers' screens
-  contexts                  saved setups across devices: each device keeps its
-                            own part. <ctx> below: an ID, an ID prefix (4
-                            digits or more) or a name
-  context save <name>       save this device's setup as a new context with
-                            every connected device; each saves its own (needs
-                            `contexts` there)
-  context update <ctx>      save this device's setup into it again, and ask
-                            its devices to save theirs
-  context switch <ctx>      make this device's setup the context's, then ask
-                            its devices to switch too
-  context rename <ctx> <name>  rename it here and on its devices
-  context delete <ctx>      delete it here and on its devices
-  context show <ctx>        what switching to it sets here
-  context <ctx> clipboard <id-prefix> on|off  off: do not share the clipboard
-                            with the device while the context is active (the
-                            permission stays)
-  context <ctx> forget <id-prefix>  stop asking that device about the context
-  context <ctx> launch <program> [args...]  when switching to it here, open the
-                            program (its full path; \"quotes\" for spaces) with
-                            these arguments, unless it runs already. No shell
-  context <ctx> place <program> on <n> [full|left|right]  then move the
-                            program's windows to local screen n: the whole
-                            screen (default) or a half; after a launch of it
-                            in the same switch it waits up to 10 s for a window
-  monitors                  ask the monitors that answer DDC/CI now (takes a
-                            few seconds): name, key, input now, inputs offered
-  context <ctx> input <monitor> <input>  then switch a monitor (its number from
-                            `monitors`, or its key) to an input: hdmi1, hdmi2,
-                            dp1, dp2, ... or a number such as 27 or 0x1b
-  context <ctx> quiet on|off  on: hold this device's notifications while the
-                            context is active and a peer controls this device
-  context <ctx> remove <n>  remove action n as `context show` numbers them
-                            Actions run only here, after the setup, also on a
-                            switch from a device allowed `contexts`; nothing
-                            about them crosses the network
-  files                     file transfers (the last 100 finished ones stay
-                            over a restart), the receiving folder and the limit
-  file send <id-prefix> \"<path>\"  send a file (its full path; \"quotes\" for
-                            spaces). Files to one device go one at a time; the
-                            device saves it only if it allows `files` here
-  file cancel <n>           cancel transfer n, on both ends
-  file folder \"<path>\"      save received files in this existing folder
-  file limit 1|4|16|64      the largest file a device may send, in GB
-  file clear                forget the finished transfers
-  clipboard                 what was copied here and came from devices, without
-                            the content; kept until the service stops
-  clipboard copy <n>        put copy n on the clipboard again
-  clipboard cancel <n>      cancel copy n on its way, on both ends
-  clipboard clear           forget all of them
-  settings                  what `wsf service` starts with (service.json) and
-                            what is in effect now
-  settings kvm|inject|discovery|notices|shared-control on|off
-                            change service.json; applies at the next start of
-                            `wsf service`
-  shutdown                  stop the node and everything connected to it
-  quit                      leave the console (in `wsf run`: shut down)
-emergency release while controlling: Ctrl+Alt+Shift+F12";
+/// How long a display, a sound or a camera may take to start before a client that waits for it
+/// is told that it still opens: the other desktop may be asking its user.
+const OPENING: Duration = Duration::from_secs(30);
+/// How long an answer to a request for control may take.
+const CONTROL_ANSWER: Duration = Duration::from_secs(15);
+/// A little more than `wake` asks for.
+const STARTED: Duration = Duration::from_secs(190);
+/// How often a stream that opens is looked at, only while a client waits.
+const LOOK: Duration = Duration::from_millis(100);
+
+/// The end that an event of `events` tells, at most `limit` from now on, else `late`.
+/// Subscribed before the command ran, so that nothing is missed.
+fn ending(
+    mut events: broadcast::Receiver<NodeEvent>,
+    limit: Duration,
+    late: String,
+    mut end: impl FnMut(&NodeEvent) -> Option<Result<String, String>> + Send + 'static,
+) -> Ending {
+    Box::pin(async move {
+        let told = async {
+            loop {
+                match events.recv().await {
+                    Ok(event) => {
+                        if let Some(end) = end(&event) {
+                            return end;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => {
+                        return Err("the service stopped".into());
+                    }
+                }
+            }
+        };
+        let told = tokio::time::timeout(limit, told).await;
+        told.unwrap_or(Err(late))
+    })
+}
+
+/// Whether a stream that `state` finds runs: `what` says what it is, `undo` which command ends
+/// the assignment, which stays when the stream does not start.
+fn opening(
+    what: String,
+    undo: String,
+    state: impl Fn() -> Option<DisplayState> + Send + 'static,
+) -> Ending {
+    Box::pin(async move {
+        let begun = Instant::now();
+        loop {
+            match state() {
+                Some(DisplayState::Running) => return Ok(what),
+                Some(DisplayState::Waiting(why)) => {
+                    return Err(format!(
+                        "not {what} yet: {why}. It is tried again until `{undo}`"
+                    ));
+                }
+                None => return Err(format!("not {what} any more")),
+                Some(_) if begun.elapsed() >= OPENING => {
+                    return Ok(format!(
+                        "not {what} yet: it still opens. The other device may be asking its user"
+                    ));
+                }
+                Some(_) => tokio::time::sleep(LOOK).await,
+            }
+        }
+    })
+}
+
+/// The end of a task of its own.
+fn joined(task: JoinHandle<Result<String, String>>) -> Option<Ending> {
+    Some(Box::pin(async move {
+        task.await.unwrap_or_else(|e| Err(e.to_string()))
+    }))
+}
 
 /// Runs one console command line and returns what it prints. Results that
-/// arrive later (pairing, unpairing, ping) become event lines.
-pub async fn command(svc: &Service, line: &str) -> Result<String> {
+/// arrive later (pairing, unpairing, ping) become event lines, and most of
+/// them can be waited for.
+pub async fn command(svc: &Service, line: &str) -> Result<Ran> {
     let mut out = String::new();
+    let mut end: Option<Ending> = None;
     let node = &svc.node;
     let words = words(line);
     let Some((cmd, args)) = words.split_first() else {
-        return Ok(out);
+        return Ok(Ran {
+            text: out,
+            ending: None,
+        });
     };
     let cmd = cmd.as_str();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match (cmd, args.as_slice()) {
-        ("help", _) => {
-            say!(out, "{HELP}");
-        }
+        ("help", what) => out.push_str(&help::text(what)?),
+        ("diagnostics", []) => out.push_str(&svc.snapshot().report(clock)),
         ("quit" | "exit", _) => bail!("`{cmd}` leaves a console; `shutdown` stops the node"),
         ("shutdown", []) => {
             svc.shutdown();
@@ -1455,18 +1431,22 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
         ("unpair", [prefix]) => {
             let id = node.resolve(prefix)?;
             let svc = svc.clone();
-            tokio::spawn(async move {
-                if let Err(e) = svc.node.unpair(id).await {
-                    svc.line(LineKind::Pairing, format!("error: {e}"));
+            end = joined(tokio::spawn(async move {
+                match svc.node.unpair(id).await {
+                    Ok(_) => Ok(format!("unpaired {}", id.short())),
+                    Err(e) => {
+                        svc.line(LineKind::Pairing, format!("error: {e}"));
+                        Err(e.to_string())
+                    }
                 }
-            });
+            }));
         }
         ("ping", [prefix] | [prefix, _]) => {
             let id = node.resolve(prefix)?;
             let count = args.get(1).map_or(Ok(4), |s| s.parse::<u32>());
-            let count = count.map_err(|_| anyhow::anyhow!("usage: ping <id-prefix> [count]"))?;
+            let count = count.map_err(|_| anyhow::anyhow!("usage: ping <device> [count]"))?;
             let svc = svc.clone();
-            tokio::spawn(async move { ping(&svc, id, count).await });
+            end = joined(tokio::spawn(async move { ping(&svc, id, count).await }));
         }
         ("allow" | "deny", [prefix] | [prefix, _]) => {
             let what = args
@@ -1503,13 +1483,59 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
         }
         ("keymap", args) => keymap(&mut out, node, args)?,
         ("unplace", [prefix]) => node.place(node.resolve(prefix)?, None)?,
-        ("control", [prefix]) => node.control(node.resolve(prefix)?)?,
+        ("control", [prefix]) => {
+            let peer = node.resolve(prefix)?;
+            let name = peer_name(node, peer);
+            let events = node.subscribe();
+            node.control(peer)?;
+            let late = format!("{name} did not answer");
+            end = Some(ending(
+                events,
+                CONTROL_ANSWER,
+                late,
+                move |event| match event {
+                    NodeEvent::ControlStarted {
+                        id,
+                        role: ControlRole::Controlling,
+                    } if *id == peer => Some(Ok(format!(
+                        "controlling {name}; Ctrl+Alt+Shift+F12 takes your input back"
+                    ))),
+                    NodeEvent::ControlEnded {
+                        id,
+                        role: ControlRole::Controlling,
+                        reason,
+                    } if *id == peer => Some(Err(format!("cannot control {name}: {reason}"))),
+                    _ => None,
+                },
+            ));
+        }
         ("stop", []) => node.stop_control()?,
         ("release", []) => node.release()?,
-        ("wake", [prefix]) => node.wake(node.resolve(prefix)?).await?,
+        ("wake", [prefix]) => {
+            let peer = node.resolve(prefix)?;
+            let name = peer_name(node, peer);
+            let events = node.subscribe();
+            let on = node
+                .peers()
+                .iter()
+                .any(|p| p.peer.id == peer && p.session.is_some());
+            node.wake(peer).await?;
+            end = Some(if on {
+                let asked = format!("asked {name} to turn its display on; it does not answer");
+                Box::pin(std::future::ready(Ok(asked)))
+            } else {
+                let late = format!("{name} did not connect within 3 minutes");
+                ending(events, STARTED, late, move |event| match event {
+                    NodeEvent::Connected { id, .. } if *id == peer => {
+                        Some(Ok(format!("{name} started and is connected")))
+                    }
+                    _ => None,
+                })
+            });
+        }
         ("bar", [prefix, rest @ ..]) => {
             let id = node.resolve(prefix)?;
-            let usage = "usage: bar <id-prefix> [off|on|<50-400>%]";
+            let usage = "usage: bar <device> [off|on|<50-400>%]";
             match rest {
                 [] => {}
                 ["off"] => node.set_bar(id, 0)?,
@@ -1535,11 +1561,10 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
                 ["on"] => node.set_wol_auto(id, true)?,
                 ["off"] => node.set_wol_auto(id, false)?,
                 [mac] => {
-                    let mac =
-                        parse_mac(mac).context("usage: wol <id-prefix> [on|off|<address>]")?;
+                    let mac = parse_mac(mac).context("usage: wol <device> [on|off|<address>]")?;
                     node.set_wol_mac(id, mac)?;
                 }
-                _ => bail!("usage: wol <id-prefix> [on|off|<address>]"),
+                _ => bail!("usage: wol <device> [on|off|<address>]"),
             }
             let status = node.wol(id)?;
             let mac = status.mac.map_or("address unknown".into(), format_mac);
@@ -1550,23 +1575,43 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
                 id.short()
             );
         }
-        ("view", [prefix, "on", number, what @ ..]) => view(svc, prefix, number, what)?,
+        ("view", [prefix, "on", number, what @ ..]) => {
+            end = Some(view(svc, prefix, number, what)?);
+        }
         ("unview", [number]) => node.unview(&screen_number(&node.screens().0, number)?)?,
         ("camera", ["off"]) => node.stop_camera()?,
-        ("camera", [prefix]) => node.use_camera(node.resolve(prefix)?)?,
+        ("camera", [prefix]) => {
+            let peer = node.resolve(prefix)?;
+            node.use_camera(peer)?;
+            let what = format!("using the camera of {}", peer_name(node, peer));
+            let svc = svc.clone();
+            end = Some(opening(what, "camera off".into(), move || {
+                shown(&svc.node, peer, |d| d.target == DisplayTarget::Camera)
+            }));
+        }
         ("displays", []) => print_displays(&mut out, node),
         ("listen", [_, ..]) => {
             let (peer, source, rest) = sound(node, &args)?;
             match rest {
                 [] => node.listen(peer, source)?,
                 [to] => node.listen_on(peer, source, to.parse::<Destination>()?)?,
-                _ => bail!("usage: listen <id-prefix> [audio|microphone] [speakers|virtual-mic]"),
+                _ => bail!("usage: listen <device> [audio|microphone] [speakers|virtual-mic]"),
             }
+            let what = format!("playing the {source} of {}", peer_name(node, peer));
+            let undo = format!("unlisten {} {}", peer.short(), source.word());
+            let svc = svc.clone();
+            end = Some(opening(what, undo, move || {
+                let mine = |a: &wsf_core::AudioStatus| {
+                    (a.role, a.peer, a.source) == (AudioRole::Listener, peer, source)
+                };
+                let found = svc.node.audio().into_iter().filter(mine);
+                found.map(|a| a.state).next_back()
+            }));
         }
         ("unlisten", [_, ..]) => {
             let (peer, source, rest) = sound(node, &args)?;
             if !rest.is_empty() {
-                bail!("usage: unlisten <id-prefix> [audio|microphone]");
+                bail!("usage: unlisten <device> [audio|microphone]");
             }
             node.unlisten(peer, source)?;
         }
@@ -1576,13 +1621,13 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
                 [volume] => volume.parse::<u8>().ok().filter(|v| *v <= 100),
                 _ => None,
             };
-            let volume = volume.context("usage: volume <id-prefix> [audio|microphone] <0-100>")?;
+            let volume = volume.context("usage: volume <device> [audio|microphone] <0-100>")?;
             node.set_volume(peer, source, volume)?;
         }
         ("mute" | "unmute", [_, ..]) => {
             let (peer, source, rest) = sound(node, &args)?;
             if !rest.is_empty() {
-                bail!("usage: {cmd} <id-prefix> [audio|microphone]");
+                bail!("usage: {cmd} <device> [audio|microphone]");
             }
             node.set_muted(peer, source, cmd == "mute")?;
         }
@@ -1596,18 +1641,46 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
         }
         ("settings", args) => settings(&mut out, svc, args)?,
         ("contexts", []) => print_contexts(&mut out, node),
-        ("context", args) => context(&mut out, svc, args)?,
+        ("context", args) => end = context(&mut out, svc, args)?,
         ("monitors", []) => print_monitors(&mut out, &node.find_monitors().await?),
         ("files", []) => print_files(&mut out, node),
-        ("file", args) => file(&mut out, node, args)?,
+        ("file", args) => end = file(&mut out, svc, args)?,
         ("clipboard", args) => clipboard(&mut out, node, args).await?,
         _ => bail!("unknown command or arguments; type `help`"),
     }
-    Ok(out)
+    Ok(Ran {
+        text: out,
+        ending: end,
+    })
 }
 
-async fn ping(svc: &Service, id: DeviceId, count: u32) {
-    let line = |text: String| svc.line(LineKind::Network, text);
+/// The state of the newest display or camera of `peer` here that `mine` picks.
+fn shown(
+    node: &Node,
+    peer: DeviceId,
+    mine: impl Fn(&DisplayStatus) -> bool,
+) -> Option<DisplayState> {
+    let here = |d: &DisplayStatus| d.role == DisplayRole::Viewer && d.peer == peer && mine(d);
+    let found = node.displays().into_iter().filter(here);
+    found.map(|d| d.state).next_back()
+}
+
+/// Local time of day, as the app shows it.
+fn clock(time_ms: u64) -> String {
+    let time = i64::try_from(time_ms).ok();
+    let time = time.and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok());
+    time.map_or("--:--:--".into(), |t| {
+        let local = t.to_zoned(jiff::tz::TimeZone::system());
+        local.strftime("%H:%M:%S").to_string()
+    })
+}
+
+async fn ping(svc: &Service, id: DeviceId, count: u32) -> Result<String, String> {
+    let mut lines = Vec::new();
+    let mut line = |text: String| {
+        svc.line(LineKind::Network, text.clone());
+        lines.push(text);
+    };
     match svc.node.ping(id, count).await {
         Ok(rtts) if !rtts.is_empty() => {
             let ms: Vec<f64> = rtts.iter().map(|d| d.as_secs_f64() * 1000.0).collect();
@@ -1623,8 +1696,12 @@ async fn ping(svc: &Service, id: DeviceId, count: u32) {
             ));
         }
         Ok(_) => line(format!("ping {}: no replies requested", id.short())),
-        Err(e) => line(format!("ping failed: {e}")),
+        Err(e) => {
+            line(format!("ping failed: {e}"));
+            return Err(lines.join("\n"));
+        }
     }
+    Ok(lines.join("\n"))
 }
 
 /// `host:port`, or the prefix of a discovered device's ID together with the

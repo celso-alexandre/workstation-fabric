@@ -3,10 +3,10 @@
 //! `async-channel`. If no service answers, it starts `wsf service` from the
 //! app's own directory.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ExitStatus};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -15,6 +15,7 @@ use wsf_core::control::{
     Client, Event, EventLine, PairingPrompt, Picture, Reply, Request, Snapshot,
 };
 use wsf_platform::ipc::{self, ClientStream};
+use wsf_platform::{start_service, wsf_command};
 
 /// How long a starting or restarting service may take to answer.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -22,6 +23,8 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// store may wait 60 s on a prompt, and a start can make several calls.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(180);
 const RETRY: Duration = Duration::from_millis(100);
+/// How often it looks for a service after the one it was connected to went away.
+const LOOK: Duration = Duration::from_secs(1);
 /// How often snapshots are fetched while the window shows display counters.
 const POLL: Duration = Duration::from_secs(1);
 /// The exit code of `wsf service` when the identity key is lost or cannot be
@@ -178,8 +181,11 @@ async fn run(
     let mut poll = false;
     // A command that ended a wait for the service, handled below.
     let mut next: Option<ToService> = None;
+    // The service went away unasked: `wsf restart`, or it crashed.
+    let mut lost = false;
     loop {
         if connect {
+            lost = false;
             send(FromService::State(ServiceState::Connecting));
             let mut deferred = Vec::new();
             let result = connect_or_start(&home, &mut child, &commands, &mut deferred).await;
@@ -207,6 +213,7 @@ async fn run(
                             )));
                         }
                         Ended::Lost(reason) => {
+                            lost = true;
                             send(FromService::State(ServiceState::Stopped(reason)))
                         }
                     }
@@ -237,9 +244,12 @@ async fn run(
         connect = false;
         let command = match next.take() {
             Some(command) => command,
-            None => match commands.recv().await {
-                Ok(command) => command,
-                Err(_) => return,
+            None => tokio::select! {
+                command = commands.recv() => match command {
+                    Ok(command) => command,
+                    Err(_) => return,
+                },
+                () = service_runs(&home), if lost => ToService::Reconnect,
             },
         };
         match command {
@@ -422,7 +432,8 @@ async fn connect_or_start(
                     }
                 }
                 if child.is_none() && !started && !home_locked(home) {
-                    *child = Some(start_service(home).map_err(|e| {
+                    let started_now = wsf().and_then(|wsf| start_service(&wsf, home, &[]));
+                    *child = Some(started_now.map_err(|e| {
                         ConnectError::Other(format!("cannot start the background service: {e}"))
                     })?);
                     started = true;
@@ -486,6 +497,16 @@ fn wait_limit(own_service_runs: bool) -> Duration {
     }
 }
 
+/// Waits until a service answers on `home`, whoever starts it.
+async fn service_runs(home: &Path) {
+    loop {
+        sleep(LOOK).await;
+        if ipc::connect(home).await.is_ok() {
+            return;
+        }
+    }
+}
+
 /// Whether a node holds the home's lock.
 fn home_locked(home: &Path) -> bool {
     matches!(
@@ -516,42 +537,17 @@ async fn stopped(home: &Path) -> Result<(), String> {
     }
 }
 
-/// `wsf --home <home>` from the app's directory, without a console window.
-fn wsf(home: &Path) -> io::Result<(Command, PathBuf)> {
-    let name = if cfg!(windows) { "wsf.exe" } else { "wsf" };
-    let exe = std::env::current_exe()?.with_file_name(name);
-    let mut command = Command::new(&exe);
-    command.arg("--home").arg(home).stdin(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    Ok((command, exe))
-}
-
-/// Starts `wsf service` from the app's directory, detached, without a
-/// console window; its stderr goes to `<home>/service.log`.
-fn start_service(home: &Path) -> io::Result<Child> {
-    let (mut command, exe) = wsf(home)?;
-    fs::create_dir_all(home)?;
-    let log = File::create(home.join("service.log"))?;
-    command.arg("service").stdout(Stdio::null()).stderr(log);
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    command
-        .spawn()
-        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", exe.display())))
+/// `wsf` in the app's directory.
+fn wsf() -> io::Result<PathBuf> {
+    let name = format!("wsf{}", std::env::consts::EXE_SUFFIX);
+    Ok(std::env::current_exe()?.with_file_name(name))
 }
 
 /// Runs `wsf identity reset --yes` from the app's directory: deletes this
 /// device's identity and every pairing. Fails while a node holds the home.
 async fn new_identity(home: &Path) -> Result<(), String> {
-    let (mut command, exe) = wsf(home).map_err(|e| e.to_string())?;
+    let exe = wsf().map_err(|e| e.to_string())?;
+    let mut command = wsf_command(&exe, home);
     command.args(["identity", "reset", "--yes"]);
     let out = tokio::task::spawn_blocking(move || command.output())
         .await
@@ -602,6 +598,10 @@ pub fn raise_running(home: &Path) -> wsf_core::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use wsf_core::control::{Handler, Ran, Server};
+
     use super::*;
 
     fn exited_with(code: u32) -> ExitStatus {
@@ -655,6 +655,68 @@ mod tests {
             stopped_service(exited_with(3), false, &log),
             Some(ConnectError::KeyProblem(_))
         ));
+    }
+
+    struct Fake(tokio::sync::broadcast::Sender<Event>);
+
+    impl Handler for Fake {
+        fn snapshot(&self) -> Snapshot {
+            crate::model::tests::snapshot(Vec::new())
+        }
+        async fn run(&self, _: String) -> Result<Ran, String> {
+            Err("not used here".into())
+        }
+        fn pair_answer(&self, _: u64, _: bool) -> Result<(), String> {
+            Err("not used here".into())
+        }
+        fn clip_thumbnail(&self, _: u32) -> Option<Vec<u8>> {
+            None
+        }
+        fn events(&self) -> &tokio::sync::broadcast::Sender<Event> {
+            &self.0
+        }
+        fn shutdown(&self) {}
+    }
+
+    /// A service of `home` until its runtime is dropped.
+    fn fake_service(home: &Path) -> tokio::runtime::Runtime {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let mut listener = runtime.block_on(async { ipc::listen(home).unwrap() });
+        let server = Server::new(Arc::new(Fake(tokio::sync::broadcast::channel(4).0)));
+        runtime.spawn(async move {
+            while let Ok(stream) = listener.accept().await {
+                server.accept(stream);
+            }
+        });
+        runtime
+    }
+
+    /// `wsf restart` takes the service away and brings another: the app finds
+    /// it unasked.
+    #[test]
+    fn the_app_connects_again_when_the_service_comes_back() {
+        let home = std::env::temp_dir().join(format!("wsf-bridge-back-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        let service = fake_service(&home);
+        let (bridge, events) = Bridge::start(home.clone()).unwrap();
+        let until = |what: &str, wanted: fn(&ServiceState) -> bool| {
+            let deadline = Instant::now() + START_TIMEOUT;
+            loop {
+                match events.try_recv() {
+                    Ok(FromService::State(state)) if wanted(&state) => break,
+                    Ok(_) => {}
+                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                }
+                assert!(Instant::now() < deadline, "not {what} in time");
+            }
+        };
+        until("connected", |s| *s == ServiceState::Connected);
+        service.shutdown_background();
+        until("stopped", |s| matches!(s, ServiceState::Stopped(_)));
+        let service = fake_service(&home);
+        until("connected again", |s| *s == ServiceState::Connected);
+        drop((bridge, service));
+        let _ = fs::remove_dir_all(home);
     }
 
     /// A node holds the home and no service answers: the wait would last

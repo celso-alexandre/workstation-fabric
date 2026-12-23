@@ -39,6 +39,20 @@ It ran on one Windows PC, not yet between two computers, in a call app or on a M
 - **Settings > Let several devices control this PC at once**, and `settings shared-control on`:
   a second computer with the Control permission is let in while another controls this one,
   instead of being told that it is busy. Off at first.
+- On the command line, what only the app could do: `wsf start-at-sign-in on`,
+  `wsf virtual-microphone install` on a Mac, `wsf console diagnostics` for the report, and
+  `wsf restart`, which also starts the service in the background.
+- `wsf console help <command>` explains a command with an example, also without a running
+  service, and [Command line](docs/COMMAND_LINE.md) explains all of them.
+
+### Changed
+
+- `wsf console <command>` waits for how the command ends, prints it and exits with 1 if it
+  failed: `ping` prints its times, a refused `control` or `view` is an error, `file send`
+  returns when the file is there, and `pair` and `accept` show the code and ask. Ctrl+C
+  stops only the waiting.
+- `wsf console` keeps a path with spaces together that was in quotes in the terminal.
+- The app connects again by itself when the service comes back, as after `wsf restart`.
 
 ### Fixed
 
