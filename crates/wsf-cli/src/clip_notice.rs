@@ -43,8 +43,14 @@ struct Notice {
     running: bool,
 }
 
-/// What to say about a copy now, if anything. `peer` names the device at a place in its list.
-fn notice(clip: &ClipInfo, language: Language, peer: impl Fn(usize) -> String) -> Option<Notice> {
+/// What to say about a copy now, if anything. `peer` names the device at a place in its list,
+/// and `counts` tells whether a notification can count up.
+fn notice(
+    clip: &ClipInfo,
+    language: Language,
+    counts: bool,
+    peer: impl Fn(usize) -> String,
+) -> Option<Notice> {
     if clip.from.is_some() {
         return None;
     }
@@ -81,11 +87,13 @@ fn notice(clip: &ClipInfo, language: Language, peer: impl Fn(usize) -> String) -
         let percent = (sent.map(u128::from).sum::<u128>() * 100)
             .checked_div(all)
             .unwrap_or(0);
+        let sending = say("Sending the copy", "Enviando a cópia");
         return Some(Notice {
-            title: format!(
-                "{}: {percent}%",
-                say("Sending the copy", "Enviando a cópia")
-            ),
+            title: if counts {
+                format!("{sending}: {percent}%")
+            } else {
+                sending
+            },
             body: format!(
                 "{what}, {} {}",
                 say("to", "para"),
@@ -142,7 +150,7 @@ pub async fn show(node: Arc<Node>, mut events: broadcast::Receiver<NodeEvent>) {
                     .get(at)
                     .map_or(String::new(), |p| peer_name(&node, p.peer))
             };
-            let Some(now) = notice(clip, language, name) else {
+            let Some(now) = notice(clip, language, wsf_platform::NOTICES_CHANGE, name) else {
                 continue;
             };
             let before = shown.get(&clip.id);
@@ -203,7 +211,7 @@ mod tests {
 
     fn said(clip: &ClipInfo, language: Language) -> Option<(String, String, bool)> {
         let name = |at: usize| ["store", "living room"][at].to_string();
-        notice(clip, language, name).map(|n| (n.title, n.body, n.running))
+        notice(clip, language, true, name).map(|n| (n.title, n.body, n.running))
     }
 
     #[test]
@@ -218,6 +226,14 @@ mod tests {
             (title.as_str(), running),
             ("Ready to paste on store", false)
         );
+    }
+
+    #[test]
+    fn a_notice_that_cannot_change_does_not_count() {
+        let at = |done| clip(ClipKind::Files, false, &[(ClipState::Sending, done)]);
+        let said = |done| notice(&at(done), Language::English, false, |_| "store".into());
+        assert_eq!(said(0).unwrap().title, "Sending the copy");
+        assert_eq!(said(0), said(1_500_000));
     }
 
     #[test]
