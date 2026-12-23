@@ -27,6 +27,14 @@ use crate::h264::tests::uncompressed;
 use crate::h264::{Profile, Sequence};
 use crate::picture::{Color, Matrix};
 
+pub(super) fn live_camera() -> bool {
+    let live = std::env::var("WSF_LIVE_CAMERA_TESTS").as_deref() == Ok("1");
+    if !live {
+        eprintln!("skipped: set WSF_LIVE_CAMERA_TESTS=1 to use the camera and the virtual camera");
+    }
+    live
+}
+
 fn live() -> bool {
     let live = std::env::var("WSF_LIVE_GPU_TESTS").as_deref() == Ok("1");
     if !live {
@@ -35,7 +43,7 @@ fn live() -> bool {
     live
 }
 
-fn mode(width: u32, height: u32) -> DisplayMode {
+pub(super) fn mode(width: u32, height: u32) -> DisplayMode {
     DisplayMode {
         width,
         height,
@@ -90,7 +98,7 @@ fn nv12_buffer(nv12: &[u8], width: u32, height: u32) -> CFRetained<CVPixelBuffer
 }
 
 /// The BGRA bytes of a decoded picture, row after row without padding.
-fn read(picture: &Picture) -> (u32, u32, Vec<u8>) {
+pub(super) fn read(picture: &Picture) -> (u32, u32, Vec<u8>) {
     let buffer = &picture.0;
     let (width, height) = (
         CVPixelBufferGetWidth(buffer),

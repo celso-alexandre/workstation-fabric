@@ -128,6 +128,30 @@ pub enum Error {
     /// A desktop adapter's call failed; the text says why in plain words.
     #[error("{0}")]
     Desktop(String),
+    /// A camera, or the virtual camera, cannot be used; `why` says it in plain
+    /// words.
+    #[error("{why}")]
+    Camera { problem: CameraProblem, why: String },
+}
+
+/// What a peer is told about a camera that cannot be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CameraProblem {
+    /// Another program uses it.
+    Busy,
+    /// The privacy settings of the OS block it, or ask about it.
+    Blocked,
+    Other,
+}
+
+impl Error {
+    /// A camera problem of no special kind.
+    pub fn camera(why: impl Into<String>) -> Error {
+        Error::Camera {
+            problem: CameraProblem::Other,
+            why: why.into(),
+        }
+    }
 }
 
 impl From<quinn::ConnectionError> for Error {

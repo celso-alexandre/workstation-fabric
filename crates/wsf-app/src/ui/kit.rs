@@ -262,8 +262,9 @@ impl Ui {
     }
 
     pub fn rail_width(&self) -> f32 {
-        // Large text needs the room for "Arrangement" and the hotkey.
-        let base = if self.narrow() { 190. } else { 200. };
+        // Room for "Sound and camera" when it is chosen, and with large text
+        // for the hotkey.
+        let base = if self.narrow() { 208. } else { 214. };
         base * self.text.clamp(1., 1.2)
     }
 

@@ -864,7 +864,7 @@ impl Page {
             Page::Clipboard => "Clipboard",
             Page::Arrangement => "Arrangement",
             Page::Displays => "Displays",
-            Page::Sound => "Sound",
+            Page::Sound => "Sound and camera",
             Page::KeyMaps => "Key maps",
             Page::Contexts => "Contexts",
             Page::Guide => "Guide",
@@ -1519,7 +1519,7 @@ impl MainWindow {
     }
 
     /// Asks the bridge for a snapshot every second while the Displays or the
-    /// Sound page shows counters of a running stream, or for a while after a
+    /// "Sound and camera" page shows counters of a running stream, or for a while after a
     /// change of the virtual microphone's plug-in, and stops it otherwise.
     fn poll_if_needed(&mut self, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
@@ -1909,7 +1909,7 @@ mod tests {
         click(cx, "rail-guide");
         click(cx, "topic-4");
         click(cx, "step-0-open");
-        assert_eq!(page(cx), "Sound");
+        assert_eq!(page(cx), "Sound and camera");
         click(cx, "rail-guide");
         assert!(cx.debug_bounds("step-0-open").is_some());
         click(cx, "guide-back");

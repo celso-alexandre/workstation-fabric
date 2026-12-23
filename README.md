@@ -31,6 +31,7 @@ them. Then you can:
   the other already has.
 - **Copy on one, paste on the other**: text, images and files.
 - **Hear one computer on the other's speakers**, or use its microphone.
+- **Use the webcam of one computer in a call on the other.**
 - **Send files** between them.
 - **Keep one from locking while you work on the other**, and turn its display on
   from here.
@@ -150,8 +151,9 @@ To take the keyboard and mouse back at any time, press **Ctrl+Alt+Shift+F12**
 | Use a monitor here as an extra monitor of the other computer | Add virtual displays | **Devices > Show display > A new virtual display** |
 | See a screen the other computer already has | View this PC's screens | **Devices > Show display**, then pick the screen |
 | Share the clipboard | Share the clipboard, on both computers. For files also Send files here | Copy text, an image or files (up to 200 MB) on one, paste on the other. **Clipboard** lists the last copies |
-| Hear the other computer | Hear this PC's sound | **Sound > System sound**, with its volume and mute |
-| Use the other computer's microphone in a call | Hear this PC's microphone | Under **Sound**, on a Mac first **Install** the virtual microphone. Turn on **Microphone**, change **Speakers** to **Virtual microphone**, then pick **Workstation Fabric Microphone** in the call app. Not on Windows |
+| Hear the other computer | Hear this PC's sound | **Sound and camera > System sound**, with its volume and mute |
+| Use the other computer's microphone in a call | Hear this PC's microphone | Under **Sound and camera**, on a Mac first **Install** the virtual microphone. Turn on **Microphone**, change **Speakers** to **Virtual microphone**, then pick **Workstation Fabric Microphone** in the call app. Not on Windows |
+| Use the other computer's webcam in a call | Use this PC's camera | Once: install [OBS Studio](https://obsproject.com), open it, click **Start Virtual Camera** and **Stop Virtual Camera**, and close it. Then turn on **Sound and camera > Camera** and pick **OBS Virtual Camera** in the call app. Not on Linux. The webcam stays on until you turn the switch off |
 | Send a file | Send files here | **Clipboard > Send a file…**; it lands in Downloads. The page shows the progress and what became of each file |
 | Keep both awake while you use one | Stay awake together, on both computers | Nothing: neither locks from inactivity while the other is in use |
 | Turn its display on | Keyboard & mouse, or Stay awake together | **Devices > Wake**, or push the pointer across |
@@ -182,6 +184,7 @@ computer, turn on **Settings > Start when I sign in**.
 | Play another computer's sound | Yes | Yes | PipeWire |
 | Send its own sound | Windows 11 | macOS 14.2 or later | PipeWire |
 | Virtual microphone for other apps | No | Yes | PipeWire |
+| Share its webcam, use another computer's in calls | Yes | Yes, not tried yet | No |
 | Send and receive files | Yes | Yes | Yes |
 | Contexts | Yes | Yes | Yes |
 
@@ -201,8 +204,8 @@ Arch package, it shows the command to run instead.
 Turn off **Start when I sign in** and quit the app from its icon first.
 
 - **Windows:** remove Workstation Fabric in Settings > Apps.
-- **macOS:** if you installed the virtual microphone, remove it on the **Sound**
-  page before you quit. Then move the app from Applications to the Trash.
+- **macOS:** if you installed the virtual microphone, remove it on the **Sound and
+  camera** page before you quit. Then move the app from Applications to the Trash.
 - **Debian and Ubuntu:** run `sudo apt remove workstation-fabric`.
 - **Fedora:** run `sudo dnf remove workstation-fabric`. On openSUSE it is
   `sudo zypper remove workstation-fabric`.

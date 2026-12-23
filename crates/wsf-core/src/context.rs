@@ -645,6 +645,8 @@ fn describe_view(
             format!("a new {}x{} display", mode.width, mode.height)
         }
         DisplayTarget::Screen(s) => describe_monitor(&s),
+        // Never in a setup, see `Setup::normalize`.
+        DisplayTarget::Camera => "the camera".into(),
     };
     let away = match screens.iter().any(|s| s.same_place(&v.monitor)) {
         true => "",
@@ -1223,7 +1225,8 @@ mod tests {
         ];
         actions.extend((0..20).map(|_| serde_json::to_value(input(0x0F)).unwrap()));
         // Settings edited by hand: this device and repeats in the pause, more
-        // placements, views and key maps than can exist.
+        // placements, views and key maps than can exist, and a camera, which must
+        // never turn on by itself.
         let mut paused = vec![ME, A, A];
         paused.extend((10..40).map(|n| DeviceId([n; 32])));
         let setup = Setup {
@@ -1233,7 +1236,15 @@ mod tests {
                     side: Side::Left,
                 })
                 .collect(),
-            views: (0..20).map(|n| view(n, A, n as i32 * 2560)).collect(),
+            views: (0..20)
+                .map(|n| ViewAssignment {
+                    target: match n {
+                        0 => DisplayTarget::Camera,
+                        _ => virtual_display(),
+                    },
+                    ..view(n, A, n as i32 * 2560)
+                })
+                .collect(),
             keys: (0..70)
                 .map(|n| PeerKeys {
                     peer: DeviceId([n; 32]),
@@ -1259,6 +1270,8 @@ mod tests {
         assert!(!c.clipboard_off[1..].contains(&A));
         let s = &c.setup;
         assert_eq!((s.peers.len(), s.views.len(), s.keys.len()), (4, 16, 64));
+        let camera = |v: &ViewAssignment| v.target == DisplayTarget::Camera;
+        assert!(!s.views.iter().any(camera));
     }
 
     #[test]

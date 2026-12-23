@@ -1,5 +1,6 @@
-//! The Sound page: per device what plays here and who hears this one, each
-//! direction under its own title, with the counters folded away (D51).
+//! The "Sound and camera" page: per device what plays here, whether its camera
+//! is used here, and who hears and sees this one, each direction under its own
+//! title, with the counters folded away (D51, D87).
 
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Stateful, div, prelude::*};
 use wsf_core::Capability;
@@ -11,7 +12,7 @@ use super::icons::Icon;
 use super::kit::{Kind, Slide, Tone, Ui, eid, px};
 use super::shell::Choice;
 use super::{Dialog, MainWindow, Page, Store, install_buttons, on_run};
-use crate::model::{self, SoundRow};
+use crate::model::{self, CameraRow, SoundRow};
 
 impl MainWindow {
     pub(super) fn sound(&self, ui: &Ui, cx: &Context<Self>) -> AnyElement {
@@ -22,9 +23,10 @@ impl MainWindow {
         let os = std::env::consts::OS;
         let kind = model::device_kind(os);
         let mut page = div().child(ui.header(
-            "Sound",
+            Page::Sound.title(),
             Some(format!(
-                "Choose what plays here and who can hear this {kind}."
+                "Choose what plays here, which camera you use, and who can hear and see this \
+                 {kind}."
             )),
             None,
         ));
@@ -52,7 +54,8 @@ impl MainWindow {
                 .child(head.mt(px(18.)))
                 .when(open, |d| d.children(self.sound_of(ui, &s, n, peer, cx)));
         }
-        page.child(self.sound_diagnostics(ui, &s, cx))
+        page.children(camera_setup(ui, &s, os))
+            .child(self.sound_diagnostics(ui, &s, cx))
             .into_any_element()
     }
 
@@ -92,15 +95,20 @@ impl MainWindow {
             let key = format!("sound-{id}-{}", row.source.word());
             self.played(ui, &key, s, row, i == 0, cx)
         });
-        let played = div()
-            .child(route("in", &name, &here))
-            .child(ui.group().children(played));
+        let played = div().child(route("in", &name, &here)).child(
+            ui.group().children(played).child(self.camera(
+                ui,
+                &model::camera_row(s, peer, os),
+                &name,
+                cx,
+            )),
+        );
 
         let mut heard = ui.group();
         for (i, row) in model::heard_rows(s, peer, os).into_iter().enumerate() {
             let p = &row.permission;
             let tone = match (row.live, p.what) {
-                (true, Capability::Microphone) => Tone::Warn,
+                (true, Capability::Microphone | Capability::Camera) => Tone::Warn,
                 (true, _) => Tone::Ok,
                 _ => Tone::Muted,
             };
@@ -184,6 +192,30 @@ impl MainWindow {
             .when(row.on, |d| {
                 d.child(self.volume_row(ui, key, &row, live, cx))
             })
+    }
+
+    /// Whether the camera of a device is used here.
+    fn camera(&self, ui: &Ui, row: &CameraRow, name: &str, cx: &Context<Self>) -> Div {
+        let store = self.store.read(cx);
+        let key = format!("camera-{}", row.peer);
+        let toggle = row.toggle();
+        let waiting = store.is_waiting(&toggle);
+        let off = row.locked || waiting || store.live().is_none();
+        let state = match waiting {
+            true => WAITING.to_string(),
+            false => row.detail.clone(),
+        };
+        let spoken = format!("Use {name}'s camera here");
+        let switch = ui
+            .switch(eid(format!("{key}-use")), spoken, state, row.on, off)
+            .debug_selector(|| format!("{key}-use"))
+            .when(!off, |d| d.on_click(on_run(&self.store, toggle)));
+        let words = ui.words(&key, "Camera", row.detail.clone(), Tone::Muted);
+        let note = (row.note).map(|note| ui.muted(eid(format!("{key}-note")), note).mt(px(2.)));
+        ui.item(false)
+            .child(ui.tile(Icon::Camera, row.running))
+            .child(words.children(note))
+            .child(switch)
     }
 
     fn volume_row(
@@ -358,4 +390,17 @@ impl MainWindow {
                 .when(open, |d| d.child(div().pb(px(12.)).children(lines))),
         )
     }
+}
+
+/// How to get the virtual camera, while it is missing.
+fn camera_setup(ui: &Ui, s: &Snapshot, os: &str) -> Option<Div> {
+    let text = model::camera_setup(s, os)?;
+    let words = ui.words("camera-setup", model::VIRTUAL_CAMERA, text, Tone::Muted);
+    Some(
+        ui.group().mt(px(26.)).child(
+            ui.item(true)
+                .child(ui.tile(Icon::Camera, false))
+                .child(words),
+        ),
+    )
 }
