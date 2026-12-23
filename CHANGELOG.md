@@ -6,6 +6,13 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- On a Mac, **Camera** said that it needs OBS Studio until Workstation Fabric was
+  restarted, if the camera extension of OBS was allowed while it ran. It now sees the
+  camera within seconds. Where macOS still hides it, as it may after an update of OBS,
+  the app says to restart it.
+
 ## [0.6.0] - 2026-12-23
 
 Use the webcam of one computer in a call on another, start a computer over the

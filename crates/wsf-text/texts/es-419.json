@@ -1061,6 +1061,7 @@
  "macOS asks you to allow its camera extension in System Settings.": "macOS te pide permitir su extensión de cámara en Configuración del Sistema.",
  "macOS asks you to allow the camera extension of OBS Studio in System Settings. Click Start Virtual Camera again after that.": "macOS te pide permitir la extensión de cámara de OBS Studio en Configuración del Sistema. Después, vuelve a hacer clic en Iniciar Cámara Virtual.",
  "macOS blocks the keyboard, the mouse and the screen until you allow them.": "macOS bloquea el teclado, el mouse y la pantalla hasta que permitas el acceso.",
+ "macOS does not show the OBS Virtual Camera to this program yet; quit Workstation Fabric from its icon in the menu bar, then open it again": "macOS aún no le muestra OBS Virtual Camera a este programa; sal de Workstation Fabric desde su ícono en la barra de menús y vuelve a abrirlo",
  "macOS has no public interface to turn on a Focus; a Shortcut of your own that sets one can run as a launch action (/usr/bin/shortcuts run \"name\"), when the context switches": "macOS no tiene una interfaz pública para activar un modo de Enfoque; un atajo propio que active uno puede ejecutarse como acción de inicio (/usr/bin/shortcuts run \"nombre\") al cambiar de contexto",
  "macOS keychain": "llavero de macOS",
  "main": "principal",

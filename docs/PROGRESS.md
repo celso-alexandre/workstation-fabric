@@ -98,8 +98,8 @@ Windows PC, key maps, locking, pairing and reconnection.
 - Media keys (D69) on every OS: captured on Windows and macOS, performed on
   Windows, macOS and Linux.
 
-- Cameras (D87): between two machines, in any call app, with another webcam than the
-  C920 of the test PC, and everything on a Mac: see "Cameras" below.
+- Cameras (D87): in any call app, with another webcam than the C920 of the test PC, the
+  camera of a Mac, and a picture read from the virtual camera of a Mac: see "Cameras" below.
 
 ## Linux in virtual machines (2026-12-22)
 
@@ -228,7 +228,8 @@ So the virtual camera always gets 1920x1080.
 | Permission, teardown, one peer at a time, one camera at a time, retries, older peers, nothing stored | Done in simulation | Loopback tests in `tests/display.rs`, with the capture counted as gone at each end |
 | Choice of the format | Unit-tested | The largest of at least 24 pictures a second, then nearest 30 |
 | The shared memory on Windows | Unit-tested, and read by a browser | Read back in the test at the offsets of the interface; a full range 4:3 picture becomes limited range between black bars |
-| macOS: camera and virtual camera | Type-checked | Two gated tests are written (`live_camera_gives_pictures_and_goes_off`, `live_obs_camera_gives_back_what_it_gets`; `WSF_LIVE_CAMERA_TESTS=1`) and have not run |
+| macOS: camera and virtual camera | Virtual camera: fed on a Mac, not read back. Camera: compiled | On 2026-12-23 the released 0.6.0 on a Mac (macOS 27.2.1, Apple silicon, OBS Studio 33.0.3) used the webcam of a Windows PC over the network: 1920x1080 HEVC at 30 Hz, more than 1200 pictures handed to the sink of OBS, also after OBS was closed. No program was seen reading them. Two gated tests are written (`live_camera_gives_pictures_and_goes_off`, `live_obs_camera_gives_back_what_it_gets`; `WSF_LIVE_CAMERA_TESTS=1`) and have not run |
+| macOS: OBS allowed while the service runs | Tested in simulation | 0.6.0 said "not installed" until it was restarted, while a new process saw the camera. The first look at the cameras took a test program 34 ms, later ones 12 µs: a process keeps the list of its first look. The service now looks only once `system_profiler` lists the camera. A debug service on the Mac that was told at first that it is not listed asked once, then found the real camera without a restart: 8.3 ms for the first look, 0.04 ms after it. Not tried by allowing the extension itself while it runs |
 | The app | Unit-tested | The rows, their words, the setup text, the tray and the live activity. The pages were drawn offscreen in WSL2, light, dark, narrow and with large text; no window was opened |
 
 ## Languages, and pages as wide as the window (2026-12-23)

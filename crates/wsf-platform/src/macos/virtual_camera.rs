@@ -2,10 +2,12 @@
 //! pick. OBS Studio brings it as a camera extension; none of its code is here,
 //! only the name of its device (`docs/DECISIONS.md` D87). Like the camera of
 //! any program it is a Core Media I/O device, with one stream that apps read
-//! and one, the sink, that takes pictures. Only type-checked, never run.
+//! and one, the sink, that takes pictures.
 
 use std::ffi::c_void;
+use std::process::Command;
 use std::ptr::{self, NonNull};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -45,6 +47,10 @@ use crate::camera::{MAX_SIZE, OBS_UID, REPEAT, limited, sink};
 /// How long an answer about the installed cameras holds: the service asks for
 /// every snapshot, and the answer may come from another process.
 const HOLDS: Duration = Duration::from_secs(3);
+/// macOS writes it when a system extension is installed, allowed or removed.
+const EXTENSIONS: &str = "/Library/SystemExtensions/db.plist";
+/// How long after that its camera may take to be listed.
+const SETTLES: Duration = Duration::from_secs(60);
 /// Pictures that may wait for the extension. More would only be late.
 const WAITING: i32 = 2;
 
@@ -60,29 +66,42 @@ pub fn virtual_camera() -> Result<Box<dyn VirtualCamera>> {
 
 #[derive(Default)]
 struct ObsCamera {
-    /// When it was last looked for, and whether it was there.
-    looked: Mutex<Option<(Instant, bool)>>,
+    looked: Mutex<Option<Looked>>,
+}
+
+/// What the last look for the camera found.
+struct Looked {
+    at: Instant,
+    /// Whether this process can feed it.
+    found: bool,
+    state: VirtualCameraState,
 }
 
 impl VirtualCamera for ObsCamera {
     fn state(&self) -> VirtualCameraState {
         let mut looked = self.looked.lock().unwrap_or_else(PoisonError::into_inner);
-        let there = match *looked {
-            Some((at, there)) if at.elapsed() < HOLDS => there,
-            _ => {
-                let there = find().is_some();
-                *looked = Some((Instant::now(), there));
-                there
+        if let Some(last) = &*looked {
+            let age = last.at.elapsed();
+            if age < HOLDS || !last.found && !outdated(age, extensions_changed()) {
+                return last.state.clone();
             }
-        };
-        match there {
-            true => VirtualCameraState::Ready,
-            false => VirtualCameraState::NotInstalled,
         }
+        let found = find();
+        let state = match found {
+            // Turning the camera on says what to do about the second.
+            Ok(_) | Err(NotFound::HiddenHere) => VirtualCameraState::Ready,
+            Err(NotFound::Missing) => VirtualCameraState::NotInstalled,
+        };
+        *looked = Some(Looked {
+            at: Instant::now(),
+            found: found.is_ok(),
+            state: state.clone(),
+        });
+        state
     }
 
     fn check(&self) -> Result<()> {
-        find().ok_or_else(missing)?;
+        find()?;
         // Whether the sink needs the camera permission is not documented. So
         // macOS asks while its user is here; after a no the start still tries.
         ask()
@@ -98,11 +117,38 @@ impl VirtualCamera for ObsCamera {
     }
 }
 
-fn missing() -> Error {
-    Error::camera(
-        "the OBS Virtual Camera is not installed, or its camera extension is not allowed in \
-         System Settings; it comes with OBS Studio",
-    )
+/// How long ago the system extensions changed. `None`: not known.
+fn extensions_changed() -> Option<Duration> {
+    let changed = std::fs::metadata(EXTENSIONS).and_then(|file| file.modified());
+    changed.ok()?.elapsed().ok()
+}
+
+/// Whether a look of `age` ago may have missed a camera, with the extensions
+/// changed `changed` ago: it was before the change or too soon after it.
+fn outdated(age: Duration, changed: Option<Duration>) -> bool {
+    changed.is_none_or(|changed| changed < age + SETTLES)
+}
+
+#[derive(Debug, Clone, Copy)]
+enum NotFound {
+    Missing,
+    /// Other programs see it, this process does not.
+    HiddenHere,
+}
+
+impl From<NotFound> for Error {
+    fn from(why: NotFound) -> Error {
+        Error::camera(match why {
+            NotFound::Missing => {
+                "the OBS Virtual Camera is not installed, or its camera extension is not allowed in \
+                 System Settings; it comes with OBS Studio"
+            }
+            NotFound::HiddenHere => {
+                "macOS does not show the OBS Virtual Camera to this program yet; quit Workstation \
+                 Fabric from its icon in the menu bar, then open it again"
+            }
+        })
+    }
 }
 
 fn address(selector: u32) -> CMIOObjectPropertyAddress {
@@ -156,8 +202,36 @@ fn uid(device: CMIOObjectID) -> Option<String> {
     }
 }
 
+/// Whether macOS lists the camera, asked by a process of its own. That takes a
+/// tenth of a second.
+fn listed() -> bool {
+    let cameras = Command::new("/usr/sbin/system_profiler")
+        .arg("SPCameraDataType")
+        .output();
+    cameras.is_ok_and(|cameras| String::from_utf8_lossy(&cameras.stdout).contains(OBS_UID))
+}
+
 /// The device of OBS and its sink.
-fn find() -> Option<(CMIOObjectID, CMIOStreamID)> {
+///
+/// A process keeps the cameras that Core Media I/O finds at its first use: an
+/// extension that is allowed later stays hidden until the process ends. So
+/// this one does not use it for the lookup before macOS lists the camera.
+fn find() -> std::result::Result<(CMIOObjectID, CMIOStreamID), NotFound> {
+    static LISTED: AtomicBool = AtomicBool::new(false);
+    if !LISTED.load(Ordering::Relaxed) {
+        if !listed() {
+            return Err(NotFound::Missing);
+        }
+        LISTED.store(true, Ordering::Relaxed);
+    }
+    look_up().ok_or_else(|| match listed() {
+        true => NotFound::HiddenHere,
+        false => NotFound::Missing,
+    })
+}
+
+/// As this process sees them.
+fn look_up() -> Option<(CMIOObjectID, CMIOStreamID)> {
     let devices = numbers(kCMIOObjectSystemObject, kCMIOHardwarePropertyDevices);
     let is_obs = |device: &CMIOObjectID| uid(*device).as_deref() == Some(OBS_UID);
     let device = devices.into_iter().find(is_obs)?;
@@ -183,7 +257,7 @@ unsafe extern "C-unwind" fn taken(_: CMIOStreamID, _: *mut c_void, _: *mut c_voi
 
 impl Sink {
     fn start() -> Result<Sink> {
-        let (device, stream) = find().ok_or_else(missing)?;
+        let (device, stream) = find()?;
         let failed = |status: i32| {
             Error::camera(format!(
                 "the OBS Virtual Camera does not start ({status}); allow this program in \
@@ -479,6 +553,17 @@ mod tests {
             CVPixelBufferUnlockBaseAddress(&buffer, flags);
             Picture(buffer)
         }
+    }
+
+    #[test]
+    fn looks_again_once_an_extension_is_allowed() {
+        let secs = Duration::from_secs;
+        // OBS was allowed after the last look, then shortly before it.
+        assert!(outdated(secs(600), Some(secs(5))));
+        assert!(outdated(secs(5), Some(secs(10))));
+        // Nothing changed since: no process every few seconds.
+        assert!(!outdated(secs(5), Some(secs(600))));
+        assert!(outdated(secs(5), None));
     }
 
     /// Feeds numbered pictures to the sink and reads them back from the stream

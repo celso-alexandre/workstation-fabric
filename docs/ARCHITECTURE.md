@@ -572,7 +572,8 @@ there, whether it can be opened now, then a `VideoSink`).
   encoder with the color description of the camera.
 - macOS, virtual camera (`macos/virtual_camera.rs`): the decoder's pictures, scaled onto
   black where their size differs, go into the queue of the sink stream of OBS's camera
-  extension (Core Media I/O).
+  extension (Core Media I/O). `system_profiler` tells first whether the camera is there,
+  because a process never sees one that comes after its first look.
 
 ### Windows viewer (Phase 3c)
 

@@ -3272,6 +3272,10 @@ the whole machine (D69).
   black. On macOS it is the only size the camera has.
 - **The format of the webcam** is the largest of at least 24 pictures a second, then the
   one nearest 30: many webcams give 1080p uncompressed at only 5. At most 8 Mbit/s.
+- **On macOS a process of its own looks first** (2026-12-23). A process keeps the cameras
+  that Core Media I/O found at its first use, so a service that looked before the
+  extension was allowed never saw it. The service asks `system_profiler`, at the start and
+  when the system extensions change, and uses Core Media I/O once the camera is listed.
 - **Three reasons of their own** in the protocol, no camera, busy and blocked, because the
   user looks at the other computer and cannot see what is wrong with the webcam there.
 

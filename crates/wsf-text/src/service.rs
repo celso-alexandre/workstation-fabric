@@ -59,6 +59,7 @@ pub(super) const TEXTS: &[&str] = &[
     msg!("failed"),
     msg!("the OBS Virtual Camera is not installed; it comes with OBS Studio"),
     msg!("the OBS Virtual Camera is not installed, or its camera extension is not allowed in System Settings; it comes with OBS Studio"),
+    msg!("macOS does not show the OBS Virtual Camera to this program yet; quit Workstation Fabric from its icon in the menu bar, then open it again"),
     msg!("the OBS Virtual Camera is in use by another program, such as OBS"),
 
     // What this device cannot do.

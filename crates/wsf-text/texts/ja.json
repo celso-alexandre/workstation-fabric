@@ -1045,6 +1045,7 @@
  "macOS asks you to allow its camera extension in System Settings.": "macOSから、システム設定でそのカメラ機能拡張を許可するよう求められます。",
  "macOS asks you to allow the camera extension of OBS Studio in System Settings. Click Start Virtual Camera again after that.": "macOSから、システム設定でOBS Studioのカメラ機能拡張を許可するよう求められます。許可したら、もう一度仮想カメラ開始をクリックします。",
  "macOS blocks the keyboard, the mouse and the screen until you allow them.": "macOSは、許可されるまでキーボード、マウス、画面をブロックします。",
+ "macOS does not show the OBS Virtual Camera to this program yet; quit Workstation Fabric from its icon in the menu bar, then open it again": "macOSはまだこのプログラムにOBS Virtual Cameraを表示していません。メニューバーのアイコンからWorkstation Fabricを終了し、もう一度開いてください",
  "macOS has no public interface to turn on a Focus; a Shortcut of your own that sets one can run as a launch action (/usr/bin/shortcuts run \"name\"), when the context switches": "macOSには集中モードをオンにする公開インターフェイスがありません。集中モードを設定するショートカットを自分で作成すれば、コンテキストの切り替え時に起動アクションとして実行できます（/usr/bin/shortcuts run \"名前\"）",
  "macOS keychain": "macOSのキーチェーン",
  "main": "メイン",
