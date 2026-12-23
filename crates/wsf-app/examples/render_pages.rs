@@ -144,6 +144,7 @@ mod linux {
                 paired: false,
             }],
             ownership: OwnershipInfo::Controlling { peer: mac },
+            also_controlling: Vec::new(),
             displays: vec![
                 DisplayInfo {
                     role: DisplayRole::Viewer,
@@ -789,6 +790,12 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
         let mut controlled = fixture(false);
         controlled.ownership = OwnershipInfo::ControlledBy { peer: mac };
 
+        // The Linux workstation does too.
+        let mut shared = controlled.clone();
+        shared.peers[1].session = shared.peers[0].session.clone();
+        shared.peers[1].peer.allow_control = true;
+        shared.also_controlling = vec![shared.peers[1].peer.id];
+
         // The Mac's camera is used by a program there; this PC's is allowed.
         let mut camera_waits = idle.clone();
         camera_waits.displays = vec![camera(
@@ -824,6 +831,7 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
             ("offline", offline),
             ("idle", idle),
             ("controlled", controlled),
+            ("controlled-by-two", shared),
             ("camera-waits", camera_waits),
             ("no-obs", no_obs),
             ("many", many),

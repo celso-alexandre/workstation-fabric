@@ -174,7 +174,7 @@ impl MainWindow {
         let session = peer.session.as_ref();
         let link = match s.ownership {
             OwnershipInfo::Controlling { peer } if peer == id => Link::There,
-            OwnershipInfo::ControlledBy { peer } if peer == id => Link::Here,
+            _ if model::controllers(s).contains(&id) => Link::Here,
             _ => Link::None,
         };
         let (cap, title) = match (session, link) {
@@ -209,7 +209,7 @@ impl MainWindow {
                 "Release",
                 Icon::Stop,
                 Command::Release,
-                format!("Take control back from {name}"),
+                format!("Take control back from {}", model::controllers_words(s)),
             ),
             Link::None => (
                 "Control",

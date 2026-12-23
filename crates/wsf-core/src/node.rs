@@ -47,7 +47,7 @@ use crate::desktop::{Desktop, DesktopAbilities, Monitor};
 use crate::discovery::{self, DiscoveredPeer, Discovery};
 use crate::files::{Disk, StandInDisk, TransferInfo};
 use crate::identity::KeyStore;
-use crate::kvm::{InputInjector, Layout, Lease, Ownership, Side};
+use crate::kvm::{InjectEvent, InputInjector, Layout, Lease, Ownership, Side};
 use crate::lan::{LanSocket, allowed};
 use crate::pairing::{self, Exchange, Local, PendingPairing, format_code};
 use crate::protocol::{
@@ -170,6 +170,8 @@ pub struct NodeConfig {
     /// Injects input when a peer controls this device. Without one, control
     /// requests are answered `Unsupported`.
     pub injector: Option<Box<dyn InputInjector>>,
+    /// Let several peers with permission control this device at the same time.
+    pub shared_control: bool,
     /// Streams this device's displays. Without one, display requests are
     /// answered `Unsupported`.
     pub display_host: Option<Box<dyn DisplayHost>>,
@@ -210,6 +212,7 @@ impl NodeConfig {
             manual_addrs: Vec::new(),
             timeouts: Timeouts::default(),
             injector: None,
+            shared_control: false,
             display_host: None,
             display_viewer: None,
             camera_host: None,
@@ -439,6 +442,8 @@ struct State {
     ownership: Ownership,
     /// The control episode in either direction (at most one exists).
     episode: Option<input::Episode>,
+    /// Others that control this device at the same time as the one in `episode`.
+    guests: BTreeMap<DeviceId, input::Episode>,
     next_episode: u32,
     kvm: KvmController,
     layout: Layout,
@@ -510,7 +515,10 @@ struct Inner {
     /// Local input suppression, read by the capture hooks.
     lease: Arc<Lease>,
     injector: Mutex<Option<Box<dyn InputInjector>>>,
+    /// The press of every key and button that a peer holds here. Locked after `injector`.
+    pressed: Mutex<Vec<(DeviceId, InjectEvent)>>,
     can_inject: bool,
+    shared_control: bool,
     /// An injection failure was logged in this episode.
     inject_warned: AtomicBool,
     /// When the app last made input here itself. See [`Node::note_own_input`].
@@ -638,6 +646,7 @@ impl Node {
                 closing: false,
                 ownership: Ownership::Local,
                 episode: None,
+                guests: BTreeMap::new(),
                 next_episode: 0,
                 kvm,
                 layout,
@@ -662,7 +671,9 @@ impl Node {
             discovery: Mutex::new(None),
             lease: Arc::default(),
             can_inject: cfg.injector.is_some(),
+            shared_control: cfg.shared_control,
             injector: Mutex::new(cfg.injector),
+            pressed: Mutex::default(),
             inject_warned: AtomicBool::new(false),
             own_input: Mutex::new(None),
             warp: Mutex::new(None),
@@ -948,7 +959,7 @@ impl Node {
             endpoint.set_server_config(None);
         }
         // Control ends first: local input is restored, held keys released.
-        let episode_done = {
+        let episodes_done = {
             let mut st = self.inner.lock();
             st.closing = true;
             st.clipboard.stop_watching();
@@ -961,9 +972,11 @@ impl Node {
             st.clipboard
                 .stop_clips(files::Stop::Shutdown, |_, _, _| true);
             self.inner.refresh_quiet(&mut st);
-            st.episode.as_mut().and_then(|e| e.done.take())
+            let st = &mut *st;
+            let episodes = st.episode.iter_mut().chain(st.guests.values_mut());
+            episodes.filter_map(|e| e.done.take()).collect::<Vec<_>>()
         };
-        if let Some(done) = episode_done {
+        for done in episodes_done {
             let _ = timeout(self.inner.timeouts.handshake, done).await;
         }
         // Notifications show again before the node is gone, unless an earlier

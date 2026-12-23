@@ -341,6 +341,7 @@ pub fn injector(_home: &Path) -> Result<Box<dyn InputInjector>> {
         clicks: Clicks::default(),
         scroll: Scroll::default(),
         buttons: BTreeSet::new(),
+        moved: None,
         epoch: Instant::now(),
         allowed: false,
         declared: None,
@@ -363,6 +364,9 @@ struct MacInjector {
     clicks: Clicks,
     scroll: Scroll,
     buttons: BTreeSet<Button>,
+    /// Where the pointer was moved, for the button that follows: the system may not have moved
+    /// it yet, and another peer may have had it elsewhere.
+    moved: Option<CGPoint>,
     epoch: Instant,
     /// Post Event was granted when last checked.
     allowed: bool,
@@ -475,7 +479,7 @@ impl MacInjector {
     }
 
     fn button(&mut self, button: Button, down: bool) -> Result<()> {
-        let at = self.cursor();
+        let at = self.moved.take().unwrap_or_else(|| self.cursor());
         let (press, release, cg_button) = button_types(button);
         let kind = if down { press } else { release };
         let event = created(
@@ -549,6 +553,7 @@ impl MacInjector {
             );
         }
         self.post(&event, 0);
+        self.moved = Some(at);
         Ok(())
     }
 }

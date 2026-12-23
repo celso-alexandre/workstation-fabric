@@ -36,6 +36,9 @@ It ran on one Windows PC, not yet between two computers, in a call app or on a M
 - Wake-on-LAN: `wake`, and **Wake** in the app, start the computer of a peer that is not
   connected, and with `wol <id-prefix> on` so do `view` and `listen`. Its hardware address
   is learned while it is connected, or given with `wol <id-prefix> <address>`.
+- **Settings > Let several devices control this PC at once**, and `settings shared-control on`:
+  a second computer with the Control permission is let in while another controls this one,
+  instead of being told that it is busy. Off at first.
 
 ### Fixed
 

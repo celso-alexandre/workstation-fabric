@@ -240,6 +240,7 @@ pub enum Setting {
     Inject,
     Discovery,
     Notices,
+    SharedControl,
 }
 
 fn capability_word(what: Capability) -> &'static str {
@@ -354,6 +355,7 @@ impl Command {
                     Setting::Inject => "inject",
                     Setting::Discovery => "discovery",
                     Setting::Notices => "notices",
+                    Setting::SharedControl => "shared-control",
                 };
                 format!("settings {what} {}", if *on { "on" } else { "off" })
             }
@@ -482,6 +484,27 @@ pub fn peer_status(peer: &PeerInfo) -> String {
 pub fn peer_name(snapshot: &Snapshot, id: &DeviceId) -> String {
     let peer = snapshot.peers.iter().find(|p| p.peer.id == *id);
     peer.map_or_else(|| id.short(), |p| p.peer.name.clone())
+}
+
+/// Every device that controls this one now.
+pub fn controllers(s: &Snapshot) -> Vec<DeviceId> {
+    match s.ownership {
+        OwnershipInfo::ControlledBy { peer } => {
+            let others = s.also_controlling.iter().filter(|id| **id != peer);
+            std::iter::once(&peer).chain(others).copied().collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The names of [`controllers`]: `Mac`, `Mac and Laptop`, `Mac, Laptop and TV`.
+pub fn controllers_words(s: &Snapshot) -> String {
+    let names: Vec<String> = controllers(s).iter().map(|id| peer_name(s, id)).collect();
+    match names.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
 }
 
 /// A paired device's name, with its short ID if another one has the same.
@@ -1848,10 +1871,9 @@ pub fn tray_menu(service: ServiceView<'_>, os: &str) -> Vec<MenuEntry> {
     entries.push(MenuEntry::Separator);
     entries.push(contexts_submenu(s));
     entries.push(MenuEntry::Separator);
-    if let OwnershipInfo::ControlledBy { peer } = s.ownership {
-        let name = peer_name(s, &peer);
+    if !controllers(s).is_empty() {
         entries.push(item(
-            format!("Release control by {name}"),
+            format!("Release control by {}", controllers_words(s)),
             run(Command::Release),
         ));
     }
@@ -2183,6 +2205,13 @@ pub fn settings_rows(snapshot: &Snapshot, os: &str) -> Vec<SettingRow> {
             detail: "When images and files copied here can be pasted on the other device".into(),
             on: saved.notices,
             restart: saved.notices != running.notices,
+        },
+        SettingRow {
+            what: Setting::SharedControl,
+            title: format!("Let several devices control this {kind} at once"),
+            detail: "Each needs the Control permission; the last one to move wins".into(),
+            on: saved.shared_control,
+            restart: saved.shared_control != running.shared_control,
         },
     ]
 }
@@ -3402,11 +3431,12 @@ pub fn report(snapshot: &Snapshot, tz: &TimeZone) -> String {
     let on = |b: bool| if b { "on" } else { "off" };
     let settings = |x: ServiceSettings| {
         format!(
-            "kvm {}, inject {}, discovery {}, notices {}",
+            "kvm {}, inject {}, discovery {}, notices {}, shared-control {}",
             on(x.kvm),
             on(x.inject),
             on(x.discovery),
-            on(x.notices)
+            on(x.notices),
+            on(x.shared_control)
         )
     };
     let r = s.running;
@@ -4676,6 +4706,7 @@ pub(crate) mod tests {
             peers,
             discovered: Vec::new(),
             ownership: OwnershipInfo::Local,
+            also_controlling: Vec::new(),
             displays: Vec::new(),
             local_screens: vec![screen(0), screen(2560)],
             native_modes: Vec::new(),
@@ -5954,6 +5985,13 @@ pub(crate) mod tests {
             line_of(find(&menu, "Release control by Laptop")),
             Some("release".into())
         );
+        // Everyone who controls this PC is named, not only the first.
+        s.also_controlling = vec![DeviceId([MAC; 32])];
+        let menu = tray_menu(ServiceView::Connected(&s), "windows");
+        assert!(find(&menu, "Release control by Laptop and Mac").is_some());
+        s.also_controlling.push(DeviceId([0xbb; 32]));
+        assert_eq!(controllers_words(&s), "Laptop, Mac and Linux box");
+        s.also_controlling.clear();
         s.peers.truncate(1);
         let menu = tray_menu(ServiceView::Connected(&s), "windows");
         assert_eq!(
@@ -6063,12 +6101,14 @@ pub(crate) mod tests {
             inject: false,
             discovery: true,
             notices: true,
+            shared_control: false,
         };
         s.settings = ServiceSettings {
             kvm: false,
             inject: false,
             discovery: true,
             notices: true,
+            shared_control: false,
         };
         let rows = settings_rows(&s, "windows");
         let (kvm, inject, discovery) = (&rows[0], &rows[1], &rows[2]);
@@ -6081,6 +6121,9 @@ pub(crate) mod tests {
         assert_eq!(discovery.toggle().line(), "settings discovery off");
         assert!(rows[3].on && !rows[3].restart);
         assert_eq!(rows[3].toggle().line(), "settings notices off");
+        // Off at first.
+        assert!(!rows[4].on && !rows[4].restart);
+        assert_eq!(rows[4].toggle().line(), "settings shared-control on");
     }
 
     #[test]

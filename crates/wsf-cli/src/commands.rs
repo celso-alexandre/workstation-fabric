@@ -81,7 +81,10 @@ fn describe_ownership(node: &Node) -> String {
             format!("controlling {}", describe_peer(node, peer))
         }
         Ownership::ControlledBy { peer, .. } => {
-            format!("controlled by {}", describe_peer(node, peer))
+            let others = node.controllers().into_iter().filter(|id| *id != peer);
+            let all = std::iter::once(peer).chain(others);
+            let all: Vec<String> = all.map(|id| describe_peer(node, id)).collect();
+            format!("controlled by {}", all.join(", "))
         }
     }
 }
@@ -149,11 +152,12 @@ pub fn describe_discovered(d: &DiscoveredPeer) -> String {
 fn describe_settings(s: &ServiceSettings) -> String {
     let word = |on| if on { "on" } else { "off" };
     format!(
-        "kvm {}, inject {}, discovery {}, notices {}",
+        "kvm {}, inject {}, discovery {}, notices {}, shared-control {}",
         word(s.kvm),
         word(s.inject),
         word(s.discovery),
-        word(s.notices)
+        word(s.notices),
+        word(s.shared_control)
     )
 }
 
@@ -1213,7 +1217,7 @@ fn print_peers(out: &mut String, node: &Node) {
     say!(out, "input {}", describe_ownership(node));
 }
 
-/// `settings [kvm|inject|discovery on|off]`
+/// `settings [kvm|inject|discovery|notices|shared-control on|off]`
 fn settings(out: &mut String, svc: &Service, args: &[&str]) -> Result<()> {
     let mut file = ServiceSettings::load(&svc.home)?;
     match args {
@@ -1229,7 +1233,8 @@ fn settings(out: &mut String, svc: &Service, args: &[&str]) -> Result<()> {
                 "inject" => file.inject = on,
                 "discovery" => file.discovery = on,
                 "notices" => file.notices = on,
-                _ => bail!("usage: settings [kvm|inject|discovery|notices on|off]"),
+                "shared-control" => file.shared_control = on,
+                _ => bail!("usage: settings [kvm|inject|discovery|notices|shared-control on|off]"),
             }
             file.save(&svc.home)?;
             say!(
@@ -1237,7 +1242,7 @@ fn settings(out: &mut String, svc: &Service, args: &[&str]) -> Result<()> {
                 "{what} {value} in service.json; applies at the next start of `wsf service`"
             );
         }
-        _ => bail!("usage: settings [kvm|inject|discovery|notices on|off]"),
+        _ => bail!("usage: settings [kvm|inject|discovery|notices|shared-control on|off]"),
     }
     Ok(())
 }
@@ -1374,8 +1379,9 @@ pub const HELP: &str = "commands:
   clipboard clear           forget all of them
   settings                  what `wsf service` starts with (service.json) and
                             what is in effect now
-  settings kvm|inject|discovery|notices on|off  change service.json; applies at the
-                            next start of `wsf service`
+  settings kvm|inject|discovery|notices|shared-control on|off
+                            change service.json; applies at the next start of
+                            `wsf service`
   shutdown                  stop the node and everything connected to it
   quit                      leave the console (in `wsf run`: shut down)
 emergency release while controlling: Ctrl+Alt+Shift+F12";

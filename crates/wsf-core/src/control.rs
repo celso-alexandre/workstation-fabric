@@ -169,6 +169,8 @@ pub struct ServiceSettings {
     pub discovery: bool,
     /// Tell the user how far images and files copied here are on their way.
     pub notices: bool,
+    /// Let several peers with permission control this device at the same time.
+    pub shared_control: bool,
 }
 
 impl Default for ServiceSettings {
@@ -178,6 +180,7 @@ impl Default for ServiceSettings {
             inject: true,
             discovery: true,
             notices: true,
+            shared_control: false,
         }
     }
 }
@@ -209,6 +212,10 @@ pub struct Snapshot {
     pub peers: Vec<PeerInfo>,
     pub discovered: Vec<DiscoveredPeer>,
     pub ownership: OwnershipInfo,
+    /// Others that control this device at the same time as the one in `ownership`. Missing from
+    /// a service that lets in only one.
+    #[serde(default)]
+    pub also_controlling: Vec<DeviceId>,
     pub displays: Vec<DisplayInfo>,
     pub local_screens: Vec<ScreenInfo>,
     /// For each local screen, in the same order, the virtual display that it

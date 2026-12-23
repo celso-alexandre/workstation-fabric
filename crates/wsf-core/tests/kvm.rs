@@ -5,6 +5,8 @@
 
 mod support;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use support::*;
@@ -190,6 +192,150 @@ async fn second_controller_gets_busy_and_chains_are_blocked() {
     for n in [a, b, c] {
         n.shutdown().await;
     }
+}
+
+/// A device that shares control, what is injected there, and `N` peers that control it.
+async fn shared<const N: usize>() -> (Node, Arc<Recorder>, [(Node, FakeCapture); N]) {
+    let homes: [_; N] = std::array::from_fn(|i| new_home(&format!("peer {i}")));
+    let (b_home, b_id) = new_home("rcv");
+    let (b, recorder) = start_shared(b_home, "rcv", &homes.each_ref().map(|h| h.1)).await;
+    let mut peers = Vec::new();
+    for (home, id) in homes {
+        let (peer, _) = start_kvm(home, "peer", true, &[b_id], &[b.local_addr()]).await;
+        ready(&peer, b_id).await;
+        ready(&b, id).await;
+        b.set_allow(id, Capability::Control, true).unwrap();
+        let capture = FakeCapture::attach(&peer);
+        take_control(&peer, &b).await;
+        peers.push((peer, capture));
+    }
+    (b, recorder, peers.try_into().ok().unwrap())
+}
+
+#[tokio::test]
+async fn two_peers_control_a_device_at_once_if_it_shares_control() {
+    let (b, recorder, [(a, mut one), (c, mut two)]) = shared().await;
+    let (a_id, c_id) = (a.id(), c.id());
+    assert_eq!(b.controllers(), [a_id, c_id]);
+
+    one.key(SHIFT, true);
+    recorder
+        .wait_for("the first types", |_| {
+            recorder.actions() == [key(SHIFT, true)]
+        })
+        .await;
+    two.button(Button::Left, true);
+    let both = [key(SHIFT, true), button(Button::Left, true)];
+    recorder
+        .wait_for("the second clicks", |_| recorder.actions() == both)
+        .await;
+
+    // The first goes: what it held is released, and the second goes on.
+    let mut eb = b.subscribe();
+    a.stop_control().unwrap();
+    wait_for(&mut eb, "a ended", is_control_ended(a_id)).await;
+    assert_eq!(recorder.actions()[2..], [key(SHIFT, false)]);
+    assert_eq!(b.ownership().peer(), Some(c_id));
+    assert_eq!(b.controllers(), [c_id]);
+    two.button(Button::Left, false);
+    recorder
+        .wait_for("the second goes on", |_| {
+            recorder.actions()[3..] == [button(Button::Left, false)]
+        })
+        .await;
+
+    // Without the permission it ends for one that joined, too.
+    take_control(&a, &b).await;
+    b.set_allow(a_id, Capability::Control, false).unwrap();
+    wait_for(&mut eb, "a is refused", is_control_ended(a_id)).await;
+    assert_eq!(b.ownership().peer(), Some(c_id));
+    b.release().unwrap();
+    wait_for(&mut eb, "c released", is_control_ended(c_id)).await;
+    assert_eq!(b.ownership(), Ownership::Local);
+    for n in [a, b, c] {
+        n.shutdown().await;
+    }
+}
+
+/// What two peers hold down stays down until both let go, also when one of them is gone.
+#[tokio::test]
+async fn a_peer_does_not_release_what_another_holds() {
+    let (b, recorder, [(a, mut one), (c, mut two)]) = shared().await;
+    let left = |down| button(Button::Left, down);
+    let now = async |what, events: &[InjectEvent]| {
+        recorder
+            .wait_for(what, |_| recorder.actions() == events)
+            .await;
+    };
+    two.button(Button::Left, true);
+    now("a drag", &[left(true)]).await;
+    one.button(Button::Left, true);
+    now("a click of the other", &[left(true), left(true)]).await;
+    // The click ends, the drag does not. The key says when that arrived.
+    one.button(Button::Left, false);
+    one.key(SHIFT, true);
+    let mut done = vec![left(true), left(true), key(SHIFT, true)];
+    now("the key", &done).await;
+
+    one.button(Button::Left, true);
+    done.push(left(true));
+    now("another click", &done).await;
+    let mut eb = b.subscribe();
+    a.shutdown().await;
+    wait_for(&mut eb, "the other is gone", is_control_ended(a.id())).await;
+    done.push(key(SHIFT, false));
+    assert_eq!(recorder.actions(), done);
+
+    two.button(Button::Left, false);
+    done.push(left(false));
+    now("the drop", &done).await;
+    c.shutdown().await;
+    b.shutdown().await;
+}
+
+/// Others move the pointer all the time, and still a click goes where its own peer points.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_click_lands_where_its_peer_points() {
+    let (b, recorder, [(clicker, mut clicks), movers @ ..]) = shared::<4>().await;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let movers: Vec<_> = (movers.into_iter())
+        .map(|(peer, mut capture)| {
+            let stop = stop.clone();
+            let turn = move || {
+                // Offsets from the parking point: down once, then right and left.
+                capture.motion(960, 600);
+                while !stop.load(Ordering::Relaxed) {
+                    for x in [970, 950] {
+                        capture.motion(x, 540);
+                        std::thread::sleep(Duration::from_micros(300));
+                    }
+                }
+                peer
+            };
+            std::thread::spawn(turn)
+        })
+        .collect();
+    for down in [true, false].repeat(200) {
+        clicks.button(Button::Left, down);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    recorder
+        .wait_for("every click", |_| recorder.actions().len() == 400)
+        .await;
+    stop.store(true, Ordering::Relaxed);
+
+    let here = InjectEvent::MoveTo { x: 960, y: 540 };
+    let events = recorder.events();
+    let clicks = events.windows(2);
+    let clicks = clicks.filter(|e| matches!(e[1], InjectEvent::Button { .. }));
+    let astray = clicks.filter(|e| e[0] != here).count();
+    assert_eq!(astray, 0, "of 400 presses and releases");
+    for mover in movers {
+        mover.join().unwrap().shutdown().await;
+    }
+    clicker.shutdown().await;
+    b.shutdown().await;
 }
 
 #[tokio::test]
