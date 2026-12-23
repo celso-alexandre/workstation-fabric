@@ -45,6 +45,7 @@ use crate::discovery::{self, DiscoveredPeer, Discovery};
 use crate::files::{Disk, StandInDisk, TransferInfo};
 use crate::identity::KeyStore;
 use crate::kvm::{InputInjector, Layout, Lease, Ownership, Side};
+use crate::lan::{LanSocket, allowed};
 use crate::pairing::{self, Exchange, Local, PendingPairing, format_code};
 use crate::protocol::{
     ALPN_MEDIA, ALPN_PAIR, ALPN_SESSION, APP_VERSION, AudioEnd, Control, DisplayEnd, GoodbyeReason,
@@ -802,10 +803,7 @@ impl Node {
         let inner = &self.inner;
         let step = inner.timeouts.pairing_step;
         let deadline = Instant::now() + inner.timeouts.pairing;
-        let connecting =
-            inner
-                .endpoint()?
-                .connect_with(inner.pair_client.clone(), addr, SERVER_NAME)?;
+        let connecting = inner.connect(inner.pair_client.clone(), addr)?;
         let conn = timeout(step, connecting).await??;
         let Some((peer, _)) = peer_info(&conn) else {
             conn.close(close::PROTOCOL_ERROR, b"");
@@ -1078,7 +1076,8 @@ impl quinn::Runtime for QuicRuntime {
         &self,
         socket: std::net::UdpSocket,
     ) -> std::io::Result<Arc<dyn quinn::AsyncUdpSocket>> {
-        quinn::TokioRuntime.wrap_udp_socket(socket)
+        let socket = quinn::TokioRuntime.wrap_udp_socket(socket)?;
+        Ok(Arc::new(LanSocket(socket)))
     }
 
     fn now(&self) -> std::time::Instant {
@@ -1099,6 +1098,13 @@ impl Inner {
         lock(&self.endpoint)
             .clone()
             .ok_or_else(|| Error::Closed("node stopped".into()))
+    }
+
+    fn connect(&self, client: quinn::ClientConfig, addr: SocketAddr) -> Result<quinn::Connecting> {
+        if !allowed(addr.ip()) {
+            return Err(Error::NotLocal(addr));
+        }
+        Ok(self.endpoint()?.connect_with(client, addr, SERVER_NAME)?)
     }
 
     fn emit(&self, event: NodeEvent) {
@@ -1207,7 +1213,7 @@ impl Inner {
             .unwrap_or_default();
         for addr in known.iter().chain(found).chain(&self.manual_addrs) {
             let addr = canonical(*addr);
-            if !list.contains(&addr) {
+            if allowed(addr.ip()) && !list.contains(&addr) {
                 list.push(addr);
             }
         }
@@ -1642,10 +1648,7 @@ async fn dial(
     peer: DeviceId,
     addr: SocketAddr,
 ) -> Result<(Session, quinn::RecvStream)> {
-    let connecting =
-        inner
-            .endpoint()?
-            .connect_with(inner.session_client.clone(), addr, SERVER_NAME)?;
+    let connecting = inner.connect(inner.session_client.clone(), addr)?;
     let conn = timeout(inner.timeouts.handshake, connecting).await??;
     expect_peer(&conn, peer)?;
     let result = timeout(inner.timeouts.handshake, async {

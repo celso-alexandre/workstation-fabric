@@ -19,6 +19,9 @@ It ran on one Windows PC, not yet between two computers, in a call app or on a M
   only while the switch on the other computer is on, and the switch goes back to off when
   the program restarts.
 - A Guide topic for a webcam in a call on the other computer.
+- For those who build it themselves: the `lan-only` feature drops every packet to and from
+  addresses that are not loopback, private or link-local, and without the default feature
+  `updates` the programs hold no HTTP client.
 
 ## [0.5.0] - 2026-12-22
 
