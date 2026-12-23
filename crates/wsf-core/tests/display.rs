@@ -890,6 +890,12 @@ async fn failing_adapters_end_the_stream_and_it_is_tried_again() {
     assert_eq!(ended(&mut es).await, "stopped by the viewer");
     assert_eq!(pair.log.captures.load(Ordering::SeqCst), 0);
     *pair.log.closed.lock().unwrap() = false;
+    pair.until("the closed display is forgotten", || {
+        pair.viewer.displays().is_empty()
+    })
+    .await;
+    let source = pair.source.id();
+    pair.viewer.view(source, monitor(1), VIRTUAL).unwrap();
     pair.frames(3).await;
 
     // A failure that repeats is reported once.

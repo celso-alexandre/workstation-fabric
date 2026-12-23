@@ -8,8 +8,8 @@
 //! follows the pointer. A program cannot take the focus by itself on Wayland.
 
 use std::os::fd::AsFd;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -27,10 +27,37 @@ use wsf_core::protocol::ScreenInfo;
 use super::Task;
 use crate::linux_edge::Over;
 use crate::linux_state::{button_of, usage_of, wheel_from_pixels};
+use crate::picture::{Area, fit};
 
 /// How often the lease is looked at while the pointer is over the picture.
 const NEAR: Duration = Duration::from_millis(10);
 const IDLE: Duration = Duration::from_millis(200);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    pub window: (u32, u32),
+    pub picture: (u32, u32),
+}
+
+impl Shown {
+    fn on(&self, monitor: &ScreenInfo, x: f64, y: f64) -> (f64, f64) {
+        let picture = Area {
+            x: 0,
+            y: 0,
+            width: self.picture.0.max(1),
+            height: self.picture.1.max(1),
+        };
+        let area = fit(&picture, self.window.0.max(1), self.window.1.max(1));
+        let axis = |v: f64, from: u32, length: u32, to: u32| {
+            let most = f64::from(to.max(1) - 1);
+            ((v - f64::from(from)) * f64::from(to) / f64::from(length)).clamp(0.0, most)
+        };
+        (
+            axis(x, area.x, area.width, monitor.width),
+            axis(y, area.y, area.height, monitor.height),
+        )
+    }
+}
 
 /// Watches the input of a window until it is dropped.
 pub struct PictureInput {
@@ -46,6 +73,7 @@ impl PictureInput {
         globals: &GlobalList,
         surface: &WlSurface,
         monitor: ScreenInfo,
+        shown: Arc<Mutex<Shown>>,
     ) -> Option<PictureInput> {
         let task = super::task()?;
         // Its own queue, so that it waits for nothing the window does.
@@ -55,8 +83,13 @@ impl PictureInput {
         let mut state = State {
             over: Over::new(task.lease.clone(), monitor),
             task,
+            monitor,
+            shown,
             surface: surface.clone(),
-            inhibit: globals.bind(&handle, 1..=1, ()).ok(),
+            inhibit: std::env::var_os("WSF_PEER_SHORTCUTS")
+                .is_some_and(|v| v == "1")
+                .then(|| globals.bind(&handle, 1..=1, ()).ok())
+                .flatten(),
             seat,
             pointer: None,
             keyboard: None,
@@ -101,6 +134,8 @@ impl Drop for PictureInput {
 struct State {
     task: Arc<Task>,
     over: Over,
+    monitor: ScreenInfo,
+    shown: Arc<Mutex<Shown>>,
     surface: WlSurface,
     seat: WlSeat,
     inhibit: Option<Inhibit>,
@@ -118,6 +153,11 @@ struct State {
 }
 
 impl State {
+    fn spot(&self, x: f64, y: f64) -> (f64, f64) {
+        let shown = *self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        shown.on(&self.monitor, x, y)
+    }
+
     fn report(&self, events: impl IntoIterator<Item = wsf_core::kvm::Captured>) {
         self.task.report(events);
     }
@@ -137,22 +177,7 @@ impl State {
             inhibitor.destroy();
         }
         let _ = connection.flush();
-        let Some(reading) = queue.prepare_read() else {
-            return Some(());
-        };
-        let time = Timespec::try_from(if self.over.is_over() { NEAR } else { IDLE }).ok()?;
-        let fd = reading.connection_fd();
-        let mut ready = [PollFd::new(&fd, PollFlags::IN)];
-        let _ = poll(&mut ready, Some(&time));
-        if !ready[0].revents().is_empty() {
-            match reading.read() {
-                Ok(_) => {}
-                Err(wayland_client::backend::WaylandError::Io(e))
-                    if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(_) => return None,
-            }
-        }
-        Some(())
+        wait(queue, if self.over.is_over() { NEAR } else { IDLE })
     }
 
     fn step(&mut self, axis: Axis, by: i32) {
@@ -182,7 +207,8 @@ impl Dispatch<WlPointer, ()> for State {
             } if surface == state.surface => {
                 pointer.set_cursor(serial, None, 0, 0);
                 state.over.parked(state.task.parked());
-                let events = state.over.enter(surface_x, surface_y);
+                let (x, y) = state.spot(surface_x, surface_y);
+                let events = state.over.enter(x, y);
                 state.report(events);
             }
             wl_pointer::Event::Leave { surface, .. } if surface == state.surface => {
@@ -197,7 +223,8 @@ impl Dispatch<WlPointer, ()> for State {
             } if state.over.is_over() => {
                 // As it is now: the core may have parked the cursor since.
                 state.over.parked(state.task.parked());
-                let events = state.over.motion(surface_x, surface_y);
+                let (x, y) = state.spot(surface_x, surface_y);
+                let events = state.over.motion(x, y);
                 state.report(events);
             }
             wl_pointer::Event::Button {
@@ -305,9 +332,77 @@ impl Dispatch<WlSeat, ()> for State {
 delegate_noop!(State: Inhibit);
 delegate_noop!(State: ignore Inhibitor);
 
+/// Reads what the compositor sent, for at most `time`. `None`: it is gone.
+pub fn wait<T>(queue: &mut EventQueue<T>, time: Duration) -> Option<()> {
+    let Some(reading) = queue.prepare_read() else {
+        return Some(());
+    };
+    let time = Timespec::try_from(time).ok()?;
+    let fd = reading.connection_fd();
+    let mut ready = [PollFd::new(&fd, PollFlags::IN)];
+    let _ = poll(&mut ready, Some(&time));
+    if !ready[0].revents().is_empty() {
+        match reading.read() {
+            Ok(_) => {}
+            Err(wayland_client::backend::WaylandError::Io(e))
+                if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(_) => return None,
+        }
+    }
+    Some(())
+}
+
 /// Whether something can be read from the connection now. A thread that reads
 /// without looking would wait for the one above, which looks first.
 pub fn readable(fd: impl AsFd) -> bool {
     let mut ready = [PollFd::new(&fd, PollFlags::IN)];
     matches!(poll(&mut ready, Some(&Timespec::default())), Ok(1..))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MONITOR: ScreenInfo = ScreenInfo {
+        x: 100,
+        y: 50,
+        width: 1920,
+        height: 1080,
+        scale_milli: 1000,
+        primary: true,
+    };
+
+    #[test]
+    fn a_picture_that_fills_the_monitor_is_not_moved() {
+        let shown = Shown {
+            window: (1920, 1080),
+            picture: (1920, 1080),
+        };
+        for at in [(0.0, 0.0), (12.5, 700.25), (1919.0, 1079.0)] {
+            assert_eq!(shown.on(&MONITOR, at.0, at.1), at);
+        }
+    }
+
+    #[test]
+    fn a_smaller_window_reaches_the_whole_monitor() {
+        let shown = Shown {
+            window: (960, 540),
+            picture: (1920, 1080),
+        };
+        assert_eq!(shown.on(&MONITOR, 0.0, 0.0), (0.0, 0.0));
+        assert_eq!(shown.on(&MONITOR, 480.0, 270.0), (960.0, 540.0));
+        assert_eq!(shown.on(&MONITOR, 960.0, 540.0), (1919.0, 1079.0));
+    }
+
+    #[test]
+    fn the_black_bars_count_as_the_edge_of_the_picture() {
+        let shown = Shown {
+            window: (960, 740),
+            picture: (1920, 1080),
+        };
+        assert_eq!(shown.on(&MONITOR, 480.0, 20.0), (960.0, 0.0));
+        assert_eq!(shown.on(&MONITOR, 480.0, 100.0), (960.0, 0.0));
+        assert_eq!(shown.on(&MONITOR, 480.0, 370.0), (960.0, 540.0));
+        assert_eq!(shown.on(&MONITOR, 480.0, 739.0), (960.0, 1079.0));
+    }
 }

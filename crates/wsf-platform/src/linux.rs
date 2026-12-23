@@ -23,6 +23,7 @@
 
 mod audio;
 mod awake;
+mod bar;
 mod capture;
 mod clipboard;
 #[cfg(test)]

@@ -7581,6 +7581,7 @@ version = "0.5.0"
 dependencies = [
  "bytes",
  "gethostname",
+ "if-addrs",
  "mdns-sd",
  "opus-pure",
  "png",

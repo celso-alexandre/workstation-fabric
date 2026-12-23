@@ -17,7 +17,7 @@ use crate::protocol::ScreenInfo;
 const STILL_REFINEMENTS: u32 = 10;
 /// Without frames for this long the last picture is shown again: only that
 /// tells whether the window is still open.
-const STILL_PRESENT: Duration = Duration::from_millis(500);
+const STILL_PRESENT: Duration = Duration::from_millis(100);
 
 #[derive(Debug)]
 pub struct Captured<F> {

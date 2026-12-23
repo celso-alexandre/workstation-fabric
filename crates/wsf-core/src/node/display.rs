@@ -185,7 +185,9 @@ impl Node {
     /// Shows `target` of `peer` on the local screen `monitor`, instead of what
     /// it shows now, whenever both are there. Stored in `layout.json`.
     pub fn view(&self, peer: DeviceId, monitor: ScreenInfo, target: DisplayTarget) -> Result<()> {
-        self.inner.view(peer, monitor, target)
+        self.inner.view(peer, monitor, target)?;
+        self.inner.rouse_if_auto(peer);
+        Ok(())
     }
 
     /// The virtual display that the local screen `monitor` shows one to one.
@@ -481,6 +483,8 @@ struct Attempt {
     reason: String,
     /// The assignment itself is over.
     cancelled: bool,
+    /// The user closed the window.
+    closed: bool,
 }
 
 /// Shows an assignment while the peer and the monitor are there, and tries
@@ -539,6 +543,12 @@ async fn supervise_view(
         inner.update_view(id, |v| v.state = DisplayState::Opening);
         let attempt = show(&inner, id, &view, session, monitor, &wake, &mut cancelled).await;
         if attempt.cancelled {
+            break attempt;
+        }
+        if attempt.closed {
+            if let Err(e) = inner.unview(&view.monitor) {
+                warn!("cannot forget a closed display: {e}");
+            }
             break attempt;
         }
         // A stream that ran is reported each time, a failure to get one only
@@ -688,6 +698,7 @@ enum ViewEnd {
     /// The source may say why on the request stream.
     MediaLost(Error),
     Other(String),
+    WindowClosed,
 }
 
 /// One attempt: asks for the display and shows it until something ends it.
@@ -708,6 +719,7 @@ async fn show(
         ran: None,
         reason,
         cancelled: false,
+        closed: false,
     };
     let guard = ViewGuard {
         inner: inner.clone(),
@@ -816,8 +828,10 @@ async fn show(
             },
             Some(frame) = undecodable.recv() => lock(&viewing.receiver).decode_failed(frame),
             error = first_error(&mut threads) => {
-                let error = error.map(|e| e.to_string());
-                break ViewEnd::Other(error.unwrap_or("the window was closed".into()));
+                break match error {
+                    Some(e) => ViewEnd::Other(e.to_string()),
+                    None => ViewEnd::WindowClosed,
+                };
             }
             datagram = media.read_datagram() => match datagram {
                 Ok(datagram) => {
@@ -866,7 +880,9 @@ async fn show(
     media.close(close::DONE, b"");
     drop(frames);
     while threads.join_next().await.is_some() {}
+    let closed = matches!(end, ViewEnd::WindowClosed);
     let (reason, cancelled) = match end {
+        ViewEnd::WindowClosed => ("the window was closed".into(), false),
         ViewEnd::Cancelled(why) => (why.into(), true),
         ViewEnd::Other(reason) => (reason, false),
         ViewEnd::MediaLost(e) => {
@@ -890,6 +906,7 @@ async fn show(
         ran: Some(ran),
         reason,
         cancelled,
+        closed,
     }
 }
 

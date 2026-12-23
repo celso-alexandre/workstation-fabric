@@ -595,6 +595,9 @@ impl Presenter for WindowPresenter {
         let view = frame.texture.create_view(&Default::default());
         let (width, height) = (self.config.width, self.config.height);
         self.renderer.draw(picture, &view, width, height)?;
+        if let Window::Wayland(window) = &self.window {
+            window.set_picture((picture.crop.width, picture.crop.height));
+        }
         self.queue.present(frame);
         if suboptimal {
             self.reconfigure();

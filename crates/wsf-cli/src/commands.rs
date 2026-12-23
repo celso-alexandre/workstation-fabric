@@ -23,6 +23,7 @@ use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{DisplayMode, DisplayTarget, StreamConfig};
 use wsf_core::{
     AudioRole, Capability, DeviceId, DiscoveredPeer, DisplayRole, Node, NodeEvent, PairedPeer,
+    format_mac,
 };
 
 use crate::service::Service;
@@ -1256,7 +1257,10 @@ pub const HELP: &str = "commands:
   stop                      stop controlling
   release                   end the control of this device by a peer
   wake <id-prefix>          turn the device's display on (needs its `control` or
-                            `awake` permission; it says nothing back)
+                            `awake` permission; it says nothing back), or start
+                            its computer over the network if it is not connected
+  wol <id-prefix> [on|off]  whether `view` and `listen` start its computer by
+                            themselves when it is not connected
   view <id-prefix> on <n> [WxH[@Hz][x2]]  show a new virtual display of the
                             device on local screen n, by default of its size at
                             60 Hz; x2: HiDPI (needs its `extend` permission)
@@ -1453,6 +1457,23 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
         ("stop", []) => node.stop_control()?,
         ("release", []) => node.release()?,
         ("wake", [prefix]) => node.wake(node.resolve(prefix)?).await?,
+        ("wol", [prefix, rest @ ..]) => {
+            let id = node.resolve(prefix)?;
+            match rest {
+                [] => {}
+                ["on"] => node.set_wol_auto(id, true)?,
+                ["off"] => node.set_wol_auto(id, false)?,
+                _ => bail!("usage: wol <id-prefix> [on|off]"),
+            }
+            let status = node.wol(id)?;
+            let mac = status.mac.map_or("address unknown".into(), format_mac);
+            let auto = if status.auto { "on" } else { "off" };
+            say!(
+                out,
+                "wake-on-LAN of {}: {mac}, automatic {auto}",
+                id.short()
+            );
+        }
         ("view", [prefix, "on", number, what @ ..]) => view(svc, prefix, number, what)?,
         ("unview", [number]) => node.unview(&screen_number(&node.screens().0, number)?)?,
         ("displays", []) => print_displays(&mut out, node),
