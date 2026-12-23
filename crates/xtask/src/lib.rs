@@ -7,6 +7,8 @@ use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub mod languages;
+
 /// The names the macOS virtual microphone's plug-in (`crates/wsf-microphone`) and its bundle
 /// share; the plug-in's own file, so this crate still compiles nothing but its own code.
 #[path = "../../wsf-microphone/src/names.rs"]
@@ -665,6 +667,16 @@ const MAC_APP: &[&str] = &[
     "Workstation Fabric.app/Contents/Resources/WorkstationFabricMicrophone.driver/Contents/Info.plist",
     "Workstation Fabric.app/Contents/Resources/WorkstationFabricMicrophone.driver/Contents/MacOS/WorkstationFabricMicrophone",
     "Workstation Fabric.app/Contents/Resources/WorkstationFabricMicrophone.driver/Contents/_CodeSignature/CodeResources",
+    // The questions macOS asks for the app, in each language (D91).
+    "Workstation Fabric.app/Contents/Resources/en.lproj/InfoPlist.strings",
+    "Workstation Fabric.app/Contents/Resources/pt-BR.lproj/InfoPlist.strings",
+    "Workstation Fabric.app/Contents/Resources/es-419.lproj/InfoPlist.strings",
+    "Workstation Fabric.app/Contents/Resources/de.lproj/InfoPlist.strings",
+    "Workstation Fabric.app/Contents/Resources/fr.lproj/InfoPlist.strings",
+    "Workstation Fabric.app/Contents/Resources/ru.lproj/InfoPlist.strings",
+    "Workstation Fabric.app/Contents/Resources/zh-Hans.lproj/InfoPlist.strings",
+    "Workstation Fabric.app/Contents/Resources/ko.lproj/InfoPlist.strings",
+    "Workstation Fabric.app/Contents/Resources/ja.lproj/InfoPlist.strings",
     "Workstation Fabric.app/Contents/Resources/install-kind",
 ];
 
@@ -1478,7 +1490,7 @@ pub fn pkginfo(version: &str, size: u64, built: u64) -> String {
 /// `icons` (`crates/wsf-app/icons`), the licenses from `root`, and the file `marker` as the
 /// package's `install-kind` resource. On macOS the app bundle's `Info.plist` gets the keys of
 /// the file `usage` (`usage_plist`), and `microphone`, the virtual microphone's signed plug-in
-/// bundle, goes into its `Resources` (D56). The setup stops the user's service before it
+/// bundle, goes into its `Resources` (D56) with the folders `questions` (`languages`). The setup stops the user's service before it
 /// replaces or deletes files, and adds the install folder to the user's `PATH`
 /// (`NSIS_PREINSTALL`).
 #[allow(clippy::too_many_arguments)]
@@ -1493,6 +1505,7 @@ pub fn packager_config(
     marker: &Path,
     usage: &Path,
     microphone: Option<&Path>,
+    questions: &[PathBuf],
 ) -> String {
     let path = |p: &Path| json(&p.to_string_lossy());
     let mut pngs: Vec<String> = [32, 64, 128, 256, 512]
@@ -1507,8 +1520,17 @@ pub fn packager_config(
         .chain([(marker.to_path_buf(), MARKER)])
         // A folder: cargo-packager copies every file under it.
         .chain(microphone.map(|bundle| (bundle.to_path_buf(), mic::BUNDLE)))
-        .map(|(src, name)| format!("{{ \"src\": {}, \"target\": {} }}", path(&src), json(name)))
+        .map(|(src, name)| (src, name.to_string()))
+        .chain(questions.iter().map(|folder| {
+            let name = folder.file_name().unwrap_or_default();
+            (folder.clone(), name.to_string_lossy().into_owned())
+        }))
+        .map(|(src, name)| format!("{{ \"src\": {}, \"target\": {} }}", path(&src), json(&name)))
         .collect();
+    let setup_files = languages::SETUP_FILES.map(|language| {
+        let file = root.join(format!("crates/xtask/nsis/{language}.nsh"));
+        format!("{}: {}", json(language), path(&file))
+    });
     format!(
         r#"{{
   "name": {name},
@@ -1531,7 +1553,12 @@ pub fn packager_config(
     "priority": {priority},
     "depends": [{depends}]
   }},
-  "nsis": {{ "installerIcon": {ico}, "preinstallSection": {nsis} }},
+  "nsis": {{
+    "installerIcon": {ico},
+    "preinstallSection": {nsis},
+    "languages": [{setup_languages}],
+    "customLanguageFiles": {{ {setup_files} }}
+  }},
   "macos": {{ "minimumSystemVersion": "11.0", "signingIdentity": "-", "infoPlistPath": {usage} }}
 }}
 "#,
@@ -1549,6 +1576,8 @@ pub fn packager_config(
             .collect::<Vec<_>>()
             .join(", "),
         nsis = json(NSIS_PREINSTALL),
+        setup_languages = languages::SETUP.map(json).join(", "),
+        setup_files = setup_files.join(", "),
         version = json(version),
         triple = json(target.triple),
         binaries = path(binaries),
@@ -1603,6 +1632,8 @@ pub fn usage_plist() -> String {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>{AUDIO_CAPTURE_USAGE}</string>
 	<key>NSCameraUsageDescription</key>
@@ -1622,6 +1653,8 @@ pub fn info_plist(version: &str) -> String {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
 	<key>CFBundleExecutable</key>
 	<string>wsf-app</string>
 	<key>CFBundleIdentifier</key>
@@ -1762,6 +1795,7 @@ pub fn archive_files(version: &str, target: &Target) -> Vec<String> {
         files.extend(
             microphone_files().map(|file| format!("{top}/{APP_RESOURCES}/{}/{file}", mic::BUNDLE)),
         );
+        files.extend(languages::usage_files().map(|f| format!("{top}/{APP_RESOURCES}/{f}")));
     }
     files.sort();
     files
@@ -1795,8 +1829,8 @@ pub fn list_files(dir: &Path) -> Result<Vec<String>> {
 /// documents (README.md, CHANGELOG.md, the licenses and the third-party notices) into a fresh
 /// `out/workstation-fabric-{version}-{triple}/`, with the app bundle on macOS, and writes the
 /// `install-kind` marker `archive` beside the CLI and in the app's `Resources`, with the
-/// virtual microphone's plug-in bundle there too (`microphone_bundle`), before `package` signs
-/// the app.
+/// virtual microphone's plug-in bundle (`microphone_bundle`) and the questions of macOS in every
+/// language there too, before `package` signs the app.
 pub fn stage(root: &Path, out: &Path, target: &Target, version: &str) -> Result<PathBuf> {
     let dir = out.join(package_name(version, target));
     let fail = |what: &Path, error: std::io::Error| format!("{}: {error}", what.display());
@@ -1832,6 +1866,7 @@ pub fn stage(root: &Path, out: &Path, target: &Target, version: &str) -> Result<
     }
     if target.app {
         microphone_bundle(&release, &dir.join(APP_RESOURCES), version)?;
+        languages::write_usages(&dir.join(APP_RESOURCES))?;
     }
     Ok(dir)
 }

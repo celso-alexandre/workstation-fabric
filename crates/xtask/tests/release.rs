@@ -885,6 +885,17 @@ fn each_installer_must_hold_the_app_the_cli_and_the_licenses() {
     // Info.plist, its icon, the licenses, its ad-hoc signature, the marker and the virtual
     // microphone's signed plug-in bundle (D56).
     let driver = "Workstation Fabric.app/Contents/Resources/WorkstationFabricMicrophone.driver";
+    let bundle: Vec<String> = mac.installers[0]
+        .required
+        .iter()
+        .filter(|file| file.ends_with(".lproj/InfoPlist.strings"))
+        .map(|file| file.to_string())
+        .collect();
+    assert_eq!(
+        bundle.len(),
+        9,
+        "the questions of macOS in each language (D91)"
+    );
     let app = [
         "Applications",
         "Workstation Fabric.app/Contents/Info.plist",
@@ -901,6 +912,7 @@ fn each_installer_must_hold_the_app_the_cli_and_the_licenses() {
         &format!("{driver}/Contents/MacOS/WorkstationFabricMicrophone"),
         &format!("{driver}/Contents/_CodeSignature/CodeResources"),
     ];
+    let files = |list: &[&str]| [files(list), bundle.clone()].concat();
     for installer in mac.installers {
         assert!(missing_files(installer, &files(&app)).is_empty());
         assert_eq!(
@@ -1087,6 +1099,7 @@ fn cargo_packager_gets_the_app_as_main_binary_the_cli_licenses_and_icons() {
         Path::new("/m/install-kind"),
         Path::new("/u/usage.plist"),
         Some(Path::new("/w/WorkstationFabricMicrophone.driver")),
+        &["/w/de.lproj".into()],
     );
     let quoted = |path: &Path| format!("\"{}\"", path.to_string_lossy().replace('\\', "\\\\"));
     for expected in [
@@ -1114,6 +1127,8 @@ fn cargo_packager_gets_the_app_as_main_binary_the_cli_licenses_and_icons() {
         r#""infoPlistPath": "/u/usage.plist""#,
         // The virtual microphone's plug-in bundle, a folder, into the app's Resources (D56).
         r#"{ "src": "/w/WorkstationFabricMicrophone.driver", "target": "WorkstationFabricMicrophone.driver" }"#,
+        // What macOS asks for the app in another language (D91).
+        r#"{ "src": "/w/de.lproj", "target": "de.lproj" }"#,
     ] {
         assert!(config.contains(expected), "{expected} in {config}");
     }
@@ -1163,10 +1178,15 @@ fn cargo_packager_gets_the_app_as_main_binary_the_cli_licenses_and_icons() {
         Path::new("m"),
         Path::new("u"),
         None,
+        &[],
     );
     assert!(config.contains(r#""formats": ["nsis"]"#), "{config}");
     assert!(!config.contains("WorkstationFabricMicrophone"), "{config}");
     for expected in [
+        // The setup in the language of Windows; cargo-packager has no German and no Russian.
+        r#""languages": ["English", "PortugueseBR", "Spanish", "German", "French", "Russian", "SimpChinese", "Korean", "Japanese"]"#,
+        "crates/xtask/nsis/German.nsh",
+        "crates/xtask/nsis/Russian.nsh",
         r#""preinstallSection": "#,
         // The service, in the installer and in the uninstaller, before the file sections.
         r#"IfFileExists \"$INSTDIR\\wsf.exe\" 0 service_stopped"#,
@@ -1298,6 +1318,16 @@ fn each_archive_holds_its_programs_and_documents() {
                 // The virtual microphone's plug-in bundle (D56).
                 "Workstation Fabric.app/Contents/Resources/WorkstationFabricMicrophone.driver/Contents/Info.plist",
                 "Workstation Fabric.app/Contents/Resources/WorkstationFabricMicrophone.driver/Contents/MacOS/WorkstationFabricMicrophone",
+                // The questions of macOS in each language (D91).
+                "Workstation Fabric.app/Contents/Resources/en.lproj/InfoPlist.strings",
+                "Workstation Fabric.app/Contents/Resources/pt-BR.lproj/InfoPlist.strings",
+                "Workstation Fabric.app/Contents/Resources/es-419.lproj/InfoPlist.strings",
+                "Workstation Fabric.app/Contents/Resources/de.lproj/InfoPlist.strings",
+                "Workstation Fabric.app/Contents/Resources/fr.lproj/InfoPlist.strings",
+                "Workstation Fabric.app/Contents/Resources/ru.lproj/InfoPlist.strings",
+                "Workstation Fabric.app/Contents/Resources/zh-Hans.lproj/InfoPlist.strings",
+                "Workstation Fabric.app/Contents/Resources/ko.lproj/InfoPlist.strings",
+                "Workstation Fabric.app/Contents/Resources/ja.lproj/InfoPlist.strings",
                 "wsf",
             ],
         ),
