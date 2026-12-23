@@ -73,6 +73,9 @@ impl DisplayHost for MacHost {
                 let id = find(screen)?;
                 (id, screen_info(id), None)
             }
+            DisplayTarget::Camera => {
+                return Err(Error::Unsupported("a camera as a display".into()));
+            }
             DisplayTarget::Virtual(mode) => {
                 let read =
                     |display: &virtual_display::MacDisplay| Ok((display.id, display.screen()?));

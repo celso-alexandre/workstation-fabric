@@ -43,12 +43,16 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"
 objc2-application-services = { version = "0.3.2", default-features = false, features = ["std", "HIServices", "AXError", "AXUIElement", "AXValue"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "objc2", "CFArray", "CFCGTypes", "CFDate", "CFDictionary", "CFMachPort", "CFNumber", "CFRunLoop", "CFString"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "libc", "CGColorSpace", "CGDirectDisplay", "CGDisplayConfiguration", "CGDisplayStream", "CGError", "CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation", "CGSession", "CGWindow"] }
-objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "objc2", "objc2-core-video", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMSync", "CMTime"] }
-objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "objc2", "objc2-io-surface", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelBufferIOSurface", "CVReturn"] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "objc2", "objc2-core-video", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMSimpleQueue", "CMSync", "CMTime"] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "objc2", "objc2-io-surface", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelBufferIOSurface", "CVPixelBufferPool", "CVReturn"] }
 # Audio (D50): the HAL, process taps and their aggregate devices. Both were
 # in Cargo.lock through objc2-core-media.
 objc2-core-audio = { version = "0.3.2", default-features = false, features = ["std", "AudioHardware", "AudioHardwareDeprecated", "block2", "dispatch2", "objc2", "objc2-core-audio-types", "objc2-foundation"] }
 objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes", "objc2"] }
+# The camera and the virtual camera of OBS Studio (D87): AVFoundation opens
+# cameras, Core Media I/O feeds the sink of a camera extension.
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "dispatch2", "objc2-core-media", "AVCaptureDevice", "AVCaptureInput", "AVCaptureOutputBase", "AVCaptureSession", "AVCaptureVideoDataOutput", "AVMediaFormat"] }
+objc2-core-media-io = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-media", "CMIOHardwareDevice", "CMIOHardwareObject", "CMIOHardwareStream", "CMIOHardwareSystem"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSProcessInfo", "NSString", "NSURL", "NSUUID", "NSValue"] }
 # The viewer: IOSurfaces of VideoToolbox as contents of a layer. Both were in
 # Cargo.lock; objc2-io-surface, for the type of IOSurfaces, is new to the macOS
@@ -56,7 +60,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 objc2-io-surface = { version = "0.3.2", default-features = false, features = ["std", "objc2", "objc2-core-foundation", "IOSurfaceRef"] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "CALayer", "CATransaction"] }
 objc2-screen-capture-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "dispatch2", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media", "SCShareableContent", "SCStream"] }
-objc2-video-toolbox = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2", "objc2-core-media", "objc2-core-video", "VTCompressionProperties", "VTCompressionSession", "VTDecompressionSession", "VTErrors", "VTSession"] }
+objc2-video-toolbox = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2", "objc2-core-media", "objc2-core-video", "VTCompressionProperties", "VTCompressionSession", "VTDecompressionSession", "VTErrors", "VTPixelTransferProperties", "VTPixelTransferSession", "VTSession"] }
 # The identity key in the login keychain (D64); already in Cargo.lock through
 # rustls-native-certs.
 security-framework = { version = "3.7.0", default-features = false }

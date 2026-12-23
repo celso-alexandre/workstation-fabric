@@ -76,6 +76,7 @@ use wsf_core::{Error, Result};
 use crate::CAPTURE_QUEUE;
 
 mod audio;
+mod camera;
 mod clipboard;
 mod convert;
 mod decode;
@@ -93,14 +94,17 @@ mod source_tests;
 #[cfg(test)]
 mod video_tests;
 mod viewer;
+mod virtual_camera;
 mod virtual_display;
 
 pub use audio::audio_host;
+pub use camera::camera_host;
 pub use clipboard::clipboard;
 pub use desktop::desktop;
 pub use host::display_host;
 pub use keys::key_store;
 pub use viewer::display_viewer;
+pub use virtual_camera::virtual_camera;
 
 /// Makes the process per-monitor DPI aware (v2) once, so screens, hooks,
 /// `SendInput` and `SetCursorPos` all use physical pixels.

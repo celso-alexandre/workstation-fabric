@@ -6,8 +6,19 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
+Use the webcam of one computer in a call on another. Install this version on both.
+It ran on one Windows PC, not yet between two computers, in a call app or on a Mac.
+
 ### Added
 
+- **Camera** on the page that is now called **Sound and camera**, and in the tray: turns
+  on the webcam of another computer and feeds it to the OBS Virtual Camera of this one,
+  which call apps such as Slack and Zoom can pick. It needs OBS Studio, a free program,
+  on the computer with the call; the page says how to set it up once. Windows and macOS.
+- A permission for it, "Use this PC's camera", off until you allow it. The webcam is on
+  only while the switch on the other computer is on, and the switch goes back to off when
+  the program restarts.
+- A Guide topic for a webcam in a call on the other computer.
 - The computer where an image or files are copied shows a notification while they go to the
   shared clipboard, and says when they can be pasted on the other one, or why not. On Linux
   it counts up. **Settings > Notify me about copied files** and `settings notices off` turn

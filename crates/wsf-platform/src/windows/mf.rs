@@ -1,6 +1,7 @@
-//! What the codecs need of Media Foundation's platform library. It is loaded
-//! at run time: Windows N and Windows Server without the media feature have no
-//! mfplat.dll, and with an import the program would not start there at all.
+//! What the codecs and the camera need of Media Foundation's libraries. They
+//! are loaded at run time: Windows N and Windows Server without the media
+//! feature have no mfplat.dll, and with an import the program would not start
+//! there at all.
 
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
@@ -9,11 +10,12 @@ use std::sync::OnceLock;
 use windows::Win32::Foundation::{E_OUTOFMEMORY, HMODULE, LUID};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Media::MediaFoundation::{
-    IMFActivate, IMFAttributes, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaType, IMFSample,
-    IMFTransform, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_VERSION, MFMediaType_Video, MFSTARTUP_LITE,
-    MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG, MFT_OUTPUT_DATA_BUFFER,
-    MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
-    MFT_REGISTER_TYPE_INFO,
+    IMFActivate, IMFAttributes, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaSource, IMFMediaType,
+    IMFSample, IMFSourceReader, IMFTransform, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
+    MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_VERSION,
+    MFMediaType_Video, MFSTARTUP_LITE, MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG,
+    MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
+    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO,
 };
 use windows::Win32::System::Com::{CoIncrementMTAUsage, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::{
@@ -187,7 +189,7 @@ impl MediaFoundation {
         // SAFETY: the attributes copy the number. On success `list` is an array
         // of `count` references that we own, in memory that we free.
         unsafe {
-            let attributes: IMFAttributes = create(|out| (self.create_attributes)(out, 1))?;
+            let attributes = self.attributes()?;
             if let Some(LUID { LowPart, HighPart }) = adapter {
                 let number = u64::from(LowPart) | (HighPart as u64) << 32;
                 attributes.SetBlob(&MFT_ENUM_ADAPTER_LUID, &number.to_le_bytes())?;
@@ -202,11 +204,85 @@ impl MediaFoundation {
                 &mut count,
             )
             .ok()?;
-            let found = (0..count as usize).filter_map(|i| list.add(i).read());
-            let found = found.collect();
-            CoTaskMemFree(Some(list as *const c_void));
-            Ok(found)
+            Ok(take(list, count))
         }
+    }
+
+    pub fn attributes(&self) -> Result<IMFAttributes> {
+        // SAFETY: writes one new reference.
+        unsafe { create(|out| (self.create_attributes)(out, 1)) }
+    }
+}
+
+/// The two functions for cameras, each from a library of its own.
+pub struct Cameras {
+    enumerate:
+        unsafe extern "system" fn(*mut c_void, *mut *mut Option<IMFActivate>, *mut u32) -> HRESULT,
+    create_reader: unsafe extern "system" fn(*mut c_void, *mut c_void, Out) -> HRESULT,
+}
+
+impl Cameras {
+    pub fn get() -> wsf_core::Result<&'static Cameras> {
+        static INSTANCE: OnceLock<Result<Cameras>> = OnceLock::new();
+        MediaFoundation::get()?;
+        INSTANCE.get_or_init(Self::load).as_ref().map_err(|e| {
+            wsf_core::Error::Unsupported(format!("cameras without Media Foundation: {e}"))
+        })
+    }
+
+    fn load() -> Result<Cameras> {
+        // SAFETY: the libraries are only searched in System32 and never
+        // unloaded. The function types are the declarations in mfidl.h and
+        // mfreadwrite.h.
+        unsafe {
+            let sources = LoadLibraryExW(w!("mf.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
+            let readers =
+                LoadLibraryExW(w!("mfreadwrite.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
+            Ok(Cameras {
+                enumerate: symbol(sources, s!("MFEnumDeviceSources"))?,
+                create_reader: symbol(readers, s!("MFCreateSourceReaderFromMediaSource"))?,
+            })
+        }
+    }
+
+    /// The cameras that Windows lists. Opens none.
+    pub fn list(&self, mf: &MediaFoundation) -> Result<Vec<IMFActivate>> {
+        let (mut list, mut count) = (std::ptr::null_mut(), 0);
+        // SAFETY: as for `MediaFoundation::transforms`.
+        unsafe {
+            let attributes = mf.attributes()?;
+            attributes.SetGUID(
+                &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
+                &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
+            )?;
+            (self.enumerate)(attributes.as_raw(), &mut list, &mut count).ok()?;
+            Ok(take(list, count))
+        }
+    }
+
+    pub fn reader(
+        &self,
+        source: &IMFMediaSource,
+        attributes: &IMFAttributes,
+    ) -> Result<IMFSourceReader> {
+        // SAFETY: writes one new reference; the reader takes its own of both
+        // arguments.
+        unsafe { create(|out| (self.create_reader)(source.as_raw(), attributes.as_raw(), out)) }
+    }
+}
+
+/// Takes over the array that an enumeration returned.
+///
+/// # Safety
+/// `list` must be an array of `count` owned references in memory of
+/// `CoTaskMemAlloc`, or null with a count of 0.
+unsafe fn take(list: *mut Option<IMFActivate>, count: u32) -> Vec<IMFActivate> {
+    // SAFETY: the caller vouches for the array, which is freed once.
+    unsafe {
+        let found = (0..count as usize).filter_map(|i| list.add(i).read());
+        let found = found.collect();
+        CoTaskMemFree(Some(list as *const c_void));
+        found
     }
 }
 

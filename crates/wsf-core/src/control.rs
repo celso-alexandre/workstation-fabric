@@ -26,7 +26,7 @@ use crate::desktop::{DesktopAbilities, Monitor};
 use crate::files::TransferInfo;
 use crate::kvm::Side;
 use crate::protocol::ScreenInfo;
-use crate::video::{DisplayMode, DisplayTarget};
+use crate::video::{DisplayMode, DisplayTarget, VirtualCameraState};
 use crate::{AudioRole, DeviceId, DiscoveredPeer, DisplayRole, Error, PairedPeer, Result};
 
 /// Version of this protocol, exchanged in `Hello`.
@@ -227,6 +227,9 @@ pub struct Snapshot {
     /// Whether sounds of peers can play on a virtual microphone here.
     #[serde(default)]
     pub virtual_microphone: VirtualMicrophone,
+    /// Whether cameras of peers can feed a virtual camera here.
+    #[serde(default)]
+    pub virtual_camera: VirtualCameraState,
     /// The destinations open now, with their gaps.
     #[serde(default)]
     pub audio_outputs: Vec<AudioOutputInfo>,
@@ -332,6 +335,9 @@ pub struct Running {
     /// sources in [`Snapshot::audio_capture`].
     #[serde(default)]
     pub audio: bool,
+    /// Peers may use this device's camera, if it has one.
+    #[serde(default)]
+    pub camera: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -378,6 +384,7 @@ pub struct DisplayInfo {
     pub peer: DeviceId,
     pub target: DisplayTarget,
     /// Viewer: the local monitor that shows it. Source: the streamed screen.
+    /// `None` for a camera.
     pub screen: Option<ScreenInfo>,
     pub state: String,
     pub config: Option<String>,

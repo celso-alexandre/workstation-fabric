@@ -50,7 +50,7 @@ mod linux {
     use wsf_core::files::{Direction, Problem, TransferInfo, TransferState, queued_line};
     use wsf_core::kvm::Side;
     use wsf_core::protocol::ScreenInfo;
-    use wsf_core::video::{DisplayMode, DisplayTarget};
+    use wsf_core::video::{DisplayMode, DisplayTarget, VirtualCameraState};
     use wsf_core::{AudioRole, DeviceId, DiscoveredPeer, DisplayRole, PairedPeer};
     use wsf_update::{Asset, Feed, Kind, Latest, Report};
 
@@ -80,6 +80,7 @@ mod linux {
         macbook.allow_clipboard = true;
         macbook.allow_view = true;
         macbook.allow_microphone = true;
+        macbook.allow_camera = true;
         macbook.allow_contexts = true;
         let mut workstation = PairedPeer::new(
             linux,
@@ -110,6 +111,7 @@ mod linux {
                 clipboard: true,
                 discovery: true,
                 audio: true,
+                camera: true,
             },
             permissions: Vec::new(),
             peers: vec![
@@ -124,7 +126,7 @@ mod linux {
                         dialed_by_self: false,
                         platform: "macos/aarch64".into(),
                         os: "macos".into(),
-                        protocol_minor: 5,
+                        protocol_minor: 6,
                     }),
                 },
                 PeerInfo {
@@ -166,6 +168,8 @@ mod linux {
                     config: Some("2560x1440 at 60 Hz, H264 Yuv420".into()),
                     stats: Vec::new(),
                 },
+                camera(DisplayRole::Viewer, mac, "running"),
+                camera(DisplayRole::Source, mac, "running"),
             ],
             local_screens: vec![screen(0), screen(2560)],
             native_modes: Vec::new(),
@@ -235,6 +239,7 @@ mod linux {
             ],
             audio_capture: vec![AudioSource::System, AudioSource::Microphone],
             virtual_microphone: VirtualMicrophone::Ready,
+            virtual_camera: VirtualCameraState::Ready,
             audio_outputs: vec![AudioOutputInfo {
                 to: Destination::Speakers,
                 gaps: 2,
@@ -741,6 +746,18 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
     const LONG_NAME: &str =
         "Studio\u{2013}B \u{2022} MacBook Pro de edição e pós-produção (andar superior).local";
 
+    fn camera(role: DisplayRole, peer: DeviceId, state: &str) -> DisplayInfo {
+        DisplayInfo {
+            role,
+            peer,
+            target: DisplayTarget::Camera,
+            screen: None,
+            state: state.into(),
+            config: Some("1920x1080 at 30 Hz, H264 Yuv420".into()),
+            stats: Vec::new(),
+        }
+    }
+
     /// States of the fixture that change what several pages show.
     fn scenarios() -> Vec<(&'static str, Snapshot)> {
         let mac = DeviceId([0xaa; 32]);
@@ -772,6 +789,18 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
         let mut controlled = fixture(false);
         controlled.ownership = OwnershipInfo::ControlledBy { peer: mac };
 
+        // The Mac's camera is used by a program there; this PC's is allowed.
+        let mut camera_waits = idle.clone();
+        camera_waits.displays = vec![camera(
+            DisplayRole::Viewer,
+            mac,
+            "waiting (refused: another program there is using its camera)",
+        )];
+
+        // Without OBS Studio.
+        let mut no_obs = idle.clone();
+        no_obs.virtual_camera = VirtualCameraState::NotInstalled;
+
         let mut many = fixture(false);
         for i in 0..10u8 {
             let mut peer = many.peers[1].clone();
@@ -795,6 +824,8 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
             ("offline", offline),
             ("idle", idle),
             ("controlled", controlled),
+            ("camera-waits", camera_waits),
+            ("no-obs", no_obs),
             ("many", many),
             ("first", first),
         ]
@@ -1108,7 +1139,7 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 720.,
                 &path,
             );
-            // The whole Sound page.
+            // The whole "Sound and camera" page.
             let path = dir.join(format!("sound-full-{theme}.png"));
             render(
                 &mut cx,

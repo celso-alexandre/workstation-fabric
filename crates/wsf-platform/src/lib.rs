@@ -24,6 +24,8 @@
 //!   on Linux (Wayland with NVDEC or VA-API) and on macOS
 //!   (VideoToolbox), where it needs AppKit's loop on the main thread
 //!   (`with_app`).
+//! - [`camera_host`] and [`virtual_camera`]: the two ends of sharing a camera,
+//!   on Windows and macOS. The virtual camera is the one of OBS Studio.
 //! - [`permissions`]: OS permissions the adapters need and whether they are
 //!   granted (macOS and Linux; empty on Windows).
 //! - [`keep_awake`]: keeps the display on and the system awake while a
@@ -73,16 +75,18 @@ pub use leave::leave;
 mod windows;
 #[cfg(windows)]
 pub use windows::{
-    Capture, KeepAwake, Presence, audio_host, clipboard, desktop, display_host, display_viewer,
-    injector, keep_awake, key_store, screens, wake_display, warp_cursor,
+    Capture, KeepAwake, Presence, audio_host, camera_host, clipboard, desktop, display_host,
+    display_viewer, injector, keep_awake, key_store, screens, virtual_camera, wake_display,
+    warp_cursor,
 };
 
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{
-    Capture, KeepAwake, Presence, audio_host, clipboard, desktop, display_host, display_viewer,
-    injector, keep_awake, key_store, permissions, screens, wake_display, warp_cursor, with_app,
+    Capture, KeepAwake, Presence, audio_host, camera_host, clipboard, desktop, display_host,
+    display_viewer, injector, keep_awake, key_store, permissions, screens, virtual_camera,
+    wake_display, warp_cursor, with_app,
 };
 // For `tests/macos_window.rs`, which needs the main thread.
 #[cfg(target_os = "macos")]
@@ -121,6 +125,8 @@ pub const NOTICES_CHANGE: bool = cfg!(target_os = "linux");
 pub use unsupported::{Capture, warp_cursor};
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::{KeepAwake, Presence, keep_awake, wake_display};
+#[cfg(not(any(windows, target_os = "macos")))]
+pub use unsupported::{camera_host, virtual_camera};
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::{injector, screens};
 
@@ -150,6 +156,11 @@ mod displays;
 // uses its size limit and `fit`).
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 mod picture;
+
+// What the camera adapters decide, compiled everywhere so its tests run on
+// every OS. Each OS uses its own part.
+#[allow(dead_code)]
+mod camera;
 
 // Hands audio captures off the device's thread (Windows, Linux, macOS) and
 // keeps them continuous; plain `std`, tested on every OS.

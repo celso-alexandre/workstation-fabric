@@ -60,6 +60,9 @@ impl DisplayHost for WindowsHost {
         }
         let ((name, screen), held) = match target {
             DisplayTarget::Screen(screen) => (find(screen)?, None),
+            DisplayTarget::Camera => {
+                return Err(Error::Unsupported("a camera as a display".into()));
+            }
             DisplayTarget::Virtual(mode) => {
                 let (found, held) = self.displays.acquire(key, mode, WindowsDisplay::find)?;
                 (found, Some(held))

@@ -36,9 +36,9 @@ struct Step {
 }
 
 /// The first topics are about setting something up, the rest about problems.
-const PROBLEMS_FROM: usize = 7;
+const PROBLEMS_FROM: usize = 8;
 
-pub static TOPICS: [Topic; 11] = [
+pub static TOPICS: [Topic; 12] = [
     Topic {
         icon: Icon::Plus,
         title: "Connect two computers",
@@ -242,7 +242,7 @@ pub static TOPICS: [Topic; 11] = [
         steps: &[
             Step {
                 at: "Computer that makes the sound",
-                text: "Under Sound, turn on “Allow this Mac's sound”.",
+                text: "Under Sound and camera, turn on “Allow this Mac's sound”.",
                 picture: |ui| {
                     let on = here(ui, switch(ui));
                     let title = "Allow this Mac's sound";
@@ -257,7 +257,7 @@ pub static TOPICS: [Topic; 11] = [
             },
             Step {
                 at: "Computer with the speakers",
-                text: "Under Sound, turn on “System sound”.",
+                text: "Under Sound and camera, turn on “System sound”.",
                 picture: |ui| {
                     let on = here(ui, switch(ui));
                     let playing = row(ui, Icon::Volume, true, "System sound", "Playing", on);
@@ -289,7 +289,7 @@ pub static TOPICS: [Topic; 11] = [
         steps: &[
             Step {
                 at: "Computer with the microphone",
-                text: "Under Sound, turn on “Allow this PC's microphone”.",
+                text: "Under Sound and camera, turn on “Allow this PC's microphone”.",
                 picture: |ui| {
                     let on = here(ui, switch(ui));
                     let title = "Allow this PC's microphone";
@@ -300,7 +300,7 @@ pub static TOPICS: [Topic; 11] = [
             },
             Step {
                 at: "Computer with the call",
-                text: "At the end of Sound, click “Install” beside “Virtual microphone”. Only a \
+                text: "At the end of Sound and camera, click “Install” beside “Virtual microphone”. Only a \
                        Mac needs this, and only once.",
                 picture: |ui| {
                     let install = here(ui, button(ui, Kind::Primary, None, "Install"));
@@ -311,7 +311,7 @@ pub static TOPICS: [Topic; 11] = [
             },
             Step {
                 at: "Computer with the call",
-                text: "Under Sound, turn on “Microphone”. Then change “Speakers” to “Virtual \
+                text: "Under Sound and camera, turn on “Microphone”. Then change “Speakers” to “Virtual \
                        microphone”.",
                 picture: |ui| {
                     let on = here(ui, switch(ui));
@@ -349,6 +349,81 @@ pub static TOPICS: [Topic; 11] = [
             (
                 "The call runs on a Windows PC",
                 "Windows offers no virtual microphone. Plug the microphone into that PC.",
+            ),
+        ],
+    },
+    Topic {
+        icon: Icon::Camera,
+        title: "Use your webcam in a call on the other computer",
+        about: "Be seen through the PC's webcam while Slack or Zoom runs on the Mac.",
+        steps: &[
+            Step {
+                at: "Computer with the webcam",
+                text: "Under Sound and camera, turn on “Allow this PC's camera”.",
+                picture: |ui| {
+                    let on = here(ui, switch(ui));
+                    let row = row(
+                        ui,
+                        Icon::Camera,
+                        false,
+                        "Allow this PC's camera",
+                        "Allowed",
+                        on,
+                    );
+                    sound(ui, "This PC", MAC, row)
+                },
+                page: Some(Page::Sound),
+            },
+            Step {
+                at: "Computer with the call",
+                text: "Install OBS Studio, a free program. Open it once, click Start Virtual \
+                       Camera and then Stop Virtual Camera, and close it. Only once.",
+                picture: |ui| {
+                    let start = button(ui, Kind::Normal, None, "Start Virtual Camera");
+                    let stop = button(ui, Kind::Normal, None, "Stop Virtual Camera");
+                    clicks(ui, [start, stop])
+                },
+                page: None,
+            },
+            Step {
+                at: "Computer with the call",
+                text: "Under Sound and camera, turn on “Camera”. The webcam goes on now.",
+                picture: |ui| {
+                    let on = here(ui, switch(ui));
+                    let row = row(ui, Icon::Camera, true, "Camera", "On", on);
+                    sound(ui, PC, "This Mac", row)
+                },
+                page: Some(Page::Sound),
+            },
+            Step {
+                at: "Computer with the call",
+                text: "In the call app, pick “OBS Virtual Camera” as the camera.",
+                picture: |ui| {
+                    let entries = [("FaceTime HD Camera", false), ("OBS Virtual Camera", true)];
+                    menu(ui, "Camera", entries)
+                },
+                page: None,
+            },
+        ],
+        stuck: &[
+            (
+                "The webcam stays on after the call",
+                "It is on until you turn “Camera” off, whether a call uses it or not. The switch \
+                 also goes back to off when the program restarts.",
+            ),
+            (
+                "The call app shows an error",
+                "Turn “Camera” on first, then pick the camera in the call app. If it is not in \
+                 the list, quit the call app completely and open it again.",
+            ),
+            (
+                "A Mac does not get the virtual camera",
+                "macOS asks you to allow the camera extension of OBS Studio in System Settings. \
+                 Click Start Virtual Camera again after that.",
+            ),
+            (
+                "It says that another program there is using its camera",
+                "Close that program on the computer with the webcam. It is tried again by itself.",
             ),
         ],
     },
@@ -903,7 +978,7 @@ fn all_permissions(ui: &Ui, row: Div) -> Div {
         .child(sheet(ui).child(row))
 }
 
-/// A row of the Sound page under its direction.
+/// A row of the "Sound and camera" page under its direction.
 fn sound(ui: &Ui, from: &'static str, to: &'static str, row: Div) -> Div {
     sheet(ui)
         .pt(px(12.))
@@ -958,6 +1033,7 @@ mod tests {
             include_str!("sound.rs"),
             include_str!("../../../wsf-microphone/src/names.rs"),
             include_str!("../../../wsf-platform/src/macos.rs"),
+            include_str!("../../../wsf-platform/src/camera.rs"),
         ]
         .concat();
         let s = snapshot(vec![online_mac()]);

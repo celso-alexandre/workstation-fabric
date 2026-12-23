@@ -36,7 +36,7 @@ describes what exists today and the boundaries later phases build on.
 | Crate | Kind | Responsibility |
 |---|---|---|
 | `crates/wsf-core` | library | Identity, trust store, protocol, TLS, pairing, discovery, node and connection lifecycle, platform detection, KVM and display streaming logic (no I/O) |
-| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays, capturing and playing audio, the clipboard, turning the display on and keeping it on, whether somebody is there (`Presence`: locked, and since when there was no input), the desktop adapter of contexts' local actions (`desktop`: launching, placing windows, DDC/CI, holding notifications), the transport of the local control channel (`ipc`), the per-user sign-in entry of the app (`autostart`), the install of the macOS virtual microphone's plug-in through the administrator prompt (`mac_microphone`), the Windows service that types on the lock screen and its install (`lock_screen`, D85). With `wsf-microphone`, the only crates with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb` on Linux; `libc` on macOS and Linux) |
+| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays, capturing and playing audio, the camera and feeding the virtual camera of OBS Studio, the clipboard, turning the display on and keeping it on, whether somebody is there (`Presence`: locked, and since when there was no input), the desktop adapter of contexts' local actions (`desktop`: launching, placing windows, DDC/CI, holding notifications), the transport of the local control channel (`ipc`), the per-user sign-in entry of the app (`autostart`), the install of the macOS virtual microphone's plug-in through the administrator prompt (`mac_microphone`), the Windows service that types on the lock screen and its install (`lock_screen`, D85). With `wsf-microphone`, the only crates with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb` on Linux; `libc` on macOS and Linux) |
 | `crates/wsf-microphone` | `cdylib`, macOS only | The macOS virtual microphone (D56): an AudioServerPlugIn that `coreaudiod` loads, one loopback device whose output `wsf` plays into and whose input applications record. Its ring, clock and property table (`model`) are tested on every OS; elsewhere the library is empty. Links CoreFoundation only (`objc2-core-foundation`, `objc2-core-audio-types`); the app carries the bundle and installs it |
 | `crates/wsf-cli` | binary `wsf` | Command-line front end: the background service (`wsf service`), its client (`wsf console`), the console grammar both share, the interactive test console (`wsf run`) and the update check (`wsf update`) |
 | `crates/wsf-app` | binary `wsf-app` and a library | The app: a client of the service with a tray icon or menu bar item and a main window (GPUI, `tray-icon` on Windows and macOS, `ksni` on Linux). Uses `wsf-platform` for the control channel, the sign-in entry and the install of the macOS virtual microphone's plug-in |
@@ -100,7 +100,7 @@ which `block2` does not.
 | `context` | Workstation contexts without network I/O: `ContextId`, this device's parts in `contexts.json` (`ContextStore`, with the bounds of a file edited by hand and name lookup), `changes` (the steps from one setup to another), the reports and the plain-word descriptions of their items |
 | `ddc` | DDC/CI and EDID without I/O (D63): the Get VCP, Set VCP and capabilities requests, replies with their checksum, capability fragments, the `vcp(...)` list of a capabilities string, MCCS input names, the EDID base block and the monitor key made from it |
 | `desktop` | The `Desktop` adapter trait for the local actions of contexts and their notification policy (launch, place, monitors, set an input, hold notifications), what an OS can do (`DesktopAbilities`) and the monitor type |
-| `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events; `node/input.rs`: control episodes; `node/display.rs`: display streams and assignments; `node/audio.rs`: audio streams, listens, destinations with their mixers and outputs, captures, the echo guard; `node/clipboard.rs`: the shared clipboard and its `Clipboard` adapter trait; `node/history.rs`: the clipboard history; `node/context.rs`: workstation contexts, applying this device's part through the per-item functions, the requests to the devices of a context and the handler of a peer's request; `node/awake.rs`: staying awake together, whether this device is in use, and waking a peer |
+| `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events; `node/input.rs`: control episodes; `node/display.rs`: display streams and assignments, and cameras; `node/audio.rs`: audio streams, listens, destinations with their mixers and outputs, captures, the echo guard; `node/clipboard.rs`: the shared clipboard and its `Clipboard` adapter trait; `node/history.rs`: the clipboard history; `node/context.rs`: workstation contexts, applying this device's part through the per-item functions, the requests to the devices of a context and the handler of a peer's request; `node/awake.rs`: staying awake together, whether this device is in use, and waking a peer |
 | `platform` | `PlatformInfo` detection |
 | `keymap` | USB HID usage to Windows scan code, macOS `kVK` and Linux evdev tables, generated once from Chromium, with W3C key names; the twelve Mac functions as HID usages; `keymap/map.rs`: the key map a controller applies per peer (`KeyMap`, presets, name parsing, the per-episode `Mapping`) |
 | `kvm` | Input types, the `InputInjector` trait, the suppression lease, the capture filter run inside hooks, held-input tracking, the ownership state machine, the persisted layout |
@@ -170,7 +170,7 @@ data directory (`%LOCALAPPDATA%\workstation-fabric`,
 | `identity.key.dpapi` | Windows only: the key encrypted with DPAPI for the signed-in user |
 | `identity.crt` | Self-signed certificate, DER |
 | `node.json` | Device name (`wsf run --name` changes it) |
-| `peers.json` | Paired peers: id, name, paired time, last addresses, the permissions to control, view, extend, share the clipboard, hear the sound and hear the microphone, and save, switch, rename and delete this device's parts of contexts (`allow_contexts`) |
+| `peers.json` | Paired peers: id, name, paired time, last addresses, the permissions to control, view, extend, share the clipboard, hear the sound, hear the microphone and use the camera, and save, switch, rename and delete this device's parts of contexts (`allow_contexts`) |
 | `layout.json` | Where peers sit relative to this device (left, right, above, below), and what local monitors show: slot, peer, monitor, and a virtual display mode or a screen of the peer; the key map for keys sent to each peer, by key name (`keys`); the sounds of peers played here, with volume and mute (`listens`) |
 | `contexts.json` | This device's parts of workstation contexts: per context its ID (32 hex digits), name, the other devices it names, the setup switching sets (what `layout.json` holds), the peers the clipboard is paused with while it is active (`clipboard_off`) and when it was saved; and the active context (`active`). Never another device's part |
 | `appearance.json` | The app's look: the mode, a theme for dark and one for light, the user's own themes, text and layout (D79). Only `wsf-app` reads and writes it. What cannot be read in it is reported, and the file copied to `appearance.invalid.json` first |
@@ -224,7 +224,8 @@ and print the streams with their counters; `--test-display` replaces the
 display adapters by the synthetic ones, so that the connection between two
 machines can be tested without codecs or windows. `listen`, `unlisten`,
 `volume`, `mute`, `unmute` and `audio` do the same for sounds of peers
-(`listen` with a destination: `speakers` or `virtual-mic`);
+(`listen` with a destination: `speakers` or `virtual-mic`), and `camera` for the camera
+of one peer, whose real adapters `--test-display` keeps;
 `--test-audio` replaces the audio host by the synthetic one, which sends tones
 and only counts what it plays. `contexts` lists the workstation contexts and
 `context save|update|switch|rename|delete|show` works on one, named by ID, ID
@@ -536,6 +537,33 @@ screen. `--size` sets the window, `--only` picks files by name.
   factories with generated, checksummed bytes. Tests run `Sender`,
   `Receiver` and the synthetic codec over a simulated link in virtual time
   (`video/sim.rs`).
+
+### Cameras (D87)
+
+A camera is the third `DisplayTarget` and takes the same way through `node/display.rs`:
+request, media connection, `Sender`, `Receiver`, `play` and the threads of both ends.
+`Showing` says what the viewer shows and on what (`On`): a monitor, from a stored
+assignment, or the virtual camera, from `Node::use_camera`, which stores nothing and has
+no projection. Two factories stand beside those of displays: `CameraHost` (the format
+without turning the camera on, then a `VideoSource`) and `VirtualCamera` (whether it is
+there, whether it can be opened now, then a `VideoSink`).
+
+- `camera.rs` in `wsf-platform` holds what both OSes share and is tested on every one:
+  the choice of the format, the waiting times, the size limit.
+- Every picture of a camera is new, so its capture waits at least 100 ms for the next
+  one instead of one frame interval: `Pipeline` would encode the last one again.
+- Windows, camera (`windows/camera.rs`): a Media Foundation source reader on a thread
+  of its own, which keeps the newest picture as RGB; then the converter and the encoder
+  of a captured screen. `mf.dll` and `mfreadwrite.dll` are loaded at run time, like
+  `mfplat.dll`.
+- Windows, virtual camera (`windows/virtual_camera.rs`): the decoder and renderer of the
+  viewer draw into a texture instead of a window, the converter makes NV12 of it, and
+  that goes into the shared memory that the DirectShow filter of OBS reads.
+- macOS, camera (`macos/camera.rs`): an `AVCaptureSession` whose pictures go to the
+  encoder with the color description of the camera.
+- macOS, virtual camera (`macos/virtual_camera.rs`): the decoder's pictures, scaled onto
+  black where their size differs, go into the queue of the sink stream of OBS's camera
+  extension (Core Media I/O).
 
 ### Windows viewer (Phase 3c)
 
