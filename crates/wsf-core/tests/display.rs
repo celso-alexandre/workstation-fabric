@@ -72,6 +72,8 @@ struct Log {
     fault: Mutex<Fault>,
     /// The window reports that it was closed.
     closed: Mutex<bool>,
+    /// The window reports that the user closed it.
+    dismissed: Mutex<bool>,
     /// The source's `open` waits while this is true, like for a dialog.
     dialog: (Mutex<bool>, Condvar),
     /// Where the streamed screen moved.
@@ -217,6 +219,9 @@ impl VideoSink for Window {
     fn present(&mut self) -> Result<Presented> {
         if *self.log.closed.lock().unwrap() {
             return Ok(Presented::Closed);
+        }
+        if *self.log.dismissed.lock().unwrap() {
+            return Ok(Presented::Dismissed);
         }
         self.log.shown.fetch_add(1, Ordering::SeqCst);
         self.log.changed.notify_waiters();
@@ -863,6 +868,24 @@ async fn losing_the_picture_gives_local_input_back() {
         assert_eq!(pair.log.windows.load(Ordering::SeqCst), 0);
         pair.stop().await;
     }
+}
+
+#[tokio::test]
+async fn a_display_that_the_user_closes_stays_closed() {
+    let pair = Pair::new(&[Capability::Extend]).await;
+    pair.showing().await;
+    let mut ev = pair.viewer.subscribe();
+    *pair.log.dismissed.lock().unwrap() = true;
+    assert_eq!(ended(&mut ev).await, "the window was closed");
+    pair.until("the closed display is forgotten", || {
+        pair.viewer.displays().is_empty()
+    })
+    .await;
+    *pair.log.dismissed.lock().unwrap() = false;
+    let source = pair.source.id();
+    pair.viewer.view(source, monitor(1), VIRTUAL).unwrap();
+    pair.frames(3).await;
+    pair.stop().await;
 }
 
 #[tokio::test]

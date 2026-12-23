@@ -4,6 +4,8 @@
 //! the window is in `capture::picture`.
 
 use std::ptr::NonNull;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
@@ -23,6 +25,10 @@ use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1:
 };
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
+use wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
+use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::{
+    Mode, ZxdgToplevelDecorationV1,
+};
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
@@ -31,7 +37,8 @@ use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_v1::{self, Zxdg
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::{Error, Result};
 
-use super::capture::picture::{PictureInput, readable};
+use super::bar::{Bar, Shared, Size};
+use super::capture::picture::{PictureInput, Shown, readable};
 
 /// An output: where it lies in logical units, and its size in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,6 +189,10 @@ struct State {
     /// The preferred scale in 120ths, from the fractional scale protocol.
     fractional: Option<u32>,
     pointer: Option<WlPointer>,
+    surface: Option<WlSurface>,
+    /// The size of the window when it does not cover the monitor.
+    floating: Option<(i32, i32)>,
+    shared: Arc<Shared>,
 }
 
 impl Dispatch<WlRegistry, GlobalListContents> for State {
@@ -263,14 +274,36 @@ impl Dispatch<XdgSurface, ()> for State {
 impl Dispatch<XdgToplevel, ()> for State {
     fn event(
         state: &mut Self,
-        _: &XdgToplevel,
+        toplevel: &XdgToplevel,
         event: xdg_toplevel::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         match event {
-            xdg_toplevel::Event::Configure { width, height, .. } => state.size = (width, height),
+            xdg_toplevel::Event::Configure {
+                width,
+                height,
+                states,
+            } => {
+                let has = |what: xdg_toplevel::State| {
+                    let states = states.as_chunks::<4>().0.iter();
+                    states
+                        .copied()
+                        .map(u32::from_ne_bytes)
+                        .any(|s| s == what as u32)
+                };
+                let fullscreen = has(xdg_toplevel::State::Fullscreen);
+                let maximized = has(xdg_toplevel::State::Maximized);
+                state.size = (width, height);
+                state.shared.fullscreen.store(fullscreen, Ordering::Relaxed);
+                if !fullscreen && maximized {
+                    toplevel.unset_maximized();
+                    toplevel.set_fullscreen(None);
+                } else if !fullscreen && width > 0 && height > 0 {
+                    state.floating = Some((width, height));
+                }
+            }
             xdg_toplevel::Event::Close => state.closed = true,
             _ => {}
         }
@@ -299,7 +332,7 @@ impl Dispatch<WlSeat, ()> for State {
 
 impl Dispatch<WlPointer, ()> for State {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         pointer: &WlPointer,
         event: wl_pointer::Event,
         _: &(),
@@ -307,7 +340,11 @@ impl Dispatch<WlPointer, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         // The window shows only the picture: no cursor over it.
-        if let wl_pointer::Event::Enter { serial, .. } = event {
+        if let wl_pointer::Event::Enter {
+            serial, surface, ..
+        } = event
+            && state.surface.as_ref() == Some(&surface)
+        {
             pointer.set_cursor(serial, None, 0, 0);
         }
     }
@@ -334,6 +371,8 @@ delegate_noop!(State: ZxdgOutputManagerV1);
 delegate_noop!(State: WpViewporter);
 delegate_noop!(State: WpViewport);
 delegate_noop!(State: WpFractionalScaleManagerV1);
+delegate_noop!(State: ZxdgDecorationManagerV1);
+delegate_noop!(State: ignore ZxdgToplevelDecorationV1);
 
 /// A connection with its outputs.
 struct Display {
@@ -391,12 +430,15 @@ pub struct Window {
     toplevel: XdgToplevel,
     viewport: Option<WpViewport>,
     fractional: Option<WpFractionalScaleV1>,
+    decoration: Option<ZxdgToplevelDecorationV1>,
+    bar: Option<Bar>,
+    shown: Arc<Mutex<Shown>>,
     /// The scale and logical size last applied to the surface.
     applied: Option<(i32, (u32, u32))>,
 }
 
 impl Window {
-    pub fn open(monitor: &ScreenInfo, title: &str) -> Result<Window> {
+    pub fn open(monitor: &ScreenInfo, title: &str, bar: u16) -> Result<Window> {
         let display = Display::connect()?;
         let outputs: Vec<(usize, Output)> = (display.state.outputs.iter().enumerate())
             .filter_map(|(i, o)| Some((i, o.output()?)))
@@ -430,6 +472,11 @@ impl Window {
         toplevel.set_title(title.into());
         toplevel.set_app_id("wsf-viewer".into());
         toplevel.set_fullscreen(proxy.as_ref());
+        let manager: Option<ZxdgDecorationManagerV1> = globals.bind(&handle, 1..=1, ()).ok();
+        let decoration = manager.map(|m| m.get_toplevel_decoration(&toplevel, &handle, ()));
+        if let Some(decoration) = &decoration {
+            decoration.set_mode(Mode::ServerSide);
+        }
         // Both or neither: a fractional scale needs the viewport.
         let (viewport, fractional) = match (viewporter, scaler) {
             (Some(viewporter), Some(scaler)) => (
@@ -448,8 +495,26 @@ impl Window {
             toplevel,
             viewport,
             fractional,
+            decoration,
+            bar: None,
+            shown: Arc::new(Mutex::new(Shown {
+                window: (1, 1),
+                picture: (monitor.width, monitor.height),
+            })),
             applied: None,
         };
+        window.display.state.surface = Some(window.surface.clone());
+        let size = Size::of(bar);
+        window.bar = size.and_then(|size| {
+            Bar::open(
+                &window.display.connection,
+                &window.display.globals,
+                &window.surface,
+                &window.toplevel,
+                window.display.state.shared.clone(),
+                size,
+            )
+        });
         let Display { queue, state, .. } = &mut window.display;
         queue
             .roundtrip(state)
@@ -465,6 +530,7 @@ impl Window {
             &window.display.globals,
             &window.surface,
             shown[found].screen,
+            window.shown.clone(),
         );
         Ok(window)
     }
@@ -484,6 +550,12 @@ impl Window {
         let (width, height) = self.display.state.size;
         match (u32::try_from(width), u32::try_from(height)) {
             (Ok(w), Ok(h)) if w > 0 && h > 0 => (w, h),
+            _ if !self.display.state.shared.fullscreen.load(Ordering::Relaxed) => {
+                let (w, h) = screen.unwrap_or((1280, 720));
+                let floating = self.display.state.floating;
+                let floating = floating.map(|(w, h)| (w.unsigned_abs(), h.unsigned_abs()));
+                floating.unwrap_or(((w * 3 / 4).max(1), (h * 3 / 4).max(1)))
+            }
             _ => screen.unwrap_or((1, 1)),
         }
     }
@@ -524,11 +596,25 @@ impl Window {
             }
             None => self.surface.set_buffer_scale(scale),
         }
+        if let Some(bar) = &self.bar {
+            bar.place(width);
+        }
+        self.shown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .window = now.1;
         self.applied = Some(now);
     }
 
+    pub fn set_picture(&self, size: (u32, u32)) {
+        self.shown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .picture = size;
+    }
+
     /// Reads what the compositor sent, without waiting. Returns whether the
-    /// window was closed or its output removed.
+    /// window was closed; its output removed is an error.
     pub fn poll(&mut self) -> Result<bool> {
         let Display {
             connection,
@@ -554,7 +640,10 @@ impl Window {
         queue
             .dispatch_pending(state)
             .map_err(|e| wayland_error("connection lost", e))?;
-        let closed = state.closed || state.removed.contains(&self.output.1);
+        if state.removed.contains(&self.output.1) {
+            return Err(wayland_error("the window", "its monitor is gone"));
+        }
+        let closed = state.closed || state.shared.closed.load(Ordering::Relaxed);
         self.apply();
         Ok(closed)
     }
@@ -567,6 +656,10 @@ impl Drop for Window {
         }
         if let Some(fractional) = &self.fractional {
             fractional.destroy();
+        }
+        self.bar = None;
+        if let Some(decoration) = &self.decoration {
+            decoration.destroy();
         }
         self.toplevel.destroy();
         self.xdg_surface.destroy();

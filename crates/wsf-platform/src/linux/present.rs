@@ -397,12 +397,12 @@ enum Window {
 }
 
 impl Window {
-    fn open(monitor: &ScreenInfo, title: &str) -> Result<Window> {
+    fn open(monitor: &ScreenInfo, title: &str, bar: u16) -> Result<Window> {
         Ok(match session() {
             Some(SessionKind::X11) => {
                 Window::X11(Box::new(x11_window::Window::open(monitor, title)?))
             }
-            _ => Window::Wayland(Box::new(wayland::Window::open(monitor, title)?)),
+            _ => Window::Wayland(Box::new(wayland::Window::open(monitor, title, bar)?)),
         })
     }
 
@@ -424,6 +424,13 @@ impl Window {
 
     /// Reads what the desktop sent, without waiting. Returns whether the
     /// window or its monitor is gone.
+    fn closed(&self) -> Presented {
+        match self {
+            Window::Wayland(_) => Presented::Dismissed,
+            Window::X11(_) => Presented::Closed,
+        }
+    }
+
     fn poll(&mut self) -> Result<bool> {
         match self {
             Window::Wayland(window) => window.poll(),
@@ -464,8 +471,13 @@ pub struct WindowPresenter {
 }
 
 impl WindowPresenter {
+    #[cfg(test)]
     pub fn open(monitor: &ScreenInfo, title: &str) -> Result<WindowPresenter> {
-        let window = Window::open(monitor, title)?;
+        Self::open_with_bar(monitor, title, 0)
+    }
+
+    pub fn open_with_bar(monitor: &ScreenInfo, title: &str, bar: u16) -> Result<WindowPresenter> {
+        let window = Window::open(monitor, title, bar)?;
         let failed = |what: &str, e: &dyn std::fmt::Display| {
             Error::Unsupported(format!("viewer window: {what}: {e}"))
         };
@@ -563,14 +575,14 @@ impl Presenter for WindowPresenter {
 
     fn poll(&mut self) -> Result<Presented> {
         match self.window.poll()? {
-            true => Ok(Presented::Closed),
+            true => Ok(self.window.closed()),
             false => Ok(Presented::Shown),
         }
     }
 
     fn present(&mut self, picture: &Picture) -> Result<Presented> {
         if self.window.poll()? {
-            return Ok(Presented::Closed);
+            return Ok(self.window.closed());
         }
         if self.window.size() != (self.config.width, self.config.height) {
             self.reconfigure();
@@ -595,6 +607,9 @@ impl Presenter for WindowPresenter {
         let view = frame.texture.create_view(&Default::default());
         let (width, height) = (self.config.width, self.config.height);
         self.renderer.draw(picture, &view, width, height)?;
+        if let Window::Wayland(window) = &self.window {
+            window.set_picture((picture.crop.width, picture.crop.height));
+        }
         self.queue.present(frame);
         if suboptimal {
             self.reconfigure();

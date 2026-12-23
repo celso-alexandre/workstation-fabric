@@ -50,6 +50,8 @@ pub enum Error {
     AlreadyRunning(PathBuf),
     #[error("address {0} is already in use")]
     AddrInUse(SocketAddr),
+    #[error("the window was closed")]
+    WindowClosed,
     #[error("invalid file {path}: {reason}")]
     InvalidFile { path: PathBuf, reason: String },
     #[error("identity error: {0}")]
