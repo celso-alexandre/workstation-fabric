@@ -1,6 +1,6 @@
 # Wire protocol
 
-Protocol major version 1, minor version 5. This document describes what is
+Protocol major version 1, minor version 6. This document describes what is
 implemented; change it in the same commit as the code.
 
 Until the first release (0.1.0) the protocol stays at 1.0 even when it
@@ -10,7 +10,8 @@ requests and media connections, without bumping the minor version. From the
 first release on, the minor version rules below apply: minor version 1 added
 audio streams, minor version 2 workstation contexts, minor version 3 file
 transfer, minor version 4 formatted text, images and files on the clipboard,
-minor version 5 staying awake together and waking a display.
+minor version 5 staying awake together and waking a display, minor version 6
+cameras.
 
 ## Transport
 
@@ -151,13 +152,15 @@ in minor version N is sent only when the effective minor version is at least
 N. Variants are only ever appended, never reordered or removed within a major
 version. Receiving an unknown variant is a `PROTOCOL_ERROR`.
 
-The minor version is 5. Minor version 1 added `StreamOpen::Audio`, minor
+The minor version is 6. Minor version 1 added `StreamOpen::Audio`, minor
 version 2 `StreamOpen::Context`, minor version 3 `StreamOpen::File` and minor
 version 4 `StreamOpen::Clip`; a node
 opens such a stream only on a session whose peer announced at least that minor
 version in its `Hello`, and otherwise reports that the peer's version cannot
 stream audio, does not know contexts, cannot receive files or shares only text.
 Minor version 5 added `Control::Awake`, which goes only to such a session too.
+Minor version 6 added `DisplayTarget::Camera`; a peer below it is not asked, and the
+viewer says that the peer's version cannot share its camera.
 A 0.1.1 build (minor 0) would close the whole session on either, and a
 development build that had audio but not contexts (it said 1) on a context
 request; contexts were moved to minor 2 for that reason (amended on
@@ -467,6 +470,7 @@ struct DisplayRequest {
 enum DisplayTarget {
     Virtual(DisplayMode),      // a new virtual display
     Screen(ScreenInfo),        // one of the screens that the source announced
+    Camera,                    // minor 6, see "Cameras"
 }
 struct DisplayMode { width: u32, height: u32, refresh_mhz: u32, scale_milli: u32 }
 struct CodecCaps {
@@ -486,7 +490,10 @@ enum DisplayReply {
     Ended { reason: DisplayEnd },
 }
 struct StreamConfig { codec: Codec, chroma: Chroma, mode: DisplayMode, max_bitrate_kbps: u32 }
-enum DisplayReject { NotAllowed, Unsupported, NoSuchScreen, NoCommonCodec, TooMany, Failed }
+enum DisplayReject {
+    NotAllowed, Unsupported, NoSuchScreen, NoCommonCodec, TooMany, Failed,
+    NoCamera, CameraBusy, CameraBlocked,  // minor 6, only for a camera
+}
 enum DisplayEnd { Stopped, PermissionWithdrawn, Unpaired, Shutdown, Failed }
 struct SourceStats {
     encode: Summary,           // capture to encoded
@@ -523,6 +530,25 @@ stream: the viewer may know of an end that has not reached the source.
 The source names a virtual display to its OS by the first 8 bytes of
 SHA-256(viewer's `DeviceId` || slot, big-endian), so the same slot gets the same
 display again after an interruption.
+
+### Cameras
+
+A camera (minor version 6, D87) is a display stream with these differences:
+
+- It needs the `camera` permission, and the source gives it to one stream at a time:
+  a second request is refused `TooMany`, whoever sends it.
+- `slot` is `u32::MAX`, which no display assignment has.
+- The source finds out the size and rate without turning the camera on; without a
+  camera it answers `NoCamera`. The camera goes on when the request passed every check,
+  and `Accepted` follows its first picture. `CameraBusy`: another program uses it.
+  `CameraBlocked`: the privacy settings of the OS block it, or its user is being asked.
+- `max_bitrate_kbps` is at most 8000.
+- The `screen` of `Accepted` has the size of the pictures at 0,0 and is ignored; the
+  source sends no `Screen`. No pointer goes to a camera.
+- The viewer offers decoders of at most 1920x1088, so an answer with a larger mode is
+  unusable. It checks that its virtual camera can be opened before it asks.
+- The viewer does not store that it uses a camera. While it does, it asks again as for
+  a display.
 
 ### Media connection
 
@@ -1301,17 +1327,18 @@ A snapshot holds: `device` (id, short id, name, platform, listen address, app
 version, protocol), `settings` in effect (`kvm`, `inject`, `discovery`),
 `saved` (the same three as `service.json` holds now, which the next start
 uses; the defaults if the file is missing or unreadable), `running` (capture,
-inject, display host, display viewer, clipboard, discovery, audio),
+inject, display host, display viewer, clipboard, discovery, audio, camera),
 `permissions` (the OS report read when the service started),
 `peers` (the paired peer as in `peers.json`, `clipboard_shared`,
 `placement`, `session`: address, `rtt_ms`, `since`, `dialed_by_self`,
 platform text, OS, `protocol_minor` of its `Hello`), `discovered`, `ownership` (`local`, `controlling` or
-`controlled_by` a peer), `displays` (role, peer, target, screen, state text,
+`controlled_by` a peer), `displays` (cameras too; role, peer, target, screen, state text,
 configuration text, the counters as text lines), `local_screens`,
 `peer_screens`, `keymaps` (per peer: entries as names, `fkeys`, the presets
 the map fully contains), `audio` (role, peer, source, state text,
 configuration text, volume, muted, the counters as text lines),
-`audio_capture` (the sources this device captures for peers), `pairing`
+`audio_capture` (the sources this device captures for peers), `virtual_camera`
+(`ready`, `not_installed` or `unsupported` with the reason), `pairing`
 (window open, seconds left, the prompt),
 `lines` (the last 200 event lines), `contexts` (this device's parts: ID, name,
 the other devices, `active`, `matches` (the setup is what switching sets),

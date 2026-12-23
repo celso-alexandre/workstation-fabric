@@ -536,6 +536,9 @@ impl DisplayHost for LinuxHost {
                 let pictures = Pictures::of(&cast);
                 (pictures, cast.place.clone(), *screen, Some(cast), None)
             }
+            DisplayTarget::Camera => {
+                return Err(Error::Unsupported("a camera as a display".into()));
+            }
             DisplayTarget::Virtual(mode) => {
                 if !mode.width.is_multiple_of(2) || !mode.height.is_multiple_of(2) {
                     return Err(Error::Unsupported("streaming an odd size".into()));

@@ -49,6 +49,7 @@ icons! {
     Send "M4 14v6h16v-6M12 15V3m-5 5 5-5 5 5"
     Receive "M4 14v6h16v-6M12 3v12m-5-5 5 5 5-5"
     Microphone "M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zm-4 5a7 7 0 1 0 14 0M12 18v4m-4 0h8"
+    Camera "M3 7h12v10H3z M15 11l6-3.5v9L15 13"
     Warning "M12 3 2 21h20zM12 10v4m0 3v.2"
     Close "m5 5 14 14M5 19 19 5"
     File "M5 3h9l5 5v13H5zM14 3v6h5"

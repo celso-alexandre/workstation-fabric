@@ -57,7 +57,9 @@ use crate::protocol::{
 use crate::tls::{self, SERVER_NAME, peer_info};
 use crate::topology::KvmController;
 use crate::trust::{Capability, canonical};
-use crate::video::{DisplayHost, DisplayTarget, DisplayViewer, StreamConfig};
+use crate::video::{
+    CameraHost, DisplayHost, DisplayTarget, DisplayViewer, StreamConfig, VirtualCamera,
+};
 use crate::{
     DeviceId, Error, Identity, PairedPeer, PlatformInfo, Result, TrustStore, lock_home, read_json,
     write_json,
@@ -172,6 +174,11 @@ pub struct NodeConfig {
     pub display_host: Option<Box<dyn DisplayHost>>,
     /// Shows displays of peers.
     pub display_viewer: Option<Box<dyn DisplayViewer>>,
+    /// Gives this device's camera to peers. Without one, requests for it are
+    /// answered `Unsupported`.
+    pub camera_host: Option<Box<dyn CameraHost>>,
+    /// Takes the camera of a peer.
+    pub virtual_camera: Option<Box<dyn VirtualCamera>>,
     /// Reads and writes the local clipboard. Without one, the clipboard
     /// permission is kept but nothing is shared.
     pub clipboard: Option<Box<dyn Clipboard>>,
@@ -204,6 +211,8 @@ impl NodeConfig {
             injector: None,
             display_host: None,
             display_viewer: None,
+            camera_host: None,
+            virtual_camera: None,
             clipboard: None,
             audio_host: None,
             desktop: None,
@@ -270,6 +279,7 @@ pub enum NodeEvent {
         id: DeviceId,
         role: DisplayRole,
         stream: u32,
+        target: DisplayTarget,
         reason: String,
     },
     /// The clipboard became shared with a peer (both allow each other, the
@@ -433,8 +443,8 @@ struct State {
     layout: Layout,
     local_screens: Vec<ScreenInfo>,
     peer_screens: HashMap<DeviceId, Vec<ScreenInfo>>,
-    /// Displays of peers that this device shows or wants to show, oldest
-    /// first, and displays of this device that peers watch.
+    /// Displays and the camera of peers that this device shows or wants to
+    /// show, oldest first, and those of this device that peers watch.
     views: BTreeMap<u64, display::View>,
     sources: BTreeMap<u64, display::Source>,
     /// Sounds of peers that this device plays or wants to play, and sounds of
@@ -515,9 +525,14 @@ struct Inner {
     display_viewer: Mutex<Option<Arc<dyn DisplayViewer>>>,
     /// Windows open one at a time.
     opening: Mutex<()>,
+    /// Locked only on blocking threads: turning a camera on takes a while.
+    camera_host: Mutex<Option<Box<dyn CameraHost>>>,
+    virtual_camera: Mutex<Option<Arc<dyn VirtualCamera>>>,
     can_stream: bool,
     can_extend: bool,
     can_view: bool,
+    can_share_camera: bool,
+    can_use_camera: bool,
     /// Notified when an entry left `State::views` or `State::sources`.
     display_ended: Notify,
     /// Locked only on blocking threads: the adapter calls into the OS.
@@ -657,6 +672,10 @@ impl Node {
             display_host: Mutex::new(cfg.display_host),
             display_viewer: Mutex::new(cfg.display_viewer.map(Arc::from)),
             opening: Mutex::new(()),
+            can_share_camera: cfg.camera_host.is_some(),
+            can_use_camera: cfg.virtual_camera.is_some(),
+            camera_host: Mutex::new(cfg.camera_host),
+            virtual_camera: Mutex::new(cfg.virtual_camera.map(Arc::from)),
             display_ended: Notify::new(),
             has_clipboard: cfg.clipboard.is_some(),
             clipboard: Mutex::new(cfg.clipboard.map(clipboard::Local::new)),
@@ -683,7 +702,7 @@ impl Node {
                 inner.start_supervisor(&mut st, id);
             }
             for view in views {
-                inner.start_view(&mut st, view);
+                inner.start_view(&mut st, view.into());
             }
             for listen in listens {
                 inner.start_listen(&mut st, listen);
