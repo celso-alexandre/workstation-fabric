@@ -88,6 +88,14 @@ impl Wsf {
         }
     }
 
+    /// For a line that comes once and maybe before the last one waited for: the
+    /// end of a command and the events of the node are printed in any order.
+    fn expect_once(&mut self, prefix: &str) {
+        if !self.seen.iter().any(|line| line.starts_with(prefix)) {
+            self.expect(prefix);
+        }
+    }
+
     /// Reads the startup lines: returns (address, full id, short id).
     fn startup(&mut self) -> (String, String, String) {
         let addr = self.expect("listening ")["listening ".len()..].to_string();
@@ -145,8 +153,8 @@ fn pair((a, a_id): (&mut Wsf, &str), (b, b_id): (&mut Wsf, &str), b_addr: &str) 
     b.send("y");
     a.expect(&format!("pairing succeeded with {b_id}"));
     b.expect(&format!("pairing succeeded with {a_id}"));
-    a.expect(&format!("connected {b_id} {}", b.name));
-    b.expect(&format!("connected {a_id} {}", a.name));
+    a.expect_once(&format!("connected {b_id} {}", b.name));
+    b.expect_once(&format!("connected {a_id} {}", a.name));
 }
 
 /// The viewer asks `displays` until it counts shown frames: there is no event
@@ -175,8 +183,8 @@ fn a_test_display_is_streamed_between_two_nodes() {
     let (addr, _, source_id) = source.startup();
     pair((&mut viewer, &viewer_id), (&mut source, &source_id), &addr);
     // The peer's screens tell that both have read their own.
-    viewer.expect(&format!("screens {source_id} 1: "));
-    source.expect(&format!("screens {viewer_id} 1: "));
+    viewer.expect_once(&format!("screens {source_id} 1: "));
+    source.expect_once(&format!("screens {viewer_id} 1: "));
 
     viewer.send(&format!("view {source_id} on 1 320x200@30"));
     viewer.expect(&format!(
