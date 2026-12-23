@@ -194,23 +194,28 @@ async fn second_controller_gets_busy_and_chains_are_blocked() {
     }
 }
 
+/// A device that shares control, what is injected there, and `N` peers that control it.
+async fn shared<const N: usize>() -> (Node, Arc<Recorder>, [(Node, FakeCapture); N]) {
+    let homes: [_; N] = std::array::from_fn(|i| new_home(&format!("peer {i}")));
+    let (b_home, b_id) = new_home("rcv");
+    let (b, recorder) = start_shared(b_home, "rcv", &homes.each_ref().map(|h| h.1)).await;
+    let mut peers = Vec::new();
+    for (home, id) in homes {
+        let (peer, _) = start_kvm(home, "peer", true, &[b_id], &[b.local_addr()]).await;
+        ready(&peer, b_id).await;
+        ready(&b, id).await;
+        b.set_allow(id, Capability::Control, true).unwrap();
+        let capture = FakeCapture::attach(&peer);
+        take_control(&peer, &b).await;
+        peers.push((peer, capture));
+    }
+    (b, recorder, peers.try_into().ok().unwrap())
+}
+
 #[tokio::test]
 async fn two_peers_control_a_device_at_once_if_it_shares_control() {
-    let (a_home, a_id) = new_home("one");
-    let (b_home, b_id) = new_home("rcv");
-    let (c_home, c_id) = new_home("two");
-    let (b, recorder) = start_shared(b_home, "rcv", &[a_id, c_id]).await;
-    let (a, _) = start_kvm(a_home, "one", true, &[b_id], &[b.local_addr()]).await;
-    let (c, _) = start_kvm(c_home, "two", true, &[b_id], &[b.local_addr()]).await;
-    ready(&a, b_id).await;
-    ready(&c, b_id).await;
-    ready(&b, a_id).await;
-    ready(&b, c_id).await;
-    b.set_allow(a_id, Capability::Control, true).unwrap();
-    b.set_allow(c_id, Capability::Control, true).unwrap();
-    let (mut one, mut two) = (FakeCapture::attach(&a), FakeCapture::attach(&c));
-    take_control(&a, &b).await;
-    take_control(&c, &b).await;
+    let (b, recorder, [(a, mut one), (c, mut two)]) = shared().await;
+    let (a_id, c_id) = (a.id(), c.id());
     assert_eq!(b.controllers(), [a_id, c_id]);
 
     one.key(SHIFT, true);
@@ -252,26 +257,49 @@ async fn two_peers_control_a_device_at_once_if_it_shares_control() {
     }
 }
 
+/// What two peers hold down stays down until both let go, also when one of them is gone.
+#[tokio::test]
+async fn a_peer_does_not_release_what_another_holds() {
+    let (b, recorder, [(a, mut one), (c, mut two)]) = shared().await;
+    let left = |down| button(Button::Left, down);
+    let now = async |what, events: &[InjectEvent]| {
+        recorder
+            .wait_for(what, |_| recorder.actions() == events)
+            .await;
+    };
+    two.button(Button::Left, true);
+    now("a drag", &[left(true)]).await;
+    one.button(Button::Left, true);
+    now("a click of the other", &[left(true), left(true)]).await;
+    // The click ends, the drag does not. The key says when that arrived.
+    one.button(Button::Left, false);
+    one.key(SHIFT, true);
+    let mut done = vec![left(true), left(true), key(SHIFT, true)];
+    now("the key", &done).await;
+
+    one.button(Button::Left, true);
+    done.push(left(true));
+    now("another click", &done).await;
+    let mut eb = b.subscribe();
+    a.shutdown().await;
+    wait_for(&mut eb, "the other is gone", is_control_ended(a.id())).await;
+    done.push(key(SHIFT, false));
+    assert_eq!(recorder.actions(), done);
+
+    two.button(Button::Left, false);
+    done.push(left(false));
+    now("the drop", &done).await;
+    c.shutdown().await;
+    b.shutdown().await;
+}
+
 /// Others move the pointer all the time, and still a click goes where its own peer points.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_click_lands_where_its_peer_points() {
-    let homes = ["clicks", "moves", "moves too", "and moves"].map(new_home);
-    let (b_home, b_id) = new_home("rcv");
-    let (b, recorder) = start_shared(b_home, "rcv", &homes.each_ref().map(|h| h.1)).await;
-    let mut peers = Vec::new();
-    for (home, id) in homes {
-        let (peer, _) = start_kvm(home, "peer", true, &[b_id], &[b.local_addr()]).await;
-        ready(&peer, b_id).await;
-        ready(&b, id).await;
-        b.set_allow(id, Capability::Control, true).unwrap();
-        let capture = FakeCapture::attach(&peer);
-        take_control(&peer, &b).await;
-        peers.push((peer, capture));
-    }
-    let (clicker, mut clicks) = peers.remove(0);
+    let (b, recorder, [(clicker, mut clicks), movers @ ..]) = shared::<4>().await;
 
     let stop = Arc::new(AtomicBool::new(false));
-    let movers: Vec<_> = (peers.into_iter())
+    let movers: Vec<_> = (movers.into_iter())
         .map(|(peer, mut capture)| {
             let stop = stop.clone();
             let turn = move || {

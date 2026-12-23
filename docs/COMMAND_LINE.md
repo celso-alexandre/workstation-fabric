@@ -44,9 +44,9 @@ one only when a copy takes more than two seconds to reach the other devices, or 
 
 `settings shared-control on` lets several devices with the `control` permission control this
 one at the same time, up to eight. Without it a second one is told that this device is busy.
-They share one pointer and one keyboard: the last one to move decides where the pointer is, and
-a key that one holds counts for the others. `peers` names all of them, and `release` ends the
-control of all.
+They share one pointer and one keyboard: the last one to move decides where the pointer is, also
+while another drags, and a key that one holds counts for the others. `peers` names all of them,
+and `release` ends the control of all.
 
 | Option | Effect |
 |---|---|

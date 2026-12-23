@@ -3297,8 +3297,9 @@ With two people, or two desks, an idle pointer on one computer then locks out th
 
 - **A setting of the controlled device**, off by default, on top of the `control` permission
   of each peer. Up to eight at once.
-- **One pointer, one keyboard.** The last one to move decides where the pointer is, and a key
-  that one holds counts for all. A pointer for each peer would need every OS to have several.
+- **One pointer, one keyboard.** The last one to move decides where the pointer is, also during
+  the drag of another, and a key that one holds counts for all. What two hold goes up when the
+  last of them lets go. A pointer for each peer would need every OS to have several.
 - **An episode for each peer.** The first is the owner as before; the next takes its place when
   it leaves. What a peer holds is released when its own episode ends.
 - **A click or a scroll is injected in one step with its position.** In two steps the move of

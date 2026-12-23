@@ -80,8 +80,9 @@ fn describe_ownership(node: &Node) -> String {
         Ownership::Controlling { peer, .. } => {
             format!("controlling {}", describe_peer(node, peer))
         }
-        Ownership::ControlledBy { .. } => {
-            let all = node.controllers().into_iter();
+        Ownership::ControlledBy { peer, .. } => {
+            let others = node.controllers().into_iter().filter(|id| *id != peer);
+            let all = std::iter::once(peer).chain(others);
             let all: Vec<String> = all.map(|id| describe_peer(node, id)).collect();
             format!("controlled by {}", all.join(", "))
         }

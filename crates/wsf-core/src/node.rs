@@ -47,7 +47,7 @@ use crate::desktop::{Desktop, DesktopAbilities, Monitor};
 use crate::discovery::{self, DiscoveredPeer, Discovery};
 use crate::files::{Disk, StandInDisk, TransferInfo};
 use crate::identity::KeyStore;
-use crate::kvm::{InputInjector, Layout, Lease, Ownership, Side};
+use crate::kvm::{InjectEvent, InputInjector, Layout, Lease, Ownership, Side};
 use crate::lan::{LanSocket, allowed};
 use crate::pairing::{self, Exchange, Local, PendingPairing, format_code};
 use crate::protocol::{
@@ -515,6 +515,8 @@ struct Inner {
     /// Local input suppression, read by the capture hooks.
     lease: Arc<Lease>,
     injector: Mutex<Option<Box<dyn InputInjector>>>,
+    /// The press of every key and button that a peer holds here. Locked after `injector`.
+    pressed: Mutex<Vec<(DeviceId, InjectEvent)>>,
     can_inject: bool,
     shared_control: bool,
     /// An injection failure was logged in this episode.
@@ -671,6 +673,7 @@ impl Node {
             can_inject: cfg.injector.is_some(),
             shared_control: cfg.shared_control,
             injector: Mutex::new(cfg.injector),
+            pressed: Mutex::default(),
             inject_warned: AtomicBool::new(false),
             own_input: Mutex::new(None),
             warp: Mutex::new(None),
