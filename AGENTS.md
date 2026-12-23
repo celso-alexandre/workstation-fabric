@@ -130,6 +130,16 @@ levels and never claim more than was observed:
 Compiling for a platform proves nothing about screen capture, encoding,
 virtual displays or input injection on that platform.
 
+## Texts of the app
+
+- A text that a person reads in the app or in a notification goes through `tr!`, `trn!`
+  or `msg!` of `crates/wsf-text`; its `src/lib.rs` has the rules. The command line and
+  the logs stay in English.
+- Add every new text to all files in `crates/wsf-text/texts`. The crate's test names
+  what is missing and writes the list into the system's temporary folder.
+- A text of the service that the app shows is listed in `crates/wsf-text/src/service.rs`.
+  Change it in both places.
+
 ## Testing
 
 - Integration tests bind `127.0.0.1` so they never trigger firewall prompts.

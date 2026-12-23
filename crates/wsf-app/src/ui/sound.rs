@@ -13,6 +13,7 @@ use super::kit::{COLUMN, Kind, Slide, Tone, Ui, eid, px};
 use super::shell::Choice;
 use super::{Dialog, MainWindow, Page, Store, install_buttons, on_run};
 use crate::model::{self, CameraRow, SoundRow};
+use crate::{i18n, tr};
 
 impl MainWindow {
     pub(super) fn sound(&self, ui: &Ui, cx: &Context<Self>) -> AnyElement {
@@ -24,19 +25,20 @@ impl MainWindow {
         let kind = model::device_kind(os);
         let mut page = div().child(ui.header(
             Page::Sound.title(),
-            Some(format!(
+            Some(tr!(
                 "Choose what plays here, which camera you use, and who can hear and see this \
-                 {kind}."
+                 {kind}.",
+                kind
             )),
             None,
         ));
         let paired = model::paired_in_order(&s);
         if paired.is_empty() {
             page = page
-                .child(ui.text("played-none", "Nothing is paired."))
+                .child(ui.text("played-none", tr!("Nothing is paired.")))
                 .child(
                     ui.alone(
-                        ui.more("go-devices", "Pair a device")
+                        ui.more("go-devices", tr!("Pair a device"))
                             .ml(px(-8.))
                             .on_click(cx.listener(|this, _, _, cx| this.go(Page::Devices, cx))),
                     ),
@@ -52,7 +54,7 @@ impl MainWindow {
                 continue;
             }
             // An offline device keeps its settings, folded until it is needed.
-            let title = format!("{} · Offline", peer.peer.name);
+            let title = format!("{} · {}", peer.peer.name, tr!("Offline"));
             let (head, open) = self.fold(ui, format!("sound-{}", peer.peer.id), title, cx);
             page = page
                 .child(head.mt(px(18.)))
@@ -75,13 +77,13 @@ impl MainWindow {
         let os = std::env::consts::OS;
         let kind = model::device_kind(os);
         let (id, name) = (peer.peer.id, peer.peer.name.clone());
-        let here = format!("This {kind}");
-        let route = |key: &str, from: &str, to: &str| {
+        let here = tr!("This {kind}", kind);
+        let route = |key: &str, spoken: String, from: &str, to: &str| {
             div()
                 .id(eid(format!("route-{key}-{n}")))
                 .role(gpui::Role::Heading)
                 .aria_level(2)
-                .aria_label(format!("From {from} to {to}"))
+                .aria_label(spoken)
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -98,7 +100,8 @@ impl MainWindow {
             let key = format!("sound-{id}-{}", row.source.word());
             self.played(ui, &key, s, row, i == 0, cx)
         });
-        let played = div().child(route("in", &name, &here)).child(
+        let way = tr!("From {name} to this {kind}", name, kind);
+        let played = div().child(route("in", way, &name, &here)).child(
             ui.group().children(played).child(self.camera(
                 ui,
                 &model::camera_row(s, peer, os),
@@ -124,7 +127,8 @@ impl MainWindow {
                     .child(switch),
             );
         }
-        let heard = div().child(route("out", &here, &name)).child(heard);
+        let way = tr!("From this {kind} to {name}", kind, name);
+        let heard = div().child(route("out", way, &here, &name)).child(heard);
         [played, heard]
     }
 
@@ -144,20 +148,27 @@ impl MainWindow {
         let (peer, source) = (row.peer, row.source);
         let name = model::peer_name(s, &peer);
         let kind = model::device_kind(std::env::consts::OS);
-        let title = match source {
-            AudioSource::System => "System sound",
-            AudioSource::Microphone => "Microphone",
+        let (title, spoken) = match source {
+            AudioSource::System => (tr!("System sound"), tr!("Play {name}'s sound here", name)),
+            AudioSource::Microphone => (
+                tr!("Microphone"),
+                tr!("Play {name}'s microphone here", name),
+            ),
         };
-        let playing = row.on && row.state.as_deref() == Some("Playing");
+        let playing = row.running;
         let (detail, tone) = match (&row.state, row.locked) {
             _ if row.echo => (
-                format!("Paused to prevent echo: {name} listens to this {kind}'s microphone"),
+                tr!(
+                    "Paused to prevent echo: {name} listens to this {kind}'s microphone",
+                    name,
+                    kind
+                ),
                 Tone::Warn,
             ),
-            (Some(_), _) if playing && row.muted => ("Muted".to_string(), Tone::Muted),
+            (Some(_), _) if playing && row.muted => (tr!("Muted").to_string(), Tone::Muted),
             (Some(state), _) => (state.clone(), Tone::Muted),
-            (None, true) => (format!("This {kind} cannot play sound"), Tone::Muted),
-            (None, false) => ("Playback off".into(), Tone::Muted),
+            (None, true) => (tr!("This {kind} cannot play sound", kind), Tone::Muted),
+            (None, false) => (tr!("Playback off").into(), Tone::Muted),
         };
         let icon = match source {
             AudioSource::System => Icon::Volume,
@@ -166,9 +177,8 @@ impl MainWindow {
         let toggle = row.toggle();
         let waiting = store.is_waiting(&toggle);
         let off = row.locked || waiting || !live;
-        let spoken = format!("Play {} here", row.title);
         let state = if waiting {
-            WAITING.to_string()
+            i18n::text(WAITING).to_string()
         } else {
             detail.clone()
         };
@@ -177,8 +187,8 @@ impl MainWindow {
             .debug_selector(|| format!("{key}-play"))
             .when(!off, |d| d.on_click(on_run(&self.store, toggle)));
         let review = row.echo.then(|| {
-            ui.button(eid(format!("{key}-review")), "Review", Kind::Link)
-                .aria_label(format!("Why {} is paused", row.title))
+            ui.button(eid(format!("{key}-review")), tr!("Review"), Kind::Link)
+                .aria_label(tr!("Why {name}'s microphone is paused", name))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_dialog(Dialog::Echo(peer), window, cx);
                 }))
@@ -193,7 +203,7 @@ impl MainWindow {
             .when(!first, |d| d.border_t_1().border_color(ui.t.line))
             .child(top)
             .when(row.on, |d| {
-                d.child(self.volume_row(ui, key, &row, live, cx))
+                d.child(self.volume_row(ui, key, &row, &name, live, cx))
             })
     }
 
@@ -205,15 +215,15 @@ impl MainWindow {
         let waiting = store.is_waiting(&toggle);
         let off = row.locked || waiting || store.live().is_none();
         let state = match waiting {
-            true => WAITING.to_string(),
+            true => i18n::text(WAITING).to_string(),
             false => row.detail.clone(),
         };
-        let spoken = format!("Use {name}'s camera here");
+        let spoken = tr!("Use {name}'s camera here", name);
         let switch = ui
             .switch(eid(format!("{key}-use")), spoken, state, row.on, off)
             .debug_selector(|| format!("{key}-use"))
             .when(!off, |d| d.on_click(on_run(&self.store, toggle)));
-        let words = ui.words(&key, "Camera", row.detail.clone(), Tone::Muted);
+        let words = ui.words(&key, tr!("Camera"), row.detail.clone(), Tone::Muted);
         let note = (row.note).map(|note| ui.muted(eid(format!("{key}-note")), note).mt(px(2.)));
         ui.item(false)
             .child(ui.tile(Icon::Camera, row.running))
@@ -226,32 +236,51 @@ impl MainWindow {
         ui: &Ui,
         key: &str,
         row: &SoundRow,
+        name: &str,
         live: bool,
         cx: &Context<Self>,
     ) -> Div {
         let store = self.store.read(cx);
         let (peer, source) = (row.peer, row.source);
         let (label, icon) = match row.muted {
-            true => ("Unmute", Icon::Muted),
-            false => ("Mute", Icon::Volume),
+            true => (tr!("Unmute"), Icon::Muted),
+            false => (tr!("Mute"), Icon::Volume),
+        };
+        let (mutes, volume_of) = match (source, row.muted) {
+            (AudioSource::System, true) => (
+                tr!("Unmute {name}'s sound", name),
+                tr!("Volume of {name}'s sound", name),
+            ),
+            (AudioSource::System, false) => (
+                tr!("Mute {name}'s sound", name),
+                tr!("Volume of {name}'s sound", name),
+            ),
+            (AudioSource::Microphone, true) => (
+                tr!("Unmute {name}'s microphone", name),
+                tr!("Volume of {name}'s microphone", name),
+            ),
+            (AudioSource::Microphone, false) => (
+                tr!("Mute {name}'s microphone", name),
+                tr!("Volume of {name}'s microphone", name),
+            ),
         };
         let command = row.mute();
         let mute = ui
             .action(eid(format!("{key}-mute")), icon, label, Kind::Normal)
-            .aria_label(format!("{label} {}", row.title));
+            .aria_label(mutes);
         let mute = match live && !store.is_waiting(&command) {
             true => mute.on_click(on_run(&self.store, command)),
-            false => ui.off(mute, WAITING),
+            false => ui.off(mute, i18n::text(WAITING)),
         };
         let volume = store.volume(peer, source, row.volume);
         let slide = Slide {
             id: format!("{key}-volume").into(),
-            label: format!("Volume of {}", row.title).into(),
+            label: volume_of.into(),
             value: f32::from(volume),
             range: (0., 100.),
             step: 5.,
             fine: 1.,
-            text: format!("{volume}%").into(),
+            text: tr!("{n}%", n = volume).into(),
             track: None,
             held: self.held.clone(),
         };
@@ -269,7 +298,7 @@ impl MainWindow {
             });
         });
         let number = ui
-            .text(eid(format!("{key}-percent")), format!("{volume}%"))
+            .text(eid(format!("{key}-percent")), tr!("{n}%", n = volume))
             .min_w(px(48.))
             .flex_none()
             .whitespace_nowrap()
@@ -278,8 +307,17 @@ impl MainWindow {
         let output = row.play_on.clone().map(|locked| {
             let current = model::destination_title(row.to);
             let button = ui
-                .button(eid(format!("{key}-to")), current.clone(), Kind::Normal)
-                .aria_label(format!("Play {} on: {current}", row.title));
+                .button(eid(format!("{key}-to")), current, Kind::Normal)
+                .aria_label(match source {
+                    AudioSource::System => {
+                        tr!("Play {name}'s sound on: {output}", name, output = current)
+                    }
+                    AudioSource::Microphone => tr!(
+                        "Play {name}'s microphone on: {output}",
+                        name,
+                        output = current
+                    ),
+                });
             let choice = |to: Destination| {
                 let command = row.play_on(to);
                 Choice::new(
@@ -301,7 +339,7 @@ impl MainWindow {
                         .into_any_element()
                 }
                 (why, _) => {
-                    let why = why.unwrap_or_else(|| WAITING.into());
+                    let why = why.unwrap_or_else(|| i18n::text(WAITING).into());
                     div()
                         .flex()
                         .flex_wrap()
@@ -343,22 +381,29 @@ impl MainWindow {
             model::microphone_row(&store.microphone, &s.virtual_microphone, os)
         };
         let plugin = plugin.map(|row| {
-            let state = match s.virtual_microphone {
-                wsf_core::audio::VirtualMicrophone::Ready => "Ready",
-                _ => "Not ready",
+            let ready = s.virtual_microphone == wsf_core::audio::VirtualMicrophone::Ready;
+            let state = if ready {
+                tr!("Ready")
+            } else {
+                tr!("Not ready")
             };
             let actions = install_buttons(ui, "microphone", &row, Store::change_microphone, cx);
-            let detail = format!("{state}. {}", row.detail);
+            let detail = format!("{} {}", tr!("{why}.", why = state), row.detail);
             ui.group().mt(px(26.)).child(
                 ui.item(true)
-                    .child(ui.tile(Icon::Microphone, state == "Ready"))
-                    .child(ui.words("microphone", model::VIRTUAL_MICROPHONE, detail, Tone::Muted))
+                    .child(ui.tile(Icon::Microphone, ready))
+                    .child(ui.words(
+                        "microphone",
+                        i18n::text(model::VIRTUAL_MICROPHONE),
+                        detail,
+                        Tone::Muted,
+                    ))
                     .children(actions),
             )
         });
-        let (head, open) = self.fold(ui, "sound-diagnostics", "Audio diagnostics", cx);
+        let (head, open) = self.fold(ui, "sound-diagnostics", tr!("Audio diagnostics"), cx);
         let line = |i: usize, title: String, value: String| -> Stateful<Div> {
-            let spoken = SharedString::from(format!("{title}: {value}"));
+            let spoken = SharedString::from(i18n::labeled(&title, &value));
             ui.labeled(190., title, div().child(value))
                 .id(eid(format!("this-{i}")))
                 .role(gpui::Role::Label)
@@ -385,7 +430,8 @@ impl MainWindow {
 /// How to get the virtual camera, while it is missing.
 fn camera_setup(ui: &Ui, s: &Snapshot, os: &str) -> Option<Div> {
     let text = model::camera_setup(s, os)?;
-    let words = ui.words("camera-setup", model::VIRTUAL_CAMERA, text, Tone::Muted);
+    let title = i18n::text(model::VIRTUAL_CAMERA);
+    let words = ui.words("camera-setup", title, text, Tone::Muted);
     Some(
         ui.group().mt(px(26.)).child(
             ui.item(true)

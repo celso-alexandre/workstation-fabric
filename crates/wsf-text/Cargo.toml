@@ -1,0 +1,21 @@
+[package]
+name = "wsf-text"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The language of each thread is its own, and every text can be shown marked.
+testing = []
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+# The language of the system (D91); already in the tree through gpui on Linux, without crates of
+# its own.
+sys-locale = "0.3.2"

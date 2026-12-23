@@ -19,6 +19,10 @@ It ran on one Windows PC, not yet between two computers, in a call app or on a M
   only while the switch on the other computer is on, and the switch goes back to off when
   the program restarts.
 - A Guide topic for a webcam in a call on the other computer.
+- The app in nine languages: English, Portuguese (Brazil), Spanish (Latin America), German,
+  French, Russian, Simplified Chinese, Korean and Japanese. It starts in the system's
+  language; **Settings > Language** picks another one. The Windows setup and the questions
+  macOS asks for the app follow the system. The notifications about copied files follow the app. The command line and the logs stay in English.
 - When an image or files take more than two seconds to reach the shared clipboard, the
   computer where they were copied shows a notification, and another when they can be pasted
   on the other one. It also says why a copy did not get there. On Linux it counts up.

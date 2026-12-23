@@ -30,4 +30,8 @@ tracing.workspace = true
 tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt"] }
 wsf-core.workspace = true
 wsf-platform.workspace = true
+wsf-text.workspace = true
 wsf-update.workspace = true
+
+[dev-dependencies]
+wsf-text = { workspace = true, features = ["testing"] }

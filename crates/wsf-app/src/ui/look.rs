@@ -18,23 +18,25 @@ use crate::appearance::{
     to_hsv,
 };
 use crate::field::NameText;
+use crate::i18n::{self, decimal};
+use crate::{model, tr};
 
 impl MainWindow {
     pub(super) fn appearance(&self, ui: &Ui, window: &Window, cx: &Context<Self>) -> AnyElement {
         let look = self.store.read(cx).appearance.clone();
         let theme = look.theme(self.dark);
         let back = ui
-            .action("appearance-back", Icon::Back, "Settings", Kind::Quiet)
+            .action("appearance-back", Icon::Back, tr!("Settings"), Kind::Quiet)
             .ml(px(-8.))
             .on_click(cx.listener(|this, _, _, cx| this.go(Page::Settings, cx)));
         let restore = ui
             .action(
                 "appearance-restore",
                 Icon::Refresh,
-                "Restore defaults",
+                tr!("Restore defaults"),
                 Kind::Quiet,
             )
-            .aria_description("Your own themes stay")
+            .aria_description(tr!("Your own themes stay"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.color = None;
                 this.change_look(true, cx, Appearance::restore);
@@ -75,7 +77,7 @@ impl MainWindow {
         };
         div()
             .child(div().flex().child(back))
-            .child(ui.header("Appearance", None, [restore.into_any_element()]))
+            .child(ui.header(tr!("Appearance"), None, [restore.into_any_element()]))
             .child(self.mode_row(ui, look.mode, cx))
             .child(self.gallery(ui, &look, &theme, cx))
             .child(self.theme_bar(ui, cx))
@@ -94,8 +96,8 @@ impl MainWindow {
             let on = mode == to;
             let ink = if on { ui.t.link } else { ui.t.fg };
             // The icon stands before the label.
-            ui.segment(eid(format!("mode-{title}")), title, on)
-                .debug_selector(move || format!("mode-{title}"))
+            ui.segment(eid(format!("mode-{to:?}")), title, on)
+                .debug_selector(move || format!("mode-{to:?}"))
                 .flex_row_reverse()
                 .child(ui.icon(icon, 15., ink))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -105,8 +107,11 @@ impl MainWindow {
                 }))
         };
         let follows = (mode == Mode::System).then(|| {
-            let now = if self.dark { "Dark" } else { "Light" };
-            ui.muted("mode-now", format!("Follows the system · {now} now"))
+            let now = match self.dark {
+                true => tr!("Dark now"),
+                false => tr!("Light now"),
+            };
+            ui.muted("mode-now", format!("{} · {now}", tr!("Follows the system")))
         });
         div()
             .flex()
@@ -114,10 +119,10 @@ impl MainWindow {
             .items_center()
             .gap(px(14.))
             .child(
-                ui.segments("mode", "Dark or light")
-                    .child(choice(Mode::Dark, "Dark", Icon::Moon))
-                    .child(choice(Mode::Light, "Light", Icon::Sun))
-                    .child(choice(Mode::System, "System", Icon::Display)),
+                ui.segments("mode", tr!("Dark or light"))
+                    .child(choice(Mode::Dark, tr!("Dark"), Icon::Moon))
+                    .child(choice(Mode::Light, tr!("Light"), Icon::Sun))
+                    .child(choice(Mode::System, tr!("System"), Icon::Display)),
             )
             .children(follows)
     }
@@ -189,7 +194,7 @@ impl MainWindow {
         div()
             .id("themes")
             .role(Role::RadioGroup)
-            .aria_label("Themes")
+            .aria_label(tr!("Themes"))
             .grid()
             .grid_cols(columns)
             .gap_x(px(8.))
@@ -205,17 +210,22 @@ impl MainWindow {
             .gap(px(6.))
             .mt(px(12.))
             .child(
-                ui.action("theme-import", Icon::Receive, "Import theme…", Kind::Link)
-                    .ml(px(-8.))
-                    .on_click(cx.listener(|this, _, _, cx| this.import_theme(cx))),
+                ui.action(
+                    "theme-import",
+                    Icon::Receive,
+                    tr!("Import theme…"),
+                    Kind::Link,
+                )
+                .ml(px(-8.))
+                .on_click(cx.listener(|this, _, _, cx| this.import_theme(cx))),
             )
             .child(
-                ui.action("theme-export", Icon::Send, "Export…", Kind::Quiet)
+                ui.action("theme-export", Icon::Send, tr!("Export…"), Kind::Quiet)
                     .on_click(cx.listener(|this, _, _, cx| this.export_theme(cx))),
             )
             .child(div().flex_1())
             .child(
-                ui.action("theme-duplicate", Icon::Copy, "Duplicate", Kind::Quiet)
+                ui.action("theme-duplicate", Icon::Copy, tr!("Duplicate"), Kind::Quiet)
                     .on_click(cx.listener(|this, _, _, cx| {
                         let dark = this.dark;
                         this.try_look(cx, |look| look.duplicate(dark));
@@ -250,7 +260,10 @@ impl MainWindow {
     fn refused(&mut self, result: Result<(), &'static str>, cx: &mut Context<Self>) {
         if let Err(why) = result {
             self.store.update(cx, |s, cx| {
-                s.notice = Some(Notice::new(true, format!("{why}. Nothing changed.")));
+                s.notice = Some(Notice::new(
+                    true,
+                    format!("{} {}", tr!("{why}.", why), tr!("Nothing changed.")),
+                ));
                 cx.notify();
             });
         }
@@ -260,7 +273,7 @@ impl MainWindow {
 
     fn color_part(&self, ui: &Ui, theme: &Theme, window: &Window, cx: &Context<Self>) -> Div {
         let own = !theme.is_builtin();
-        let head = part_head(ui, "colors", "Colors").child(
+        let head = part_head(ui, "colors", tr!("Colors")).child(
             ui.muted("theme-name", theme.name.clone())
                 .flex_1()
                 .min_w(px(0.))
@@ -268,7 +281,7 @@ impl MainWindow {
         );
         let head = head.when(own, |d| {
             d.child(
-                ui.button("theme-rename", "Rename", Kind::Link)
+                ui.button("theme-rename", tr!("Rename"), Kind::Link)
                     .on_click(cx.listener(|this, _, window, cx| {
                         let name = this.store.read(cx).appearance.theme(this.dark).name;
                         this.color = None;
@@ -277,7 +290,7 @@ impl MainWindow {
                     })),
             )
             .child(
-                ui.button("theme-delete", "Delete", Kind::Link)
+                ui.button("theme-delete", tr!("Delete"), Kind::Link)
                     .text_color(ui.t.bad)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_dialog(Dialog::DeleteTheme, window, cx);
@@ -305,7 +318,7 @@ impl MainWindow {
         let contrast = self.adjust(
             ui,
             "contrast",
-            "Contrast",
+            tr!("Contrast"),
             f32::from(theme.contrast),
             (0, 100, 5),
             |v| format!("{v:.0}"),
@@ -319,11 +332,13 @@ impl MainWindow {
                 this.refused(result, cx);
             },
         );
-        let (more, open) = self.fold(ui, "more-colors", "More colors", cx);
+        let (more, open) = self.fold(ui, "more-colors", tr!("More colors"), cx);
         let more_editor = open.then(|| editor(&status)).flatten();
         let note = match own {
-            true => "Changes affect this theme only.",
-            false => "Changing a color makes a copy of your own. The built-in theme stays.",
+            true => tr!("Changes affect this theme only."),
+            false => {
+                tr!("Changing a color makes a copy of your own. The built-in theme stays.")
+            }
         };
         div()
             .child(head)
@@ -343,10 +358,10 @@ impl MainWindow {
         let code = hex_text(color);
         let open = self.color.as_ref().is_some_and(|c| c.role == role);
         div()
-            .id(eid(format!("color-{}", role.title())))
-            .debug_selector(move || format!("color-{}", role.title()))
+            .id(eid(format!("color-{role:?}")))
+            .debug_selector(move || format!("color-{role:?}"))
             .role(Role::Button)
-            .aria_label(format!("{}, {code}", role.title()))
+            .aria_label([role.title(), &code].join(tr!("list|, ")))
             .aria_expanded(open)
             .focusable()
             .tab_stop(!ui.modal)
@@ -421,76 +436,75 @@ impl MainWindow {
             .collect();
         let ends = |low: [f32; 3], high: [f32; 3]| vec![from_hsv(low), from_hsv(high)];
         let sliders = [
-            ("Hue", hue, 359., "°", hues),
+            (tr!("Hue"), hue, 359., hues),
             (
-                "Saturation",
+                tr!("Saturation"),
                 saturation,
                 100.,
-                "%",
                 ends([hue, 0., brightness], [hue, 100., brightness]),
             ),
             (
-                "Brightness",
+                tr!("Brightness"),
                 brightness,
                 100.,
-                "%",
                 ends([hue, saturation, 0.], [hue, saturation, 100.]),
             ),
         ];
         let title = edit.role.title();
-        let sliders =
-            sliders
-                .into_iter()
-                .enumerate()
-                .map(|(i, (label, value, most, unit, track))| {
-                    let slide = Slide {
-                        id: format!("hsv-{i}").into(),
-                        label: format!("{label} of {}", title.to_lowercase()).into(),
-                        value,
-                        range: (0., most),
-                        step: if i == 0 { 2. } else { 1. },
-                        fine: 1.,
-                        text: format!("{value:.0}{unit}").into(),
-                        track: Some(track),
-                        held: self.held.clone(),
+        let sliders = sliders
+            .into_iter()
+            .enumerate()
+            .map(|(i, (label, value, most, track))| {
+                let number = format!("{value:.0}");
+                let text = match i {
+                    0 => tr!("{n}°", n = number),
+                    _ => tr!("{n}%", n = number),
+                };
+                let slide = Slide {
+                    id: format!("hsv-{i}").into(),
+                    label: i18n::labeled(label, title).into(),
+                    value,
+                    range: (0., most),
+                    step: if i == 0 { 2. } else { 1. },
+                    fine: 1.,
+                    text: text.clone().into(),
+                    track: Some(track),
+                    held: self.held.clone(),
+                };
+                let slider = self.slider(ui, slide, cx, move |this, value, done, cx| {
+                    let Some(edit) = this.color.as_mut() else {
+                        return;
                     };
-                    let slider = self.slider(ui, slide, cx, move |this, value, done, cx| {
-                        let Some(edit) = this.color.as_mut() else {
-                            return;
-                        };
-                        edit.hsv[i] = value;
-                        let color = from_hsv(edit.hsv);
-                        if let Some(name) =
-                            this.name.as_mut().filter(|n| n.name_for == EditFor::Color)
-                        {
-                            name.text = NameText::with_limit(&hex_text(color), 7);
-                        }
-                        this.set_color(color, done, cx);
-                    });
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .w(px(100.))
-                                .flex_none()
-                                .text_color(ui.t.muted)
-                                .child(label),
-                        )
-                        .child(slider)
-                        .child(
-                            div()
-                                .w(px(40.))
-                                .flex_none()
-                                .text_right()
-                                .child(format!("{value:.0}{unit}")),
-                        )
+                    edit.hsv[i] = value;
+                    let color = from_hsv(edit.hsv);
+                    if let Some(name) = this.name.as_mut().filter(|n| n.name_for == EditFor::Color)
+                    {
+                        name.text = NameText::with_limit(&hex_text(color), 7);
+                    }
+                    this.set_color(color, done, cx);
                 });
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .w(px(100.))
+                            .flex_none()
+                            .text_color(ui.t.muted)
+                            .child(label),
+                    )
+                    .child(slider)
+                    .child(div().w(px(40.)).flex_none().text_right().child(text))
+            });
         let problem = edit.problem.map(|why| {
             ui.notice(
                 "color-problem",
-                format!("{why}. The last readable color stays."),
+                format!(
+                    "{} {}",
+                    tr!("{why}.", why),
+                    tr!("The last readable color stays.")
+                ),
             )
             .mt(px(8.))
         });
@@ -515,14 +529,13 @@ impl MainWindow {
                         self.name_field(ui, "color-code", name, window, cx)
                             .font_family(ui.mono.clone()),
                     )
-                    .child(
-                        ui.button("color-done", "Done", Kind::Quiet)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.color = None;
-                                this.name = None;
-                                cx.notify();
-                            })),
-                    ),
+                    .child(ui.button("color-done", tr!("Done"), Kind::Quiet).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.color = None;
+                            this.name = None;
+                            cx.notify();
+                        }),
+                    )),
             )
             .children(sliders)
             .children(problem)
@@ -561,7 +574,7 @@ impl MainWindow {
         let font = self.font_menu(
             ui,
             "font",
-            "Interface font",
+            tr!("Interface font"),
             &FONTS,
             &text.font,
             cx,
@@ -572,7 +585,7 @@ impl MainWindow {
         let mono = self.font_menu(
             ui,
             "mono",
-            "Diagnostics font",
+            tr!("Diagnostics font"),
             &MONO_FONTS,
             &text.mono,
             cx,
@@ -583,10 +596,10 @@ impl MainWindow {
         let size = self.adjust(
             ui,
             "text-size",
-            "Text size",
+            tr!("Text size"),
             f32::from(text.size),
             TEXT_SIZE,
-            |v| format!("{v:.0} px"),
+            |v| tr!("{n} px", n = format!("{v:.0}")),
             cx,
             |this, value, done, cx| {
                 // While it moves, the text under the pointer must stay put.
@@ -599,10 +612,10 @@ impl MainWindow {
         let leading = self.adjust(
             ui,
             "leading",
-            "Line spacing",
+            tr!("Line spacing"),
             f32::from(text.leading),
             LEADING,
-            |v| format!("{v:.0}%"),
+            |v| tr!("{n}%", n = format!("{v:.0}")),
             cx,
             |this, value, done, cx| {
                 this.sizing = (!done).then_some(("leading", value));
@@ -612,14 +625,14 @@ impl MainWindow {
             },
         );
         let reset = ui
-            .button("text-reset", "Reset", Kind::Link)
-            .aria_label("Reset the text")
+            .button("text-reset", tr!("Reset"), Kind::Link)
+            .aria_label(tr!("Reset the text"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.change_look(true, cx, |look| look.text = TextStyle::default());
             }));
         part(ui)
             .child(
-                part_head(ui, "text", "Text")
+                part_head(ui, "text", tr!("Text"))
                     .child(div().flex_1())
                     .child(reset),
             )
@@ -631,28 +644,28 @@ impl MainWindow {
 
     fn layout_part(&self, ui: &Ui, layout: &Layout, cx: &Context<Self>) -> Div {
         let densities = [
-            (Density::Compact, "Compact"),
-            (Density::Default, "Default"),
-            (Density::Roomy, "Roomy"),
+            (Density::Compact, tr!("density|Compact")),
+            (Density::Default, tr!("density|Default")),
+            (Density::Roomy, tr!("density|Roomy")),
         ];
         let density = ui
-            .segments("density", "Density")
+            .segments("density", tr!("Density"))
             .children(densities.map(|(to, title)| {
-                ui.segment(eid(format!("density-{title}")), title, layout.density == to)
+                ui.segment(eid(format!("density-{to:?}")), title, layout.density == to)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.change_look(true, cx, |look| look.layout.density = to);
                     }))
             }));
         let shapes = [
-            (Corners::Square, "Square"),
-            (Corners::Subtle, "Subtle"),
-            (Corners::Default, "Default"),
-            (Corners::Round, "Round"),
+            (Corners::Square, tr!("corners|Square")),
+            (Corners::Subtle, tr!("corners|Subtle")),
+            (Corners::Default, tr!("corners|Default")),
+            (Corners::Round, tr!("corners|Round")),
         ];
         let corners = ui
-            .segments("corners", "Corners")
+            .segments("corners", tr!("Corners"))
             .children(shapes.map(|(to, title)| {
-                ui.segment(eid(format!("corners-{title}")), title, layout.corners == to)
+                ui.segment(eid(format!("corners-{to:?}")), title, layout.corners == to)
                     .px(px(9.))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.change_look(true, cx, |look| look.layout.corners = to);
@@ -661,10 +674,10 @@ impl MainWindow {
         let zoom = self.adjust(
             ui,
             "zoom",
-            "Zoom",
+            tr!("Zoom"),
             f32::from(layout.zoom),
             ZOOM,
-            |v| format!("{v:.0}%"),
+            |v| tr!("{n}%", n = format!("{v:.0}")),
             cx,
             |this, value, done, cx| {
                 this.sizing = (!done).then_some(("zoom", value));
@@ -675,13 +688,13 @@ impl MainWindow {
         );
         let reduced = self.store.read(cx).system.reduced_motion;
         let motion_note = match reduced {
-            true => "The system asks for reduced motion, so nothing moves.",
-            false => "The reduced motion setting of the system goes first.",
+            true => tr!("The system asks for reduced motion, so nothing moves."),
+            false => tr!("The reduced motion setting of the system goes first."),
         };
         let motion = ui
             .switch(
                 "motion",
-                "Animations",
+                tr!("Animations"),
                 motion_note,
                 layout.motion && !reduced,
                 reduced,
@@ -692,21 +705,21 @@ impl MainWindow {
                 }))
             });
         let reset = ui
-            .button("layout-reset", "Reset", Kind::Link)
-            .aria_label("Reset the layout")
+            .button("layout-reset", tr!("Reset"), Kind::Link)
+            .aria_label(tr!("Reset the layout"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.change_look(true, cx, |look| look.layout = Layout::default());
             }));
         part(ui)
             .child(
-                part_head(ui, "layout", "Layout")
+                part_head(ui, "layout", tr!("Layout"))
                     .child(div().flex_1())
                     .child(reset),
             )
-            .child(line(ui, "Density", density))
-            .child(line(ui, "Corners", corners))
+            .child(line(ui, tr!("Density"), density))
+            .child(line(ui, tr!("Corners"), corners))
             .child(zoom)
-            .child(line(ui, "Animations", motion))
+            .child(line(ui, tr!("Animations"), motion))
             .child(ui.muted("motion-note", motion_note))
     }
 
@@ -785,7 +798,7 @@ impl MainWindow {
         let automatic = if id == "mono" {
             ui.mono.to_string()
         } else {
-            "System".into()
+            tr!("System").into()
         };
         let shown = here.clone().unwrap_or(automatic);
         let choice = |title: String, font: Option<String>| {
@@ -796,14 +809,17 @@ impl MainWindow {
             })
             .picked(on)
         };
-        let first = if id == "mono" { "Automatic" } else { "System" };
+        let first = match id {
+            "mono" => tr!("Automatic"),
+            _ => tr!("System"),
+        };
         let named = offered.iter().filter(|name| installed(name));
         let choices = std::iter::once(choice(first.into(), None))
             .chain(named.map(|name| choice(name.to_string(), Some(name.to_string()))))
             .collect();
         let button = ui
             .button(eid(format!("{id}-pick")), shown.clone(), Kind::Normal)
-            .aria_label(format!("{label}: {shown}"));
+            .aria_label(i18n::labeled(label, &shown));
         let button = ui.opens(button);
         line(ui, label, self.menu(ui, id, button, true, choices, cx))
     }
@@ -839,12 +855,12 @@ impl MainWindow {
                             .text_size(ui.size(Type::Small))
                             .text_color(t.muted)
                             .child(ui.dot(true))
-                            .child("Connected"),
+                            .child(tr!("Connected")),
                     ),
             )
             .child(
                 still
-                    .button("sample-button", "View", Kind::Primary)
+                    .button("sample-button", tr!("View"), Kind::Primary)
                     .cursor_default(),
             );
         let file = div()
@@ -859,15 +875,15 @@ impl MainWindow {
                     .justify_between()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("holiday.mov")
-                    .child(div().text_color(t.link).child("35%")),
+                    .child(div().text_color(t.link).child(tr!("{n}%", n = 35))),
             )
             .child(
                 div()
                     .text_size(ui.size(Type::Small))
                     .text_color(t.muted)
-                    .child("Receiving from Laptop"),
+                    .child(tr!("Receiving from {name}", name = "Laptop")),
             )
-            .child(ui.progress("sample-progress".into(), "Sample transfer", 0.35));
+            .child(ui.progress("sample-progress".into(), tr!("Sample transfer"), 0.35));
         let share = div()
             .flex()
             .items_center()
@@ -877,21 +893,21 @@ impl MainWindow {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Share clipboard"),
+                            .child(tr!("Share clipboard")),
                     )
                     .child(
                         div()
                             .text_size(ui.size(Type::Small))
                             .text_color(t.muted)
-                            .child("Both directions"),
+                            .child(tr!("Both directions")),
                     ),
             )
             .child(
                 still
                     .switch(
                         "sample-switch",
-                        "Sample switch",
-                        "Does nothing",
+                        tr!("Sample switch"),
+                        tr!("Does nothing"),
                         true,
                         false,
                     )
@@ -910,7 +926,7 @@ impl MainWindow {
         let sample = div()
             .id("preview")
             .role(Role::Group)
-            .aria_label("Preview of the theme with sample data")
+            .aria_label(tr!("Preview of the theme with sample data"))
             .p(px(16.))
             .my(px(12.))
             .rounded(ui.group_radius())
@@ -931,10 +947,13 @@ impl MainWindow {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(ui.cap("Live preview"))
+                    .child(ui.cap(tr!("Live preview")))
                     .child(
-                        ui.muted("contrast-ratio", format!("{contrast:.1}:1 text"))
-                            .font_family(ui.mono.clone()),
+                        ui.muted(
+                            "contrast-ratio",
+                            tr!("{ratio}:1 text", ratio = decimal(contrast.into(), 1)),
+                        )
+                        .font_family(ui.mono.clone()),
                     ),
             )
             .child(sample)
@@ -943,13 +962,20 @@ impl MainWindow {
                     .flex()
                     .flex_col()
                     .gap(px(5.))
-                    .child(state(Icon::Warning, Tone::Warn, "Microphone live"))
-                    .child(state(Icon::Close, Tone::Bad, "File not sent")),
+                    .child(state(Icon::Warning, Tone::Warn, tr!("Microphone live")))
+                    .child(state(Icon::Close, Tone::Bad, tr!("File not sent"))),
             )
             .child(
-                ui.muted("sample-numbers", "2560 × 1440 · 60 Hz · 2.7 ms")
-                    .font_family(ui.mono.clone())
-                    .mt(px(9.)),
+                ui.muted(
+                    "sample-numbers",
+                    format!(
+                        "2560 × 1440 · {} · {}",
+                        tr!("{n} Hz", n = 60),
+                        model::rtt_label(2.7)
+                    ),
+                )
+                .font_family(ui.mono.clone())
+                .mt(px(9.)),
             )
             .child(
                 div()
@@ -959,7 +985,7 @@ impl MainWindow {
                     .border_color(t.line)
                     .child(
                         div().flex().child(
-                            ui.more("see-devices", "See the theme on Devices")
+                            ui.more("see-devices", tr!("See the theme on Devices"))
                                 .ml(px(-8.))
                                 .on_click(cx.listener(|this, _, _, cx| this.go(Page::Devices, cx))),
                         ),
@@ -974,7 +1000,7 @@ impl MainWindow {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Import".into()),
+            prompt: Some(tr!("Import").into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = chosen.await else {
@@ -988,7 +1014,7 @@ impl MainWindow {
             let _ = this.update(cx, |this, cx| {
                 this.try_look(cx, |look| match &data {
                     Ok(data) => look.import(data),
-                    Err(_) => Err("The file cannot be read or is too large for a theme"),
+                    Err(_) => Err(tr!("The file cannot be read or is too large for a theme")),
                 });
             });
         })
@@ -1021,9 +1047,10 @@ impl MainWindow {
                 this.store.update(cx, |s, cx| {
                     s.notice = Some(match written {
                         Ok(path) => {
-                            Notice::new(false, format!("Exported the theme to {}", path.display()))
+                            let path = path.display();
+                            Notice::new(false, tr!("Exported the theme to {path}", path))
                         }
-                        Err(e) => Notice::new(true, format!("Cannot write the theme: {e}.")),
+                        Err(e) => Notice::new(true, tr!("Cannot write the theme: {why}.", why = e)),
                     });
                     cx.notify();
                 });
@@ -1055,17 +1082,17 @@ impl MainWindow {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        self.frame(ui, "Rename theme", 520., cx)
-            .child(self.name_row(ui, "theme-name-field", "Rename", true, window, cx))
+        self.frame(ui, tr!("Rename theme"), 520., cx)
+            .child(self.name_row(ui, "theme-name-field", tr!("Rename"), true, window, cx))
     }
 
     pub(super) fn delete_theme_dialog(&self, ui: &Ui, cx: &Context<Self>) -> Stateful<Div> {
         let name = self.store.read(cx).appearance.theme(self.dark).name;
-        let text = "The built-in themes stay. Export it first to keep a copy.".to_string();
-        let action = ("Cancel", "Delete", Kind::Danger);
+        let text = tr!("The built-in themes stay. Export it first to keep a copy.").to_string();
+        let action = (tr!("Cancel"), tr!("Delete"), Kind::Danger);
         self.question(
             ui,
-            format!("Delete {name}?"),
+            tr!("Delete {name}?", name),
             text,
             action,
             cx,

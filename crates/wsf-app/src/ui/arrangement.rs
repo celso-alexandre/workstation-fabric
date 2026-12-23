@@ -10,9 +10,10 @@ use wsf_core::kvm::Side;
 
 use super::icons::Icon;
 use super::kit::{COLUMN, Kind, Tone, Type, Ui, eid, px};
-use super::shell::device_icon;
+use super::shell::{connected_word, device_icon};
 use super::{MainWindow, Page, on_run};
 use crate::model::{self, Command, Rect};
+use crate::{tr, trn};
 
 /// The least and the most height of the drawing, which grows with the page, and
 /// what is left of it under a monitor for its stand.
@@ -33,11 +34,10 @@ impl MainWindow {
         let kind = model::device_kind(os);
         let paired = model::paired_in_order(&s);
         let drawing = match s.local_screens.is_empty() {
-            true => ui
-                .card()
-                .id("no-canvas")
-                .p(px(20.))
-                .child(ui.muted("no-monitors", format!("This {kind} reported no monitors."))),
+            true => ui.card().id("no-canvas").p(px(20.)).child(ui.muted(
+                "no-monitors",
+                tr!("This {kind} reported no monitors.", kind),
+            )),
             false => self.drawing(ui, &s),
         };
         let devices: Vec<(usize, Div)> = paired
@@ -49,19 +49,20 @@ impl MainWindow {
                 .mt(px(22.))
                 .child(ui.text(
                     "no-paired",
-                    format!("Nothing is paired: the pointer stays on this {kind}."),
+                    tr!("Nothing is paired: the pointer stays on this {kind}.", kind),
                 ))
                 .child(
                     ui.alone(
-                        ui.more("go-devices", "Pair a device")
+                        ui.more("go-devices", tr!("Pair a device"))
                             .ml(px(-8.))
                             .on_click(cx.listener(|this, _, _, cx| this.go(Page::Devices, cx))),
                     ),
                 )
         });
-        let detail = "Choose where the pointer crosses to another computer. Changes apply at once.";
+        let detail =
+            tr!("Choose where the pointer crosses to another computer. Changes apply at once.");
         div()
-            .child(ui.header("Arrangement", Some(detail.into()), None))
+            .child(ui.header(tr!("Arrangement"), Some(detail.into()), None))
             .child(drawing)
             .child(ui.flow(COLUMN, devices).mt(px(22.)))
             .children(none)
@@ -143,17 +144,19 @@ impl MainWindow {
             }
         };
         let mut drawn: Vec<AnyElement> = Vec::new();
+        let comma = tr!("list|, ");
         for m in &c.monitors {
             let shows = m.shows.is_some();
-            let title = format!("Monitor {}", m.number);
+            let title = tr!("Monitor {n}", n = m.number);
+            let this = tr!("This {kind}", kind);
             let who = match m.main {
-                true => format!("This {kind} · main"),
-                false => format!("This {kind}"),
+                true => format!("{this} · {}", tr!("main")),
+                false => this,
             };
             let detail = m
                 .shows
                 .clone()
-                .unwrap_or_else(|| format!("{who}, {}", m.size));
+                .unwrap_or_else(|| [who.as_str(), &m.size].join(comma));
             let short = match &m.shown {
                 Some(shown) => vec![shown.clone()],
                 None => vec![who, m.size.clone()],
@@ -167,7 +170,7 @@ impl MainWindow {
                 body(m.rect)
                     .id(eid(format!("monitor-{}", m.number)))
                     .role(Role::Label)
-                    .aria_label(SharedString::from(format!("{title}, {detail}")))
+                    .aria_label(SharedString::from([title.as_str(), &detail].join(comma)))
                     .map(|d| match shows {
                         true => d.bg(t.select).border_color(t.link).child(
                             svg()
@@ -187,17 +190,16 @@ impl MainWindow {
             );
         }
         for p in &c.peers {
-            let state = match p.online {
-                true => format!("placed {}", p.side),
-                false => "offline".to_string(),
+            let state = match (p.online, p.side) {
+                (false, _) => tr!("offline"),
+                (true, Side::Left) => tr!("placed left"),
+                (true, Side::Right) => tr!("placed right"),
+                (true, Side::Above) => tr!("placed above"),
+                (true, Side::Below) => tr!("placed below"),
             };
-            let screen = p.screen.clone().unwrap_or_else(|| "screens unknown".into());
+            let screen = p.screen.as_deref().unwrap_or(tr!("screens unknown"));
             let laptop = device_icon(&p.name) == Icon::Laptop;
-            let short = if p.online {
-                screen.clone()
-            } else {
-                "Offline".into()
-            };
+            let short = if p.online { screen } else { tr!("Offline") };
             drawn.extend(
                 foot(p.rect, laptop)
                     .into_iter()
@@ -207,11 +209,11 @@ impl MainWindow {
                 body(p.rect)
                     .id(eid(format!("canvas-peer-{}", p.id)))
                     .role(Role::Label)
-                    .aria_label(SharedString::from(format!("{}, {screen}, {state}", p.name)))
+                    .aria_label(SharedString::from([&p.name, screen, state].join(comma)))
                     .bg(t.card)
                     .border_color(if p.online { t.link } else { t.off })
                     .when(!p.online, |d| d.border_dashed().text_color(t.muted))
-                    .child(words(p.name.clone(), vec![short], p.rect))
+                    .child(words(p.name.clone(), vec![short.into()], p.rect))
                     .into_any_element(),
             );
             if let Some(arrow) = arrow(ui, &c.monitors, p) {
@@ -222,9 +224,10 @@ impl MainWindow {
             .id("canvas")
             .debug_selector(|| "canvas".into())
             .role(Role::Group)
-            .aria_label(SharedString::from(format!(
-                "Monitors of this {kind} and the devices beside them. {caption}"
-            )))
+            .aria_label(format!(
+                "{} {caption}",
+                tr!("Monitors of this {kind} and the devices beside them.", kind)
+            ))
             .relative()
             .overflow_hidden()
             .w_full()
@@ -266,7 +269,7 @@ impl MainWindow {
         let options = model::placement_options(peer);
         let back = options.iter().find(|o| o.on).map(|o| o.command.clone());
         let place = ui
-            .segments(eid(format!("place-{id}")), format!("Where {name} sits"))
+            .segments(eid(format!("place-{id}")), tr!("Where {name} sits", name))
             .children(options.into_iter().enumerate().map(|(i, o)| {
                 ui.segment(eid(format!("place-{id}-{i}")), o.label, o.on)
                     .debug_selector(|| format!("place-{i}-{name}"))
@@ -290,11 +293,16 @@ impl MainWindow {
         let state = match (showing.is_empty(), s.running.display_viewer, online) {
             (false, ..) => {
                 let numbers: Vec<String> = showing.iter().map(ToString::to_string).collect();
-                format!("Shown on monitor {}", numbers.join(", "))
+                trn!(
+                    "Shown on monitor {numbers}",
+                    "Shown on monitor {numbers}",
+                    n = showing.len(),
+                    numbers = numbers.join(tr!("list|, "))
+                )
             }
-            (true, false, _) => format!("This {kind} cannot show displays"),
-            (true, true, false) => "The device is offline".into(),
-            (true, true, true) => "No monitor here shows it".into(),
+            (true, false, _) => tr!("This {kind} cannot show displays", kind),
+            (true, true, false) => tr!("The device is offline").into(),
+            (true, true, true) => tr!("No monitor here shows it").into(),
         };
         let actions = model::monitor_actions(s, peer);
         let actions = actions
@@ -305,7 +313,7 @@ impl MainWindow {
                     .when(live, |b| b.on_click(on_run(&self.store, command)))
             });
         let manage = ui
-            .more(eid(format!("manage-{id}")), "Manage displays")
+            .more(eid(format!("manage-{id}")), tr!("Manage displays"))
             .on_click(cx.listener(|this, _, _, cx| this.go(Page::Displays, cx)));
         let ink = if online { ui.t.fg } else { ui.t.muted };
         div()
@@ -323,24 +331,31 @@ impl MainWindow {
                             .items_center()
                             .gap(px(7.))
                             .child(ui.dot(online))
-                            .child(ui.muted(
-                                eid(format!("arrange-state-{id}")),
-                                if online { "Connected" } else { "Offline" },
-                            )),
+                            .child(
+                                ui.muted(
+                                    eid(format!("arrange-state-{id}")),
+                                    connected_word(online),
+                                ),
+                            ),
                     ),
             )
             .child(
                 ui.group()
                     .child(ui.setting(
                         true,
-                        "Position",
+                        tr!("Position"),
                         model::pointer_sentence(s, peer, os),
                         place,
                     ))
                     .child(
                         ui.item(false)
                             .child(ui.tile(Icon::Display, !showing.is_empty()))
-                            .child(ui.words(&format!("shown-{id}"), "Display", state, Tone::Muted))
+                            .child(ui.words(
+                                &format!("shown-{id}"),
+                                tr!("Display"),
+                                state,
+                                Tone::Muted,
+                            ))
                             .children(actions)
                             .child(manage),
                     ),

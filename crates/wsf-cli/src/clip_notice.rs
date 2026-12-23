@@ -3,14 +3,16 @@
 //! nothing: the user is at the one where the copy was made.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::sync::broadcast;
 use wsf_core::clip::{ClipInfo, ClipKind, ClipState};
 use wsf_core::{Node, NodeEvent};
+use wsf_text::{Language, labeled, service, size_text, tr, trn};
 
-use crate::commands::{describe_size, peer_name};
+use crate::commands::peer_name;
 
 const DONE_FOR: i32 = 4_000;
 /// A notification that counts up stays between two steps. One that cannot change goes like the
@@ -22,28 +24,6 @@ const RUNNING_FOR: i32 = if wsf_platform::NOTICES_CHANGE {
 };
 /// A copy that is there sooner is not worth a word: nobody waits for it.
 const QUICK: Duration = Duration::from_secs(2);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Language {
-    English,
-    Portuguese,
-}
-
-impl Language {
-    fn of(locale: &str) -> Language {
-        if locale.to_ascii_lowercase().starts_with("pt") {
-            Language::Portuguese
-        } else {
-            Language::English
-        }
-    }
-
-    fn of_session() -> Language {
-        let set = |name| std::env::var(name).ok().filter(|v| !v.is_empty());
-        let locale = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().find_map(set);
-        Language::of(&locale.unwrap_or_default())
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
@@ -69,30 +49,22 @@ fn worth_saying(now: &Notice, last: Option<&Notice>, age: Duration) -> bool {
     }
 }
 
-/// What to say about a copy now, if anything. `peer` names the device at a place in its list,
-/// and `counts` tells whether a notification can count up.
-fn notice(
-    clip: &ClipInfo,
-    language: Language,
-    counts: bool,
-    peer: impl Fn(usize) -> String,
-) -> Option<Notice> {
+/// What to say about a copy now, if anything, in the language that shows. `peer` names the
+/// device at a place in its list, and `counts` tells whether a notification can count up.
+fn notice(clip: &ClipInfo, counts: bool, peer: impl Fn(usize) -> String) -> Option<Notice> {
     if clip.from.is_some() {
         return None;
     }
-    let portuguese = language == Language::Portuguese;
-    let say = |english: &str, other: &str| if portuguese { other } else { english }.to_string();
+    let size = size_text(clip.size);
     let what = match clip.kind {
         ClipKind::Text | ClipKind::FormattedText => return None,
-        ClipKind::Image => say("image", "imagem"),
-        ClipKind::Files if clip.count == 1 => say("1 file", "1 arquivo"),
-        ClipKind::Files => format!("{} {}", clip.count, say("files", "arquivos")),
+        ClipKind::Image => tr!("image, {size}", size),
+        ClipKind::Files => trn!("1 file, {size}", "{n} files, {size}", n = clip.count, size),
     };
-    let what = format!("{what}, {}", describe_size(clip.size));
     if let Some(why) = clip.problem {
         return Some(Notice {
-            title: say("Copy not shared", "Cópia não compartilhada"),
-            body: format!("{what}: {why}"),
+            title: tr!("Copy not shared").into(),
+            body: labeled(&what, &service(&why.to_string())),
             stage: Stage::Failed,
         });
     }
@@ -113,17 +85,15 @@ fn notice(
         let percent = (sent.map(u128::from).sum::<u128>() * 100)
             .checked_div(all)
             .unwrap_or(0);
-        let sending = say("Sending the copy", "Enviando a cópia");
         return Some(Notice {
-            title: if counts {
-                format!("{sending}: {percent}%")
-            } else {
-                sending
+            title: match counts {
+                true => tr!("Sending the copy: {percent}%", percent),
+                false => tr!("Sending the copy").into(),
             },
-            body: format!(
-                "{what}, {} {}",
-                say("to", "para"),
-                names(&ClipState::is_running)
+            body: tr!(
+                "{what}, to {names}",
+                what,
+                names = names(&ClipState::is_running)
             ),
             stage: Stage::Running,
         });
@@ -138,33 +108,24 @@ fn notice(
         });
     if let Some((at, why)) = failed {
         return Some(Notice {
-            title: say("The copy failed", "A cópia falhou"),
-            body: format!("{what}, {} {}: {why}", say("to", "para"), peer(at)),
+            title: tr!("The copy failed").into(),
+            body: labeled(
+                &tr!("{what}, to {names}", what, names = peer(at)),
+                &service(&why.to_string()),
+            ),
             stage: Stage::Failed,
         });
     }
     let on = |state| Some(names(&|s| s == state)).filter(|names| !names.is_empty());
     let ended = |of: &dyn Fn(ClipState) -> bool| clip.peers.iter().any(|p| of(p.state));
-    let title = if let Some(there) = on(ClipState::Pasted) {
-        format!(
-            "{} {there}",
-            say("Ready to paste on", "Pronto para colar em")
-        )
-    } else if let Some(there) = on(ClipState::Kept) {
-        format!(
-            "{} {there}",
-            say(
-                "In the clipboard history of",
-                "No histórico da área de transferência de"
-            )
-        )
+    let title = if let Some(names) = on(ClipState::Pasted) {
+        tr!("Ready to paste on {names}", names)
+    } else if let Some(names) = on(ClipState::Kept) {
+        tr!("In the clipboard history of {names}", names)
     } else if ended(&|state| state == ClipState::Replaced) {
-        say(
-            "A newer copy took its place",
-            "Uma cópia mais nova tomou o lugar",
-        )
+        tr!("A newer copy took its place").into()
     } else if ended(&|state| matches!(state, ClipState::Cancelled { .. })) {
-        say("The copy was cancelled", "A cópia foi cancelada")
+        tr!("The copy was cancelled").into()
     } else {
         return None;
     };
@@ -184,8 +145,7 @@ struct Told {
     finished: bool,
 }
 
-pub async fn show(node: Arc<Node>, mut events: broadcast::Receiver<NodeEvent>) {
-    let language = Language::of_session();
+pub async fn show(node: Arc<Node>, mut events: broadcast::Receiver<NodeEvent>, home: PathBuf) {
     let mut told: HashMap<u32, Told> = HashMap::new();
     loop {
         match events.recv().await {
@@ -196,10 +156,14 @@ pub async fn show(node: Arc<Node>, mut events: broadcast::Receiver<NodeEvent>) {
         let clips = node.clips();
         told.retain(|id, _| clips.iter().any(|c| c.id == *id));
         for clip in &clips {
-            let told = told.entry(clip.id).or_insert_with(|| Told {
-                since: Instant::now(),
-                last: None,
-                finished: false,
+            let told = told.entry(clip.id).or_insert_with(|| {
+                // The one picked in the app, which may have changed since the last copy.
+                wsf_text::set(Language::picked(&home));
+                Told {
+                    since: Instant::now(),
+                    last: None,
+                    finished: false,
+                }
             });
             if told.finished {
                 continue;
@@ -209,7 +173,7 @@ pub async fn show(node: Arc<Node>, mut events: broadcast::Receiver<NodeEvent>) {
                     .get(at)
                     .map_or(String::new(), |p| peer_name(&node, p.peer))
             };
-            let Some(now) = notice(clip, language, wsf_platform::NOTICES_CHANGE, name) else {
+            let Some(now) = notice(clip, wsf_platform::NOTICES_CHANGE, name) else {
                 continue;
             };
             told.finished = now.stage != Stage::Running;
@@ -269,7 +233,10 @@ mod tests {
 
     fn said(clip: &ClipInfo, language: Language) -> Option<(String, String, bool)> {
         let name = |at: usize| ["store", "living room"][at].to_string();
-        notice(clip, language, true, name).map(|n| (n.title, n.body, n.stage == Stage::Running))
+        wsf_text::set(Some(language));
+        let said = notice(clip, true, name).map(|n| (n.title, n.body, n.stage == Stage::Running));
+        wsf_text::set(None);
+        said
     }
 
     #[test]
@@ -277,7 +244,7 @@ mod tests {
         let half = clip(ClipKind::Files, false, &[(ClipState::Sending, 1_000_000)]);
         let (title, body, running) = said(&half, Language::Portuguese).unwrap();
         assert_eq!((title.as_str(), running), ("Enviando a cópia: 50%", true));
-        assert_eq!(body, "1 arquivo, 2.0 MB, para store");
+        assert_eq!(body, "1 arquivo, 2,0 MB, para store");
         let done = clip(ClipKind::Files, false, &[(ClipState::Pasted, 2_000_000)]);
         let (title, _, running) = said(&done, Language::English).unwrap();
         assert_eq!(
@@ -289,7 +256,7 @@ mod tests {
     #[test]
     fn a_notice_that_cannot_change_does_not_count() {
         let at = |done| clip(ClipKind::Files, false, &[(ClipState::Sending, done)]);
-        let said = |done| notice(&at(done), Language::English, false, |_| "store".into());
+        let said = |done| notice(&at(done), false, |_| "store".into());
         assert_eq!(said(0).unwrap().title, "Sending the copy");
         assert_eq!(said(0), said(1_500_000));
     }
@@ -298,7 +265,7 @@ mod tests {
     fn only_a_copy_that_takes_a_while_or_fails_is_worth_a_word() {
         let of = |state| {
             let clip = clip(ClipKind::Image, false, &[(state, 0)]);
-            notice(&clip, Language::English, true, |_| "store".into()).unwrap()
+            notice(&clip, true, |_| "store".into()).unwrap()
         };
         let (at_once, later) = (Duration::from_millis(300), Duration::from_secs(5));
         let sending = of(ClipState::Sending);
@@ -360,12 +327,5 @@ mod tests {
         assert_eq!(said(&text, Language::English), None);
         let file = clip(ClipKind::Files, false, &[(ClipState::Sending, 0)]);
         assert!(!format!("{:?}", said(&file, Language::English)).contains("secret"));
-    }
-
-    #[test]
-    fn the_language_follows_the_locale() {
-        assert_eq!(Language::of("pt_BR.UTF-8"), Language::Portuguese);
-        assert_eq!(Language::of("en_US.UTF-8"), Language::English);
-        assert_eq!(Language::of(""), Language::English);
     }
 }

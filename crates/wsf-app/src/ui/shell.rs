@@ -19,6 +19,7 @@ use super::kit::{Kind, MEDIUM, Scroll, Slide, Tone, Type, Ui, eid, px};
 use super::{FocusNext, FocusPrev, MainWindow, Page, on_run};
 use crate::bridge::{ServiceState, ToService};
 use crate::model::{self, Command};
+use crate::{i18n, tr, trn};
 
 pub type Act = Rc<dyn Fn(&mut MainWindow, &mut Window, &mut Context<MainWindow>)>;
 
@@ -170,6 +171,7 @@ impl Render for MainWindow {
             .text_size(ui.size(Type::Body))
             .line_height(relative(ui.leading))
             .font_features(Ui::tabular());
+        root.text_style().font_fallbacks = Some(ui.fallbacks.clone());
         if let Some(font) = &ui.font {
             root = root.font_family(font.clone());
         }
@@ -200,7 +202,10 @@ impl MainWindow {
         let me = store.snapshot.as_ref().map(|s| {
             let kind = model::device_kind(os);
             let platform = model::platform_label(&s.device.platform);
-            (s.device.name.clone(), format!("This {kind} · {platform}"))
+            (
+                s.device.name.clone(),
+                format!("{} · {platform}", tr!("This {kind}", kind)),
+            )
         });
         let moving = store.live().is_some_and(model::files_running);
         let low = ui.low();
@@ -246,7 +251,7 @@ impl MainWindow {
                 })
                 .when(page == Page::Clipboard && moving, |d| {
                     let dot = ui.dot(true);
-                    d.aria_description("A file is on its way")
+                    d.aria_description(tr!("A file is on its way"))
                         .child(match compact {
                             true => dot.absolute().top(px(5.)).right(px(4.)),
                             false => dot,
@@ -289,7 +294,7 @@ impl MainWindow {
         let rail = div()
             .id("rail")
             .role(Role::TabList)
-            .aria_label("Pages")
+            .aria_label(tr!("Pages"))
             .flex_none()
             .w(px(ui.rail_width()))
             .h_full()
@@ -302,9 +307,9 @@ impl MainWindow {
             .border_r_1()
             .border_color(t.line)
             .child(brand)
-            .child(group("Workspace"))
+            .child(group(tr!("Workspace")))
             .children(workspace.into_iter().map(&item))
-            .child(group("System"))
+            .child(group(tr!("System")))
             .children(system.into_iter().map(&item))
             .child(div().flex_1().min_h(px(10.)))
             .when_some(me.filter(|_| !compact), |d, (name, about)| {
@@ -314,7 +319,7 @@ impl MainWindow {
                         .pb(px(if low { 8. } else { 12. }))
                         .text_size(ui.size(Type::Small))
                         .text_color(t.muted)
-                        .child("Emergency release")
+                        .child(tr!("Emergency release"))
                         .child(ui.keys("rail-hotkey", model::hotkey(os)).mt(px(5.))),
                 )
                 .child(
@@ -363,20 +368,20 @@ impl MainWindow {
             ServiceState::Connecting if quiet => {}
             ServiceState::Stopped(_) if quiet => {}
             ServiceState::Connecting => {
-                let text = "Connecting to the background service…";
+                let text = tr!("Connecting to the background service…");
                 banners.push(
                     ui.banner("connecting", text, None, false)
                         .into_any_element(),
                 );
             }
             ServiceState::Stopped(reason) => {
-                let title = "The background service stopped";
+                let title = tr!("The background service stopped");
                 banners.push(
                     ui.banner("stopped", title, Some(reason.clone()), true)
                         // Not while an update replaces the files the service runs from.
                         .when(!store.updates.installing, |d| {
                             d.child(
-                                ui.button("start-service", "Start service", Kind::Primary)
+                                ui.button("start-service", tr!("Start service"), Kind::Primary)
                                     .on_click(send(ToService::Reconnect)),
                             )
                         })
@@ -384,11 +389,12 @@ impl MainWindow {
                 );
             }
             ServiceState::Mismatch(text) => {
-                let title = "The background service is another version";
+                let title = tr!("The background service is another version");
+                let restart = tr!("Restart the service");
                 banners.push(
-                    ui.banner("mismatch", title, Some(text.clone()), true)
+                    ui.banner("mismatch", title, Some(i18n::service(text)), true)
                         .child(
-                            ui.button("restart-mismatch", "Restart the service", Kind::Primary)
+                            ui.button("restart-mismatch", restart, Kind::Primary)
                                 .on_click(send(ToService::Restart)),
                         )
                         .into_any_element(),
@@ -403,15 +409,14 @@ impl MainWindow {
         {
             let names = model::controllers_words(s);
             let kind = model::device_kind(std::env::consts::OS);
-            let verb = match controllers.len() {
-                1 => "controls",
-                _ => "control",
+            let text = match controllers.len() {
+                1 => tr!("{name} controls this {kind}", name = names, kind),
+                _ => tr!("{names} control this {kind}", names, kind),
             };
-            let text = format!("{names} {verb} this {kind}");
             banners.push(
                 ui.banner("controlled", text, None, false)
                     .child(
-                        ui.button("release", "Release", Kind::Primary)
+                        ui.button("release", tr!("Release"), Kind::Primary)
                             .on_click(on_run(&self.store, Command::Release)),
                     )
                     .into_any_element(),
@@ -441,7 +446,7 @@ impl MainWindow {
     }
 
     fn dismiss_sent(&self, ui: &Ui, i: usize, cx: &Context<Self>) -> Stateful<Div> {
-        ui.button(eid(format!("sent-{i}-close")), "Dismiss", Kind::Quiet)
+        ui.button(eid(format!("sent-{i}-close")), tr!("Dismiss"), Kind::Quiet)
             .debug_selector(|| format!("sent-{i}-close"))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.store.update(cx, |s, cx| {
@@ -454,7 +459,7 @@ impl MainWindow {
     }
 
     fn dismiss_notice(&self, ui: &Ui, cx: &Context<Self>) -> Stateful<Div> {
-        ui.button("notice-close", "Dismiss", Kind::Quiet)
+        ui.button("notice-close", tr!("Dismiss"), Kind::Quiet)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.store.update(cx, |s, cx| {
                     s.notice = None;
@@ -488,7 +493,7 @@ impl MainWindow {
                         .min_w(px(0.))
                         .child(
                             ui.text(eid(format!("{id}-text")), text)
-                                .line_clamp(2)
+                                .line_clamp(4)
                                 .font_weight(MEDIUM),
                         )
                         .children(detail.map(|d| ui.muted(eid(format!("{id}-detail")), d))),
@@ -499,8 +504,8 @@ impl MainWindow {
                 continue;
             }
             let show = notice.running.then(|| {
-                ui.button(eid(format!("sent-{i}-show")), "Show", Kind::Link)
-                    .aria_description("Opens the Clipboard page")
+                ui.button(eid(format!("sent-{i}-show")), tr!("Show"), Kind::Link)
+                    .aria_description(tr!("Opens the Clipboard page"))
                     .on_click(cx.listener(|this, _, _, cx| this.go(Page::Clipboard, cx)))
             });
             let icon = if notice.running {
@@ -517,7 +522,7 @@ impl MainWindow {
         let notice = store.notice.clone();
         if let Some(notice) = notice.filter(|n| !n.error && !n.expired(now)) {
             let undo = notice.undo.map(|back| {
-                ui.action("undo", Icon::Undo, "Undo", Kind::Link)
+                ui.action("undo", Icon::Undo, tr!("Undo"), Kind::Link)
                     .debug_selector(|| "undo".into())
                     .on_click(on_run(&self.store, back))
             });
@@ -544,21 +549,29 @@ impl MainWindow {
     /// The service stopped over its identity key: the last line of its log,
     /// "Try again", and "Make a new identity…", which asks in place first.
     fn key_card(&self, ui: &Ui, line: String, cx: &Context<Self>) -> AnyElement {
-        let card = ui.banner("key", model::key_problem_title(&line), Some(line), true);
+        let title = model::key_problem_title(&line);
+        let card = ui.banner("key", title, Some(i18n::service(&line)), true);
         let actions = div().flex().flex_wrap().items_center().gap(px(10.));
         let actions = if self.confirm_new_identity {
             actions
-                .child(ui.text("new-identity-question", model::NEW_IDENTITY_QUESTION))
+                .child(ui.text(
+                    "new-identity-question",
+                    i18n::text(model::NEW_IDENTITY_QUESTION),
+                ))
                 .child(
-                    ui.button("new-identity-confirm", "Make a new identity", Kind::Danger)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.confirm_new_identity = false;
-                            this.bridge.send(ToService::NewIdentity);
-                            cx.notify();
-                        })),
+                    ui.button(
+                        "new-identity-confirm",
+                        tr!("Make a new identity"),
+                        Kind::Danger,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.confirm_new_identity = false;
+                        this.bridge.send(ToService::NewIdentity);
+                        cx.notify();
+                    })),
                 )
                 .child(
-                    ui.button("new-identity-cancel", "Cancel", Kind::Normal)
+                    ui.button("new-identity-cancel", tr!("Cancel"), Kind::Normal)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.confirm_new_identity = false;
                             cx.notify();
@@ -568,11 +581,11 @@ impl MainWindow {
             let bridge = self.bridge.clone();
             actions
                 .child(
-                    ui.button("key-retry", "Try again", Kind::Primary)
+                    ui.button("key-retry", tr!("Try again"), Kind::Primary)
                         .on_click(move |_, _, _| bridge.send(ToService::Reconnect)),
                 )
                 .child(
-                    ui.button("new-identity", "Make a new identity…", Kind::Normal)
+                    ui.button("new-identity", tr!("Make a new identity…"), Kind::Normal)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.confirm_new_identity = true;
                             cx.notify();
@@ -596,7 +609,7 @@ impl MainWindow {
                     .flex_col()
                     .gap(px(14.))
                     .child(
-                        ui.text("no-data", "Connecting to the background service…")
+                        ui.text("no-data", tr!("Connecting to the background service…"))
                             .text_color(ui.t.muted),
                     )
                     .child(bone(180.))
@@ -605,8 +618,11 @@ impl MainWindow {
             }
             // The banner above says what is wrong and what to do.
             _ => div().child(
-                ui.text("no-data", "Nothing to show without the background service.")
-                    .text_color(ui.t.muted),
+                ui.text(
+                    "no-data",
+                    tr!("Nothing to show without the background service."),
+                )
+                .text_color(ui.t.muted),
             ),
         };
         div()
@@ -627,11 +643,11 @@ impl MainWindow {
             .p(px(34.))
             .text_center()
             .child(ui.icon(Icon::Warning, 26., ui.t.warn))
-            .child(ui.heading("stopped-title", "The background service stopped", 2))
+            .child(ui.heading("stopped-title", tr!("The background service stopped"), 2))
             .child(
                 ui.text(
                     "stopped-text",
-                    "Device status is unavailable. Start the service to reconnect to your computers.",
+                    tr!("Device status is unavailable. Start the service to reconnect to your computers."),
                 )
                 .max_w(px(420.))
                 .text_color(ui.t.muted),
@@ -639,7 +655,7 @@ impl MainWindow {
             .child(ui.muted("stopped-detail", reason).max_w(px(560.)))
             .when(!store.updates.installing, |d| {
                 d.child(
-                    ui.action("start-service", Icon::Refresh, "Start service", Kind::Primary)
+                    ui.action("start-service", Icon::Refresh, tr!("Start service"), Kind::Primary)
                         .mt(px(10.))
                         .on_click(move |_, _, _| bridge.send(ToService::Reconnect)),
                 )
@@ -680,12 +696,14 @@ impl MainWindow {
             let id = p.peer.id;
             let on = id == selected;
             let online = p.session.is_some();
-            let status = if online { "Connected" } else { "Offline" };
+            let status = connected_word(online);
             let pick = pick(id);
             div()
                 .id(eid(format!("peer-{id}")))
                 .role(Role::Tab)
-                .aria_label(SharedString::from(format!("{}, {status}", p.peer.name)))
+                .aria_label(SharedString::from(
+                    [p.peer.name.as_str(), status].join(tr!("list|, ")),
+                ))
                 .aria_selected(on)
                 .aria_position_in_set(i + 1)
                 .aria_size_of_set(count)
@@ -743,7 +761,7 @@ impl MainWindow {
                 })
         });
         let more = (!fits).then(|| {
-            let label = format!("All {count} devices");
+            let label = trn!("All {n} devices", "All {n} devices", n = count);
             let choices = (paired.iter()).map(|p| {
                 let label = format!("{} · {}", model::peer_label(s, p), model::peer_status(p));
                 Choice::new(label, pick(p.peer.id)).picked(p.peer.id == selected)
@@ -755,7 +773,7 @@ impl MainWindow {
         div()
             .id("paired")
             .role(Role::TabList)
-            .aria_label("Paired devices")
+            .aria_label(tr!("Paired devices"))
             .flex()
             .items_center()
             .gap(px(20.))
@@ -873,7 +891,7 @@ impl MainWindow {
                 .occlude()
                 .min_w(px(170.))
                 .max_w(px(420.))
-                .max_h(px(330.))
+                .max_h(px(352.))
                 .p(px(4.))
                 .text_size(ui.size(Type::Control))
                 .on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, window, cx| {
@@ -998,7 +1016,7 @@ impl MainWindow {
     ) -> Stateful<Div> {
         let title = title.into();
         let close = ui
-            .icon_button("dialog-close", Icon::Close, "Close")
+            .icon_button("dialog-close", Icon::Close, tr!("Close"))
             .debug_selector(|| "dialog-close".into())
             .on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)));
         self.sheet(ui, title.clone(), width)
@@ -1090,7 +1108,7 @@ impl MainWindow {
         detail: (String, Tone),
         first: bool,
     ) -> Stateful<Div> {
-        let spoken = SharedString::from(format!("{title}. {}", detail.0));
+        let spoken = SharedString::from(format!("{} {}", tr!("{why}.", why = title), detail.0));
         ui.item(first)
             .id(eid(id.clone()))
             .role(Role::Button)
@@ -1104,6 +1122,14 @@ impl MainWindow {
             .child(ui.tile(icon, true))
             .child(ui.words(&id, title, detail.0, detail.1))
             .child(ui.icon(Icon::Right, 16., ui.t.muted))
+    }
+}
+
+/// The word beside a device's dot.
+pub fn connected_word(online: bool) -> &'static str {
+    match online {
+        true => tr!("Connected"),
+        false => tr!("Offline"),
     }
 }
 

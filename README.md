@@ -38,6 +38,9 @@ them. Then you can:
 - **Save setups as contexts**, such as Work and Gaming, and switch all the
   computers at once.
 
+The app speaks English, Portuguese, Spanish, German, French, Russian, Chinese,
+Korean and Japanese.
+
 It works between Windows, macOS and Linux. The computers talk directly to each
 other over an encrypted connection. There is no account, no cloud service and no
 telemetry.

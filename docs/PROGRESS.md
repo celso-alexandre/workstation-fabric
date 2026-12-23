@@ -229,6 +229,23 @@ So the virtual camera always gets 1920x1080.
 | macOS: camera and virtual camera | Type-checked | Two gated tests are written (`live_camera_gives_pictures_and_goes_off`, `live_obs_camera_gives_back_what_it_gets`; `WSF_LIVE_CAMERA_TESTS=1`) and have not run |
 | The app | Unit-tested | The rows, their words, the setup text, the tray and the live activity. The pages were drawn offscreen in WSL2, light, dark, narrow and with large text; no window was opened |
 
+## Languages, and pages as wide as the window (2026-12-23)
+
+The app speaks nine languages (D91) and its pages use the whole window (D90).
+
+| Item | Status | Evidence |
+|---|---|---|
+| Pages in one to four columns, rows and buttons that fold, a sidebar of icons in a compact window, 460x420 as the smallest | Tested in simulation | A GPUI test: a page ends at the window's margin at 2560, 900 and 460 px, and at 460 px with 125 % zoom; it fails with the old limit of 960 px. Every page and dialog drawn offscreen in WSL2 (lavapipe) at 2560x1400, 1100x720 and 480x900, and at 460x900 with the largest text. The program itself was opened in Windows 11 in a virtual machine, resized to 520 and 1024 px, and on sway in a private 2560x1440 desktop in WSL2, where the page fills the window. Not opened on a computer with a graphics card yet |
+| Every text of the app through `wsf-text`, also for screen readers | Tested in simulation | Unit test: the files hold every text of the source, no other, with the same places, the right forms for numbers and the same marks. Renders with every translated text in brackets show none without; the rows only macOS has, the key card and the tray were never drawn, their texts are unit-tested in English |
+| Decisions that do not depend on the shown words | Unit-tested | The same snapshot in English and with marked texts gives the same commands, switches and warnings; the test fails when a shown text is compared |
+| The service's texts in the app | Unit-tested | A list of about 320 texts; a test looks up each in the sources. Errors of systems, drivers and codecs stay English |
+| The language of the system, the menu in Settings, kept over a restart | Tested in simulation | Unit test of 11 lists of system locales; a GPUI test picks a language in the menu, reads the file again and restores the appearance. In the release program in Windows 11 in a virtual machine, Portuguese and then Japanese were picked in the menu; the page changed at once, and Portuguese was still there after a restart. The system's list has not been read on macOS |
+| The tray in a new language at once | Tested in simulation | In the same virtual machine the tray menu was in Portuguese after the pick, without a restart. Compiled for Linux, type-checked for macOS |
+| The notifications about copied files in the app's language | Unit-tested | Their texts in English and Portuguese; never seen on a desktop in the other languages |
+| Translations | Drawn offscreen | Written without native speakers. Every page drawn in each language at 2560x1400, 1100x720 and 480x900; nothing runs past the page's edge |
+| The Windows setup in nine languages | Built, not run | `xtask installers` with cargo-packager 0.11.8 on the test PC. The project's own German, Russian and Portuguese messages were read back from a small NSIS program |
+| The questions of macOS in nine languages | Unit-tested | The files in the archive's bundle and in cargo-packager's configuration; no Mac has shown one |
+
 ## The Windows programs without the Visual C++ runtime (2026-12-22)
 
 On Windows 11 (26100.1742) in a virtual machine without `VCRUNTIME140.dll`, `wsf.exe`

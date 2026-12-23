@@ -620,7 +620,7 @@ async fn serve(
         None
     };
     running.capture = capture.is_some();
-    let svc = Service::new(node.clone(), home, settings, running, permissions);
+    let svc = Service::new(node.clone(), home.clone(), settings, running, permissions);
     let events = svc.subscribe();
     let forward = tokio::spawn(svc.clone().forward_node_events(node.subscribe()));
     let poll = needs_screens.then(|| tokio::spawn(poll_screens(svc.clone(), args.test_display)));
@@ -628,7 +628,7 @@ async fn serve(
     let wake = tokio::spawn(wake_display(svc.clone(), node.subscribe()));
     let notices = settings
         .notices
-        .then(|| tokio::spawn(clip_notice::show(node.clone(), node.subscribe())));
+        .then(|| tokio::spawn(clip_notice::show(node.clone(), node.subscribe(), home)));
     let addresses = tokio::spawn(learn_addresses(node.clone(), node.subscribe()));
     let control = tokio::spawn(accept_clients(listener, svc.clone()));
     println!("listening {}", node.local_addr());

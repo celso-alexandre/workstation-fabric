@@ -11,13 +11,14 @@ use std::time::Duration;
 
 use gpui::{
     AccessibleAction, Animation, AnimationExt, AnyElement, AnyView, App, Bounds, BoxShadow, Canvas,
-    Context, Div, ElementId, FontFeatures, FontWeight, HitboxBehavior, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Rgba, Role, ScrollHandle, SharedString,
-    Size, SpringAnimation, SpringConfig, Stateful, StyleRefinement, Svg, Toggled, Window, canvas,
-    div, ease_out_quint, fill, linear_color_stop, linear_gradient, point, prelude::*, relative,
-    size,
+    Context, Div, ElementId, FontFallbacks, FontFeatures, FontWeight, HitboxBehavior, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Rgba, Role, ScrollHandle,
+    SharedString, Size, SpringAnimation, SpringConfig, Stateful, StyleRefinement, Svg, Toggled,
+    Window, canvas, div, ease_out_quint, fill, linear_color_stop, linear_gradient, point,
+    prelude::*, relative, size,
 };
 
+use super::Page;
 use super::icons::Icon;
 use crate::appearance::{Appearance, Corners, Density, Rgb, Tones, mix, ratio};
 use crate::model::Status;
@@ -163,9 +164,14 @@ pub struct Ui {
     pub font: Option<SharedString>,
     /// The font of codes and measurements.
     pub mono: SharedString,
+    /// The installed fonts for Chinese, Japanese and Korean, in the order of the
+    /// language.
+    pub fallbacks: FontFallbacks,
     /// The window without the zoom.
     pub window: Size<f32>,
     text: f32,
+    /// The width of the sidebar at the default text size.
+    rail: f32,
     pub leading: f32,
     density: f32,
     corner: f32,
@@ -225,11 +231,23 @@ impl Ui {
             font: picked(&look.text.font).map(SharedString::from),
             mono: picked(&look.text.mono)
                 .map_or_else(|| mono.unwrap_or("monospace").into(), SharedString::from),
+            fallbacks: FontFallbacks::from_fonts(
+                (crate::i18n::fonts().into_iter())
+                    .filter(|name| installed(name))
+                    .collect(),
+            ),
             window: size(
                 f32::from(viewport.width) / zoom,
                 f32::from(viewport.height) / zoom,
             ),
             text: f32::from(look.text.size) / 14.,
+            // Room for "Sound and camera" when it is chosen, and for longer names
+            // in other languages. Those with wide characters have short names.
+            rail: {
+                let long = Page::ALL.map(|page| page.title().chars().count());
+                let long = long.into_iter().max().unwrap_or(0) as f32;
+                (214. + 7.5 * (long - 16.)).clamp(214., 264.)
+            },
             leading: f32::from(look.text.leading) / 100.,
             density: match look.layout.density {
                 Density::Compact => 0.66,
@@ -271,12 +289,15 @@ impl Ui {
     }
 
     pub fn rail_width(&self) -> f32 {
-        // Room for "Sound and camera" when it is chosen, and with large text
-        // for the hotkey.
         if self.compact() {
             return 58.;
         }
-        let base = if self.narrow() { 208. } else { 214. };
+        let base = if self.narrow() {
+            self.rail - 6.
+        } else {
+            self.rail
+        };
+        // With large text also for the hotkey.
         base * self.text.clamp(1., 1.2)
     }
 
@@ -1378,7 +1399,8 @@ struct Tip {
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let tip = self.ui.raised().px(px(10.)).py(px(5.));
+        let mut tip = self.ui.raised().px(px(10.)).py(px(5.));
+        tip.text_style().font_fallbacks = Some(self.ui.fallbacks.clone());
         let tip = tip
             .text_size(self.ui.size(Type::Small))
             .text_color(self.ui.t.fg);

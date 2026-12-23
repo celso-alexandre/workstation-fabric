@@ -10,7 +10,8 @@
 //! if not given), `--only` keeps the files whose name contains
 //! one of the texts between commas.
 //! `WSF_RENDER_FONT` names the interface font and `WSF_RENDER_FONT_DIR` a folder
-//! with its files; without them it is DejaVu Sans.
+//! with its files; without them it is DejaVu Sans. `WSF_RENDER_LANG` is the
+//! language, such as `de`, or `marked`: translated texts longer and in brackets.
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
@@ -31,6 +32,7 @@ mod linux {
     use gpui::{AppContext, HeadlessAppContext, px, size};
     use wsf_app::appearance::{Corners, Density, Mode, Role, parse_hex};
     use wsf_app::bridge::{Bridge, FromService, ServiceState};
+    use wsf_app::i18n;
     use wsf_app::model::{self, Now, Updates};
     use wsf_app::ui::{MainWindow, Page, Store};
     use wsf_core::audio::{AudioSource, Destination, VirtualMicrophone};
@@ -1058,6 +1060,14 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
             std::process::exit(2);
         };
         let _ = OPTIONS.set(options);
+        // A language by its tag, or "marked": every translated text in brackets.
+        match std::env::var("WSF_RENDER_LANG").as_deref() {
+            Ok("marked") => i18n::show_marked(),
+            Ok(tag) => i18n::set(Some(
+                serde_json::from_value(tag.into()).expect("a language of the app"),
+            )),
+            Err(_) => {}
+        }
         std::fs::create_dir_all(&dir).expect("create the output directory");
         let font = std::env::var("WSF_RENDER_FONT").unwrap_or("DejaVu Sans".into());
         let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new(&font));

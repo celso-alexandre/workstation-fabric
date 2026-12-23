@@ -6,10 +6,12 @@ use gpui::{AnyElement, Context, Div, SharedString, Stateful, div, prelude::*, re
 use super::devices::WAITING;
 use super::icons::Icon;
 use super::kit::{COLUMN, Kind, Tone, Type, Ui, eid, px};
+use super::shell::Choice;
 use super::{MainWindow, Page, Store, install_buttons, on_run};
 use crate::appearance::Mode;
 use crate::bridge::ToService;
-use crate::model;
+use crate::i18n::{self, Language};
+use crate::{model, tr};
 
 impl MainWindow {
     pub(super) fn settings(&self, ui: &Ui, cx: &Context<Self>) -> AnyElement {
@@ -19,22 +21,24 @@ impl MainWindow {
         let start = self.start_switch(ui, cx);
         let updates = self.updates(ui, cx);
         let appearance = self.appearance_row(ui, cx);
+        let language = self.language_row(ui, cx);
         let quit = self.quit_row(ui, cx);
         let store = self.store.read(cx);
-        let page = div().child(ui.header("Settings", Some(format!("For this {kind}.")), None));
-        let appearance = ui.group().child(appearance);
-        let this_label = format!("This {kind}");
-        let updates = ui.part("updates-label", "Updates", updates);
+        let detail = tr!("For this {kind}.", kind);
+        let page = div().child(ui.header(tr!("Settings"), Some(detail), None));
+        let appearance = ui.group().child(appearance).child(language);
+        let this_label = tr!("This {kind}", kind);
+        let updates = ui.part("updates-label", tr!("Updates"), updates);
         let Some(s) = store.snapshot.clone() else {
             let rest = ui
                 .muted(
                     "no-data",
-                    "The rest of the settings needs the background service.",
+                    tr!("The rest of the settings needs the background service."),
                 )
                 .mt(px(10.));
             let start = div().child(ui.group().child(start(true))).child(rest);
             let this_pc = ui.part("this-pc-label", this_label, start);
-            let parts = vec![(1, appearance), (2, this_pc), (2, updates), (1, quit)];
+            let parts = vec![(2, appearance), (2, this_pc), (2, updates), (1, quit)];
             return page.child(ui.flow(COLUMN, parts)).into_any_element();
         };
         let live = store.live().is_some();
@@ -53,11 +57,11 @@ impl MainWindow {
             .group()
             .child(ui.setting(
                 true,
-                "Name",
-                format!(
-                    "What other devices show. Change it with `wsf service --name <name>`. \
-                     Identity {}",
-                    model::short_id(&s.device.id)
+                tr!("Name"),
+                tr!(
+                    "What other devices show. Change it with `{command}`. Identity {id}",
+                    command = "wsf service --name <name>",
+                    id = model::short_id(&s.device.id)
                 ),
                 value("name-value", s.device.name.clone()),
             ))
@@ -67,11 +71,11 @@ impl MainWindow {
             let waiting = store.is_waiting(&command);
             let off = waiting || !live;
             let detail = match row.restart {
-                true => "Applies after the service restarts".to_string(),
+                true => tr!("Applies after the service restarts").to_string(),
                 false => row.detail.clone(),
             };
             let spoken = if waiting {
-                WAITING.to_string()
+                i18n::text(WAITING).to_string()
             } else {
                 detail.clone()
             };
@@ -96,7 +100,7 @@ impl MainWindow {
                 ui.item(false)
                     .child(ui.words(
                         "lock-screen",
-                        model::LOCK_SCREEN,
+                        i18n::text(model::LOCK_SCREEN),
                         row.detail.clone(),
                         Tone::Muted,
                     ))
@@ -113,17 +117,17 @@ impl MainWindow {
             let button = ui.action(
                 "restart-service",
                 Icon::Refresh,
-                "Restart the service",
+                tr!("Restart the service"),
                 Kind::Normal,
             );
             let button = match live {
                 true => button.on_click(move |_, _, _| bridge.send(ToService::Restart)),
-                false => ui.off(button, "The background service is not connected"),
+                false => ui.off(button, tr!("The background service is not connected")),
             };
             ui.banner(
                 "restart-note",
-                "Some changes apply after a restart",
-                Some("Connections close for a moment and come back by themselves.".into()),
+                tr!("Some changes apply after a restart"),
+                Some(tr!("Connections close for a moment and come back by themselves.").into()),
                 true,
             )
             .mt(px(10.))
@@ -139,7 +143,7 @@ impl MainWindow {
         };
         // Not a switch: nothing turns these off.
         let always = |id: &'static str| {
-            ui.text(id, "Always on")
+            ui.text(id, tr!("Always on"))
                 .flex_none()
                 .text_size(ui.size(Type::Small))
                 .text_color(ui.t.ok)
@@ -149,33 +153,36 @@ impl MainWindow {
             .group()
             .child(safe(
                 0,
-                "Emergency release",
-                format!("Gives this {kind} its input back, without the network"),
+                tr!("Emergency release"),
+                tr!(
+                    "Gives this {kind} its input back, without the network",
+                    kind
+                ),
                 ui.keys("hotkey", model::hotkey(os)).into_any_element(),
             ))
             .child(safe(
                 1,
-                "End control when the lock or security screen opens",
-                "What is typed there stays on this device".into(),
+                tr!("End control when the lock or security screen opens"),
+                tr!("What is typed there stays on this device").into(),
                 always("secure-screen"),
             ))
             .child(safe(
                 2,
-                "Keep copied passwords private",
-                "Content a password manager marks as private is never sent".into(),
+                tr!("Keep copied passwords private"),
+                tr!("Content a password manager marks as private is never sent").into(),
                 always("private-clipboard"),
             ));
 
         let change = ui
-            .button("files-folder", "Change…", Kind::Normal)
-            .aria_label("Change the folder received files are saved in");
+            .button("files-folder", tr!("Change…"), Kind::Normal)
+            .aria_label(tr!("Change the folder received files are saved in"));
         let limits = ui
-            .segments("files-limit", "Largest file a device may send")
+            .segments("files-limit", tr!("Largest file a device may send"))
             .children(
                 model::limit_choices(&s)
                     .into_iter()
-                    .map(|(label, on, command)| {
-                        ui.segment(eid(format!("limit-{label}")), label, on)
+                    .map(|(gb, on, command)| {
+                        ui.segment(eid(format!("limit-{gb}")), tr!("{n} GB", n = gb), on)
                             .when(live && s.files, |d| {
                                 d.on_click(on_run(&self.store, command))
                             })
@@ -184,19 +191,19 @@ impl MainWindow {
         let can_change = live && s.files;
         let change = match can_change {
             true => change.on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
-            false => ui.off(change, "The background service cannot receive files"),
+            false => ui.off(change, tr!("The background service cannot receive files")),
         };
         let files = ui
             .group()
             .child(ui.setting(
                 true,
-                "Save received files in",
+                tr!("Save received files in"),
                 model::folder_detail(&s),
                 change,
             ))
             .child(ui.setting(
                 false,
-                "Largest file a device may send",
+                tr!("Largest file a device may send"),
                 model::limit_detail(),
                 limits,
             ));
@@ -204,24 +211,24 @@ impl MainWindow {
             .group()
             .child(ui.setting(
                 true,
-                "Port",
+                tr!("Port"),
                 "UDP (QUIC)",
                 value("port-value", s.device.listen.port().to_string()),
             ))
             .child(ui.setting(
                 false,
-                "Address",
-                "The address the service listens on",
+                tr!("Address"),
+                tr!("The address the service listens on"),
                 value("bind-value", s.device.listen.ip().to_string()),
             ));
 
         let this_pc = div().child(this_pc).children(restart);
         let parts = vec![
-            (1, appearance),
+            (2, appearance),
             (2 + count, ui.part("this-pc-label", this_label, this_pc)),
-            (3, ui.part("safety-label", "Safety", safety)),
-            (2, ui.part("files-settings-label", "Files", files)),
-            (2, ui.part("network-label", "Network", network)),
+            (3, ui.part("safety-label", tr!("Safety"), safety)),
+            (2, ui.part("files-settings-label", tr!("Files"), files)),
+            (2, ui.part("network-label", tr!("Network"), network)),
             (2, updates),
             (1, quit),
         ];
@@ -231,14 +238,14 @@ impl MainWindow {
     /// Quit, also without a tray icon (GNOME shows none by itself) and without the service.
     fn quit_row(&self, ui: &Ui, cx: &Context<Self>) -> Div {
         let quit = ui
-            .button("quit", "Quit", Kind::Normal)
+            .button("quit", tr!("Quit"), Kind::Normal)
             .debug_selector(|| "quit".into())
-            .aria_label("Quit Workstation Fabric")
+            .aria_label(tr!("Quit Workstation Fabric"))
             .on_click(cx.listener(|this, _, _, cx| super::quit(&this.store.clone(), cx)));
         ui.group().child(ui.setting(
             true,
-            "Quit Workstation Fabric",
-            "Closing the window keeps the connections running. This ends them",
+            tr!("Quit Workstation Fabric"),
+            tr!("Closing the window keeps the connections running. This ends them"),
             quit,
         ))
     }
@@ -249,21 +256,51 @@ impl MainWindow {
         let detail = match look.mode {
             Mode::Dark => look.theme(true).name,
             Mode::Light => look.theme(false).name,
-            Mode::System => format!(
-                "Follows the system: {} and {}",
-                look.theme(true).name,
-                look.theme(false).name
+            Mode::System => tr!(
+                "Follows the system: {dark} and {light}",
+                dark = look.theme(true).name,
+                light = look.theme(false).name
             ),
         };
         let open = ui
-            .button("open-appearance", "Customize", Kind::Normal)
+            .button("open-appearance", tr!("Customize"), Kind::Normal)
             .debug_selector(|| "open-appearance".into())
-            .aria_label("Customize the appearance")
+            .aria_label(tr!("Customize the appearance"))
             .on_click(cx.listener(|this, _, _, cx| this.go(Page::Appearance, cx)));
         ui.item(true)
             .child(ui.tile(Icon::Sun, false))
-            .child(ui.words("appearance", "Appearance", detail, Tone::Muted))
+            .child(ui.words("appearance", tr!("Appearance"), detail, Tone::Muted))
             .child(open)
+    }
+
+    /// The language of the app. Each is offered under its own name, so it is
+    /// found by those who cannot read the others.
+    fn language_row(&self, ui: &Ui, cx: &Context<Self>) -> Div {
+        let picked = self.store.read(cx).appearance.language;
+        let system = tr!("Same as the system");
+        let title = |language: Option<Language>| language.map_or(system, Language::name);
+        let choice = |to: Option<Language>| {
+            Choice::new(title(to), move |this: &mut Self, _, cx| {
+                this.store.update(cx, |s, cx| {
+                    s.set_language(to);
+                    cx.notify();
+                });
+            })
+            .picked(to == picked)
+        };
+        let own = Language::ALL.into_iter().map(Some);
+        let choices = std::iter::once(None).chain(own).map(choice).collect();
+        let button = ui
+            .button("language-pick", title(picked), Kind::Normal)
+            .aria_label(tr!("Language: {name}", name = title(picked)));
+        let detail = match picked {
+            Some(_) => tr!("For this app, whatever the system uses"),
+            None => Language::of_system().name(),
+        };
+        ui.item(false)
+            .child(ui.tile(Icon::Globe, false))
+            .child(ui.words("language", tr!("Language"), detail, Tone::Muted))
+            .child(self.menu(ui, "language", ui.opens(button), true, choices, cx))
     }
 
     /// "Start when I sign in", which the OS keeps. The argument says whether it
@@ -301,12 +338,12 @@ impl MainWindow {
         let check = ui.action(
             "check-updates",
             Icon::Refresh,
-            "Check for updates",
+            tr!("Check for updates"),
             Kind::Normal,
         );
         let check = match card.check {
-            _ if !wsf_update::ONLINE => ui.off(check, "Updates are left out of this build"),
-            false => ui.off(check, "Checking or installing"),
+            _ if !wsf_update::ONLINE => ui.off(check, tr!("Updates are left out of this build")),
+            false => ui.off(check, tr!("Checking or installing")),
             true => check.on_click(cx.listener(|this, _, _, cx| {
                 this.store.update(cx, |s, cx| {
                     s.check_for_updates(cx);
@@ -330,7 +367,7 @@ impl MainWindow {
         if let Some((label, enabled)) = card.install {
             let install = ui.button("install-update", SharedString::from(label), Kind::Primary);
             let install = match enabled {
-                false => ui.off(install, "Checking or installing"),
+                false => ui.off(install, tr!("Checking or installing")),
                 true => install.on_click(cx.listener(|this, _, _, cx| {
                     this.store.update(cx, |s, cx| {
                         s.install_update(cx);
@@ -340,7 +377,7 @@ impl MainWindow {
             };
             body = body
                 .child(
-                    ui.text("update-warning", model::INSTALL_WARNING)
+                    ui.text("update-warning", i18n::text(model::INSTALL_WARNING))
                         .text_color(t.warn),
                 )
                 .child(div().flex().child(install));

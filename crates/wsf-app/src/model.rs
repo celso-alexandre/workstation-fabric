@@ -22,13 +22,16 @@ use wsf_core::control::{
 use wsf_core::ddc;
 use wsf_core::desktop::{Area, DesktopAbilities, Monitor};
 use wsf_core::files::{Direction, KEEP_FREE, LIMITS_GB, Problem, TransferInfo, TransferState};
-use wsf_core::keymap::{self, PRESETS};
+use wsf_core::keymap::PRESETS;
 use wsf_core::kvm::Side;
 use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{DisplayMode, DisplayTarget, VirtualCameraState};
 use wsf_core::{AudioRole, Capability, DeviceId, DiscoveredPeer, DisplayRole};
 pub use wsf_platform::mac_microphone::Change;
 use wsf_platform::{lock_screen, mac_microphone};
+
+use crate::i18n::{self, decimal, size_parts, size_text};
+use crate::{msg, tr, trn};
 
 /// The emergency hotkey as people press it on this OS (D16).
 pub fn hotkey(os: &str) -> &'static str {
@@ -40,14 +43,14 @@ pub fn hotkey(os: &str) -> &'static str {
 }
 
 /// The tray's Control item while nothing captures local input.
-pub const CONTROL_NEEDS_CAPTURE: &str = "Control (needs Settings: control other devices)";
+pub const CONTROL_NEEDS_CAPTURE: &str = msg!("Control (needs Settings: control other devices)");
 
 /// The Settings switch that turns local capture on.
-pub const CAPTURE_SETTING: &str = "Control other devices from this keyboard and mouse";
+pub const CAPTURE_SETTING: &str = msg!("Control other devices from this keyboard and mouse");
 
 /// What this device is called in sentences: "this Mac", "this PC".
 pub fn device_kind(os: &str) -> &'static str {
-    if os == "macos" { "Mac" } else { "PC" }
+    if os == "macos" { "Mac" } else { tr!("PC") }
 }
 
 /// `windows/x86_64 ...` as people name the OS.
@@ -57,7 +60,7 @@ pub fn platform_label(platform: &str) -> String {
         "windows" => "Windows".into(),
         "macos" => "macOS".into(),
         "linux" => "Linux".into(),
-        "" => "Unknown system".into(),
+        "" => tr!("Unknown system").into(),
         other => other.into(),
     }
 }
@@ -460,23 +463,21 @@ pub fn online_count(snapshot: &Snapshot) -> usize {
 }
 
 fn count_label(n: usize) -> String {
-    if n == 1 {
-        "1 device online".into()
-    } else {
-        format!("{n} devices online")
-    }
+    trn!("1 device online", "{n} devices online", n)
 }
 
 pub fn rtt_label(rtt_ms: f64) -> String {
-    format!("{rtt_ms:.1} ms")
+    tr!("{time} ms", time = decimal(rtt_ms, 1))
 }
 
 /// The status line of a paired device.
 pub fn peer_status(peer: &PeerInfo) -> String {
     match (&peer.session, peer.peer.addrs.first()) {
-        (Some(s), _) => format!("Connected · {}", rtt_label(s.rtt_ms)),
-        (None, Some(addr)) => format!("Offline · last {addr}"),
-        (None, None) => "Offline".into(),
+        (Some(s), _) => format!("{} · {}", tr!("Connected"), rtt_label(s.rtt_ms)),
+        (None, Some(address)) => {
+            format!("{} · {}", tr!("Offline"), tr!("last {address}", address))
+        }
+        (None, None) => tr!("Offline").into(),
     }
 }
 
@@ -500,11 +501,7 @@ pub fn controllers(s: &Snapshot) -> Vec<DeviceId> {
 /// The names of [`controllers`]: `Mac`, `Mac and Laptop`, `Mac, Laptop and TV`.
 pub fn controllers_words(s: &Snapshot) -> String {
     let names: Vec<String> = controllers(s).iter().map(|id| peer_name(s, id)).collect();
-    match names.as_slice() {
-        [] => String::new(),
-        [one] => one.clone(),
-        [first @ .., last] => format!("{} and {last}", first.join(", ")),
-    }
+    i18n::list(&names)
 }
 
 /// A paired device's name, with its short ID if another one has the same.
@@ -546,12 +543,12 @@ pub fn monitor_actions(snapshot: &Snapshot, peer: &PeerInfo) -> Vec<(String, Com
         for monitor in 1..=snapshot.local_screens.len() {
             if !showing.contains(&monitor) {
                 let command = Command::View { peer: id, monitor };
-                actions.push((format!("Show on monitor {monitor}"), command));
+                actions.push((tr!("Show on monitor {n}", n = monitor), command));
             }
         }
     }
     for monitor in showing {
-        let label = format!("Stop showing on monitor {monitor}");
+        let label = tr!("Stop showing on monitor {n}", n = monitor);
         actions.push((label, Command::Unview(monitor)));
     }
     actions
@@ -582,10 +579,10 @@ impl PermissionRow {
 /// that matter most; the rest stands in the dialog with all of them.
 pub fn permission_in_short(what: Capability) -> Option<&'static str> {
     match what {
-        Capability::Control => Some("Keyboard & mouse"),
-        Capability::View => Some("View screens"),
-        Capability::Clipboard => Some("Share clipboard"),
-        Capability::Microphone => Some("Microphone"),
+        Capability::Control => Some(tr!("Keyboard & mouse")),
+        Capability::View => Some(tr!("View screens")),
+        Capability::Clipboard => Some(tr!("Share clipboard")),
+        Capability::Microphone => Some(tr!("Microphone")),
         _ => None,
     }
 }
@@ -635,37 +632,37 @@ pub fn activity_rows(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Vec<Acti
         rows.push(match (d.role, &d.target) {
             (DisplayRole::Viewer, DisplayTarget::Camera) => row(
                 ActivityKind::Camera,
-                format!("{name}'s camera on this {kind}"),
-                "Call apps get it from the OBS Virtual Camera".into(),
+                tr!("{name}'s camera on this {kind}", name, kind),
+                tr!("Call apps get it from the OBS Virtual Camera").into(),
             ),
             (DisplayRole::Source, DisplayTarget::Camera) => ActivityRow {
                 warn: true,
                 ..row(
                     ActivityKind::Camera,
-                    format!("Uses this {kind}'s camera"),
-                    format!("{name} can see through it"),
+                    tr!("Uses this {kind}'s camera", kind),
+                    tr!("{name} can see through it", name),
                 )
             },
             (DisplayRole::Viewer, target) => row(
                 ActivityKind::Shown,
                 match monitor {
-                    Some(m) => format!("{name} on monitor {m}"),
-                    None => format!("A display of {name}"),
+                    Some(n) => tr!("{name} on monitor {n}", name, n),
+                    None => tr!("A display of {name}", name),
                 },
                 capitalized(&shown_words(snapshot, &id, target)),
             ),
             (DisplayRole::Source, DisplayTarget::Virtual(_)) => row(
                 ActivityKind::Viewed,
-                "Sharing a virtual display".into(),
-                format!("{name} shows it on a monitor of its own"),
+                tr!("Sharing a virtual display").into(),
+                tr!("{name} shows it on a monitor of its own", name),
             ),
             (DisplayRole::Source, DisplayTarget::Screen(screen)) => row(
                 ActivityKind::Viewed,
                 match monitor_number(snapshot, screen) {
-                    Some(m) => format!("Sharing monitor {m}"),
-                    None => "Sharing a screen".into(),
+                    Some(n) => tr!("Sharing monitor {n}", n),
+                    None => tr!("Sharing a screen").into(),
                 },
-                format!("{name} sees this screen"),
+                tr!("{name} sees this screen", name),
             ),
         });
     }
@@ -677,117 +674,140 @@ pub fn activity_rows(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Vec<Acti
                     AudioSource::System => ActivityKind::Sound,
                     AudioSource::Microphone => ActivityKind::Microphone,
                 },
-                format!("{name}'s {source} on this {kind}"),
-                match a.muted {
-                    true => format!("{} · Muted", destination_title(a.to)),
-                    false => format!("{} · {}% volume", destination_title(a.to), a.volume),
+                match source {
+                    AudioSource::System => tr!("{name}'s sound on this {kind}", name, kind),
+                    AudioSource::Microphone => {
+                        tr!("{name}'s microphone on this {kind}", name, kind)
+                    }
                 },
+                format!(
+                    "{} · {}",
+                    destination_title(a.to),
+                    match a.muted {
+                        true => tr!("Muted").to_string(),
+                        false => tr!("{n}% volume", n = a.volume),
+                    }
+                ),
             ),
             (AudioRole::Source, AudioSource::Microphone) => ActivityRow {
                 warn: true,
                 ..row(
                     ActivityKind::Microphone,
-                    "Microphone live".into(),
-                    format!("{name} can hear this {kind}"),
+                    tr!("Microphone live").into(),
+                    tr!("{name} can hear this {kind}", name, kind),
                 )
             },
             (AudioRole::Source, AudioSource::System) => row(
                 ActivityKind::Sound,
-                format!("Sending this {kind}'s sound"),
-                format!("{name} plays it"),
+                tr!("Sending this {kind}'s sound", kind),
+                tr!("{name} plays it", name),
             ),
         });
     }
     if peer.clipboard_shared {
         rows.push(row(
             ActivityKind::Clipboard,
-            "Shared clipboard".into(),
-            "Copy and paste in both directions".into(),
+            tr!("Shared clipboard").into(),
+            tr!("Copy and paste in both directions").into(),
         ));
     }
     rows
 }
 
 /// Where a sound plays, as a choice: "Speakers".
-pub fn destination_title(to: Destination) -> String {
-    capitalized(&to.to_string().replace("the ", ""))
+pub fn destination_title(to: Destination) -> &'static str {
+    match to {
+        Destination::Speakers => tr!("Speakers"),
+        Destination::VirtualMicrophone => i18n::text(VIRTUAL_MICROPHONE),
+    }
 }
 
 /// The permission switches of the Devices page, as in the mockup.
 pub fn permission_rows(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Vec<PermissionRow> {
     let kind = device_kind(os);
     let p = &peer.peer;
+    let name = &p.name;
     let display_host = snapshot.running.display_host;
     let captures = |source| snapshot.audio_capture.contains(&source);
     vec![
         PermissionRow {
             what: Capability::Control,
-            title: "Control this keyboard and mouse".into(),
-            detail: format!("Its keys and pointer act here while it controls this {kind}"),
+            title: tr!("Control this keyboard and mouse").into(),
+            detail: tr!(
+                "Its keys and pointer act here while it controls this {kind}",
+                kind
+            ),
             on: p.allow_control,
             locked: false,
         },
         PermissionRow {
             what: Capability::View,
-            title: format!("View this {kind}'s screens"),
-            detail: format!("Show a monitor of this {kind} on one of its own"),
+            title: tr!("View this {kind}'s screens", kind),
+            detail: tr!("Show a monitor of this {kind} on one of its own", kind),
             on: p.allow_view,
             locked: false,
         },
         PermissionRow {
             what: Capability::Extend,
-            title: "Add virtual displays".into(),
+            title: tr!("Add virtual displays").into(),
             detail: if display_host {
-                format!("A new display of this {kind}, shown on one of its monitors")
+                tr!(
+                    "A new display of this {kind}, shown on one of its monitors",
+                    kind
+                )
             } else {
-                "This device cannot create virtual displays".into()
+                tr!("This device cannot create virtual displays").into()
             },
             on: p.allow_extend,
             locked: !display_host,
         },
         PermissionRow {
             what: Capability::Clipboard,
-            title: "Share the clipboard".into(),
-            detail: format!(
-                "Text, formatting, images and files up to {}, only while {} allows it too. Files \
-                 also need \u{201c}{SEND_FILES_HERE}\u{201d} on the receiving device. Copied \
+            title: tr!("Share the clipboard").into(),
+            detail: tr!(
+                "Text, formatting, images and files up to {size}, only while {name} allows it too. \
+                 Files also need \u{201c}Send files here\u{201d} on the receiving device. Copied \
                  passwords never leave.",
-                size_text(MAX_CLIP_BYTES),
-                p.name
+                size = size_text(MAX_CLIP_BYTES),
+                name
             ),
             on: p.allow_clipboard,
             locked: false,
         },
         PermissionRow {
             what: Capability::Audio,
-            title: format!("Hear this {kind}'s sound"),
+            title: tr!("Hear this {kind}'s sound", kind),
             detail: match captures(AudioSource::System) {
                 // The tap takes it off the Mac's speakers (D73).
                 true if os == "macos" => {
-                    format!("Plays on {} instead of here while it listens", p.name)
+                    tr!("Plays on {name} instead of here while it listens", name)
                 }
-                true => format!("What this {kind} plays, played on {} when it asks", p.name),
-                false => "This device cannot capture its sound".into(),
+                true => tr!(
+                    "What this {kind} plays, played on {name} when it asks",
+                    kind,
+                    name
+                ),
+                false => tr!("This device cannot capture its sound").into(),
             },
             on: p.allow_audio,
             locked: !captures(AudioSource::System),
         },
         PermissionRow {
             what: Capability::Microphone,
-            title: format!("Hear this {kind}'s microphone"),
+            title: tr!("Hear this {kind}'s microphone", kind),
             detail: match captures(AudioSource::Microphone) {
-                true => format!("Played on {} when it asks", p.name),
-                false => "This device cannot capture its microphone".into(),
+                true => tr!("Played on {name} when it asks", name),
+                false => tr!("This device cannot capture its microphone").into(),
             },
             on: p.allow_microphone,
             locked: !captures(AudioSource::Microphone),
         },
         PermissionRow {
             what: Capability::Camera,
-            title: format!("Use this {kind}'s camera"),
+            title: tr!("Use this {kind}'s camera", kind),
             detail: match snapshot.running.camera {
-                true => format!("Turned on and seen on {} when it asks", p.name),
-                false => "This device cannot share a camera".into(),
+                true => tr!("Turned on and seen on {name} when it asks", name),
+                false => tr!("This device cannot share a camera").into(),
             },
             on: p.allow_camera,
             locked: !snapshot.running.camera,
@@ -795,22 +815,24 @@ pub fn permission_rows(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Vec<Pe
         files_permission(snapshot, peer),
         PermissionRow {
             what: Capability::Contexts,
-            title: "May switch contexts here".into(),
-            detail: format!(
-                "Saves, switches, renames and deletes this {kind}'s part of contexts that name {}, \
-                 and runs the actions this {kind} saved in them",
-                p.name
+            title: tr!("May switch contexts here").into(),
+            detail: tr!(
+                "Saves, switches, renames and deletes this {kind}'s part of contexts that name \
+                 {name}, and runs the actions this {kind} saved in them",
+                kind,
+                name
             ),
             on: p.allow_contexts,
             locked: false,
         },
         PermissionRow {
             what: Capability::Awake,
-            title: STAY_AWAKE.into(),
-            detail: format!(
-                "This {kind} does not lock from inactivity while {0} is in use, and tells {0} \
-                 when it is in use itself. Only while {0} allows it too",
-                p.name
+            title: i18n::text(STAY_AWAKE).into(),
+            detail: tr!(
+                "This {kind} does not lock from inactivity while {name} is in use, and tells \
+                 {name} when it is in use itself. Only while {name} allows it too",
+                kind,
+                name
             ),
             on: p.allow_awake,
             locked: false,
@@ -855,27 +877,30 @@ pub fn volume_step(volume: u8, louder: bool) -> u8 {
 
 /// The state of a listen in plain words, from the state the service gives.
 pub fn sound_state(state: &str) -> String {
-    stream_state(state, "Playing")
+    stream_state(state, tr!("Playing"))
 }
 
 /// A stream's state in plain words; `running` names the running state.
 fn stream_state(state: &str, running: &str) -> String {
     match state {
         "running" => return running.into(),
-        "opening" => return "Starting".into(),
-        "ending" => return "Stopping".into(),
+        "opening" => return tr!("Starting").into(),
+        "ending" => return tr!("Stopping").into(),
         _ => {}
     }
     let why = state
         .strip_prefix("waiting (")
         .and_then(|w| w.strip_suffix(')'));
     match why {
-        Some(why) if why.starts_with("refused: ") || why.starts_with("would make a loop") => {
-            capitalized(why)
+        Some(why)
+            if why.starts_with("refused: ")
+                || why.starts_with("would make a loop")
+                || why.starts_with("the peer's version cannot") =>
+        {
+            capitalized(&i18n::service(why))
         }
-        Some(why) if why.starts_with("the peer's version cannot") => capitalized(why),
-        Some(why) => format!("Waiting: {why}"),
-        None => capitalized(state),
+        Some(why) => tr!("Waiting: {why}", why = i18n::service(why)),
+        None => capitalized(&i18n::service(state)),
     }
 }
 
@@ -891,6 +916,8 @@ pub struct SoundRow {
     pub locked: bool,
     /// While on, in plain words.
     pub state: Option<String>,
+    /// It plays now.
+    pub running: bool,
     pub volume: u8,
     pub muted: bool,
     pub to: Destination,
@@ -937,7 +964,7 @@ pub fn sound_rows(snapshot: &Snapshot) -> Vec<SoundRow> {
         VirtualMicrophone::Unsupported(_) => None,
         VirtualMicrophone::Ready => Some(None),
         VirtualMicrophone::NotInstalled => {
-            Some(Some("The virtual microphone is not installed".into()))
+            Some(Some(tr!("The virtual microphone is not installed").into()))
         }
     };
     let mut rows = Vec::new();
@@ -948,10 +975,11 @@ pub fn sound_rows(snapshot: &Snapshot) -> Vec<SoundRow> {
             rows.push(SoundRow {
                 peer: peer.peer.id,
                 source,
-                title: format!("{}'s {source}", peer.peer.name),
+                title: sound_title(&peer.peer.name, source),
                 on: listen.is_some(),
                 locked: !snapshot.running.audio,
                 state: listen.map(|l| sound_state(&l.state)),
+                running,
                 volume: listen.map_or(100, |l| l.volume),
                 muted: listen.is_some_and(|l| l.muted),
                 to: listen.map_or_else(Destination::default, |l| l.to),
@@ -965,6 +993,14 @@ pub fn sound_rows(snapshot: &Snapshot) -> Vec<SoundRow> {
         }
     }
     rows
+}
+
+/// "MacBook Pro's sound".
+fn sound_title(name: &str, source: AudioSource) -> String {
+    match source {
+        AudioSource::System => tr!("{name}'s sound", name),
+        AudioSource::Microphone => tr!("{name}'s microphone", name),
+    }
 }
 
 /// The camera of a paired device on the "Sound and camera" page.
@@ -1000,18 +1036,21 @@ pub fn camera_row(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> CameraRow {
         detail: match (camera, &snapshot.virtual_camera) {
             (Some(camera), _) => stream_state(
                 &camera.state,
-                "On. Choose OBS Virtual Camera in your call app",
+                tr!("On. Choose OBS Virtual Camera in your call app"),
             ),
-            (None, VirtualCameraState::Ready) => "Off".into(),
-            (None, VirtualCameraState::NotInstalled) => "Needs OBS Studio, see below".into(),
+            (None, VirtualCameraState::Ready) => tr!("Off").into(),
+            (None, VirtualCameraState::NotInstalled) => tr!("Needs OBS Studio, see below").into(),
             (None, VirtualCameraState::Unsupported(_)) => {
-                format!("This {} cannot use cameras of peers", device_kind(os))
+                tr!(
+                    "This {kind} cannot use cameras of peers",
+                    kind = device_kind(os)
+                )
             }
         },
         // Unless OBS started its own camera once, call apps cannot open it on
         // Windows while nothing feeds it.
         note: (ready && os == "windows")
-            .then_some("Turn this on before you choose the camera in a call."),
+            .then_some(tr!("Turn this on before you choose the camera in a call.")),
     }
 }
 
@@ -1025,19 +1064,24 @@ fn camera_stream<'a>(
     streams.find(|d| d.role == role && d.peer == *peer && d.target == DisplayTarget::Camera)
 }
 
-pub const VIRTUAL_CAMERA: &str = "Virtual camera";
+pub const VIRTUAL_CAMERA: &str = msg!("Virtual camera");
 
 /// How to get the virtual camera; `None` while it is there or cannot be.
 pub fn camera_setup(snapshot: &Snapshot, os: &str) -> Option<String> {
     if snapshot.virtual_camera != VirtualCameraState::NotInstalled {
         return None;
     }
-    let mut text = "Call apps see a camera of another device through OBS Studio, a free program. \
-                    Install it, open it once, click Start Virtual Camera and then Stop Virtual \
-                    Camera, and close it. It does not have to run afterwards."
-        .to_string();
+    let mut text = tr!(
+        "Call apps see a camera of another device through OBS Studio, a free program. Install it, \
+         open it once, click Start Virtual Camera and then Stop Virtual Camera, and close it. It \
+         does not have to run afterwards."
+    )
+    .to_string();
     if os == "macos" {
-        text.push_str(" macOS asks you to allow its camera extension in System Settings.");
+        text.push(' ');
+        text.push_str(tr!(
+            "macOS asks you to allow its camera extension in System Settings."
+        ));
     }
     Some(text)
 }
@@ -1060,18 +1104,26 @@ pub fn heard_rows(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Vec<HeardRo
     let name = &peer.peer.name;
     let rows = permission_rows(snapshot, peer, os).into_iter();
     rows.filter_map(|permission| {
-        let source = match permission.what {
-            Capability::Audio => AudioSource::System,
-            Capability::Microphone => AudioSource::Microphone,
+        let (source, title, hears) = match permission.what {
+            Capability::Audio => (
+                AudioSource::System,
+                tr!("Allow this {kind}'s sound", kind),
+                tr!("{name} hears this {kind}'s sound", name, kind),
+            ),
+            Capability::Microphone => (
+                AudioSource::Microphone,
+                tr!("Allow this {kind}'s microphone", kind),
+                tr!("{name} hears this {kind}'s microphone", name, kind),
+            ),
             Capability::Camera => {
                 let camera = camera_stream(snapshot, &peer.peer.id, DisplayRole::Source);
                 return Some(HeardRow {
-                    title: format!("Allow this {kind}'s camera"),
+                    title: tr!("Allow this {kind}'s camera", kind),
                     detail: match camera {
-                        Some(camera) => stream_state(&camera.state, "In use now"),
+                        Some(camera) => stream_state(&camera.state, tr!("In use now")),
                         None if permission.locked => permission.detail.clone(),
-                        None if permission.on => "Allowed".into(),
-                        None => "Off for this device".into(),
+                        None if permission.on => tr!("Allowed").into(),
+                        None => tr!("Off for this device").into(),
                     },
                     live: camera.is_some_and(|c| c.state == "running"),
                     permission,
@@ -1084,16 +1136,16 @@ pub fn heard_rows(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Vec<HeardRo
             .find(|a| a.role == AudioRole::Source && a.peer == peer.peer.id && a.source == source);
         let live = stream.is_some_and(|a| a.state == "running");
         let detail = match stream {
-            Some(_) if live => format!("Live · {name} hears this {kind}'s {source}"),
+            Some(_) if live => format!("{} · {hears}", tr!("Live")),
             Some(a) => sound_state(&a.state),
             None if permission.on && !permission.locked => {
-                format!("Allowed. {name} does not listen now.")
+                tr!("Allowed. {name} does not listen now.", name)
             }
             None => permission.detail.clone(),
         };
         Some(HeardRow {
             permission,
-            title: format!("Allow this {kind}'s {source}"),
+            title,
             detail,
             live,
         })
@@ -1108,9 +1160,12 @@ pub fn sound_counters(snapshot: &Snapshot) -> Vec<(String, String)> {
     running
         .map(|a| {
             let name = peer_name(snapshot, &a.peer);
-            let title = match a.role {
-                AudioRole::Listener => format!("{name}'s {}", a.source),
-                AudioRole::Source => format!("To {name}: {}", a.source),
+            let title = match (a.role, a.source) {
+                (AudioRole::Listener, source) => sound_title(&name, source),
+                (AudioRole::Source, AudioSource::System) => tr!("To {name}: sound", name),
+                (AudioRole::Source, AudioSource::Microphone) => {
+                    tr!("To {name}: microphone", name)
+                }
             };
             let lines: Vec<&str> = (a.config.iter().chain(&a.stats))
                 .map(String::as_str)
@@ -1126,45 +1181,51 @@ pub fn sound_abilities(snapshot: &Snapshot, os: &str) -> Vec<(String, String)> {
     let kind = device_kind(os);
     let audio = snapshot.running.audio;
     let offers = |source| match (audio, snapshot.audio_capture.contains(&source)) {
-        (_, true) => "Yes".to_string(),
-        (false, _) => "No: no audio here".into(),
+        (_, true) => tr!("Yes").to_string(),
+        (false, _) => tr!("No: no audio here").into(),
         (true, false) if source == AudioSource::System => {
-            format!("No: this {kind} cannot leave out what Workstation Fabric plays")
+            tr!(
+                "No: this {kind} cannot leave out what Workstation Fabric plays",
+                kind
+            )
         }
-        (true, false) => format!("No: this {kind} cannot capture its microphone"),
+        (true, false) => tr!("No: this {kind} cannot capture its microphone", kind),
     };
     let mut rows = vec![
         (
-            "Plays sound of peers".to_string(),
-            if audio { "Yes" } else { "No: no audio here" }.to_string(),
+            tr!("Plays sound of peers").to_string(),
+            if audio {
+                tr!("Yes")
+            } else {
+                tr!("No: no audio here")
+            }
+            .to_string(),
         ),
-        ("Offers its sound".into(), offers(AudioSource::System)),
+        (tr!("Offers its sound").into(), offers(AudioSource::System)),
         (
-            "Offers its microphone".into(),
+            tr!("Offers its microphone").into(),
             offers(AudioSource::Microphone),
         ),
         (
-            VIRTUAL_MICROPHONE.into(),
+            i18n::text(VIRTUAL_MICROPHONE).into(),
             match &snapshot.virtual_microphone {
-                VirtualMicrophone::Ready => "Ready".into(),
-                VirtualMicrophone::NotInstalled => "Not installed".into(),
-                VirtualMicrophone::Unsupported(why) => format!("Not available: {why}"),
+                VirtualMicrophone::Ready => tr!("Ready").into(),
+                VirtualMicrophone::NotInstalled => tr!("Not installed").into(),
+                VirtualMicrophone::Unsupported(why) => {
+                    tr!("Not available: {why}", why = i18n::service(why))
+                }
             },
         ),
     ];
     for output in &snapshot.audio_outputs {
-        let title = destination_title(output.to);
-        let gaps = match output.gaps {
-            1 => "1 gap".to_string(),
-            n => format!("{n} gaps"),
-        };
-        rows.push((title, format!("Open, {gaps}")));
+        let gaps = trn!("Open, 1 gap", "Open, {n} gaps", n = output.gaps);
+        rows.push((destination_title(output.to).into(), gaps));
     }
     rows
 }
 
 /// The row of the virtual microphone in "This device" of the "Sound and camera" page.
-pub const VIRTUAL_MICROPHONE: &str = "Virtual microphone";
+pub const VIRTUAL_MICROPHONE: &str = msg!("Virtual microphone");
 
 /// The macOS virtual microphone's plug-in as the app reads it from disk
 /// (D56). The service reports whether the HAL has its device.
@@ -1203,32 +1264,42 @@ pub fn microphone_row(
         return None;
     }
     let mut detail = match (&plugin.installed, &plugin.bundled) {
-        (None, Some(_)) => {
-            "Installs a plug-in in /Library/Audio/Plug-Ins/HAL; macOS asks for an administrator."
-                .to_string()
-        }
-        (None, None) => "This copy of the app carries no plug-in to install.".to_string(),
+        (None, Some(_)) => tr!(
+            "Installs a plug-in in /Library/Audio/Plug-Ins/HAL; macOS asks for an \
+                 administrator."
+        )
+        .to_string(),
+        (None, None) => tr!("This copy of the app carries no plug-in to install.").to_string(),
         (Some(installed), bundled) => {
-            let version = match installed.as_str() {
-                "" => "of an unknown version".to_string(),
-                v => format!("version {v}"),
+            let mut text = match (installed.as_str(), status) {
+                ("", VirtualMicrophone::Ready) => {
+                    tr!("Installed, of an unknown version.").to_string()
+                }
+                ("", _) => {
+                    tr!("Installed, of an unknown version, but macOS has not loaded it.").into()
+                }
+                (version, VirtualMicrophone::Ready) => {
+                    tr!("Installed, version {version}.", version)
+                }
+                (version, _) => tr!(
+                    "Installed, version {version}, but macOS has not loaded it.",
+                    version
+                ),
             };
-            let mut text = match status {
-                VirtualMicrophone::Ready => format!("Installed, {version}."),
-                _ => format!("Installed, {version}, but macOS has not loaded it."),
-            };
-            if let Some(carried) = bundled.as_ref().filter(|b| *b != installed) {
-                text.push_str(&format!(" This app carries version {carried}."));
+            if let Some(version) = bundled.as_ref().filter(|b| *b != installed) {
+                text.push(' ');
+                text.push_str(&tr!("This app carries version {version}.", version));
             }
             text
         }
     };
     if plugin.busy {
-        detail.push_str(" Waiting for the administrator prompt.");
+        detail.push(' ');
+        detail.push_str(tr!("Waiting for the administrator prompt."));
     }
     if let Some(error) = &plugin.error {
         detail.push(' ');
-        detail.push_str(error);
+        detail.push_str(&i18n::service(error));
     }
     let offers = mac_microphone::offers(plugin.bundled.as_deref(), plugin.installed.as_deref());
     Some(InstallRow {
@@ -1341,11 +1412,11 @@ pub fn context_cards(snapshot: &Snapshot, os: &str) -> Vec<ContextCard> {
             let (peer, allowed) = (p.peer.id, p.peer.allow_clipboard);
             let shared = !c.clipboard_off.contains(&peer);
             SwitchRow {
-                title: format!("Share with {}", p.peer.name),
+                title: tr!("Share with {name}", name = p.peer.name),
                 detail: match (allowed, shared) {
-                    (false, _) => format!("Not allowed on this {kind}"),
-                    (true, true) => "Shared as the permission allows".into(),
-                    (true, false) => format!("Paused while {} is active", c.name),
+                    (false, _) => tr!("Not allowed on this {kind}", kind),
+                    (true, true) => tr!("Shared as the permission allows").into(),
+                    (true, false) => tr!("Paused while {name} is active", name = c.name),
                 },
                 on: allowed && shared,
                 locked: !allowed,
@@ -1362,8 +1433,8 @@ pub fn context_cards(snapshot: &Snapshot, os: &str) -> Vec<ContextCard> {
             active: c.active,
             state: match (c.active, c.matches) {
                 (false, _) => None,
-                (true, true) => Some("Active"),
-                (true, false) => Some("Active, changed since"),
+                (true, true) => Some(tr!("Active")),
+                (true, false) => Some(tr!("Active, changed since")),
             },
             devices: devices.collect(),
             items: c.items.iter().map(item_row).collect(),
@@ -1380,11 +1451,11 @@ pub fn context_cards(snapshot: &Snapshot, os: &str) -> Vec<ContextCard> {
 
 fn item_row(item: &ContextItem) -> ItemRow {
     let running = match item.kind {
-        ItemKind::Sound => "Playing",
-        _ => "Showing",
+        ItemKind::Sound => tr!("Playing"),
+        _ => tr!("Showing"),
     };
     ItemRow {
-        text: capitalized(&item.text),
+        text: capitalized(&i18n::service(&item.text)),
         state: item.state.as_deref().map(|s| stream_state(s, running)),
         running: item.state.as_deref() == Some("running"),
     }
@@ -1407,7 +1478,10 @@ fn action_row(id: &str, number: usize, action: &Action, can: &DesktopAbilities) 
         _ => &can.monitors,
     };
     ActionRow {
-        text: format!("{number}. {}", capitalized(&action.to_string())),
+        text: format!(
+            "{number}. {}",
+            capitalized(&i18n::service(&action.to_string()))
+        ),
         cannot: reason(cannot),
         remove: Command::ContextRemoveAction {
             id: id.to_string(),
@@ -1419,7 +1493,8 @@ fn action_row(id: &str, number: usize, action: &Action, can: &DesktopAbilities) 
 /// What the app shows for a reason the service gives: capitalized, with a
 /// full stop.
 pub fn reason(why: &Option<String>) -> Option<String> {
-    why.as_deref().map(|w| format!("{}.", capitalized(w)))
+    let why = capitalized(&i18n::service(why.as_deref()?));
+    Some(tr!("{why}.", why))
 }
 
 /// The programs of the launch actions, once each.
@@ -1438,9 +1513,13 @@ fn launch_programs(actions: &[Action]) -> Vec<String> {
 fn quiet_row(id: &str, on: bool, can: &DesktopAbilities, os: &str) -> SwitchRow {
     let kind = device_kind(os);
     SwitchRow {
-        title: format!("Quiet while another device controls this {kind}"),
+        title: tr!("Quiet while another device controls this {kind}", kind),
         detail: reason(&can.quiet).unwrap_or_else(|| {
-            format!("Holds this {kind}'s notifications while this context is active and a peer controls it")
+            tr!(
+                "Holds this {kind}'s notifications while this context is active and a peer \
+                 controls it",
+                kind
+            )
         }),
         on,
         locked: can.quiet.is_some(),
@@ -1455,13 +1534,18 @@ fn quiet_row(id: &str, on: bool, can: &DesktopAbilities, os: &str) -> SwitchRow 
 /// escapes, so a path with a double quote is refused.
 fn console_text(text: &str) -> Result<String, &'static str> {
     match text.contains('"') {
-        true => Err("A path or name with a double quote cannot go in a console line."),
+        true => Err(tr!(
+            "A path or name with a double quote cannot go in a console line."
+        )),
         false => Ok(text.to_string()),
     }
 }
 
 fn console_path(path: &Path) -> Result<String, &'static str> {
-    console_text(path.to_str().ok_or("This path is not valid Unicode.")?)
+    console_text(
+        path.to_str()
+            .ok_or(tr!("This path is not valid Unicode."))?,
+    )
 }
 
 /// "Open an app…": what the Arguments field adds the chosen program to, or
@@ -1502,7 +1586,11 @@ pub fn input_command(id: &str, monitor: &str, input: u16) -> Result<Command, &'s
 pub fn place_screens(snapshot: &Snapshot) -> Vec<String> {
     let screens = snapshot.local_screens.iter().enumerate();
     let label = |(i, s): (usize, &ScreenInfo)| {
-        format!("Monitor {}, {}", i + 1, size_label(s.width, s.height))
+        tr!(
+            "Monitor {n}, {size}",
+            n = i + 1,
+            size = size_label(s.width, s.height)
+        )
     };
     screens.map(label).collect()
 }
@@ -1525,10 +1613,14 @@ pub struct MonitorRow {
 /// which has no standard value; 0x1b is the one monitors use most.
 const STANDARD_INPUTS: [u16; 9] = [0x0F, 0x10, 0x11, 0x12, 0x03, 0x04, 0x01, 0x02, 0x1B];
 
+fn input_name(value: u16) -> String {
+    i18n::service(&ddc::input_name(value))
+}
+
 fn input_label(value: u16) -> String {
     match value {
-        0x1B => "USB-C (input 0x1b, not standard)".into(),
-        v => ddc::input_name(v),
+        0x1B => tr!("USB-C (input 0x1b, not standard)").into(),
+        v => input_name(v),
     }
 }
 
@@ -1538,12 +1630,10 @@ pub fn monitor_rows(snapshot: &Snapshot) -> Vec<MonitorRow> {
         key: m.key.clone(),
         name: m.name.clone(),
         current: match m.current {
-            Some(input) => format!("Input now: {}", ddc::input_name(input)),
-            None => "Input now: unknown".into(),
+            Some(input) => tr!("Input now: {input}", input = input_name(input)),
+            None => tr!("Input now: unknown").into(),
         },
-        inputs: (m.inputs.iter())
-            .map(|v| (*v, ddc::input_name(*v)))
-            .collect(),
+        inputs: m.inputs.iter().map(|v| (*v, input_name(*v))).collect(),
         other_inputs: (STANDARD_INPUTS.into_iter())
             .filter(|s| !m.inputs.iter().any(|v| ddc::same_input(*v, *s)))
             .map(|s| (s, input_label(s)))
@@ -1556,16 +1646,16 @@ pub fn monitor_rows(snapshot: &Snapshot) -> Vec<MonitorRow> {
 /// why it found nothing, or that it was not asked yet.
 pub fn monitors_note(snapshot: &Snapshot, finding: bool, error: Option<&str>) -> Option<String> {
     if finding {
-        return Some("Finding monitors takes a few seconds…".into());
+        return Some(tr!("Finding monitors takes a few seconds…").into());
     }
     if let Some(error) = error {
-        return Some(format!("No monitors found: {error}."));
+        return Some(tr!("No monitors found: {why}.", why = i18n::service(error)));
     }
     match (snapshot.monitors_at, snapshot.monitors.is_empty()) {
         (None, _) => {
-            Some("Find monitors asks each monitor over DDC/CI which inputs it has.".into())
+            Some(tr!("Find monitors asks each monitor over DDC/CI which inputs it has.").into())
         }
-        (Some(_), true) => Some("No monitor answered over DDC/CI.".into()),
+        (Some(_), true) => Some(tr!("No monitor answered over DDC/CI.").into()),
         (Some(_), false) => None,
     }
 }
@@ -1586,21 +1676,21 @@ impl NameFor {
     /// The field's label, placeholder and the most characters it keeps.
     pub fn field(&self) -> (&'static str, &'static str, usize) {
         match self {
-            NameFor::Launch { .. } => ("Arguments", "None", MAX_ARGS * MAX_ACTION_TEXT),
-            _ => ("Name", "Work, Gaming, Calls…", MAX_CONTEXT_NAME),
+            NameFor::Launch { .. } => (tr!("Arguments"), tr!("None"), MAX_ARGS * MAX_ACTION_TEXT),
+            _ => (tr!("Name"), tr!("Work, Gaming, Calls…"), MAX_CONTEXT_NAME),
         }
     }
 
     /// The line under the field.
     pub fn hint(&self, os: &str) -> Option<&'static str> {
         match (self, os) {
-            (NameFor::Launch { .. }, "macos") => Some(
+            (NameFor::Launch { .. }, "macos") => Some(tr!(
                 "Optional. Separate arguments with spaces; put one with spaces in double \
-                 quotes. To turn on a Focus, open /usr/bin/shortcuts with: run \"Shortcut name\"",
-            ),
-            (NameFor::Launch { .. }, _) => Some(
-                "Optional. Separate arguments with spaces; put one with spaces in double quotes.",
-            ),
+                 quotes. To turn on a Focus, open /usr/bin/shortcuts with: run \"Shortcut name\""
+            )),
+            (NameFor::Launch { .. }, _) => Some(tr!(
+                "Optional. Separate arguments with spaces; put one with spaces in double quotes."
+            )),
             _ => None,
         }
     }
@@ -1631,17 +1721,17 @@ fn console_words(line: &str) -> Vec<String> {
 fn launch_args(text: &str) -> Result<String, &'static str> {
     let text = text.trim();
     if text.chars().any(char::is_control) {
-        return Err("Arguments cannot contain control characters.");
+        return Err(tr!("Arguments cannot contain control characters."));
     }
     if text.matches('"').count() % 2 == 1 {
-        return Err("A double quote in the arguments is not closed.");
+        return Err(tr!("A double quote in the arguments is not closed."));
     }
     let words = console_words(text);
     if words.len() > MAX_ARGS {
-        return Err("A program takes at most 32 arguments here.");
+        return Err(tr!("A program takes at most 32 arguments here."));
     }
     if words.iter().any(|w| w.chars().count() > MAX_ACTION_TEXT) {
-        return Err("An argument has at most 1024 characters.");
+        return Err(tr!("An argument has at most 1024 characters."));
     }
     Ok(text.to_string())
 }
@@ -1664,13 +1754,13 @@ pub fn name_command(name_for: &NameFor, text: &str) -> Result<Command, &'static 
     };
     let name = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if name.is_empty() {
-        return Err("Type a name.");
+        return Err(tr!("Type a name."));
     }
     if name.contains('"') {
-        return Err("A name cannot contain a double quote.");
+        return Err(tr!("A name cannot contain a double quote."));
     }
     if name.chars().count() > MAX_CONTEXT_NAME {
-        return Err("A name has at most 40 characters.");
+        return Err(tr!("A name has at most 40 characters."));
     }
     Ok(match rename {
         None => Command::ContextSave(name),
@@ -1679,18 +1769,21 @@ pub fn name_command(name_for: &NameFor, text: &str) -> Result<Command, &'static 
 }
 
 /// What the Contexts page says while `command`, sent from the app, waits for
-/// devices; `None` for a line that does not ask devices.
+/// devices; `None` for a line that does not ask devices, or about a context
+/// that is gone.
 pub fn context_busy_label(command: &Command, snapshot: &Snapshot) -> Option<String> {
     let name = |id: &String| {
         let found = snapshot.contexts.iter().find(|c| c.id == *id);
-        found.map_or_else(|| "a context".to_string(), |c| c.name.clone())
+        found.map(|c| &c.name)
     };
     Some(match command {
-        Command::ContextSave(new) => format!("Saving {new}…"),
-        Command::ContextUpdate(id) => format!("Saving {} again…", name(id)),
-        Command::ContextSwitch(id) => format!("Switching to {}…", name(id)),
-        Command::ContextRename { id, name: new } => format!("Renaming {} to {new}…", name(id)),
-        Command::ContextDelete(id) => format!("Deleting {}…", name(id)),
+        Command::ContextSave(name) => tr!("Saving {name}…", name),
+        Command::ContextUpdate(id) => tr!("Saving {name} again…", name = name(id)?),
+        Command::ContextSwitch(id) => tr!("Switching to {name}…", name = name(id)?),
+        Command::ContextRename { id, name: new } => {
+            tr!("Renaming {name} to {new}…", name = name(id)?, new)
+        }
+        Command::ContextDelete(id) => tr!("Deleting {name}…", name = name(id)?),
         _ => return None,
     })
 }
@@ -1708,7 +1801,7 @@ pub fn context_busy(snapshot: &Snapshot, sent: Option<&ContextSent>) -> Option<S
     }
     Some(match sent {
         Some((label, before)) if *before == snapshot.context_report => label.clone(),
-        _ => "Waiting for devices…".into(),
+        _ => tr!("Waiting for devices…").into(),
     })
 }
 
@@ -1728,10 +1821,17 @@ pub struct ReportRow {
 /// switch: Work") and a row per device, this device first.
 pub fn context_report(snapshot: &Snapshot, os: &str) -> Option<(String, Vec<ReportRow>)> {
     let report = snapshot.context_report.as_ref()?;
-    let title = format!("Last {}: {}", report.op, report.name);
+    let name = &report.name;
+    let title = match report.op {
+        ContextAction::Save => tr!("Last save: {name}", name),
+        ContextAction::Update => tr!("Last update: {name}", name),
+        ContextAction::Switch => tr!("Last switch: {name}", name),
+        ContextAction::Rename => tr!("Last rename: {name}", name),
+        ContextAction::Delete => tr!("Last delete: {name}", name),
+    };
     let rows = report.devices.iter().enumerate().map(|(i, d)| {
         let who = match i {
-            0 => format!("This {}", device_kind(os)),
+            0 => tr!("This {kind}", kind = device_kind(os)),
             _ => d.name.clone(),
         };
         let mut failures = Vec::new();
@@ -1739,7 +1839,11 @@ pub fn context_report(snapshot: &Snapshot, os: &str) -> Option<(String, Vec<Repo
             DeviceOutcome::Done { items } => {
                 let failed = items.iter().filter(|i| i.error.is_some());
                 failures = failed
-                    .map(|i| format!("{}: {}", i.item, i.error.as_deref().unwrap_or_default()))
+                    .map(|i| {
+                        let why = i.error.as_deref().unwrap_or_default();
+                        let what = capitalized(&i18n::service(&i.item));
+                        i18n::labeled(&what, &i18n::service(why))
+                    })
                     .collect();
                 (done_summary(report.op, items), false)
             }
@@ -1760,25 +1864,22 @@ fn done_summary(op: ContextAction, items: &[ItemReport]) -> String {
     let (changed, failed) = context::counts(items);
     if op == ContextAction::Switch {
         if changed + failed == 0 {
-            return "nothing to change".into();
+            return tr!("Nothing to change").into();
         }
-        let changes = match changed {
-            1 => "1 change".to_string(),
-            n => format!("{n} changes"),
-        };
-        return match failed {
-            0 => changes,
-            n => format!("{changes}, {n} failed"),
-        };
+        let mut counts = vec![trn!("1 change", "{n} changes", n = changed)];
+        if failed > 0 {
+            counts.push(trn!("1 failed", "{n} failed", n = failed));
+        }
+        return counts.join(tr!("list|, "));
     }
-    let done: Vec<&str> = (items.iter())
+    let done: Vec<String> = (items.iter())
         .filter(|i| i.error.is_none())
-        .map(|i| i.item.as_str())
+        .map(|i| i18n::service(&i.item))
         .collect();
     match (done.is_empty(), failed) {
         (false, _) => done.join("; "),
-        (true, 0) => "done".into(),
-        (true, _) => "not done".into(),
+        (true, 0) => tr!("Done").into(),
+        (true, _) => tr!("Not done").into(),
     }
 }
 
@@ -1786,15 +1887,19 @@ fn done_summary(op: ContextAction, items: &[ItemReport]) -> String {
 fn refusal(outcome: &DeviceOutcome, name: &str, me: &str) -> String {
     match outcome {
         DeviceOutcome::NotAllowed => {
-            format!("not allowed: on {name}, allow {me} to switch contexts")
+            tr!(
+                "Not allowed: on {name}, allow {me} to switch contexts",
+                name,
+                me
+            )
         }
-        DeviceOutcome::Unknown => "does not have this context".into(),
-        DeviceOutcome::TooMany => "has too many contexts".into(),
-        DeviceOutcome::NotConnected => "not connected".into(),
-        DeviceOutcome::OlderVersion => "its version does not know contexts".into(),
-        DeviceOutcome::TimedOut => "no answer in time".into(),
-        DeviceOutcome::Failed(e) => format!("failed: {e}"),
-        DeviceOutcome::Done { .. } => "done".into(),
+        DeviceOutcome::Unknown => tr!("Does not have this context").into(),
+        DeviceOutcome::TooMany => tr!("Has too many contexts").into(),
+        DeviceOutcome::NotConnected => tr!("Not connected").into(),
+        DeviceOutcome::OlderVersion => tr!("Its version does not know contexts").into(),
+        DeviceOutcome::TimedOut => tr!("No answer in time").into(),
+        DeviceOutcome::Failed(why) => tr!("Failed: {why}", why = i18n::service(why)),
+        DeviceOutcome::Done { .. } => tr!("Done").into(),
     }
 }
 
@@ -1811,19 +1916,22 @@ fn contexts_submenu(s: &Snapshot) -> MenuEntry {
         })
         .collect();
     if entries.is_empty() {
-        entries.push(item("No contexts yet", None));
+        entries.push(item(tr!("No contexts yet"), None));
     }
     entries.push(MenuEntry::Separator);
-    entries.push(item(SAVE_CONTEXT, Some(TrayAction::SaveContext)));
+    entries.push(item(
+        i18n::text(SAVE_CONTEXT),
+        Some(TrayAction::SaveContext),
+    ));
     MenuEntry::Submenu {
-        label: "Contexts".into(),
+        label: tr!("Contexts").into(),
         entries,
     }
 }
 
 /// The button of the Contexts page and the tray's item that open the name
 /// field.
-pub const SAVE_CONTEXT: &str = "Save current setup…";
+pub const SAVE_CONTEXT: &str = msg!("Save current setup…");
 
 /// What the tray knows about the service.
 #[derive(Debug, Clone, Copy)]
@@ -1842,15 +1950,18 @@ pub fn tray_menu(service: ServiceView<'_>, os: &str) -> Vec<MenuEntry> {
         ServiceView::Connected(s) => s,
         other => {
             let state = match other {
-                ServiceView::Connecting => "connecting…",
-                ServiceView::OtherVersion => "service is another version",
-                _ => "service stopped",
+                ServiceView::Connecting => tr!("connecting…"),
+                ServiceView::OtherVersion => tr!("service is another version"),
+                _ => tr!("service stopped"),
             };
             entries.push(item(format!("Workstation Fabric · {state}"), None));
             entries.push(MenuEntry::Separator);
-            entries.push(item(format!("Take input back: {}", hotkey(os)), None));
-            entries.push(item("Open Workstation Fabric", Some(TrayAction::Open)));
-            entries.push(item("Quit", Some(TrayAction::Quit)));
+            entries.push(item(
+                tr!("Take input back: {keys}", keys = hotkey(os)),
+                None,
+            ));
+            entries.push(item(tr!("Open Workstation Fabric"), Some(TrayAction::Open)));
+            entries.push(item(tr!("Quit"), Some(TrayAction::Quit)));
             return entries;
         }
     };
@@ -1873,14 +1984,17 @@ pub fn tray_menu(service: ServiceView<'_>, os: &str) -> Vec<MenuEntry> {
     entries.push(MenuEntry::Separator);
     if !controllers(s).is_empty() {
         entries.push(item(
-            format!("Release control by {}", controllers_words(s)),
+            tr!("Release control by {name}", name = controllers_words(s)),
             run(Command::Release),
         ));
     }
-    entries.push(item(format!("Take input back: {}", hotkey(os)), None));
+    entries.push(item(
+        tr!("Take input back: {keys}", keys = hotkey(os)),
+        None,
+    ));
     entries.push(MenuEntry::Separator);
-    entries.push(item("Open Workstation Fabric", Some(TrayAction::Open)));
-    entries.push(item("Quit", Some(TrayAction::Quit)));
+    entries.push(item(tr!("Open Workstation Fabric"), Some(TrayAction::Open)));
+    entries.push(item(tr!("Quit"), Some(TrayAction::Quit)));
     entries
 }
 
@@ -1890,17 +2004,17 @@ fn device_submenu(s: &Snapshot, peer: &PeerInfo, os: &str) -> MenuEntry {
     let online = peer.session.is_some();
     let label = match &peer.session {
         Some(session) => format!("{} · {}", p.name, rtt_label(session.rtt_ms)),
-        None => format!("{} · offline", p.name),
+        None => format!("{} · {}", p.name, tr!("offline")),
     };
     let mut entries = Vec::new();
     if s.ownership == (OwnershipInfo::Controlling { peer: id }) {
-        entries.push(item("Stop controlling", run(Command::Stop)));
+        entries.push(item(tr!("Stop controlling"), run(Command::Stop)));
     } else if !s.running.capture {
         // Without local capture a control episode would start but carry no input.
-        entries.push(item(CONTROL_NEEDS_CAPTURE, None));
+        entries.push(item(i18n::text(CONTROL_NEEDS_CAPTURE), None));
     } else {
         entries.push(item(
-            "Control",
+            tr!("Control"),
             online.then_some(Command::Control(id)).and_then(run),
         ));
     }
@@ -1908,9 +2022,12 @@ fn device_submenu(s: &Snapshot, peer: &PeerInfo, os: &str) -> MenuEntry {
         entries.push(item(label, run(command)));
     }
     let wake = wake_block(peer).is_none().then_some(Command::Wake(id));
-    entries.push(item("Wake", wake.and_then(run)));
+    entries.push(item(tr!("Wake"), wake.and_then(run)));
     let send = send_file_block(s, peer).is_none();
-    entries.push(item(SEND_FILE, send.then_some(TrayAction::SendFile(id))));
+    entries.push(item(
+        i18n::text(SEND_FILE),
+        send.then_some(TrayAction::SendFile(id)),
+    ));
     let check = |label: String, what: Capability, on: bool, locked: bool| MenuEntry::Check {
         label,
         checked: on,
@@ -1921,13 +2038,13 @@ fn device_submenu(s: &Snapshot, peer: &PeerInfo, os: &str) -> MenuEntry {
         })),
     };
     entries.push(check(
-        "Share the clipboard".into(),
+        tr!("Share the clipboard").into(),
         Capability::Clipboard,
         p.allow_clipboard,
         false,
     ));
     entries.push(check(
-        STAY_AWAKE.into(),
+        i18n::text(STAY_AWAKE).into(),
         Capability::Awake,
         p.allow_awake,
         false,
@@ -1935,14 +2052,18 @@ fn device_submenu(s: &Snapshot, peer: &PeerInfo, os: &str) -> MenuEntry {
     for source in [AudioSource::System, AudioSource::Microphone] {
         let (playing, locked, command) = sound_switch(s, peer, source);
         entries.push(MenuEntry::Check {
-            label: format!("Play its {source} here"),
+            label: match source {
+                AudioSource::System => tr!("Play its sound here"),
+                AudioSource::Microphone => tr!("Play its microphone here"),
+            }
+            .into(),
             checked: playing,
             action: (!locked).then_some(TrayAction::Run(command)),
         });
     }
     let camera = camera_row(s, peer, os);
     entries.push(MenuEntry::Check {
-        label: "Use its camera here".into(),
+        label: tr!("Use its camera here").into(),
         checked: camera.on,
         action: (!camera.locked).then(|| TrayAction::Run(camera.toggle())),
     });
@@ -1955,38 +2076,38 @@ fn device_submenu(s: &Snapshot, peer: &PeerInfo, os: &str) -> MenuEntry {
     entries.push(MenuEntry::Separator);
     let kind = device_kind(os);
     entries.push(check(
-        format!("May control this {kind}"),
+        tr!("May control this {kind}", kind),
         Capability::Control,
         p.allow_control,
         false,
     ));
     entries.push(check(
-        "May view its screens".into(),
+        tr!("May view its screens").into(),
         Capability::View,
         p.allow_view,
         false,
     ));
     entries.push(check(
-        "May add virtual displays".into(),
+        tr!("May add virtual displays").into(),
         Capability::Extend,
         p.allow_extend,
         !s.running.display_host,
     ));
     let captures = |source| s.audio_capture.contains(&source);
     entries.push(check(
-        format!("May hear this {kind}'s sound"),
+        tr!("May hear this {kind}'s sound", kind),
         Capability::Audio,
         p.allow_audio,
         !captures(AudioSource::System),
     ));
     entries.push(check(
-        format!("May hear this {kind}'s microphone"),
+        tr!("May hear this {kind}'s microphone", kind),
         Capability::Microphone,
         p.allow_microphone,
         !captures(AudioSource::Microphone),
     ));
     entries.push(check(
-        format!("May use this {kind}'s camera"),
+        tr!("May use this {kind}'s camera", kind),
         Capability::Camera,
         p.allow_camera,
         !s.running.camera,
@@ -1998,7 +2119,7 @@ fn device_submenu(s: &Snapshot, peer: &PeerInfo, os: &str) -> MenuEntry {
 fn volume_submenu(listen: &AudioInfo) -> MenuEntry {
     let (peer, source) = (listen.peer, listen.source);
     let mut entries = vec![MenuEntry::Check {
-        label: "Muted".into(),
+        label: tr!("Muted").into(),
         checked: listen.muted,
         action: run(Command::Mute {
             peer,
@@ -2009,7 +2130,7 @@ fn volume_submenu(listen: &AudioInfo) -> MenuEntry {
     entries.push(MenuEntry::Separator);
     for volume in [25, 50, 75, 100] {
         entries.push(MenuEntry::Check {
-            label: format!("Volume {volume}"),
+            label: tr!("Volume {n}", n = volume),
             checked: listen.volume == volume,
             action: run(Command::Volume {
                 peer,
@@ -2019,9 +2140,13 @@ fn volume_submenu(listen: &AudioInfo) -> MenuEntry {
         });
     }
     MenuEntry::Submenu {
-        label: match listen.muted {
-            true => format!("Its {source}: muted"),
-            false => format!("Its {source}: volume {}", listen.volume),
+        label: match (source, listen.muted) {
+            (AudioSource::System, true) => tr!("Its sound: muted").into(),
+            (AudioSource::System, false) => tr!("Its sound: volume {n}", n = listen.volume),
+            (AudioSource::Microphone, true) => tr!("Its microphone: muted").into(),
+            (AudioSource::Microphone, false) => {
+                tr!("Its microphone: volume {n}", n = listen.volume)
+            }
         },
         entries,
     }
@@ -2055,8 +2180,8 @@ pub fn unpaired_discovered(snapshot: &Snapshot) -> Vec<&DiscoveredPeer> {
 /// The status line of a discovered device.
 pub fn discovered_status(d: &DiscoveredPeer) -> String {
     match d.addrs.first() {
-        Some(addr) => format!("Not paired · {addr}"),
-        None => "Not paired".into(),
+        Some(addr) => format!("{} · {addr}", tr!("Not paired")),
+        None => tr!("Not paired").into(),
     }
 }
 
@@ -2086,10 +2211,18 @@ pub fn ping_summary(line: &str) -> String {
     let parsed = line
         .split_once(" min/avg/max ")
         .and_then(|(_, rest)| rest.strip_suffix(" ms"))
-        .map(|values| values.split('/').collect::<Vec<_>>());
+        .and_then(|values| {
+            let values = values.split('/').map(|v| Some(decimal(v.parse().ok()?, 2)));
+            values.collect::<Option<Vec<_>>>()
+        });
     match parsed.as_deref() {
         Some([min, avg, max]) => {
-            format!("Last ping: {min} / {avg} / {max} ms (min / avg / max)")
+            tr!(
+                "Last ping: {min} / {avg} / {max} ms (min / avg / max)",
+                min,
+                avg,
+                max
+            )
         }
         _ => line.to_string(),
     }
@@ -2107,10 +2240,27 @@ pub fn date_label(unix_secs: u64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
+    date_text(day, month as usize, year)
+}
+
+/// `16 Dec 2026`; the months count from 1.
+fn date_text(day: i64, month: usize, year: i64) -> String {
     const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        msg!("month|Jan"),
+        msg!("month|Feb"),
+        msg!("month|Mar"),
+        msg!("month|Apr"),
+        msg!("month|May"),
+        msg!("month|Jun"),
+        msg!("month|Jul"),
+        msg!("month|Aug"),
+        msg!("month|Sep"),
+        msg!("month|Oct"),
+        msg!("month|Nov"),
+        msg!("month|Dec"),
     ];
-    format!("{day} {} {year}", MONTHS[(month - 1) as usize])
+    let month = i18n::text(MONTHS[month - 1]);
+    tr!("{day} {month} {year}", day, month, year)
 }
 
 /// The texts of the pairing dialog for a prompt.
@@ -2126,23 +2276,25 @@ pub fn pairing_texts(prompt: &PairingPrompt) -> PairingTexts {
     let name = &prompt.name;
     if prompt.initiated {
         PairingTexts {
-            title: format!("Pair with {name}?"),
-            body: format!("Check that {name} shows the same code."),
-            note: format!(
-                "After pairing, {name} may do nothing here until you allow it under Devices."
+            title: tr!("Pair with {name}?", name),
+            body: tr!("Check that {name} shows the same code.", name),
+            note: tr!(
+                "After pairing, {name} may do nothing here until you allow it under Devices.",
+                name
             ),
-            accept: "Codes match, pair",
-            reject: "Cancel",
+            accept: tr!("Codes match, pair"),
+            reject: tr!("Cancel"),
         }
     } else {
         PairingTexts {
-            title: format!("{name} wants to pair"),
-            body: format!("Pair only if {name} shows the same code."),
-            note:
+            title: tr!("{name} wants to pair", name),
+            body: tr!("Pair only if {name} shows the same code.", name),
+            note: tr!(
                 "Pairing stores the other device's key on both machines. Unpair removes it on both."
-                    .into(),
-            accept: "Pair",
-            reject: "Don't pair",
+            )
+            .into(),
+            accept: tr!("Pair"),
+            reject: tr!("Don't pair"),
         }
     }
 }
@@ -2180,36 +2332,37 @@ pub fn settings_rows(snapshot: &Snapshot, os: &str) -> Vec<SettingRow> {
     vec![
         SettingRow {
             what: Setting::Kvm,
-            title: CAPTURE_SETTING.into(),
-            detail: format!("Hooks this {kind}'s input while the service runs"),
+            title: i18n::text(CAPTURE_SETTING).into(),
+            detail: tr!("Hooks this {kind}'s input while the service runs", kind),
             on: saved.kvm,
             restart: saved.kvm != running.kvm,
         },
         SettingRow {
             what: Setting::Inject,
-            title: format!("Never let peers control this {kind}"),
-            detail: "Overrides every Control permission".into(),
+            title: tr!("Never let peers control this {kind}", kind),
+            detail: tr!("Overrides every Control permission").into(),
             on: !saved.inject,
             restart: saved.inject != running.inject,
         },
         SettingRow {
             what: Setting::Discovery,
-            title: "Find devices on this network".into(),
-            detail: "mDNS on the local network".into(),
+            title: tr!("Find devices on this network").into(),
+            detail: tr!("mDNS on the local network").into(),
             on: saved.discovery,
             restart: saved.discovery != running.discovery,
         },
         SettingRow {
             what: Setting::Notices,
-            title: "Notify me about copied files".into(),
-            detail: "When images and files copied here can be pasted on the other device".into(),
+            title: tr!("Notify me about copied files").into(),
+            detail: tr!("When images and files copied here can be pasted on the other device")
+                .into(),
             on: saved.notices,
             restart: saved.notices != running.notices,
         },
         SettingRow {
             what: Setting::SharedControl,
-            title: format!("Let several devices control this {kind} at once"),
-            detail: "Each needs the Control permission; the last one to move wins".into(),
+            title: tr!("Let several devices control this {kind} at once", kind),
+            detail: tr!("Each needs the Control permission; the last one to move wins").into(),
             on: saved.shared_control,
             restart: saved.shared_control != running.shared_control,
         },
@@ -2217,7 +2370,7 @@ pub fn settings_rows(snapshot: &Snapshot, os: &str) -> Vec<SettingRow> {
 }
 
 /// The Settings row of the Windows lock screen service (D85).
-pub const LOCK_SCREEN: &str = "Type on this PC's lock screen";
+pub const LOCK_SCREEN: &str = msg!("Type on this PC's lock screen");
 
 /// The Windows lock screen service as the app finds it on disk.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2238,21 +2391,24 @@ pub fn lock_screen_row(service: &LockScreenService, os: &str) -> Option<InstallR
     let offers = lock_screen::offers(service.installed.as_deref());
     let mut detail = match service.installed {
         None => {
-            "Lets devices that may control this PC type your password when it is locked. \
-             Installs a Windows service; Windows asks for an administrator."
+            tr!(
+                "Lets devices that may control this PC type your password when it is locked. \
+                 Installs a Windows service; Windows asks for an administrator."
+            )
         }
         Some(_) if offers.contains(&Change::Update) => {
-            "Installed, but this app needs another version of it."
+            tr!("Installed, but this app needs another version of it.")
         }
-        Some(_) => "Installed. It never answers when Windows asks for an administrator.",
+        Some(_) => tr!("Installed. It never answers when Windows asks for an administrator."),
     }
     .to_string();
     if service.busy {
-        detail.push_str(" Waiting for the administrator prompt.");
+        detail.push(' ');
+        detail.push_str(tr!("Waiting for the administrator prompt."));
     }
     if let Some(error) = &service.error {
         detail.push(' ');
-        detail.push_str(error);
+        detail.push_str(&i18n::service(error));
     }
     Some(InstallRow {
         detail,
@@ -2261,7 +2417,7 @@ pub fn lock_screen_row(service: &LockScreenService, os: &str) -> Option<InstallR
 }
 
 /// The Settings switch that starts the app at sign-in.
-pub const START_AT_SIGN_IN: &str = "Start when I sign in";
+pub const START_AT_SIGN_IN: &str = msg!("Start when I sign in");
 
 /// What the app knows of its sign-in entry, which the OS keeps, not
 /// `service.json`. It is off until the user turns it on (D40).
@@ -2284,13 +2440,13 @@ pub struct StartRow {
 }
 
 pub fn start_row(state: &StartAtSignIn) -> StartRow {
-    let mut detail = "Runs in the tray.".to_string();
+    let mut detail = tr!("Runs in the tray.").to_string();
     if let Some(error) = &state.error {
         detail.push(' ');
         detail.push_str(error);
     }
     StartRow {
-        title: START_AT_SIGN_IN,
+        title: i18n::text(START_AT_SIGN_IN),
         detail,
         on: state.on == Some(true),
         usable: state.on.is_some(),
@@ -2312,8 +2468,10 @@ pub struct Updates {
 }
 
 /// Shown above the Install button.
-pub const INSTALL_WARNING: &str = "Installing stops the background service: connections, \
-     control and display streams end until the new version starts.";
+pub const INSTALL_WARNING: &str = msg!(
+    "Installing stops the background service: connections, control and display streams end \
+     until the new version starts."
+);
 
 /// The last line of a log that is not blank.
 pub fn last_line(log: &str) -> Option<&str> {
@@ -2324,19 +2482,22 @@ pub fn last_line(log: &str) -> Option<&str> {
 /// key; `line` is the last line of service.log.
 pub fn key_problem_title(line: &str) -> &'static str {
     if line.starts_with("the identity key of this device is missing") {
-        "This device's identity key is missing"
+        tr!("This device's identity key is missing")
     } else {
-        "This device's identity key cannot be read"
+        tr!("This device's identity key cannot be read")
     }
 }
 
 /// What the card asks before "Make a new identity…" runs.
-pub const NEW_IDENTITY_QUESTION: &str = "Make a new identity? This device gets a new ID, and \
-     every paired device must be paired again.";
+pub const NEW_IDENTITY_QUESTION: &str = msg!(
+    "Make a new identity? This device gets a new ID, and every paired device must be paired \
+     again."
+);
 
 /// What the tray's Quit says while an update is being installed.
-pub const QUIT_WHILE_INSTALLING: &str =
-    "An update is being installed. Workstation Fabric quits and starts again when it is done.";
+pub const QUIT_WHILE_INSTALLING: &str = msg!(
+    "An update is being installed. Workstation Fabric quits and starts again when it is done."
+);
 
 /// The arguments the new app starts with after an update: this app's `args`, with `--home`
 /// given as `home`, the absolute home this app uses, since the new app starts in another
@@ -2384,50 +2545,70 @@ pub struct UpdateCard {
 }
 
 pub fn update_card(u: &Updates) -> UpdateCard {
-    use wsf_update::{Asset, Latest};
+    use wsf_update::{Asset, Kind, Latest};
     let busy = u.checking || u.installing;
     let detail = match &u.kind {
-        Some(Ok(kind)) => format!("Installed as {}", kind.title()),
-        Some(Err(why)) => capitalized(why),
+        Some(Ok(kind)) => match kind {
+            Kind::Nsis => tr!("Installed as Windows setup"),
+            Kind::Deb => tr!("Installed as Debian package"),
+            Kind::Rpm => tr!("Installed as RPM package"),
+            Kind::Pacman => tr!("Installed as Arch package"),
+            Kind::AppImage => tr!("Installed as AppImage"),
+            Kind::App => tr!("Installed as macOS app"),
+            Kind::Archive => tr!("Installed as archive"),
+        }
+        .into(),
+        Some(Err(why)) => capitalized(&i18n::service(why)),
         None => String::new(),
     };
     let mut lines = Vec::new();
     let mut notes = Vec::new();
     if u.checking {
-        lines.push("Checking for updates.".to_string());
+        lines.push(tr!("Checking for updates.").to_string());
     }
     if let Some(r) = u.report.as_ref().filter(|_| !u.checking) {
         match &r.latest {
-            Latest::NoInformation => lines
-                .push("No update information yet: the latest release does not publish it.".into()),
+            Latest::NoInformation => lines.push(
+                tr!("No update information yet: the latest release does not publish it.").into(),
+            ),
             Latest::UpToDate { .. } => {
-                lines.push("Up to date: this is the latest release.".into());
+                lines.push(tr!("Up to date: this is the latest release.").into());
             }
-            Latest::NothingNewer { version } => lines.push(format!(
-                "The latest release, {version}, is not newer: nothing to update."
+            Latest::NothingNewer { version } => lines.push(tr!(
+                "The latest release, {version}, is not newer: nothing to update.",
+                version
             )),
             Latest::Newer(feed) => {
-                let day = feed
-                    .day
-                    .as_ref()
-                    .map(|d| format!(", published {d}"))
-                    .unwrap_or_default();
-                lines.push(format!(
-                    "Workstation Fabric {} is available{day}.",
-                    feed.version
-                ));
+                let version = &feed.version;
+                lines.push(match &feed.day {
+                    Some(day) => tr!(
+                        "Workstation Fabric {version} is available, published {day}.",
+                        version,
+                        day
+                    ),
+                    None => tr!("Workstation Fabric {version} is available.", version),
+                });
                 notes = feed.notes.lines().map(String::from).collect();
                 match (&r.asset, &r.unavailable) {
-                    (Some(Asset::Notice { manager, name, url, command }), _) => lines.push(format!(
+                    (Some(Asset::Notice { manager, name, url, command }), _) => lines.push(tr!(
                         "{manager} manages this copy: download {name} from {url}, install it with \
                          `{command}`, then quit Workstation Fabric at the end of Settings and open it \
-                         again."
+                         again.",
+                        manager,
+                        name,
+                        url,
+                        command
                     )),
-                    (_, Some(why)) => lines.push(format!("It cannot be installed here: {why}.")),
+                    (_, Some(why)) => lines.push(tr!(
+                        "It cannot be installed here: {why}.",
+                        why = i18n::service(why)
+                    )),
                     _ => {}
                 }
             }
-            Latest::Failed { why } => lines.push(format!("The check failed: {why}.")),
+            Latest::Failed { why } => {
+                lines.push(tr!("The check failed: {why}.", why = i18n::service(why)));
+            }
         }
     }
     let installable = u
@@ -2439,13 +2620,15 @@ pub fn update_card(u: &Updates) -> UpdateCard {
     if u.installing
         && let Some(version) = installable
     {
-        lines.push(format!(
+        lines.push(tr!(
             "Installing Workstation Fabric {version}. The app quits and starts again when it is \
-             done."
+             done.",
+            version
         ));
     }
     lines.extend(u.error.clone());
-    let install = installable.map(|v| (format!("Install Workstation Fabric {v}"), !busy));
+    let label = |version| tr!("Install Workstation Fabric {version}", version);
+    let install = installable.map(|version| (label(version), !busy));
     UpdateCard {
         title: format!("Workstation Fabric {}", wsf_update::INSTALLED),
         detail,
@@ -2464,6 +2647,12 @@ pub fn size_label(width: u32, height: u32) -> String {
 /// A refresh rate in Hz as the console writes it: `60`, `59.94`.
 pub fn hz_label(refresh_mhz: u32) -> String {
     format!("{}", f64::from(refresh_mhz) / 1000.0)
+}
+
+/// The same for the reader.
+fn hz_text(refresh_mhz: u32) -> String {
+    let digits = (hz_label(refresh_mhz).split_once('.')).map_or(0, |(_, digits)| digits.len());
+    decimal(f64::from(refresh_mhz) / 1000.0, digits)
 }
 
 fn capitalized(text: &str) -> String {
@@ -2493,24 +2682,28 @@ fn shown_words(snapshot: &Snapshot, id: &DeviceId, target: &DisplayTarget) -> St
         DisplayTarget::Virtual(m) => {
             let scale = m.scale_milli.max(1);
             let looks = |pixels: u32| (u64::from(pixels) * 1000 / u64::from(scale)) as u32;
-            let hidpi = if scale > 1000 {
-                format!(", HiDPI ({} pixels)", size_label(m.width, m.height))
-            } else {
-                String::new()
-            };
-            format!(
-                "virtual display {} at {} Hz{hidpi}",
-                size_label(looks(m.width), looks(m.height)),
-                hz_label(m.refresh_mhz)
-            )
+            let size = size_label(looks(m.width), looks(m.height));
+            let rate = hz_text(m.refresh_mhz);
+            match scale > 1000 {
+                true => tr!(
+                    "virtual display {size} at {rate} Hz, HiDPI ({pixels} pixels)",
+                    size,
+                    rate,
+                    pixels = size_label(m.width, m.height)
+                ),
+                false => tr!("virtual display {size} at {rate} Hz", size, rate),
+            }
         }
         DisplayTarget::Screen(screen) => {
             match screens_of(snapshot, id).iter().position(|s| s == screen) {
-                Some(index) => format!("screen {}", index + 1),
-                None => format!("a screen of {}", size_label(screen.width, screen.height)),
+                Some(index) => tr!("screen {n}", n = index + 1),
+                None => tr!(
+                    "a screen of {size}",
+                    size = size_label(screen.width, screen.height)
+                ),
             }
         }
-        DisplayTarget::Camera => "camera".into(),
+        DisplayTarget::Camera => tr!("camera").into(),
     }
 }
 
@@ -2688,9 +2881,9 @@ pub fn canvas(snapshot: &Snapshot, width: f32, height: f32) -> Canvas {
             rect: fit(Rect::of(m)),
             main: m.primary,
             size: format!(
-                "{} · {} %",
+                "{} · {}",
                 size_label(m.width, m.height),
-                m.scale_milli / 10
+                tr!("{n} %", n = m.scale_milli / 10)
             ),
             shows: snapshot
                 .displays
@@ -2698,18 +2891,20 @@ pub fn canvas(snapshot: &Snapshot, width: f32, height: f32) -> Canvas {
                 .find(|d| d.role == DisplayRole::Viewer && d.screen == Some(*m))
                 .map(|d| {
                     format!(
-                        "{}, {} · move in to control",
+                        "{}{}{} · {}",
                         peer_name(snapshot, &d.peer),
-                        shown_words(snapshot, &d.peer, &d.target)
+                        tr!("list|, "),
+                        shown_words(snapshot, &d.peer, &d.target),
+                        tr!("move in to control")
                     )
                 }),
             shown: (snapshot.displays.iter())
                 .find(|d| d.role == DisplayRole::Viewer && d.screen == Some(*m))
                 .map(|d| {
                     let what = match d.target {
-                        DisplayTarget::Virtual(_) => "virtual",
-                        DisplayTarget::Screen(_) => "its screen",
-                        DisplayTarget::Camera => "its camera",
+                        DisplayTarget::Virtual(_) => tr!("virtual"),
+                        DisplayTarget::Screen(_) => tr!("its screen"),
+                        DisplayTarget::Camera => tr!("its camera"),
                     };
                     format!("{} · {what}", peer_name(snapshot, &d.peer))
                 }),
@@ -2720,10 +2915,10 @@ pub fn canvas(snapshot: &Snapshot, width: f32, height: f32) -> Canvas {
 
 pub fn side_title(side: Side) -> &'static str {
     match side {
-        Side::Left => "Left",
-        Side::Right => "Right",
-        Side::Above => "Above",
-        Side::Below => "Below",
+        Side::Left => tr!("Left"),
+        Side::Right => tr!("Right"),
+        Side::Above => tr!("Above"),
+        Side::Below => tr!("Below"),
     }
 }
 
@@ -2741,24 +2936,12 @@ pub fn placement_options(peer: &PeerInfo) -> Vec<PlacementOption> {
     let sides = Side::ALL.into_iter().map(Some).chain([None]);
     sides
         .map(|side| PlacementOption {
-            label: side.map_or("Nowhere", side_title),
+            label: side.map_or(tr!("Nowhere"), side_title),
             side,
             on: peer.placement == side,
             command: Command::Place { peer: id, side },
         })
         .collect()
-}
-
-/// `monitor 1`, `monitors 1 and 3`, `monitors 1, 2 and 3`.
-fn monitors_words(numbers: &[usize]) -> String {
-    match numbers {
-        [] => "the monitors".into(),
-        [one] => format!("monitor {one}"),
-        [rest @ .., last] => {
-            let rest: Vec<String> = rest.iter().map(ToString::to_string).collect();
-            format!("monitors {} and {last}", rest.join(", "))
-        }
-    }
 }
 
 fn right(s: &ScreenInfo) -> i64 {
@@ -2769,22 +2952,24 @@ fn bottom(s: &ScreenInfo) -> i64 {
     i64::from(s.y) + i64::from(s.height)
 }
 
-/// The edge of the monitors that a placement stands at, and the monitors on it.
-fn edge_monitors(screens: &[ScreenInfo], side: Side) -> (&'static str, Vec<usize>) {
+/// The monitors on the edge that a placement stands at: how many, and their
+/// numbers as a list.
+fn edge_monitors(screens: &[ScreenInfo], side: Side) -> (usize, String) {
     let min_x = screens.iter().map(|s| i64::from(s.x)).min().unwrap_or(0);
     let min_y = screens.iter().map(|s| i64::from(s.y)).min().unwrap_or(0);
     let max_x = screens.iter().map(right).max().unwrap_or(0);
     let max_y = screens.iter().map(bottom).max().unwrap_or(0);
-    let (edge, on_edge): (&str, &dyn Fn(&ScreenInfo) -> bool) = match side {
-        Side::Left => ("left", &|s| i64::from(s.x) == min_x),
-        Side::Right => ("right", &|s| right(s) == max_x),
-        Side::Above => ("top", &|s| i64::from(s.y) == min_y),
-        Side::Below => ("bottom", &|s| bottom(s) == max_y),
+    let on_edge = |s: &ScreenInfo| match side {
+        Side::Left => i64::from(s.x) == min_x,
+        Side::Right => right(s) == max_x,
+        Side::Above => i64::from(s.y) == min_y,
+        Side::Below => bottom(s) == max_y,
     };
-    let numbers = (1..=screens.len())
+    let numbers: Vec<String> = (1..=screens.len())
         .filter(|n| on_edge(&screens[n - 1]))
+        .map(|n| n.to_string())
         .collect();
-    (edge, numbers)
+    (numbers.len(), i18n::list(&numbers))
 }
 
 /// Where the pointer crosses to the placed devices, under the drawing of the
@@ -2794,18 +2979,45 @@ pub fn crossing_caption(snapshot: &Snapshot, os: &str) -> String {
     let placed = paired_in_order(snapshot).into_iter();
     let ways: Vec<String> = placed
         .filter_map(|p| {
-            let (edge, numbers) = edge_monitors(screens, p.placement?);
-            Some(format!(
-                "Move past the {edge} edge of {} to reach {}.",
-                monitors_words(&numbers),
-                p.peer.name
-            ))
+            let side = p.placement?;
+            let (n, monitors) = edge_monitors(screens, side);
+            let name = &p.peer.name;
+            Some(match side {
+                Side::Left => trn!(
+                    "Move past the left edge of monitor {monitors} to reach {name}.",
+                    "Move past the left edge of monitors {monitors} to reach {name}.",
+                    n,
+                    monitors,
+                    name
+                ),
+                Side::Right => trn!(
+                    "Move past the right edge of monitor {monitors} to reach {name}.",
+                    "Move past the right edge of monitors {monitors} to reach {name}.",
+                    n,
+                    monitors,
+                    name
+                ),
+                Side::Above => trn!(
+                    "Move past the top edge of monitor {monitors} to reach {name}.",
+                    "Move past the top edge of monitors {monitors} to reach {name}.",
+                    n,
+                    monitors,
+                    name
+                ),
+                Side::Below => trn!(
+                    "Move past the bottom edge of monitor {monitors} to reach {name}.",
+                    "Move past the bottom edge of monitors {monitors} to reach {name}.",
+                    n,
+                    monitors,
+                    name
+                ),
+            })
         })
         .collect();
     match ways.is_empty() {
-        true => format!(
-            "No device sits beside this {}: the pointer stays here.",
-            device_kind(os)
+        true => tr!(
+            "No device sits beside this {kind}: the pointer stays here.",
+            kind = device_kind(os)
         ),
         false => ways.join(" "),
     }
@@ -2814,11 +3026,11 @@ pub fn crossing_caption(snapshot: &Snapshot, os: &str) -> String {
 /// What a placement did, for the message that offers Undo.
 pub fn placed_text(name: &str, side: Option<Side>) -> String {
     match side {
-        Some(Side::Left) => format!("{name} now sits on the left"),
-        Some(Side::Right) => format!("{name} now sits on the right"),
-        Some(Side::Above) => format!("{name} now sits above"),
-        Some(Side::Below) => format!("{name} now sits below"),
-        None => format!("{name} sits nowhere now"),
+        Some(Side::Left) => tr!("{name} now sits on the left", name),
+        Some(Side::Right) => tr!("{name} now sits on the right", name),
+        Some(Side::Above) => tr!("{name} now sits above", name),
+        Some(Side::Below) => tr!("{name} now sits below", name),
+        None => tr!("{name} sits nowhere now", name),
     }
 }
 
@@ -2829,11 +3041,37 @@ pub fn pointer_sentence(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Strin
     let screens = &snapshot.local_screens;
     let mut parts = Vec::new();
     if let (Some(side), false) = (peer.placement, screens.is_empty()) {
-        let (edge, numbers) = edge_monitors(screens, side);
-        parts.push(format!(
-            "From {}, past the {edge} edge, into {name}'s own screen.",
-            monitors_words(&numbers)
-        ));
+        let (n, monitors) = edge_monitors(screens, side);
+        parts.push(match side {
+            Side::Left => trn!(
+                "From monitor {monitors}, past the left edge, into {name}'s own screen.",
+                "From monitors {monitors}, past the left edge, into {name}'s own screen.",
+                n,
+                monitors,
+                name
+            ),
+            Side::Right => trn!(
+                "From monitor {monitors}, past the right edge, into {name}'s own screen.",
+                "From monitors {monitors}, past the right edge, into {name}'s own screen.",
+                n,
+                monitors,
+                name
+            ),
+            Side::Above => trn!(
+                "From monitor {monitors}, past the top edge, into {name}'s own screen.",
+                "From monitors {monitors}, past the top edge, into {name}'s own screen.",
+                n,
+                monitors,
+                name
+            ),
+            Side::Below => trn!(
+                "From monitor {monitors}, past the bottom edge, into {name}'s own screen.",
+                "From monitors {monitors}, past the bottom edge, into {name}'s own screen.",
+                n,
+                monitors,
+                name
+            ),
+        });
     }
     for m in monitors_showing(snapshot, &peer.peer.id) {
         let me = &screens[m - 1];
@@ -2841,33 +3079,53 @@ pub fn pointer_sentence(snapshot: &Snapshot, peer: &PeerInfo, os: &str) -> Strin
         let overlap_x = |n: &ScreenInfo| i64::from(n.x) < right(me) && i64::from(me.x) < right(n);
         let neighbour = (1..=screens.len()).filter(|n| *n != m).find_map(|n| {
             let other = &screens[n - 1];
-            let way = if right(other) == i64::from(me.x) && overlap_y(other) {
-                "to the right"
+            if right(other) == i64::from(me.x) && overlap_y(other) {
+                Some(tr!(
+                    "From monitor {n} to the right, into {name}'s picture on monitor {m}.",
+                    n,
+                    name,
+                    m
+                ))
             } else if right(me) == i64::from(other.x) && overlap_y(other) {
-                "to the left"
+                Some(tr!(
+                    "From monitor {n} to the left, into {name}'s picture on monitor {m}.",
+                    n,
+                    name,
+                    m
+                ))
             } else if bottom(other) == i64::from(me.y) && overlap_x(other) {
-                "downwards"
+                Some(tr!(
+                    "From monitor {n} downwards, into {name}'s picture on monitor {m}.",
+                    n,
+                    name,
+                    m
+                ))
             } else if bottom(me) == i64::from(other.y) && overlap_x(other) {
-                "upwards"
+                Some(tr!(
+                    "From monitor {n} upwards, into {name}'s picture on monitor {m}.",
+                    n,
+                    name,
+                    m
+                ))
             } else {
-                return None;
-            };
-            Some((n, way))
-        });
-        parts.push(match neighbour {
-            Some((n, way)) => {
-                format!("From monitor {n} {way}, into {name}'s picture on monitor {m}.")
+                None
             }
-            None => format!("Anywhere on monitor {m}, in {name}'s picture."),
         });
+        parts.push(
+            neighbour.unwrap_or_else(|| {
+                tr!("Anywhere on monitor {n}, in {name}'s picture.", n = m, name)
+            }),
+        );
     }
     if parts.is_empty() {
         let kind = device_kind(os);
-        return format!(
-            "{name} sits nowhere and no monitor here shows it: the pointer stays on this {kind}."
+        return tr!(
+            "{name} sits nowhere and no monitor here shows it: the pointer stays on this {kind}.",
+            name,
+            kind
         );
     }
-    parts.push("Out again the same way.".into());
+    parts.push(tr!("Out again the same way.").into());
     parts.join(" ")
 }
 
@@ -2902,8 +3160,8 @@ pub fn shown_here(snapshot: &Snapshot) -> Vec<DisplayRow> {
             let name = peer_name(snapshot, &d.peer);
             let monitor = d.screen.as_ref().and_then(|s| monitor_number(snapshot, s));
             let title = match monitor {
-                Some(m) => format!("{name} on monitor {m}"),
-                None => format!("{name}, waiting for a monitor"),
+                Some(n) => tr!("{name} on monitor {n}", name, n),
+                None => tr!("{name}, waiting for a monitor", name),
             };
             let target = capitalized(&shown_words(snapshot, &d.peer, &d.target));
             let mut row = display_row(d, title, target);
@@ -2919,7 +3177,7 @@ fn display_row(d: &DisplayInfo, title: String, target: String) -> DisplayRow {
     DisplayRow {
         title,
         target,
-        state: capitalized(&d.state),
+        state: capitalized(&i18n::service(&d.state)),
         config: d.config.clone(),
         stats: d.stats.clone(),
         stop: None,
@@ -2938,30 +3196,33 @@ pub fn viewed_by_peers(snapshot: &Snapshot, os: &str) -> Vec<DisplayRow> {
         .filter(|d| d.role == DisplayRole::Source)
         .map(|d| {
             let name = peer_name(snapshot, &d.peer);
-            let (what, target) = match &d.target {
+            let (title, target) = match &d.target {
                 DisplayTarget::Virtual(m) => (
-                    format!("a virtual display of this {kind}"),
-                    format!(
-                        "{} at {} Hz",
-                        size_label(m.width, m.height),
-                        hz_label(m.refresh_mhz)
+                    tr!("{name} sees a virtual display of this {kind}", name, kind),
+                    tr!(
+                        "{size} at {rate} Hz",
+                        size = size_label(m.width, m.height),
+                        rate = hz_text(m.refresh_mhz)
                     ),
                 ),
                 DisplayTarget::Screen(s) => (
                     match monitor_number(snapshot, s) {
-                        Some(n) => format!("monitor {n}"),
-                        None => format!("a screen of this {kind}"),
+                        Some(n) => tr!("{name} sees monitor {n}", name, n),
+                        None => tr!("{name} sees a screen of this {kind}", name, kind),
                     },
                     size_label(s.width, s.height),
                 ),
-                DisplayTarget::Camera => (format!("the camera of this {kind}"), String::new()),
+                DisplayTarget::Camera => (
+                    tr!("{name} sees the camera of this {kind}", name, kind),
+                    String::new(),
+                ),
             };
             let permission = match &d.target {
                 DisplayTarget::Virtual(_) => Capability::Extend,
                 DisplayTarget::Screen(_) => Capability::View,
                 DisplayTarget::Camera => Capability::Camera,
             };
-            let mut row = display_row(d, format!("{name} sees {what}"), target);
+            let mut row = display_row(d, title, target);
             row.revoke = Some(Command::Allow {
                 peer: d.peer,
                 what: permission,
@@ -2980,15 +3241,19 @@ pub fn viewed_by_peers_none(snapshot: &Snapshot, os: &str) -> String {
         .iter()
         .any(|p| p.peer.allow_view || p.peer.allow_extend)
     {
-        return "None.".into();
+        return tr!("None.").into();
     }
     match peers.as_slice() {
-        [] => "None. Nothing is paired.".into(),
-        [one] => format!(
-            "None. {} may not view this {kind}'s screens (Devices).",
-            one.peer.name
+        [] => tr!("None. Nothing is paired.").into(),
+        [one] => tr!(
+            "None. {name} may not view this {kind}'s screens (Devices).",
+            name = one.peer.name,
+            kind
         ),
-        _ => format!("None. No paired device may view this {kind}'s screens (Devices)."),
+        _ => tr!(
+            "None. No paired device may view this {kind}'s screens (Devices).",
+            kind
+        ),
     }
 }
 
@@ -3054,7 +3319,13 @@ pub fn size_choices(snapshot: &Snapshot, monitor: usize) -> Vec<(u32, u32)> {
 pub fn peer_screen_labels(snapshot: &Snapshot, id: &DeviceId) -> Vec<String> {
     let screens = screens_of(snapshot, id).iter().enumerate();
     screens
-        .map(|(i, s)| format!("Its screen {}, {}", i + 1, size_label(s.width, s.height)))
+        .map(|(i, s)| {
+            tr!(
+                "Its screen {n}, {size}",
+                n = i + 1,
+                size = size_label(s.width, s.height)
+            )
+        })
         .collect()
 }
 
@@ -3098,7 +3369,10 @@ pub fn show_command(
 }
 
 /// What "Sharp text (HiDPI)" costs.
-pub const HIDPI_NOTE: &str = "Twice the pixels in each direction at the same apparent size: needs more network and encoder time; the source may refuse a size its encoder cannot make.";
+pub const HIDPI_NOTE: &str = msg!(
+    "Twice the pixels in each direction at the same apparent size: needs more network and \
+     encoder time; the source may refuse a size its encoder cannot make."
+);
 
 /// The muted text under the chooser: the permission it needs, and what
 /// HiDPI does.
@@ -3107,24 +3381,32 @@ pub fn show_note(snapshot: &Snapshot, peer: &DeviceId, command: &Command, os: &s
     let kind = device_kind(os);
     match command {
         Command::ViewMode { mode, .. } => {
-            let mut note = format!("{name} must allow this {kind} to add virtual displays.");
+            let mut note = tr!(
+                "{name} must allow this {kind} to add virtual displays.",
+                name,
+                kind
+            );
             if mode.scale_milli >= 2000 {
                 note.push(' ');
-                note.push_str(HIDPI_NOTE);
+                note.push_str(i18n::text(HIDPI_NOTE));
             }
             note
         }
-        _ => format!("{name} must allow this {kind} to view its screens."),
+        _ => tr!(
+            "{name} must allow this {kind} to view its screens.",
+            name,
+            kind
+        ),
     }
 }
 
 fn preset_title(name: &'static str) -> &'static str {
     match name {
-        "swap-ctrl-command" => "Swap Ctrl and Command",
-        "ctrl-is-command" => "Ctrl is Command",
-        "mac-positions" => "Mac positions",
-        "mac-functions" => "Mac functions",
-        "media-keys" => "Media keys",
+        "swap-ctrl-command" => tr!("Swap Ctrl and Command"),
+        "ctrl-is-command" => tr!("Ctrl is Command"),
+        "mac-positions" => tr!("Mac positions"),
+        "mac-functions" => tr!("Mac functions"),
+        "media-keys" => tr!("Media keys"),
         other => other,
     }
 }
@@ -3167,7 +3449,7 @@ pub fn preset_rows(snapshot: &Snapshot, peer: DeviceId) -> Vec<PresetRow> {
             };
             PresetRow {
                 title: preset_title(name),
-                detail,
+                detail: i18n::text(detail),
                 on,
                 toggle,
             }
@@ -3181,25 +3463,21 @@ pub fn fkeys_mac(snapshot: &Snapshot, peer: &DeviceId) -> bool {
 }
 
 /// What F1 to F12 send with Mac functions, in order.
-pub fn mac_fkey_legend() -> Vec<String> {
-    use keymap::*;
+pub fn mac_fkey_legend() -> [&'static str; 12] {
     [
-        BRIGHTNESS_DOWN,
-        BRIGHTNESS_UP,
-        MISSION_CONTROL,
-        SPOTLIGHT,
-        DICTATION,
-        DO_NOT_DISTURB,
-        PREVIOUS_TRACK,
-        PLAY_PAUSE,
-        NEXT_TRACK,
-        MUTE,
-        VOLUME_DOWN,
-        VOLUME_UP,
+        tr!("key|Brightness Down"),
+        tr!("key|Brightness Up"),
+        "Mission Control",
+        "Spotlight",
+        tr!("key|Dictation"),
+        tr!("key|Do Not Disturb"),
+        tr!("key|Previous Track"),
+        tr!("key|Play/Pause"),
+        tr!("key|Next Track"),
+        tr!("key|Mute"),
+        tr!("key|Volume Down"),
+        tr!("key|Volume Up"),
     ]
-    .into_iter()
-    .map(|usage| key_name(usage, None))
-    .collect()
 }
 
 /// A single key of a map: key pressed, key sent and the line that removes it.
@@ -3226,11 +3504,11 @@ pub fn key_rows(snapshot: &Snapshot, peer: DeviceId) -> Vec<KeyRow> {
 
 /// "This PC, version 0.1.0, listening on port 47800."
 pub fn diagnostics_header(snapshot: &Snapshot, os: &str) -> String {
-    format!(
-        "This {}, version {}, listening on port {}.",
-        device_kind(os),
-        snapshot.device.app_version,
-        snapshot.device.listen.port()
+    tr!(
+        "This {kind}, version {version}, listening on port {port}.",
+        kind = device_kind(os),
+        version = snapshot.device.app_version,
+        port = snapshot.device.listen.port()
     )
 }
 
@@ -3244,9 +3522,9 @@ pub enum Status {
 impl Status {
     pub fn word(self) -> &'static str {
         match self {
-            Status::Ok => "Ready",
-            Status::Missing => "Not ready",
-            Status::Off => "Off",
+            Status::Ok => tr!("Ready"),
+            Status::Missing => tr!("Not ready"),
+            Status::Off => tr!("Off"),
         }
     }
 }
@@ -3256,6 +3534,8 @@ pub struct AbilityRow {
     pub title: String,
     pub status: Status,
     pub reason: String,
+    /// The reason says no more than the status: "Running".
+    pub repeats: bool,
 }
 
 pub fn ability_rows(snapshot: &Snapshot, os: &str) -> Vec<AbilityRow> {
@@ -3265,69 +3545,86 @@ pub fn ability_rows(snapshot: &Snapshot, os: &str) -> Vec<AbilityRow> {
         title: title.into(),
         status,
         reason: reason.into(),
+        repeats: false,
     };
-    let not_running = "On in Settings, but not running";
+    let runs_or = |runs: bool, title: &str, status, reason: &str| match runs {
+        true => AbilityRow {
+            repeats: true,
+            ..row(title, Status::Ok, tr!("Running"))
+        },
+        false => row(title, status, reason),
+    };
+    let not_running = tr!("On in Settings, but not running");
+    let not_available = tr!("Not available on this device");
     let mut rows = vec![
-        match (r.capture, set.kvm) {
-            (true, _) => row("Capture keyboard and mouse", Status::Ok, "Running"),
-            (false, true) => row("Capture keyboard and mouse", Status::Missing, not_running),
-            (false, false) => row(
-                "Capture keyboard and mouse",
+        match set.kvm {
+            true => runs_or(
+                r.capture,
+                tr!("Capture keyboard and mouse"),
+                Status::Missing,
+                not_running,
+            ),
+            false => runs_or(
+                r.capture,
+                tr!("Capture keyboard and mouse"),
                 Status::Off,
-                &format!("Off: turn on \u{201c}{CAPTURE_SETTING}\u{201d} in Settings"),
+                tr!(
+                    "Off: turn on \u{201c}Control other devices from this keyboard and \
+                     mouse\u{201d} in Settings"
+                ),
             ),
         },
         {
-            let title = format!("Let peers control this {kind}");
+            let title = tr!("Let peers control this {kind}", kind);
             match (r.inject, set.inject) {
-                (true, _) => row(&title, Status::Ok, "Running, for peers allowed to control"),
+                (true, _) => row(
+                    &title,
+                    Status::Ok,
+                    tr!("Running, for peers allowed to control"),
+                ),
                 (false, true) => row(&title, Status::Missing, not_running),
                 (false, false) => row(
                     &title,
                     Status::Off,
-                    &format!("Off: \u{201c}Never let peers control this {kind}\u{201d} is on"),
+                    &tr!(
+                        "Off: \u{201c}Never let peers control this {kind}\u{201d} is on",
+                        kind
+                    ),
                 ),
             }
         },
-        if r.display_viewer {
-            row("Show displays of peers", Status::Ok, "Running")
-        } else {
-            row(
-                "Show displays of peers",
-                Status::Missing,
-                "Not available on this device",
-            )
-        },
-        {
-            let title = format!("Stream this {kind}'s screens");
-            if r.display_host {
-                row(&title, Status::Ok, "Running")
-            } else {
-                row(&title, Status::Missing, "Not available on this device")
-            }
-        },
-        if r.clipboard {
-            row("Share the clipboard", Status::Ok, "Running")
-        } else {
-            row(
-                "Share the clipboard",
-                Status::Missing,
-                "No clipboard access on this device",
-            )
-        },
-        if r.audio {
-            row("Play and send sound", Status::Ok, "Running")
-        } else {
-            row(
-                "Play and send sound",
-                Status::Missing,
-                "Not available on this device",
-            )
-        },
+        runs_or(
+            r.display_viewer,
+            tr!("Show displays of peers"),
+            Status::Missing,
+            not_available,
+        ),
+        runs_or(
+            r.display_host,
+            &tr!("Stream this {kind}'s screens", kind),
+            Status::Missing,
+            not_available,
+        ),
+        runs_or(
+            r.clipboard,
+            tr!("Share the clipboard"),
+            Status::Missing,
+            tr!("No clipboard access on this device"),
+        ),
+        runs_or(
+            r.audio,
+            tr!("Play and send sound"),
+            Status::Missing,
+            not_available,
+        ),
         match (r.discovery, set.discovery) {
-            (true, _) => row("Find devices", Status::Ok, "mDNS on the local network"),
-            (false, true) => row("Find devices", Status::Missing, not_running),
-            (false, false) => row("Find devices", Status::Off, "Off in Settings"),
+            (true, _) => row(
+                tr!("Find devices"),
+                Status::Ok,
+                tr!("mDNS on the local network"),
+            ),
+            (false, true) => row(tr!("Find devices"), Status::Missing, not_running),
+            (false, false) => row(tr!("Find devices"), Status::Off, tr!("Off in Settings")),
         },
     ];
     // Empty from a service that predates it.
@@ -3339,19 +3636,21 @@ pub fn ability_rows(snapshot: &Snapshot, os: &str) -> Vec<AbilityRow> {
         } else {
             Status::Ok
         };
-        let reason = if file { capitalized(key) } else { key.into() };
-        rows.push(row("Identity key", status, &reason));
+        let reason = i18n::service(key);
+        let reason = if file { capitalized(&reason) } else { reason };
+        rows.push(row(tr!("Identity key"), status, &reason));
     }
     for p in &snapshot.permissions {
         let (status, word) = if p.granted {
-            (Status::Ok, "Granted")
+            (Status::Ok, tr!("Granted"))
         } else {
-            (Status::Missing, "Not granted")
+            (Status::Missing, tr!("Not granted"))
         };
+        let needed = tr!("needed for {why}", why = i18n::service(&p.needed_for));
         rows.push(row(
-            &p.name,
+            &i18n::service(&p.name),
             status,
-            &format!("{word} · needed for {}", p.needed_for),
+            &format!("{word} · {needed}"),
         ));
     }
     rows
@@ -3377,10 +3676,10 @@ impl LineFilter {
 
     pub fn title(self) -> &'static str {
         match self {
-            LineFilter::All => "All",
-            LineFilter::Control => "Control",
-            LineFilter::Displays => "Displays",
-            LineFilter::Network => "Network",
+            LineFilter::All => tr!("events|All"),
+            LineFilter::Control => tr!("events|Control"),
+            LineFilter::Displays => tr!("events|Displays"),
+            LineFilter::Network => tr!("events|Network"),
         }
     }
 
@@ -3409,43 +3708,23 @@ pub fn clock(time_ms: u64, tz: &TimeZone) -> String {
     }
 }
 
-/// The permission to send files to this device, also those of a copy.
-const SEND_FILES_HERE: &str = "Send files here";
-
 /// The button of the device card and the tray item that send files.
-pub const SEND_FILE: &str = "Send a file…";
-
-/// `1.2 GB`, in units of 1000 as the Settings page counts GB.
-pub fn size_text(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
-    if bytes < 1000 {
-        return format!("{bytes} B");
-    }
-    let mut value = bytes as f64 / 1000.0;
-    let mut unit = 0;
-    while value >= 1000.0 && unit < UNITS.len() - 1 {
-        value /= 1000.0;
-        unit += 1;
-    }
-    match value < 10.0 {
-        true => format!("{value:.1} {}", UNITS[unit]),
-        false => format!("{value:.0} {}", UNITS[unit]),
-    }
-}
+pub const SEND_FILE: &str = msg!("Send a file…");
 
 /// The free space a received file must leave, in whole GB as the settings
 /// name sizes: "2 GB".
 pub fn keep_free_text() -> String {
-    format!("{} GB", KEEP_FREE / 1_000_000_000)
+    tr!("{n} GB", n = KEEP_FREE / 1_000_000_000)
 }
 
 /// `1.2 of 3.4 GB`: the unit once when both have it.
 pub fn progress_text(done: u64, size: u64) -> String {
-    let (done, size) = (size_text(done), size_text(size));
-    match (done.rsplit_once(' '), size.rsplit_once(' ')) {
-        (Some((d, du)), Some((s, su))) if du == su => format!("{d} of {s} {su}"),
-        _ => format!("{done} of {size}"),
-    }
+    let (number, unit) = size_parts(done);
+    let done = match unit == size_parts(size).1 {
+        true => number,
+        false => size_text(done),
+    };
+    tr!("{done} of {size}", done, size = size_text(size))
 }
 
 /// The last component of a folder: `Downloads`.
@@ -3458,17 +3737,17 @@ fn folder_name(folder: &Path) -> String {
 fn files_permission(snapshot: &Snapshot, peer: &PeerInfo) -> PermissionRow {
     let p = &peer.peer;
     let detail = match &snapshot.files_folder {
-        _ if !snapshot.files => "The background service cannot receive files".to_string(),
-        Some(folder) => format!(
-            "Saved in {} without asking, never opened. Up to {} GB each",
-            folder_name(folder),
-            snapshot.files_limit_gb
+        _ if !snapshot.files => tr!("The background service cannot receive files").to_string(),
+        Some(folder) => tr!(
+            "Saved in {folder} without asking, never opened. Up to {n} GB each",
+            folder = folder_name(folder),
+            n = snapshot.files_limit_gb
         ),
-        None => "No receiving folder: choose one in Settings".to_string(),
+        None => tr!("No receiving folder: choose one in Settings").to_string(),
     };
     PermissionRow {
         what: Capability::Files,
-        title: SEND_FILES_HERE.into(),
+        title: tr!("Send files here").into(),
         detail,
         on: p.allow_files,
         locked: !snapshot.files,
@@ -3476,16 +3755,16 @@ fn files_permission(snapshot: &Snapshot, peer: &PeerInfo) -> PermissionRow {
 }
 
 /// The permission `awake`.
-const STAY_AWAKE: &str = "Stay awake together";
+const STAY_AWAKE: &str = msg!("Stay awake together");
 
 /// Why "Wake" is off for `peer`, or `None` when it is on: also for one that is not connected,
 /// if its computer can be started over the network.
 pub fn wake_block(peer: &PeerInfo) -> Option<&'static str> {
     match &peer.session {
         None if peer.peer.wol_mac.is_some() => None,
-        None => Some("The device is offline"),
+        None => Some(tr!("The device is offline")),
         Some(s) if !wsf_core::protocol::awake_supported(s.protocol_minor) => {
-            Some("Its version cannot be woken")
+            Some(tr!("Its version cannot be woken"))
         }
         Some(_) => None,
     }
@@ -3495,10 +3774,10 @@ pub fn wake_block(peer: &PeerInfo) -> Option<&'static str> {
 pub fn send_file_block(snapshot: &Snapshot, peer: &PeerInfo) -> Option<String> {
     let session = peer.session.as_ref();
     Some(match session {
-        _ if !snapshot.files => "The background service cannot send files".into(),
-        None => "The device is offline".into(),
+        _ if !snapshot.files => tr!("The background service cannot send files").into(),
+        None => tr!("The device is offline").into(),
         Some(s) if !wsf_core::protocol::files_supported(s.protocol_minor) => {
-            "Its version cannot receive files".into()
+            tr!("Its version cannot receive files").into()
         }
         Some(_) => return None,
     })
@@ -3545,9 +3824,10 @@ impl Now {
         let (Some(at), Some(now)) = (local(at_ms).filter(|_| at_ms > 0), local(self.ms)) else {
             return String::new();
         };
-        let today = at.date() == now.date();
-        let format = if today { "%H:%M" } else { "%-d %b %Y" };
-        at.strftime(format).to_string()
+        match at.date() == now.date() {
+            true => at.strftime("%H:%M").to_string(),
+            false => date_text(at.day().into(), at.month() as usize, at.year().into()),
+        }
     }
 }
 
@@ -3601,16 +3881,14 @@ pub fn clips_in_progress(snapshot: &Snapshot, now: &Now) -> Vec<FileRow> {
     let ways =
         (snapshot.clips.iter().filter(long)).flat_map(|c| c.peers.iter().map(move |p| (c, p)));
     let row = |(c, way): (&ClipInfo, &ClipPeer)| {
-        let peer = peer_name(snapshot, &way.peer);
-        let what = match c.kind {
-            ClipKind::Files => files_title(c),
-            _ => "a copied image".into(),
-        };
+        let name = peer_name(snapshot, &way.peer);
+        let incoming = way.state == ClipState::Receiving;
         FileRow {
             key: format!("clip-{}-{}", c.id, way.peer),
-            title: match way.state {
-                ClipState::Receiving => format!("Receiving {what} from {peer}"),
-                _ => format!("Sending {what} to {peer}"),
+            title: match (c.kind, incoming) {
+                (ClipKind::Files, _) => on_its_way(&files_title(c), &name, incoming),
+                (_, true) => tr!("Receiving a copied image from {name}", name),
+                (_, false) => tr!("Sending a copied image to {name}", name),
             },
             detail: running_text(way.done, c.size, c.at_ms, now),
             when: String::new(),
@@ -3618,12 +3896,20 @@ pub fn clips_in_progress(snapshot: &Snapshot, now: &Now) -> Vec<FileRow> {
             progress: Some((way.done as f64 / c.size.max(1) as f64) as f32),
             cancel: Some(Command::CancelClip(c.id)),
             reveal: None,
-            incoming: way.state == ClipState::Receiving,
+            incoming,
         }
     };
     ways.filter(|(_, way)| way.state.is_running())
         .map(row)
         .collect()
+}
+
+/// "Receiving holiday.mov from MacBook".
+fn on_its_way(file: &str, name: &str, incoming: bool) -> String {
+    match incoming {
+        true => tr!("Receiving {file} from {name}", file, name),
+        false => tr!("Sending {file} to {name}", file, name),
+    }
 }
 
 /// `a.pdf, b.txt and 3 more`.
@@ -3632,11 +3918,15 @@ fn files_title(clip: &ClipInfo) -> String {
         .map(|name| short_name(name, SHORT_NAME))
         .collect();
     let more = (clip.count as usize).saturating_sub(names.len());
-    match (names.as_slice(), more) {
-        ([], _) => format!("{} files", clip.count),
-        (_, 1..) => format!("{} and {more} more", names.join(", ")),
-        ([one], _) => one.clone(),
-        ([first @ .., last], _) => format!("{} and {last}", first.join(", ")),
+    match (names.is_empty(), more) {
+        (true, _) => trn!("1 file", "{n} files", n = clip.count),
+        (false, 1..) => trn!(
+            "{names} and 1 more",
+            "{names} and {n} more",
+            n = more,
+            names = names.join(tr!("list|, "))
+        ),
+        (false, 0) => i18n::list(&names),
     }
 }
 
@@ -3665,75 +3955,80 @@ pub fn clip_rows(snapshot: &Snapshot, now: &Now, os: &str) -> Vec<ClipRow> {
 fn clip_row(s: &Snapshot, c: &ClipInfo, now: &Now, os: &str) -> ClipRow {
     let mut parts = Vec::new();
     let mut problems: Vec<String> = (c.problem.iter())
-        .map(|why| format!("Not shared: {}", problem_text(c.kind, *why, os)))
+        .map(|why| tr!("Not shared: {why}", why = problem_text(c.kind, *why, os)))
         .collect();
     if c.kind == ClipKind::FormattedText {
-        parts.push("Formatted text".to_string());
+        parts.push(tr!("Formatted text").to_string());
     }
     if c.kind == ClipKind::Files {
         parts.push(size_text(c.size));
     }
     if c.from.is_none() {
-        parts.push("Copied here".into());
+        parts.push(tr!("Copied here").into());
     }
     let mut sent = Vec::new();
     for way in &c.peers {
-        let peer = peer_name(s, &way.peer);
-        let percent = percent(way.done, c.size);
+        let name = peer_name(s, &way.peer);
+        let n = percent(way.done, c.size);
         match (c.from, way.state) {
-            (Some(_), ClipState::Pasted) => parts.push(format!("From {peer}")),
-            (Some(_), ClipState::Kept) => parts.push(format!(
-                "From {peer}, not on the clipboard: a newer copy was there"
+            (Some(_), ClipState::Pasted) => parts.push(tr!("From {name}", name)),
+            (Some(_), ClipState::Kept) => parts.push(tr!(
+                "From {name}, not on the clipboard: a newer copy was there",
+                name
             )),
             (Some(_), ClipState::Failed(why)) => {
-                parts.push(format!("From {peer}"));
-                problems.push(format!("Did not arrive: {}", problem_text(c.kind, why, os)));
+                parts.push(tr!("From {name}", name));
+                let why = problem_text(c.kind, why, os);
+                problems.push(tr!("Did not arrive: {why}", why));
             }
             (Some(_), ClipState::Cancelled { .. }) => {
-                parts.push(format!("From {peer}, cancelled"));
+                parts.push(tr!("From {name}, cancelled", name));
             }
-            (Some(_), _) => parts.push(format!("Arriving from {peer}: {percent}%")),
-            (None, ClipState::Pasted) => sent.push(peer),
-            (None, ClipState::Sent) => parts.push(format!("Sent to {peer} as plain text")),
-            (None, ClipState::Kept) => parts.push(format!(
-                "Sent to {peer}, not on its clipboard: a newer copy was there"
+            (Some(_), _) => parts.push(tr!("Arriving from {name}: {n}%", name, n)),
+            (None, ClipState::Pasted) => sent.push(name),
+            (None, ClipState::Sent) => parts.push(tr!("Sent to {name} as plain text", name)),
+            (None, ClipState::Kept) => parts.push(tr!(
+                "Sent to {name}, not on its clipboard: a newer copy was there",
+                name
             )),
             (None, ClipState::Replaced) => {
-                parts.push(format!("Not sent to {peer}: a newer copy came"));
+                parts.push(tr!("Not sent to {name}: a newer copy came", name));
             }
             (None, ClipState::Cancelled { .. }) => {
-                parts.push(format!("Not sent to {peer}: cancelled"));
+                parts.push(tr!("Not sent to {name}: cancelled", name));
             }
+            (None, ClipState::Failed(ClipProblem::FilesNotAllowed)) => problems.push(tr!(
+                "Not sent to {name}: on {name}, turn on \u{201c}Send files here\u{201d} for {me}",
+                name,
+                me = s.device.name
+            )),
             (None, ClipState::Failed(why)) => {
-                let why = match why {
-                    ClipProblem::FilesNotAllowed => format!(
-                        "on {peer}, turn on \u{201c}{SEND_FILES_HERE}\u{201d} for {}",
-                        s.device.name
-                    ),
-                    why => problem_text(c.kind, why, os),
-                };
-                problems.push(format!("Not sent to {peer}: {why}"));
+                let why = problem_text(c.kind, why, os);
+                problems.push(tr!("Not sent to {name}: {why}", name, why));
             }
-            (None, _) => parts.push(format!("Sending to {peer}: {percent}%")),
+            (None, _) => parts.push(tr!("Sending to {name}: {n}%", name, n)),
         }
     }
     if !sent.is_empty() {
-        parts.push(format!("Sent to {}", sent.join(", ")));
+        let names = sent.join(tr!("list|, "));
+        parts.push(tr!("Sent to {names}", names));
     }
     if c.from.is_none() && c.peers.is_empty() && c.problem.is_none() {
-        parts.push("Sent to no device".into());
+        parts.push(tr!("Sent to no device").into());
     }
     ClipRow {
         id: c.id,
         kind: c.kind,
         title: match c.kind {
             ClipKind::Files => files_title(c),
-            ClipKind::Image if c.width > 0 => {
-                let size = size_text(c.size);
-                format!("Image, {} \u{d7} {}, {size}", c.width, c.height)
-            }
-            ClipKind::Image => "Image".into(),
-            _ if c.preview.is_empty() => "Text".into(),
+            ClipKind::Image if c.width > 0 => tr!(
+                "Image, {width} \u{d7} {height}, {size}",
+                width = c.width,
+                height = c.height,
+                size = size_text(c.size)
+            ),
+            ClipKind::Image => tr!("Image").into(),
+            _ if c.preview.is_empty() => tr!("Text").into(),
             _ => c.preview.clone(),
         },
         detail: parts.join(" · "),
@@ -3747,31 +4042,37 @@ fn clip_row(s: &Snapshot, c: &ClipInfo, now: &Now, os: &str) -> ClipRow {
 fn problem_text(kind: ClipKind, why: ClipProblem, os: &str) -> String {
     match why {
         ClipProblem::TooLarge => match kind {
-            ClipKind::Text | ClipKind::FormattedText => "longer than 1 MB of text".into(),
-            ClipKind::Image => "larger than 64 MB or 64 megapixels".into(),
-            ClipKind::Files => format!(
-                "more than {} together. \u{201c}{SEND_FILE}\u{201d} sends larger ones",
-                size_text(MAX_CLIP_BYTES)
+            ClipKind::Text | ClipKind::FormattedText => tr!("longer than 1 MB of text").into(),
+            ClipKind::Image => tr!("larger than 64 MB or 64 megapixels").into(),
+            ClipKind::Files => tr!(
+                "more than {size} together. \u{201c}Send a file…\u{201d} sends larger ones",
+                size = size_text(MAX_CLIP_BYTES)
             ),
         },
-        ClipProblem::TooMany => format!("more than {MAX_CLIP_FILES} files"),
-        ClipProblem::Folder => "folders are not shared".into(),
-        ClipProblem::Unreadable if os == "macos" => "a file could not be read. macOS may keep \
-             the background service out of Desktop, Documents and Downloads"
-            .into(),
-        ClipProblem::Unreadable => "a file could not be read".into(),
-        ClipProblem::NotAllowed => "the clipboard is not shared with it any more".into(),
-        ClipProblem::FilesNotAllowed => "files are not allowed".into(),
-        ClipProblem::OlderVersion => "its version shares only text".into(),
+        ClipProblem::TooMany => trn!(
+            "more than 1 file",
+            "more than {n} files",
+            n = MAX_CLIP_FILES
+        ),
+        ClipProblem::Folder => tr!("folders are not shared").into(),
+        ClipProblem::Unreadable if os == "macos" => tr!(
+            "a file could not be read. macOS may keep the background service out of Desktop, \
+             Documents and Downloads"
+        )
+        .into(),
+        ClipProblem::Unreadable => tr!("a file could not be read").into(),
+        ClipProblem::NotAllowed => tr!("the clipboard is not shared with it any more").into(),
+        ClipProblem::FilesNotAllowed => tr!("files are not allowed").into(),
+        ClipProblem::OlderVersion => tr!("its version shares only text").into(),
         ClipProblem::DiskFull => {
-            format!("less than {} would stay free", keep_free_text())
+            tr!("less than {size} would stay free", size = keep_free_text())
         }
-        ClipProblem::Stalled => "nothing moved for 30 seconds".into(),
-        ClipProblem::Invalid | ClipProblem::WrongSize => "the content was damaged".into(),
-        ClipProblem::WriteFailed => "it could not be put on the clipboard".into(),
-        ClipProblem::Disconnected => "the connection ended".into(),
-        ClipProblem::Shutdown => "the background service stopped".into(),
-        ClipProblem::Failed => "it failed".into(),
+        ClipProblem::Stalled => tr!("nothing moved for 30 seconds").into(),
+        ClipProblem::Invalid | ClipProblem::WrongSize => tr!("the content was damaged").into(),
+        ClipProblem::WriteFailed => tr!("it could not be put on the clipboard").into(),
+        ClipProblem::Disconnected => tr!("the connection ended").into(),
+        ClipProblem::Shutdown => tr!("the background service stopped").into(),
+        ClipProblem::Failed => tr!("it failed").into(),
     }
 }
 
@@ -3780,14 +4081,20 @@ pub fn sharing_text(snapshot: &Snapshot, os: &str) -> String {
     let shared = snapshot.peers.iter().filter(|p| p.clipboard_shared);
     let names: Vec<&str> = shared.map(|p| p.peer.name.as_str()).collect();
     if !names.is_empty() {
-        return format!("Shared now with {}.", names.join(", "));
+        let names = names.join(tr!("list|, "));
+        return tr!("Shared now with {names}.", names);
     }
     if !snapshot.running.clipboard {
-        return format!("This {} cannot share its clipboard.", device_kind(os));
+        return tr!(
+            "This {kind} cannot share its clipboard.",
+            kind = device_kind(os)
+        );
     }
-    "No device shares the clipboard now. On the Devices page, turn on \u{201c}Share the \
-     clipboard\u{201d} on both devices."
-        .into()
+    tr!(
+        "No device shares the clipboard now. On the Devices page, turn on \u{201c}Share the \
+         clipboard\u{201d} on both devices."
+    )
+    .into()
 }
 
 fn percent(done: u64, size: u64) -> u64 {
@@ -3813,26 +4120,29 @@ fn running_text(done: u64, size: u64, since_ms: u64, now: &Now) -> String {
     }
     let left = u128::from(size.saturating_sub(done)) / speed;
     let speed = size_text(u64::try_from(speed).unwrap_or(u64::MAX));
-    format!("{text} · {speed}/s · {} left", duration_text(left))
+    format!(
+        "{text} · {} · {}",
+        tr!("{size}/s", size = speed),
+        tr!("{time} left", time = duration_text(left))
+    )
 }
 
 /// `40 s`, `3 min`, `1 h 20 min`.
 fn duration_text(secs: u128) -> String {
     let minutes = secs.div_ceil(60);
     match secs {
-        0..60 => format!("{secs} s"),
-        60..3600 => format!("{minutes} min"),
-        _ => format!("{} h {} min", minutes / 60, minutes % 60),
+        0..60 => tr!("{n} s", n = secs),
+        60..3600 => tr!("{n} min", n = minutes),
+        _ => tr!("{hours} h {n} min", hours = minutes / 60, n = minutes % 60),
     }
 }
 
 fn file_row(s: &Snapshot, t: &TransferInfo, now: &Now, os: &str) -> FileRow {
-    let peer = peer_name(s, &t.peer);
-    let (name, outgoing) = (&t.name, t.direction == Direction::Outgoing);
+    let name = &peer_name(s, &t.peer);
+    let (file, outgoing) = (&t.name, t.direction == Direction::Outgoing);
     let saved = t.file.as_deref();
-    let saved_name = saved.map(folder_name).unwrap_or_else(|| name.clone());
-    let in_folder = saved.and_then(Path::parent).map(folder_name);
-    let in_folder = in_folder.unwrap_or_else(|| "the receiving folder".into());
+    let saved_name = saved.map(folder_name).unwrap_or_else(|| file.clone());
+    let folder = saved.and_then(Path::parent).map(folder_name);
     let mut row = FileRow {
         key: format!("file-{}", t.id),
         title: String::new(),
@@ -3847,22 +4157,28 @@ fn file_row(s: &Snapshot, t: &TransferInfo, now: &Now, os: &str) -> FileRow {
         reveal: None,
         incoming: !outgoing,
     };
-    let gone = if outgoing {
-        format!("was not sent to {peer}")
-    } else {
-        format!("was not received from {peer}")
+    let gone = || match outgoing {
+        true => tr!("{file} was not sent to {name}", file, name),
+        false => tr!("{file} was not received from {name}", file, name),
     };
     match t.state {
         TransferState::Running => {
-            row.title = match outgoing {
-                true => format!("Sending {name} to {peer}"),
-                false => format!("Receiving {name} from {peer}"),
-            };
-            let done = running_text(t.done, t.size, t.at_ms, now);
-            row.detail = match outgoing {
-                true => done,
-                false => format!("{done} · saved as {saved_name} in {in_folder} when complete"),
-            };
+            row.title = on_its_way(file, name, !outgoing);
+            row.detail = running_text(t.done, t.size, t.at_ms, now);
+            if !outgoing {
+                row.detail.push_str(" · ");
+                row.detail.push_str(&match folder {
+                    Some(folder) => tr!(
+                        "saved as {file} in {folder} when complete",
+                        file = saved_name,
+                        folder
+                    ),
+                    None => tr!(
+                        "saved as {file} in the receiving folder when complete",
+                        file = saved_name
+                    ),
+                });
+            }
             row.progress = Some(match t.size {
                 0 => 0.0,
                 size => (t.done.min(size) as f64 / size as f64) as f32,
@@ -3870,48 +4186,52 @@ fn file_row(s: &Snapshot, t: &TransferInfo, now: &Now, os: &str) -> FileRow {
             row.cancel = Some(Command::CancelTransfer(t.id));
         }
         TransferState::Waiting => {
-            row.title = format!("Sending {name} to {peer}");
-            row.detail = "Waiting: one file at a time to each device".into();
+            row.title = on_its_way(file, name, false);
+            row.detail = tr!("Waiting: one file at a time to each device").into();
             row.cancel = Some(Command::CancelTransfer(t.id));
         }
         TransferState::Saved => {
-            row.title = format!("Received {name} from {peer}");
-            let leaf = wsf_core::files::leaf_name(name);
-            row.detail = if saved_name == *name {
-                format!("Saved in {in_folder}")
-            } else if saved_name == leaf {
-                format!("Saved in {in_folder} as {saved_name}")
-            } else {
-                format!("Saved as {saved_name}: a file named {leaf} was already there")
+            row.title = tr!("Received {file} from {name}", file, name);
+            let leaf = wsf_core::files::leaf_name(file);
+            row.detail = match folder {
+                _ if saved_name != *file && saved_name != leaf => tr!(
+                    "Saved as {file}: a file named {taken} was already there",
+                    file = saved_name,
+                    taken = leaf
+                ),
+                Some(folder) if saved_name == *file => tr!("Saved in {folder}", folder),
+                Some(folder) => tr!("Saved in {folder} as {file}", folder, file = saved_name),
+                None if saved_name == *file => tr!("Saved in the receiving folder").into(),
+                None => tr!("Saved in the receiving folder as {file}", file = saved_name),
             };
             row.reveal = saved.map(Path::to_path_buf);
         }
         TransferState::Sent => {
-            row.title = format!("Sent {name} to {peer}");
-            row.detail = format!("Saved on {peer}, in its receiving folder");
+            row.title = tr!("Sent {file} to {name}", file, name);
+            row.detail = tr!("Saved on {name}, in its receiving folder", name);
         }
         TransferState::Cancelled { by_peer } => {
-            row.title = format!("{name} was cancelled");
-            let by = match by_peer {
-                true => format!("Cancelled on {peer}"),
-                false => "Cancelled here".into(),
-            };
-            row.detail = match outgoing {
-                true => by,
-                false => format!("{by}; the partial file was deleted"),
+            row.title = tr!("{file} was cancelled", file);
+            row.detail = match (by_peer, outgoing) {
+                (true, true) => tr!("Cancelled on {name}", name),
+                (true, false) => {
+                    tr!("Cancelled on {name}; the partial file was deleted", name)
+                }
+                (false, true) => tr!("Cancelled here").into(),
+                (false, false) => tr!("Cancelled here; the partial file was deleted").into(),
             };
         }
         TransferState::Refused(why) => {
-            row.title = format!("{name} {gone}");
-            row.detail = refusal_text(s, why, outgoing, &peer, os, t.detail.as_deref());
+            row.title = gone();
+            row.detail = refusal_text(s, why, outgoing, name, os, t.detail.as_deref());
             row.warn = true;
         }
         TransferState::Failed(why) => {
-            row.title = format!("{name} {gone}");
-            let text = failure_text(why, outgoing, &peer, t.detail.as_deref());
+            row.title = gone();
+            let why = failure_text(why, outgoing, name, t.detail.as_deref());
             row.detail = match outgoing {
-                true => text,
-                false => format!("{text}; the partial file was deleted"),
+                true => why,
+                false => tr!("{why}; the partial file was deleted", why),
             };
             row.warn = true;
         }
@@ -3925,70 +4245,78 @@ fn refusal_text(
     s: &Snapshot,
     why: Problem,
     outgoing: bool,
-    peer: &str,
+    name: &str,
     os: &str,
     detail: Option<&str>,
 ) -> String {
     let kind = device_kind(os);
-    let free = keep_free_text();
+    let size = keep_free_text();
     if outgoing {
-        let me = &s.device.name;
         return match why {
-            Problem::NotAllowed => format!("Not allowed: on {peer}, allow {me} to send files"),
-            Problem::TooLarge => format!("Larger than {peer} takes"),
-            Problem::DiskFull => format!("{peer} would have less than {free} free"),
-            Problem::Busy => format!("{peer} is receiving other files; send it again later"),
-            Problem::NoFolder => format!("{peer} has no receiving folder"),
-            Problem::NameTaken => format!("Every name like it is taken on {peer}"),
-            Problem::Invalid => "Its name is too long".into(),
-            Problem::OlderVersion => format!("{peer}'s version cannot receive files"),
-            _ => format!("{peer} could not take it"),
+            Problem::NotAllowed => tr!(
+                "Not allowed: on {name}, allow {me} to send files",
+                name,
+                me = s.device.name
+            ),
+            Problem::TooLarge => tr!("Larger than {name} takes", name),
+            Problem::DiskFull => tr!("{name} would have less than {size} free", name, size),
+            Problem::Busy => tr!("{name} is receiving other files; send it again later", name),
+            Problem::NoFolder => tr!("{name} has no receiving folder", name),
+            Problem::NameTaken => tr!("Every name like it is taken on {name}", name),
+            Problem::Invalid => tr!("Its name is too long").into(),
+            Problem::OlderVersion => tr!("{name}'s version cannot receive files", name),
+            _ => tr!("{name} could not take it", name),
         };
     }
     let text = match why {
-        Problem::NotAllowed => "Not allowed: \u{201c}Send files here\u{201d} is off".to_string(),
-        Problem::TooLarge => format!(
-            "Larger than the {} GB this {kind} takes (Settings)",
-            s.files_limit_gb
+        Problem::NotAllowed => {
+            tr!("Not allowed: \u{201c}Send files here\u{201d} is off").to_string()
+        }
+        Problem::TooLarge => tr!(
+            "Larger than the {n} GB this {kind} takes (Settings)",
+            n = s.files_limit_gb,
+            kind
         ),
-        Problem::DiskFull => format!("It would leave less than {free} free here"),
-        Problem::Busy => "Another file was arriving".into(),
-        Problem::NoFolder => "No receiving folder (Settings)".into(),
-        Problem::NameTaken => "Every name like it is taken in the receiving folder".into(),
-        Problem::Invalid => "Its name was too long".into(),
-        _ => "It could not be saved".into(),
+        Problem::DiskFull => tr!("It would leave less than {size} free here", size),
+        Problem::Busy => tr!("Another file was arriving").into(),
+        Problem::NoFolder => tr!("No receiving folder (Settings)").into(),
+        Problem::NameTaken => tr!("Every name like it is taken in the receiving folder").into(),
+        Problem::Invalid => tr!("Its name was too long").into(),
+        _ => tr!("It could not be saved").into(),
     };
+    with_detail(text, detail)
+}
+
+/// What went wrong and, after a colon, what the service adds to it.
+fn with_detail(text: String, detail: Option<&str>) -> String {
     match detail {
-        Some(detail) => format!("{text}: {detail}"),
+        Some(detail) => i18n::labeled(&text, &i18n::service(detail)),
         None => text,
     }
 }
 
 /// Why a running transfer failed, on either end.
-fn failure_text(why: Problem, outgoing: bool, peer: &str, detail: Option<&str>) -> String {
+fn failure_text(why: Problem, outgoing: bool, name: &str, detail: Option<&str>) -> String {
     let text = match why {
-        Problem::NotAllowed if outgoing => format!("{peer} withdrew the permission"),
-        Problem::NotAllowed => "\u{201c}Send files here\u{201d} was turned off".into(),
-        Problem::Stalled => "Nothing moved for 30 seconds".into(),
+        Problem::NotAllowed if outgoing => tr!("{name} withdrew the permission", name),
+        Problem::NotAllowed => tr!("\u{201c}Send files here\u{201d} was turned off").into(),
+        Problem::Stalled => tr!("Nothing moved for 30 seconds").into(),
         Problem::WrongSize if outgoing => {
-            format!("{peer} got more or fewer bytes than announced")
+            tr!("{name} got more or fewer bytes than announced", name)
         }
-        Problem::WrongSize => format!("{peer} sent more or fewer bytes than it announced"),
-        Problem::WriteFailed if outgoing => format!("{peer} could not save it"),
-        Problem::WriteFailed => "It could not be written".into(),
-        Problem::ReadFailed if outgoing => "The file changed or could not be read".into(),
-        Problem::ReadFailed => format!("{peer} stopped sending it"),
-        Problem::OlderVersion => format!("{peer}'s version cannot receive files"),
-        Problem::NotConnected => format!("{peer} was not connected"),
-        Problem::Disconnected => "The connection ended".into(),
-        Problem::Unpaired => "Unpaired".into(),
-        Problem::Shutdown => "The background service stopped".into(),
-        _ => "It failed".into(),
+        Problem::WrongSize => tr!("{name} sent more or fewer bytes than it announced", name),
+        Problem::WriteFailed if outgoing => tr!("{name} could not save it", name),
+        Problem::WriteFailed => tr!("It could not be written").into(),
+        Problem::ReadFailed if outgoing => tr!("The file changed or could not be read").into(),
+        Problem::ReadFailed => tr!("{name} stopped sending it", name),
+        Problem::OlderVersion => tr!("{name}'s version cannot receive files", name),
+        Problem::NotConnected => tr!("{name} was not connected", name),
+        Problem::Disconnected => tr!("The connection ended").into(),
+        Problem::Unpaired => tr!("Unpaired").into(),
+        Problem::Shutdown => tr!("The background service stopped").into(),
+        _ => tr!("It failed").into(),
     };
-    match detail {
-        Some(detail) => format!("{text}: {detail}"),
-        None => text,
-    }
+    with_detail(text, detail)
 }
 
 /// Which devices "Send a file…" of the Clipboard page can send to: the label
@@ -3999,17 +4327,21 @@ pub fn send_targets(snapshot: &Snapshot) -> Result<Vec<(DeviceId, String)>, Stri
         .filter(|p| send_file_block(snapshot, p).is_none())
         .collect();
     match (can.as_slice(), paired.as_slice()) {
-        ([], []) => Err("To send files, pair a device on the Devices page.".into()),
+        ([], []) => Err(tr!("To send files, pair a device on the Devices page.").into()),
         ([], [only]) => {
             let why = send_file_block(snapshot, only).unwrap_or_default();
-            Err(format!("Cannot send to {} now. {why}.", only.peer.name))
+            Err(format!(
+                "{} {}",
+                tr!("Cannot send to {name} now.", name = only.peer.name),
+                tr!("{why}.", why)
+            ))
         }
-        ([], _) => Err("No paired device can receive a file now.".into()),
-        ([only], _) => Ok(vec![(only.peer.id, SEND_FILE.into())]),
+        ([], _) => Err(tr!("No paired device can receive a file now.").into()),
+        ([only], _) => Ok(vec![(only.peer.id, i18n::text(SEND_FILE).into())]),
         (many, _) => {
             let label = |p: &&&PeerInfo| {
                 let name = short_name(&p.peer.name, SHORT_NAME);
-                (p.peer.id, format!("Send a file to {name}…"))
+                (p.peer.id, tr!("Send a file to {name}…", name))
             };
             Ok(many.iter().map(label).collect())
         }
@@ -4131,7 +4463,7 @@ impl SentFiles {
     /// The message about them, or `None` before the first snapshot that has
     /// them.
     pub fn notice(&self, s: &Snapshot, os: &str) -> Option<SendNotice> {
-        let peer = peer_name(s, &self.peer);
+        let name = peer_name(s, &self.peer);
         let count = self.files.len();
         let known = || self.files.iter().filter_map(|f| f.last.as_ref());
         let sent = known().filter(|t| t.state == TransferState::Sent).count();
@@ -4145,38 +4477,62 @@ impl SentFiles {
             file_row(s, t, &now, os).detail
         };
         let first = known().next()?;
-        let name = short_name(&first.name, SHORT_NAME);
+        let file = short_name(&first.name, SHORT_NAME);
         let (text, detail) = match first.state {
             _ if count > 1 && running => {
-                let text = format!("Sending {count} files to {peer}: {sent} of {count} sent");
+                let text = trn!(
+                    "Sending {n} file to {name}: {sent} of {n} sent",
+                    "Sending {n} files to {name}: {sent} of {n} sent",
+                    n = count,
+                    name,
+                    sent
+                );
                 (text, None)
             }
-            _ if count > 1 && sent == count => (format!("Sent {count} files to {peer}"), None),
+            _ if count > 1 && sent == count => {
+                let text = trn!(
+                    "Sent {n} file to {name}",
+                    "Sent {n} files to {name}",
+                    n = count,
+                    name
+                );
+                (text, None)
+            }
             _ if count > 1 => {
                 let mut lines: Vec<String> = known()
                     .filter(|t| t.state != TransferState::Sent)
-                    .map(|t| format!("{}: {}", short_name(&t.name, SHORT_NAME), why(t)))
+                    .map(|t| i18n::labeled(&short_name(&t.name, SHORT_NAME), &why(t)))
                     .collect();
                 let more = lines.len().saturating_sub(NOTICE_FILES);
                 if more > 0 {
                     lines.truncate(NOTICE_FILES);
-                    lines.push(format!("and {more} more"));
+                    lines.push(trn!("and 1 more", "and {n} more", n = more));
                 }
-                let text = format!("{sent} of {count} files were sent to {peer}");
+                let text = trn!(
+                    "{sent} of {n} file was sent to {name}",
+                    "{sent} of {n} files were sent to {name}",
+                    n = count,
+                    sent,
+                    name
+                );
                 (text, Some(lines.join("\n")))
             }
             TransferState::Running => {
-                let percent = percent(first.done, first.size);
-                (format!("Sending {name} to {peer}: {percent}%"), None)
+                let n = percent(first.done, first.size);
+                (tr!("Sending {file} to {name}: {n}%", file, name, n), None)
             }
-            TransferState::Waiting => {
-                let why = why(first).replacen("Waiting", "waits", 1);
-                (format!("{name} {why}"), None)
+            TransferState::Waiting => (
+                tr!("{file} waits: one file at a time to each device", file),
+                None,
+            ),
+            TransferState::Sent | TransferState::Saved => {
+                (tr!("Sent {file} to {name}", file, name), None)
             }
-            TransferState::Sent | TransferState::Saved => (format!("Sent {name} to {peer}"), None),
-            TransferState::Cancelled { .. } => (format!("{name} was cancelled"), Some(why(first))),
+            TransferState::Cancelled { .. } => {
+                (tr!("{file} was cancelled", file), Some(why(first)))
+            }
             TransferState::Refused(_) | TransferState::Failed(_) => {
-                (format!("{name} was not sent"), Some(why(first)))
+                (tr!("{file} was not sent", file), Some(why(first)))
             }
         };
         Some(SendNotice {
@@ -4257,21 +4613,17 @@ fn fit(name: &str, max: usize, width: impl Fn(char) -> usize) -> String {
 fn transfer_submenus(s: &Snapshot) -> Vec<MenuEntry> {
     let live = s.transfers.iter().filter(|t| !t.state.is_finished());
     live.map(|t| {
-        let peer = peer_name(s, &t.peer);
+        let name = peer_name(s, &t.peer);
+        let file = short_name(&t.name, SHORT_NAME);
         let label = match (t.direction, t.state) {
             (Direction::Outgoing, TransferState::Waiting) => {
-                format!("Waiting: {} to {peer}", short_name(&t.name, SHORT_NAME))
+                tr!("Waiting: {file} to {name}", file, name)
             }
-            (Direction::Outgoing, _) => {
-                format!("Sending {} to {peer}", short_name(&t.name, SHORT_NAME))
-            }
-            (Direction::Incoming, _) => {
-                format!("Receiving {} from {peer}", short_name(&t.name, SHORT_NAME))
-            }
+            (direction, _) => on_its_way(&file, &name, direction == Direction::Incoming),
         };
         MenuEntry::Submenu {
             label,
-            entries: vec![item("Cancel", run(Command::CancelTransfer(t.id)))],
+            entries: vec![item(tr!("Cancel"), run(Command::CancelTransfer(t.id)))],
         }
     })
     .collect()
@@ -4291,25 +4643,26 @@ pub fn tray_status(service: ServiceView<'_>) -> (String, bool) {
     let text = match running.as_slice() {
         [] => return (TITLE.into(), false),
         [t] => {
-            let verb = match t.direction {
-                Direction::Outgoing => "sending",
-                Direction::Incoming => "receiving",
+            let n = (t.done.min(t.size) * 100).checked_div(t.size).unwrap_or(0);
+            let with = |file: &str| {
+                let sending = match t.direction {
+                    Direction::Outgoing => tr!("sending {file}", file),
+                    Direction::Incoming => tr!("receiving {file}", file),
+                };
+                format!("{TITLE} · {sending} · {}", tr!("{n}%", n))
             };
-            let percent = (t.done.min(t.size) * 100).checked_div(t.size).unwrap_or(0);
-            let (before, after) = (format!("{TITLE} · {verb} "), format!(" · {percent}%"));
             // The name gets what the rest leaves of Windows' limit, counted
             // as Windows counts it: in UTF-16 units.
-            let units = |text: &str| text.encode_utf16().count();
-            let room = TOOLTIP_UNITS.saturating_sub(units(&before) + units(&after));
-            let name = fit(&t.name, room.min(SHORT_NAME), char::len_utf16);
-            format!("{before}{name}{after}")
+            let room = TOOLTIP_UNITS.saturating_sub(with("").encode_utf16().count());
+            with(&fit(&t.name, room.min(SHORT_NAME), char::len_utf16))
         }
         many => {
             let (done, size) = many
                 .iter()
                 .fold((0, 0), |(d, s), t| (d + t.done.min(t.size), s + t.size));
             let percent = (done * 100).checked_div(size).unwrap_or(0);
-            format!("{TITLE} · {} files · {percent}%", many.len())
+            let files = trn!("1 file", "{n} files", n = many.len());
+            format!("{TITLE} · {files} · {}", tr!("{n}%", n = percent))
         }
     };
     (text, true)
@@ -4322,25 +4675,25 @@ const TOOLTIP_UNITS: usize = 127;
 pub fn folder_detail(snapshot: &Snapshot) -> String {
     match &snapshot.files_folder {
         Some(folder) => folder.display().to_string(),
-        None => "No folder: every file is refused".into(),
+        None => tr!("No folder: every file is refused").into(),
     }
 }
 
-/// "Largest file a device may send": each choice, its label and whether it
-/// is the one in effect.
-pub fn limit_choices(snapshot: &Snapshot) -> Vec<(String, bool, Command)> {
+/// "Largest file a device may send": each choice in GB and whether it is the one
+/// in effect.
+pub fn limit_choices(snapshot: &Snapshot) -> Vec<(u32, bool, Command)> {
     let choice = |gb: u32| {
         let on = snapshot.files_limit_gb == gb;
-        (format!("{gb} GB"), on, Command::FilesLimit(gb))
+        (gb, on, Command::FilesLimit(gb))
     };
     LIMITS_GB.into_iter().map(choice).collect()
 }
 
 /// The text under "Largest file a device may send".
 pub fn limit_detail() -> String {
-    format!(
-        "Files are also refused when they would leave less than {} free",
-        keep_free_text()
+    tr!(
+        "Files are also refused when they would leave less than {size} free",
+        size = keep_free_text()
     )
 }
 
@@ -4353,6 +4706,7 @@ pub(crate) mod tests {
         AudioInfo, DeviceInfo, DisplayInfo, KeyMapInfo, OsPermission, PairingInfo, PeerScreens,
         Running, SessionView,
     };
+    use wsf_core::keymap;
     use wsf_core::protocol::ScreenInfo;
     use wsf_core::video::{DisplayMode, DisplayTarget};
 
@@ -5045,7 +5399,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             rows[1].failures,
-            ["its sound plays on the speakers: not paired with this device"]
+            ["Its sound plays on the speakers: not paired with this device"]
         );
         assert!(!rows[1].warn && rows[2].warn);
 
@@ -7178,17 +7532,8 @@ pub(crate) mod tests {
         let s = snapshot(Vec::new());
         assert_eq!(folder_detail(&s), "/home/user/Downloads");
         let choices = limit_choices(&s);
-        let labels: Vec<(&str, bool)> =
-            choices.iter().map(|(l, on, _)| (l.as_str(), *on)).collect();
-        assert_eq!(
-            labels,
-            [
-                ("1 GB", false),
-                ("4 GB", true),
-                ("16 GB", false),
-                ("64 GB", false)
-            ]
-        );
+        let labels: Vec<(u32, bool)> = choices.iter().map(|(gb, on, _)| (*gb, *on)).collect();
+        assert_eq!(labels, [(1, false), (4, true), (16, false), (64, false)]);
         assert_eq!(
             limit_detail(),
             "Files are also refused when they would leave less than 2 GB free"
@@ -7295,5 +7640,177 @@ pub(crate) mod tests {
         );
         let row = &file_rows(&s, &noon(), "windows")[0];
         assert_eq!(row.title, format!("Receiving {padded} from Mac"));
+    }
+
+    /// A device with something in every part of the app, in as many states as fit.
+    fn everything() -> Snapshot {
+        use TransferState::*;
+        use wsf_core::context::{ContextId, DeviceReport};
+        let mac = DeviceId([MAC; 32]);
+        let mut s = with_contexts();
+        let screens = [screen(0), screen(2560)];
+        s.running.audio = true;
+        s.running.clipboard = true;
+        s.settings.kvm = true;
+        s.ownership = OwnershipInfo::ControlledBy { peer: mac };
+        s.peers[0].placement = Some(Side::Left);
+        s.peers[0].clipboard_shared = true;
+        s.audio_capture = vec![AudioSource::Microphone];
+        s.audio = vec![
+            listener(MAC, AudioSource::System, "running"),
+            listener(
+                MAC,
+                AudioSource::Microphone,
+                "waiting (would make a loop: MacBook Pro hears this device's microphone)",
+            ),
+            AudioInfo {
+                role: AudioRole::Source,
+                ..listener(MAC, AudioSource::Microphone, "running")
+            },
+        ];
+        s.virtual_camera = VirtualCameraState::Ready;
+        s.displays = vec![
+            virtual_display(mac, screens[1]),
+            DisplayInfo {
+                target: DisplayTarget::Camera,
+                screen: None,
+                ..virtual_display(mac, screens[1])
+            },
+            DisplayInfo {
+                role: DisplayRole::Source,
+                target: DisplayTarget::Screen(screens[0]),
+                state: "waiting (not connected)".into(),
+                ..virtual_display(mac, screens[0])
+            },
+        ];
+        s.permissions = [true, false]
+            .map(|granted| OsPermission {
+                name: "Input Monitoring".into(),
+                granted,
+                needed_for: "being controlled by a peer".into(),
+            })
+            .into();
+        s.key_storage = "a file in the home (the default keyring is not saved to disk)".into();
+        s.desktop.place = Some("this device cannot place windows".into());
+        s.contexts[1].actions = vec![
+            Action::Launch {
+                program: "/bin/a".into(),
+                args: Vec::new(),
+            },
+            Action::Place {
+                program: "/bin/a".into(),
+                monitor: screens[0],
+                area: Area::Full,
+            },
+        ];
+        let item = |error: Option<&str>| ItemReport {
+            item: "key map for MacBook Pro".into(),
+            error: error.map(String::from),
+        };
+        s.context_report = Some(ContextReport {
+            id: ContextId([1; 16]),
+            name: "Work".into(),
+            op: ContextAction::Switch,
+            devices: [
+                DeviceOutcome::Done {
+                    items: vec![item(None), item(Some("not paired with this device"))],
+                },
+                DeviceOutcome::NotAllowed,
+            ]
+            .map(|outcome| DeviceReport {
+                device: mac,
+                name: "MacBook Pro".into(),
+                outcome,
+            })
+            .into(),
+        });
+        let failed = Failed(Problem::WriteFailed);
+        let states = [Running, Waiting, Saved, Sent, failed];
+        let ways = [Direction::Incoming, Direction::Outgoing];
+        s.transfers = (states.into_iter().enumerate())
+            .flat_map(|(i, state)| ways.map(|way| (i as u32, way, state)))
+            .map(|(id, way, state)| transfer(id, way, "holiday.mov", state))
+            .collect();
+        s.clips = vec![
+            clip(1, ClipKind::Image, Some(MAC), &[ClipState::Receiving]),
+            clip(2, ClipKind::Files, None, &[ClipState::Sending]),
+            clip(
+                3,
+                ClipKind::Text,
+                None,
+                &[ClipState::Failed(ClipProblem::Stalled)],
+            ),
+        ];
+        s
+    }
+
+    /// What the app does with a snapshot, without a word of what it says.
+    fn decisions(s: &Snapshot, os: &str) -> Vec<String> {
+        fn menu(entries: &[MenuEntry]) -> Vec<String> {
+            let entry = |e: &MenuEntry| match e {
+                MenuEntry::Item { action, .. } => format!("{action:?}"),
+                MenuEntry::Check {
+                    checked, action, ..
+                } => format!("{checked} {action:?}"),
+                MenuEntry::Submenu { entries, .. } => menu(entries).join(", "),
+                MenuEntry::Separator => "-".into(),
+            };
+            entries.iter().map(entry).collect()
+        }
+        macro_rules! of {
+            ($rows:expr, $row:ident => $($part:expr),+) => {
+                $rows.into_iter().map(|$row| format!("{:?}", ($($part,)+))).collect::<Vec<_>>()
+            };
+        }
+        let service = ServiceView::Connected(s);
+        let mut all = menu(&tray_menu(service, os));
+        all.push(tray_status(service).1.to_string());
+        for p in &s.peers {
+            let id = p.peer.id;
+            all.extend(of!(permission_rows(s, p, os), r => r.what, r.on, r.locked, r.toggle(id)));
+            all.extend(of!(activity_rows(s, p, os), r => r.kind, r.warn));
+            all.extend(of!([camera_row(s, p, os)], r => r.on, r.locked, r.running, r.toggle()));
+            all.extend(of!(heard_rows(s, p, os), r => r.permission.what, r.live));
+            all.extend(of!(monitor_actions(s, p), r => r.1));
+            all.extend(of!(placement_options(p), o => o.side, o.on, o.command));
+            all.extend(of!([p], p => send_file_block(s, p).is_some(), wake_block(p).is_some()));
+            all.extend(of!(preset_rows(s, id), r => r.on, r.toggle));
+        }
+        all.extend(
+            of!(sound_rows(s), r => r.on, r.locked, r.running, r.echo, &r.stats, r.toggle()),
+        );
+        for c in context_cards(s, os) {
+            all.extend(of!(&c.items, i => i.running, i.state.is_some()));
+            all.extend(of!(&c.clipboard, r => r.on, r.locked, &r.command));
+            all.extend(of!(&c.actions, a => a.cannot.is_some(), &a.remove));
+            all.extend(of!([&c], c => &c.id, c.active, c.state.is_some(), c.quiet.locked));
+        }
+        let report = context_report(s, os).map(|(_, rows)| rows);
+        all.extend(of!(report.unwrap(), r => r.warn, r.failures.len()));
+        let displays = shown_here(s).into_iter().chain(viewed_by_peers(s, os));
+        all.extend(of!(displays, d => d.running, d.stop, d.revoke));
+        all.extend(of!(ability_rows(s, os), r => r.status, r.repeats));
+        all.extend(of!(settings_rows(s, os), r => r.on, r.restart, r.toggle()));
+        let ways = file_rows(s, &noon(), os).into_iter();
+        let ways = ways.chain(clips_in_progress(s, &noon()));
+        all.extend(of!(ways, r => r.key, r.warn, r.progress, r.cancel, r.incoming));
+        all.extend(of!(clip_rows(s, &noon(), os), r => r.kind, r.problems.len(), r.copy));
+        all
+    }
+
+    /// In another language the app says something else and does the same: a
+    /// decision that looks at a shown text goes another way there.
+    #[test]
+    fn the_language_changes_words_and_no_decision() {
+        let s = everything();
+        for os in ["windows", "macos"] {
+            i18n::set(Some(i18n::Language::English));
+            let (words, english) = (sharing_text(&s, os), decisions(&s, os));
+            i18n::show_marked();
+            assert_ne!(sharing_text(&s, os), words);
+            assert_eq!(decisions(&s, os), english);
+        }
+        // For the next test, which can run on this thread.
+        i18n::set(None);
     }
 }

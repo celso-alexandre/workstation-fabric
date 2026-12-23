@@ -17,6 +17,9 @@ use wsf_core::control::{
 use wsf_platform::ipc::{self, ClientStream};
 use wsf_platform::{start_service, wsf_command};
 
+use crate::i18n;
+use crate::tr;
+
 /// How long a starting or restarting service may take to answer.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a service this app started may take while it runs: an OS key
@@ -209,7 +212,7 @@ async fn run(
                         Ended::Update => {
                             send(FromService::StoppedForUpdate(stopped(&home).await));
                             send(FromService::State(ServiceState::Stopped(
-                                "stopped for an update".into(),
+                                tr!("stopped for an update").into(),
                             )));
                         }
                         Ended::Lost(reason) => {
@@ -235,7 +238,7 @@ async fn run(
                         let _ = starting.wait();
                     }
                     send(FromService::State(ServiceState::Stopped(
-                        "the background service did not start".into(),
+                        tr!("the background service did not start").into(),
                     )));
                     next = Some(command);
                 }
@@ -262,8 +265,9 @@ async fn run(
                 if let Some(text) = mismatch.take()
                     && let Err(e) = stop_other_version(&home, &text).await
                 {
-                    send(FromService::State(ServiceState::Stopped(format!(
-                        "cannot stop the running service: {e}"
+                    send(FromService::State(ServiceState::Stopped(tr!(
+                        "cannot stop the running service: {why}",
+                        why = e
                     ))));
                     continue;
                 }
@@ -279,14 +283,15 @@ async fn run(
             }
             ToService::Run(line) => send(FromService::Reply {
                 line,
-                result: Err("the background service is not running".into()),
+                result: Err(tr!("the background service is not running").into()),
             }),
             ToService::Answer { .. } | ToService::Thumbnail(_) => {}
             ToService::Poll(on) => poll = on,
             ToService::NewIdentity => match new_identity(&home).await {
                 Ok(()) => connect = true,
-                Err(e) => send(FromService::State(ServiceState::Stopped(format!(
-                    "cannot make a new identity: {e}"
+                Err(e) => send(FromService::State(ServiceState::Stopped(tr!(
+                    "cannot make a new identity: {why}",
+                    why = i18n::service(&e)
                 )))),
             },
         }
@@ -305,7 +310,7 @@ async fn serve(
     let send = |msg| {
         let _ = events.try_send(msg);
     };
-    let lost = |e: wsf_core::Error| Ended::Lost(e.to_string());
+    let lost = |e: wsf_core::Error| Ended::Lost(i18n::service(&e.to_string()));
     if let Err(e) = client.request(Request::Subscribe).await {
         return lost(e);
     }
@@ -408,7 +413,7 @@ async fn connect_or_start(
             Ok(stream) => {
                 return Client::connect(stream).await.map_err(|e| match e {
                     wsf_core::Error::Service(text) => ConnectError::Mismatch(text),
-                    e => ConnectError::Other(e.to_string()),
+                    e => ConnectError::Other(i18n::service(&e.to_string())),
                 });
             }
             Err(e)
@@ -434,18 +439,21 @@ async fn connect_or_start(
                 if child.is_none() && !started && !home_locked(home) {
                     let started_now = wsf().and_then(|wsf| start_service(&wsf, home, &[]));
                     *child = Some(started_now.map_err(|e| {
-                        ConnectError::Other(format!("cannot start the background service: {e}"))
+                        ConnectError::Other(tr!(
+                            "cannot start the background service: {error}",
+                            error = e
+                        ))
                     })?);
                     started = true;
                 }
                 // Ours, or one an earlier call started and still waits for.
                 let limit = wait_limit(child.is_some());
                 if begun.elapsed() >= limit {
-                    return Err(ConnectError::Other(format!(
-                        "the background service did not answer within {} s; it may be waiting \
-                         for a permission dialog. See {}",
-                        limit.as_secs(),
-                        log.display()
+                    return Err(ConnectError::Other(tr!(
+                        "the background service did not answer within {n} s; it may be waiting \
+                         for a permission dialog. See {path}",
+                        n = limit.as_secs(),
+                        path = log.display()
                     )));
                 }
                 tokio::select! {
@@ -473,9 +481,10 @@ fn exit_error(status: ExitStatus, log: &Path) -> ConnectError {
         let line = crate::model::last_line(&text).unwrap_or_default();
         return ConnectError::KeyProblem(line.to_string());
     }
-    ConnectError::Other(format!(
-        "the background service stopped at its start ({status}); see {}",
-        log.display()
+    ConnectError::Other(tr!(
+        "the background service stopped at its start ({status}); see {path}",
+        status,
+        path = log.display()
     ))
 }
 
@@ -528,10 +537,10 @@ async fn wait_unlocked(home: &Path) {
 async fn stopped(home: &Path) -> Result<(), String> {
     wait_unlocked(home).await;
     if home_locked(home) {
-        Err(
+        Err(tr!(
             "the background service did not stop within 10 s; is `wsf run` running in a terminal?"
-                .into(),
         )
+        .into())
     } else {
         Ok(())
     }
@@ -568,7 +577,7 @@ async fn stop_other_version(home: &Path, refusal: &str) -> io::Result<()> {
         .nth(1)
         .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
         .and_then(|digits| digits.parse().ok())
-        .ok_or_else(|| io::Error::other("its protocol version is unknown"))?;
+        .ok_or_else(|| io::Error::other(tr!("its protocol version is unknown")))?;
     let mut stream = ipc::connect(home).await?;
     let lines = format!(
         "{{\"id\":1,\"req\":{{\"hello\":{{\"version\":{version}}}}}}}\n{{\"id\":2,\"req\":\"shutdown\"}}\n"

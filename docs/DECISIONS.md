@@ -3346,3 +3346,42 @@ left more than half of a 2560 px window empty, and no window could be narrower t
 
 Rejected: a wider limit, which moves the problem to the next larger screen; centering the
 pages, which leaves the space empty on both sides.
+
+## D91. The app in nine languages (2026-12-22)
+
+Decided on 2026-12-22: English, Portuguese (Brazil), Spanish (Latin America), German, French,
+Russian, Simplified Chinese, Korean and Japanese, for the window, the tray, the messages, the
+service's notifications, the questions macOS asks for the app and the Windows setup.
+
+- **The English text is the key**, as in gettext: `tr!("Send file")` in the source, and
+  `crates/wsf-text/texts/<tag>.json` with the other languages, built into the programs. The code
+  stays readable and a missing text shows in English. `trn!` picks the form for a number;
+  Russian has three. `wsf-text/src/lib.rs` has the rules for writing texts. The crate is its
+  own because `wsf` writes the notifications about copied files.
+- **The system's language by default**, the first of its list that the app has. Settings >
+  Language picks another one for the app alone, at once, and keeps it in `appearance.json`.
+  Readers of Traditional Chinese get the next language of their list, not Simplified.
+- **The service keeps speaking English**, because its console does. The app translates what it
+  shows of it: `wsf-text/src/service.rs` lists the service's texts with places for names. What is
+  not listed stays English: errors of the system, of drivers and of codecs.
+- **English on purpose:** the command line, logs, the events on the Diagnostics page and the
+  copied report, so that a report can be searched and answered.
+- **A test keeps the files complete:** every text of the source is in every language with the
+  same places, no text is left over, and the texts of the service still exist in its source.
+  Renders in the language `marked` put every translated text in brackets, which shows the
+  forgotten ones.
+- **Fonts for Chinese, Japanese and Korean** are asked for by name, those of the language first:
+  the three write some characters differently.
+- **One new direct dependency,** `sys-locale`: the system's list of languages. It was in the tree
+  on Linux through GPUI and brings no crates of its own on any of the three systems.
+- **The setup** shows the language of Windows. cargo-packager has no German and no Russian
+  messages and mistakes in the Portuguese ones, so these three are in `crates/xtask/nsis`.
+
+Rejected:
+
+- Fluent or `rust-i18n`: IDs for every text, the English moved out of the code and the tests of
+  the wording rewritten, and a new tree of crates, for plurals and word order that 200 lines do.
+- Codes instead of texts in the control protocol: about 300 messages in 40 files, and the console
+  would need the English anyway.
+
+The translations were not read by native speakers.

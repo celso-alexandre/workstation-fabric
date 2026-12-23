@@ -8,9 +8,10 @@ use wsf_core::desktop::Area;
 
 use super::icons::Icon;
 use super::kit::{COLUMN, Kind, Tone, Ui, eid, px};
-use super::shell::{Choice, device_icon};
+use super::shell::{Choice, connected_word, device_icon};
 use super::{ActionChooser, EditFor, MainWindow, NameEdit, Page};
 use crate::model::{self, Command, NameFor};
+use crate::{i18n, tr};
 
 impl MainWindow {
     /// The saved setups, the active one first, each with what the last switch
@@ -34,26 +35,28 @@ impl MainWindow {
         let save = ui.action(
             "context-save-open",
             Icon::Plus,
-            "Save current setup",
+            tr!("Save current setup"),
             Kind::Normal,
         );
         let save = match can_send {
-            false => ui.off(save, "Another change of a context is on its way"),
+            false => ui.off(save, tr!("Another change of a context is on its way")),
             true => {
                 save.on_click(cx.listener(|this, _, _, cx| this.open_name(NameFor::Save, "", cx)))
             }
         };
-        let detail = format!(
+        let detail = tr!(
             "Saved setups of this {kind} and the devices they name. Switching applies each \
-             device's own part."
+             device's own part.",
+            kind
         );
         let saving = matches!(
             self.name.as_ref(),
             Some(n) if n.name_for == EditFor::Line(NameFor::Save)
         );
         let save_row = saving.then(|| {
-            let note = format!(
-                "Saves this {kind}'s setup and asks every connected device to save its own."
+            let note = tr!(
+                "Saves this {kind}'s setup and asks every connected device to save its own.",
+                kind
             );
             ui.card()
                 .p(px(16.))
@@ -61,7 +64,7 @@ impl MainWindow {
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child(self.name_row(ui, "context-save", "Save", can_send, window, cx))
+                .child(self.name_row(ui, "context-save", tr!("Save"), can_send, window, cx))
                 .child(ui.muted("context-save-note", note))
         });
         let busy = busy.map(|text| ui.banner("context-busy", text, None, false));
@@ -90,14 +93,15 @@ impl MainWindow {
         let none = cards.is_empty().then(|| {
             ui.card().p(px(20.)).child(ui.text(
                 "contexts-none",
-                format!(
+                tr!(
                     "No contexts yet. \u{201c}Save current setup\u{201d} keeps what this {kind} \
-                     shows and plays and where its devices sit, to switch back to later."
+                     shows and plays and where its devices sit, to switch back to later.",
+                    kind
                 ),
             ))
         });
         div()
-            .child(ui.header("Contexts", Some(detail), [save.into_any_element()]))
+            .child(ui.header(tr!("Contexts"), Some(detail), [save.into_any_element()]))
             .children(save_row)
             .children(busy)
             .children(none)
@@ -130,16 +134,16 @@ impl MainWindow {
         let devices: Vec<String> = (c.devices.iter())
             .map(|d| match d.connected {
                 true => d.name.clone(),
-                false => format!("{} (offline)", d.name),
+                false => tr!("{name} (offline)", name = d.name),
             })
             .collect();
         let devices = match devices.is_empty() {
-            true => format!("This {kind} only"),
-            false => format!("With {}", devices.join(", ")),
+            true => tr!("This {kind} only", kind),
+            false => tr!("With {names}", names = devices.join(tr!("list|, "))),
         };
         let (detail, tone) = match c.state {
             Some(state) if failed => (
-                format!("{state} · Some changes were not applied"),
+                format!("{state} · {}", tr!("Some changes were not applied")),
                 Tone::Warn,
             ),
             Some(state) => (format!("{state} · {devices}"), Tone::Muted),
@@ -148,13 +152,13 @@ impl MainWindow {
 
         let (switch, update) = (c.switch(), c.update());
         let (label, style) = match c.active {
-            true => ("Reapply", Kind::Normal),
-            false => ("Switch", Kind::Primary),
+            true => (tr!("Reapply"), Kind::Normal),
+            false => (tr!("Switch"), Kind::Primary),
         };
         let button = ui
             .button(eid(format!("{key}-switch")), label, style)
-            .aria_label(format!("{label}: {}", c.name));
-        let busy = "Another change of a context is on its way";
+            .aria_label(i18n::labeled(label, &c.name));
+        let busy = tr!("Another change of a context is on its way");
         let button = match can_send {
             false => ui.off(button, busy),
             true => {
@@ -164,7 +168,7 @@ impl MainWindow {
         let more = ui.icon_button(
             eid(format!("{key}-more")),
             Icon::More,
-            format!("More for {}", c.name),
+            tr!("More for {name}", name = c.name),
         );
         let more = match can_send {
             false => ui.off(more, busy).into_any_element(),
@@ -172,13 +176,13 @@ impl MainWindow {
                 let (rename, name, delete) = (id.clone(), c.name.clone(), id.clone());
                 let choices = vec![
                     Choice::new(
-                        "Update from current setup",
+                        tr!("Update from current setup"),
                         move |this: &mut Self, _, cx| this.send(update.clone(), cx),
                     ),
-                    Choice::new("Rename", move |this: &mut Self, _, cx| {
+                    Choice::new(tr!("Rename"), move |this: &mut Self, _, cx| {
                         this.open_name(NameFor::Rename(rename.clone()), &name, cx)
                     }),
-                    Choice::new("Delete", move |this: &mut Self, _, cx| {
+                    Choice::new(tr!("Delete"), move |this: &mut Self, _, cx| {
                         this.confirm_delete = Some(delete.clone());
                         this.name = None;
                         cx.notify();
@@ -202,7 +206,7 @@ impl MainWindow {
         );
         let rename = renaming.then(|| {
             let field = format!("{key}-rename-field");
-            self.name_row(ui, &field, "Rename", can_send, window, cx)
+            self.name_row(ui, &field, tr!("Rename"), can_send, window, cx)
                 .pb(px(14.))
         });
         let confirm = (self.confirm_delete.as_ref() == Some(&c.id)).then(|| {
@@ -215,23 +219,31 @@ impl MainWindow {
                 .pb(px(14.))
                 .child(ui.text(
                     eid(format!("{key}-delete-question")),
-                    format!("Delete {} on every device?", c.name),
+                    tr!("Delete {name} on every device?", name = c.name),
                 ))
                 .child(
-                    ui.button(eid(format!("{key}-delete-confirm")), "Delete", Kind::Danger)
-                        .when(can_send, |b| {
-                            b.on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirm_delete = None;
-                                this.send(delete.clone(), cx);
-                            }))
-                        }),
+                    ui.button(
+                        eid(format!("{key}-delete-confirm")),
+                        tr!("Delete"),
+                        Kind::Danger,
+                    )
+                    .when(can_send, |b| {
+                        b.on_click(cx.listener(move |this, _, _, cx| {
+                            this.confirm_delete = None;
+                            this.send(delete.clone(), cx);
+                        }))
+                    }),
                 )
                 .child(
-                    ui.button(eid(format!("{key}-delete-cancel")), "Cancel", Kind::Normal)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.confirm_delete = None;
-                            cx.notify();
-                        })),
+                    ui.button(
+                        eid(format!("{key}-delete-cancel")),
+                        tr!("Cancel"),
+                        Kind::Normal,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.confirm_delete = None;
+                        cx.notify();
+                    })),
                 )
         });
         let last = last.map(|(title, rows)| {
@@ -242,7 +254,7 @@ impl MainWindow {
                 .child(ui.cap(&title))
                 .children(report_rows(ui, rows))
         });
-        let (head, open) = self.fold(ui, format!("context-{id}"), "What it sets", cx);
+        let (head, open) = self.fold(ui, format!("context-{id}"), tr!("What it sets"), cx);
         let details = open.then(|| self.context_details(ui, &key, &c, s, live, window, cx));
         ui.group()
             .when(c.active, |d| d.border_color(t.link))
@@ -296,7 +308,7 @@ impl MainWindow {
             .when(c.items.is_empty(), |d| {
                 d.child(ui.muted(
                     eid(format!("{key}-no-items")),
-                    "Nothing: switching to it removes everything set here.",
+                    tr!("Nothing: switching to it removes everything set here."),
                 ))
             });
         let clipboard = div().children(c.clipboard.iter().enumerate().map(|(i, r)| {
@@ -322,48 +334,55 @@ impl MainWindow {
                 ))
                 .child(switch)
         }));
-        let devices =
-            div()
-                .children(c.devices.iter().enumerate().map(|(i, d)| {
-                    let forget = d.forget.clone();
-                    let status = if d.connected { "Connected" } else { "Offline" };
-                    row(i)
-                        .child(ui.icon(device_icon(&d.name), 18., t.muted))
-                        .child(ui.words(
-                            &format!("{key}-member-{i}"),
-                            d.name.clone(),
-                            status,
-                            Tone::Muted,
-                        ))
-                        .child(
-                            ui.button(eid(format!("{key}-forget-{i}")), "Remove", Kind::Normal)
-                                .aria_label(SharedString::from(format!(
-                                    "Remove {} from {}",
-                                    d.name, c.name
-                                )))
-                                .when(live, |b| {
-                                    b.on_click(cx.listener(move |this, _, _, cx| {
-                                        this.send(forget.clone(), cx)
-                                    }))
-                                }),
+        let devices = div()
+            .children(c.devices.iter().enumerate().map(|(i, d)| {
+                let forget = d.forget.clone();
+                let status = connected_word(d.connected);
+                row(i)
+                    .child(ui.icon(device_icon(&d.name), 18., t.muted))
+                    .child(ui.words(
+                        &format!("{key}-member-{i}"),
+                        d.name.clone(),
+                        status,
+                        Tone::Muted,
+                    ))
+                    .child(
+                        ui.button(
+                            eid(format!("{key}-forget-{i}")),
+                            tr!("Remove"),
+                            Kind::Normal,
                         )
-                }))
-                .when(c.devices.is_empty(), |d| {
-                    d.child(ui.muted(eid(format!("{key}-no-members")), "No other devices."))
-                });
+                        .aria_label(tr!(
+                            "Remove {name} from {context}",
+                            name = d.name,
+                            context = c.name
+                        ))
+                        .when(live, |b| {
+                            b.on_click(
+                                cx.listener(move |this, _, _, cx| this.send(forget.clone(), cx)),
+                            )
+                        }),
+                    )
+            }))
+            .when(c.devices.is_empty(), |d| {
+                d.child(ui.muted(eid(format!("{key}-no-members")), tr!("No other devices.")))
+            });
         div()
             .pb(px(12.))
             .child(
-                ui.label(eid(format!("{key}-items-label")), format!("On this {kind}"))
-                    .mt(px(4.)),
+                ui.label(
+                    eid(format!("{key}-items-label")),
+                    tr!("On this {kind}", kind),
+                )
+                .mt(px(4.)),
             )
             .child(items)
             .child(ui.label(
                 eid(format!("{key}-clipboard-label")),
-                "Clipboard while active",
+                tr!("Clipboard while active"),
             ))
             .child(clipboard)
-            .child(ui.label(eid(format!("{key}-devices-label")), "Devices"))
+            .child(ui.label(eid(format!("{key}-devices-label")), tr!("Devices")))
             .child(devices)
             .child(self.actions_section(ui, key, c, s, live, window, cx))
     }
@@ -407,14 +426,14 @@ impl MainWindow {
                     .child(
                         ui.button(
                             eid(format!("{key}-action-{i}-remove")),
-                            "Remove",
+                            tr!("Remove"),
                             Kind::Normal,
                         )
-                        .aria_label(SharedString::from(format!(
-                            "Remove action {} from {}",
-                            i + 1,
-                            c.name
-                        )))
+                        .aria_label(tr!(
+                            "Remove action {n} from {context}",
+                            n = i + 1,
+                            context = c.name
+                        ))
                         .when(live, |b| {
                             b.on_click(
                                 cx.listener(move |this, _, _, cx| this.send(remove.clone(), cx)),
@@ -425,7 +444,10 @@ impl MainWindow {
             .when(c.actions.is_empty(), |d| {
                 d.child(ui.muted(
                     eid(format!("{key}-no-actions")),
-                    format!("None. They run after the setup, in order, on this {kind} only."),
+                    tr!(
+                        "None. They run after the setup, in order, on this {kind} only.",
+                        kind
+                    ),
                 ))
             });
 
@@ -442,8 +464,9 @@ impl MainWindow {
             .when_some(model::reason(why), |b, why| b.aria_description(why))
             .when(locked, |b| b.opacity(0.5))
         };
-        let open_app =
-            add("launch", "Open an app…", &can.launch).when(can.launch.is_none() && live, |b| {
+        let open_app = add("launch", tr!("Open an app…"), &can.launch).when(
+            can.launch.is_none() && live,
+            |b| {
                 let id = id.clone();
                 b.on_click(cx.listener(move |this, _, _, cx| {
                     let id = id.clone();
@@ -454,9 +477,10 @@ impl MainWindow {
                         }
                     })
                 }))
-            });
+            },
+        );
         let first_program = c.programs.first().map(PathBuf::from);
-        let place = add("place", "Place an app's windows…", &can.place).when(
+        let place = add("place", tr!("Place an app's windows…"), &can.place).when(
             can.place.is_none() && live,
             |b| {
                 let id = id.clone();
@@ -472,7 +496,7 @@ impl MainWindow {
             },
         );
         let first_monitor = s.monitors.first().map(|m| m.key.clone());
-        let input = add("input", "Switch a monitor's input…", &can.monitors).when(
+        let input = add("input", tr!("Switch a monitor's input…"), &can.monitors).when(
             can.monitors.is_none() && live,
             |b| {
                 let id = id.clone();
@@ -487,16 +511,16 @@ impl MainWindow {
             },
         );
         let reasons = [
-            ("Open an app", &can.launch),
-            ("Place an app's windows", &can.place),
-            ("Switch a monitor's input", &can.monitors),
+            (tr!("Open an app"), &can.launch),
+            (tr!("Place an app's windows"), &can.place),
+            (tr!("Switch a monitor's input"), &can.monitors),
         ];
         let reasons = reasons
             .into_iter()
             .enumerate()
             .filter_map(|(i, (what, why))| {
                 let why = model::reason(why)?;
-                Some(ui.muted(eid(format!("{key}-cannot-{i}")), format!("{what}: {why}")))
+                Some(ui.muted(eid(format!("{key}-cannot-{i}")), i18n::labeled(what, &why)))
             });
         let chooser = match &self.action_chooser {
             Some((open, chooser)) if *open == c.id => {
@@ -504,13 +528,20 @@ impl MainWindow {
             }
             _ => None,
         };
-        // The Arguments field of a program just chosen with "Open an app…".
+        // The Arguments field of a program just chosen with tr!("Open an app…").
         let arguments = match self.name.as_ref().map(|n| &n.name_for) {
             Some(EditFor::Line(NameFor::Launch { id, program })) if *id == c.id => {
                 let file = Path::new(program)
                     .file_name()
                     .map_or_else(|| program.clone(), |n| n.to_string_lossy().into_owned());
-                let field = self.name_row(ui, &format!("{key}-arguments"), "Add", live, window, cx);
+                let field = self.name_row(
+                    ui,
+                    &format!("{key}-arguments"),
+                    tr!("Add"),
+                    live,
+                    window,
+                    cx,
+                );
                 Some(
                     div()
                         .mt(px(12.))
@@ -524,7 +555,7 @@ impl MainWindow {
                         .gap(px(8.))
                         .child(ui.heading(
                             eid(format!("{key}-arguments-title")),
-                            format!("Open {file}"),
+                            tr!("Open {file}", file),
                             3,
                         ))
                         .child(ui.muted(eid(format!("{key}-arguments-path")), program.clone()))
@@ -561,7 +592,7 @@ impl MainWindow {
             .flex_col()
             .child(ui.label(
                 eid(format!("{key}-actions-label")),
-                format!("Actions on this {kind}"),
+                tr!("Actions on this {kind}", kind),
             ))
             .child(actions)
             .child(
@@ -584,7 +615,7 @@ impl MainWindow {
             )
             .children(arguments)
             .children(chooser)
-            .child(ui.label(eid(format!("{key}-quiet-label")), "Notifications"))
+            .child(ui.label(eid(format!("{key}-quiet-label")), tr!("Notifications")))
             .child(quiet)
     }
 
@@ -614,7 +645,7 @@ impl MainWindow {
                         programs.push(p.clone());
                     }
                     let apps = ui
-                        .segments(eid(format!("{key}-place-app")), "App")
+                        .segments(eid(format!("{key}-place-app")), tr!("App"))
                         .children(programs.into_iter().enumerate().map(|(i, p)| {
                             let label = p.file_name().map_or_else(
                                 || p.display().to_string(),
@@ -633,7 +664,7 @@ impl MainWindow {
                                 }))
                         }))
                         .child(
-                            ui.segment(eid(format!("{key}-place-other")), "Other app…", false)
+                            ui.segment(eid(format!("{key}-place-other")), tr!("Other app…"), false)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.choose_program(cx, |this, path, cx| {
                                         this.edit_action_chooser(cx, |c| {
@@ -645,7 +676,7 @@ impl MainWindow {
                                 })),
                         );
                     let screens = ui
-                        .segments(eid(format!("{key}-place-screen")), "Monitor")
+                        .segments(eid(format!("{key}-place-screen")), tr!("Monitor"))
                         .children(model::place_screens(s).into_iter().enumerate().map(
                             |(i, label)| {
                                 let n = i + 1;
@@ -666,48 +697,46 @@ impl MainWindow {
                             },
                         ));
                     let areas = ui
-                        .segments(eid(format!("{key}-place-area")), "Where")
+                        .segments(eid(format!("{key}-place-area")), tr!("Where"))
                         .children(
                             [
-                                (Area::Full, "Whole screen"),
-                                (Area::Left, "Left half"),
-                                (Area::Right, "Right half"),
+                                (Area::Full, tr!("Whole screen")),
+                                (Area::Left, tr!("Left half")),
+                                (Area::Right, tr!("Right half")),
                             ]
                             .into_iter()
                             .map(|(a, label)| {
-                                ui.segment(
-                                    eid(format!("{key}-place-area-{label}")),
-                                    label,
-                                    area == a,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
+                                ui.segment(eid(format!("{key}-place-area-{a:?}")), label, area == a)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         this.edit_action_chooser(cx, |c| {
                                             if let ActionChooser::Place { area, .. } = c {
                                                 *area = a;
                                             }
                                         })
-                                    },
-                                ))
+                                    }))
                             }),
                         );
                     let command = program
                         .as_ref()
                         .map(|p| model::place_command(&id, p, screen, area));
                     let rows = vec![
-                        ui.field("App", apps),
-                        ui.field("Monitor", screens),
-                        ui.field("Where", areas),
+                        ui.field(tr!("App"), apps),
+                        ui.field(tr!("Monitor"), screens),
+                        ui.field(tr!("Where"), areas),
                     ];
-                    ("Place an app's windows", rows, command)
+                    (tr!("Place an app's windows"), rows, command)
                 }
                 ActionChooser::Input { monitor, input } => {
                     let store = self.store.read(cx);
                     let finding = store.finding_monitors;
                     let note = model::monitors_note(s, finding, store.monitors_error.as_deref());
                     let find = ui
-                        .button(eid(format!("{key}-find")), "Find monitors", Kind::Normal)
-                        .aria_description("Asks each monitor over DDC/CI; takes a few seconds")
+                        .button(
+                            eid(format!("{key}-find")),
+                            tr!("Find monitors"),
+                            Kind::Normal,
+                        )
+                        .aria_description(tr!("Asks each monitor over DDC/CI; takes a few seconds"))
                         .when(finding || !live, |b| b.opacity(0.5))
                         .when(!finding && live, |b| {
                             b.on_click(
@@ -729,7 +758,7 @@ impl MainWindow {
                     let chosen = monitors.iter().find(|m| monitor.as_ref() == Some(&m.key));
                     if !monitors.is_empty() {
                         let list = ui
-                            .segments(eid(format!("{key}-input-monitor")), "Monitor")
+                            .segments(eid(format!("{key}-input-monitor")), tr!("Monitor"))
                             .children(monitors.iter().enumerate().map(|(i, m)| {
                                 let monitor_key = m.key.clone();
                                 let on = chosen.is_some_and(|c| c.key == m.key);
@@ -750,7 +779,7 @@ impl MainWindow {
                                     },
                                 ))
                             }));
-                        rows.push(ui.field("Monitor", list));
+                        rows.push(ui.field(tr!("Monitor"), list));
                     }
                     if let Some(m) = chosen {
                         // What the monitor lists first, then the standard
@@ -782,15 +811,15 @@ impl MainWindow {
                             true => ui
                                 .muted(
                                     eid(format!("{key}-input-none")),
-                                    "This monitor lists no inputs.",
+                                    tr!("This monitor lists no inputs."),
                                 )
                                 .into_any_element(),
-                            false => group("value", "Input", &m.inputs).into_any_element(),
+                            false => group("value", tr!("Input"), &m.inputs).into_any_element(),
                         };
-                        let other = group("other", "Other inputs", &m.other_inputs);
-                        rows.push(ui.field("Input", listed));
+                        let other = group("other", tr!("Other inputs"), &m.other_inputs);
+                        rows.push(ui.field(tr!("Input"), listed));
                         if !m.other_inputs.is_empty() {
-                            rows.push(ui.field("Other inputs", other));
+                            rows.push(ui.field(tr!("Other inputs"), other));
                         }
                         rows.push(ui.field(
                             "",
@@ -800,12 +829,12 @@ impl MainWindow {
                     let command = chosen
                         .zip(input)
                         .map(|(m, value)| model::input_command(&id, &m.key, value));
-                    ("Switch a monitor's input", rows, command)
+                    (tr!("Switch a monitor's input"), rows, command)
                 }
             };
         let ready = command.is_some() && live;
         let add = ui
-            .button(eid(format!("{key}-chooser-add")), "Add", Kind::Primary)
+            .button(eid(format!("{key}-chooser-add")), tr!("Add"), Kind::Primary)
             .when(!ready, |b| b.opacity(0.5))
             .when_some(command.filter(|_| live), |b, command| {
                 b.on_click(cx.listener(move |this, _, _, cx| {
@@ -814,7 +843,11 @@ impl MainWindow {
                 }))
             });
         let cancel = ui
-            .button(eid(format!("{key}-chooser-cancel")), "Cancel", Kind::Normal)
+            .button(
+                eid(format!("{key}-chooser-cancel")),
+                tr!("Cancel"),
+                Kind::Normal,
+            )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.action_chooser = None;
                 cx.notify();
@@ -849,9 +882,9 @@ fn report_rows(ui: &Ui, mut rows: Vec<model::ReportRow>) -> Vec<Div> {
     let rows = rows.into_iter().enumerate();
     rows.map(|(i, row)| {
         let (icon, end, tone) = match (row.warn, row.failures.is_empty()) {
-            (true, _) => (Icon::Warning, "Not applied", Tone::Warn),
-            (_, false) => (Icon::Warning, "Partly applied", Tone::Warn),
-            _ => (Icon::Check, "Applied", Tone::Ok),
+            (true, _) => (Icon::Warning, tr!("Not applied"), Tone::Warn),
+            (_, false) => (Icon::Warning, tr!("Partly applied"), Tone::Warn),
+            _ => (Icon::Check, tr!("Applied"), Tone::Ok),
         };
         let summary = if row.warn { Tone::Warn } else { Tone::Muted };
         let failures = row.failures.iter().enumerate().map(|(k, failure)| {

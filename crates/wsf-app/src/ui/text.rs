@@ -12,6 +12,7 @@ use super::kit::{Kind, Type, Ui, eid, px};
 use super::{EditFor, MainWindow, NameEdit};
 use crate::field::NameText;
 use crate::model::NameFor;
+use crate::tr;
 
 impl MainWindow {
     /// The name field with its Name label, the button that sends it, Cancel,
@@ -61,7 +62,7 @@ impl MainWindow {
                         }),
                     )
                     .child(
-                        ui.button(eid(format!("{key}-cancel")), "Cancel", Kind::Normal)
+                        ui.button(eid(format!("{key}-cancel")), tr!("Cancel"), Kind::Normal)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.close_name(window, cx)),
                             ),
