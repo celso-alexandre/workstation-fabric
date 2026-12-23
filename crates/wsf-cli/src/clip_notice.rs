@@ -1,9 +1,10 @@
 //! Tells the user how far an image or files copied on this device are on their way to the
-//! clipboards of its peers. The device that receives them says nothing: the user is at the one
-//! where the copy was made.
+//! clipboards of its peers, if that takes a while or fails. The device that receives them says
+//! nothing: the user is at the one where the copy was made.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tokio::sync::broadcast;
 use wsf_core::clip::{ClipInfo, ClipKind, ClipState};
@@ -12,7 +13,15 @@ use wsf_core::{Node, NodeEvent};
 use crate::commands::{describe_size, peer_name};
 
 const DONE_FOR: i32 = 4_000;
-const RUNNING_FOR: i32 = 30_000;
+/// A notification that counts up stays between two steps. One that cannot change goes like the
+/// others.
+const RUNNING_FOR: i32 = if wsf_platform::NOTICES_CHANGE {
+    30_000
+} else {
+    DONE_FOR
+};
+/// A copy that is there sooner is not worth a word: nobody waits for it.
+const QUICK: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Language {
@@ -36,11 +45,28 @@ impl Language {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Running,
+    Over,
+    Failed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Notice {
     title: String,
     body: String,
-    running: bool,
+    stage: Stage,
+}
+
+/// Whether to say `now` after `last` about a copy made `age` ago. The end of one is news only to
+/// a user who was told that it is on its way, a failure always.
+fn worth_saying(now: &Notice, last: Option<&Notice>, age: Duration) -> bool {
+    match now.stage {
+        Stage::Running => age >= QUICK && last != Some(now),
+        Stage::Over => last.is_some(),
+        Stage::Failed => true,
+    }
 }
 
 /// What to say about a copy now, if anything. `peer` names the device at a place in its list,
@@ -67,7 +93,7 @@ fn notice(
         return Some(Notice {
             title: say("Copy not shared", "Cópia não compartilhada"),
             body: format!("{what}: {why}"),
-            running: false,
+            stage: Stage::Failed,
         });
     }
     let names = |of: &dyn Fn(ClipState) -> bool| {
@@ -99,7 +125,7 @@ fn notice(
                 say("to", "para"),
                 names(&ClipState::is_running)
             ),
-            running: true,
+            stage: Stage::Running,
         });
     }
     let failed = clip
@@ -114,24 +140,53 @@ fn notice(
         return Some(Notice {
             title: say("The copy failed", "A cópia falhou"),
             body: format!("{what}, {} {}: {why}", say("to", "para"), peer(at)),
-            running: false,
+            stage: Stage::Failed,
         });
     }
-    let there = names(&|state| state == ClipState::Pasted);
-    (!there.is_empty()).then(|| Notice {
-        title: format!(
+    let on = |state| Some(names(&|s| s == state)).filter(|names| !names.is_empty());
+    let ended = |of: &dyn Fn(ClipState) -> bool| clip.peers.iter().any(|p| of(p.state));
+    let title = if let Some(there) = on(ClipState::Pasted) {
+        format!(
             "{} {there}",
             say("Ready to paste on", "Pronto para colar em")
-        ),
+        )
+    } else if let Some(there) = on(ClipState::Kept) {
+        format!(
+            "{} {there}",
+            say(
+                "In the clipboard history of",
+                "No histórico da área de transferência de"
+            )
+        )
+    } else if ended(&|state| state == ClipState::Replaced) {
+        say(
+            "A newer copy took its place",
+            "Uma cópia mais nova tomou o lugar",
+        )
+    } else if ended(&|state| matches!(state, ClipState::Cancelled { .. })) {
+        say("The copy was cancelled", "A cópia foi cancelada")
+    } else {
+        return None;
+    };
+    Some(Notice {
+        title,
         body: what,
-        running: false,
+        stage: Stage::Over,
     })
+}
+
+/// What the user was told about a copy.
+struct Told {
+    since: Instant,
+    /// The last notification and its number.
+    last: Option<(u32, Notice)>,
+    /// There is nothing more to say.
+    finished: bool,
 }
 
 pub async fn show(node: Arc<Node>, mut events: broadcast::Receiver<NodeEvent>) {
     let language = Language::of_session();
-    let mut shown: HashMap<u32, (u32, Notice)> = HashMap::new();
-    let mut finished: HashSet<u32> = HashSet::new();
+    let mut told: HashMap<u32, Told> = HashMap::new();
     loop {
         match events.recv().await {
             Ok(NodeEvent::Clip { .. } | NodeEvent::TransferProgress) => {}
@@ -139,10 +194,14 @@ pub async fn show(node: Arc<Node>, mut events: broadcast::Receiver<NodeEvent>) {
             _ => continue,
         }
         let clips = node.clips();
-        shown.retain(|id, _| clips.iter().any(|c| c.id == *id));
-        finished.retain(|id| clips.iter().any(|c| c.id == *id));
+        told.retain(|id, _| clips.iter().any(|c| c.id == *id));
         for clip in &clips {
-            if finished.contains(&clip.id) {
+            let told = told.entry(clip.id).or_insert_with(|| Told {
+                since: Instant::now(),
+                last: None,
+                finished: false,
+            });
+            if told.finished {
                 continue;
             }
             let name = |at: usize| {
@@ -153,26 +212,25 @@ pub async fn show(node: Arc<Node>, mut events: broadcast::Receiver<NodeEvent>) {
             let Some(now) = notice(clip, language, wsf_platform::NOTICES_CHANGE, name) else {
                 continue;
             };
-            let before = shown.get(&clip.id);
-            if before.is_some_and(|(_, last)| *last == now) {
+            told.finished = now.stage != Stage::Running;
+            let last = told.last.as_ref();
+            if !worth_saying(&now, last.map(|(_, n)| n), told.since.elapsed()) {
                 continue;
             }
-            let replaces = before.map_or(0, |(id, _)| *id);
+            let replaces = last.map_or(0, |(id, _)| *id);
             let (title, body) = (now.title.clone(), now.body.clone());
-            let time = if now.running { RUNNING_FOR } else { DONE_FOR };
+            let time = match now.stage {
+                Stage::Running => RUNNING_FOR,
+                Stage::Over | Stage::Failed => DONE_FOR,
+            };
             let sent = tokio::task::spawn_blocking(move || {
                 wsf_platform::notify(replaces, &title, &body, time)
             });
             match sent.await {
-                Ok(Ok(id)) => {
-                    if !now.running {
-                        finished.insert(clip.id);
-                    }
-                    shown.insert(clip.id, (id, now));
-                }
+                Ok(Ok(id)) => told.last = Some((id, now)),
                 Ok(Err(e)) => {
                     tracing::debug!("cannot show a notification: {e}");
-                    finished.insert(clip.id);
+                    told.finished = true;
                 }
                 Err(_) => return,
             }
@@ -211,7 +269,7 @@ mod tests {
 
     fn said(clip: &ClipInfo, language: Language) -> Option<(String, String, bool)> {
         let name = |at: usize| ["store", "living room"][at].to_string();
-        notice(clip, language, true, name).map(|n| (n.title, n.body, n.running))
+        notice(clip, language, true, name).map(|n| (n.title, n.body, n.stage == Stage::Running))
     }
 
     #[test]
@@ -234,6 +292,41 @@ mod tests {
         let said = |done| notice(&at(done), Language::English, false, |_| "store".into());
         assert_eq!(said(0).unwrap().title, "Sending the copy");
         assert_eq!(said(0), said(1_500_000));
+    }
+
+    #[test]
+    fn only_a_copy_that_takes_a_while_or_fails_is_worth_a_word() {
+        let of = |state| {
+            let clip = clip(ClipKind::Image, false, &[(state, 0)]);
+            notice(&clip, Language::English, true, |_| "store".into()).unwrap()
+        };
+        let (at_once, later) = (Duration::from_millis(300), Duration::from_secs(5));
+        let sending = of(ClipState::Sending);
+        let ready = of(ClipState::Pasted);
+        let failed = of(ClipState::Failed(ClipProblem::FilesNotAllowed));
+        // A screenshot is there before anybody could look for it.
+        assert!(!worth_saying(&sending, None, at_once));
+        assert!(!worth_saying(&ready, None, at_once));
+        assert!(worth_saying(&sending, None, later));
+        assert!(!worth_saying(&sending, Some(&sending), later));
+        assert!(worth_saying(&ready, Some(&sending), later));
+        assert!(worth_saying(&failed, None, at_once));
+    }
+
+    #[test]
+    fn every_end_takes_the_place_of_the_count() {
+        for (state, title) in [
+            (ClipState::Kept, "In the clipboard history of store"),
+            (ClipState::Replaced, "A newer copy took its place"),
+            (
+                ClipState::Cancelled { by_peer: true },
+                "The copy was cancelled",
+            ),
+        ] {
+            let ended = clip(ClipKind::Files, false, &[(state, 1_000_000)]);
+            let (said, _, running) = said(&ended, Language::English).unwrap();
+            assert_eq!((said.as_str(), running), (title, false));
+        }
     }
 
     #[test]

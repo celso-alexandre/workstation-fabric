@@ -19,10 +19,10 @@ It ran on one Windows PC, not yet between two computers, in a call app or on a M
   only while the switch on the other computer is on, and the switch goes back to off when
   the program restarts.
 - A Guide topic for a webcam in a call on the other computer.
-- The computer where an image or files are copied shows a notification while they go to the
-  shared clipboard, and says when they can be pasted on the other one, or why not. On Linux
-  it counts up. **Settings > Notify me about copied files** and `settings notices off` turn
-  it off.
+- When an image or files take more than two seconds to reach the shared clipboard, the
+  computer where they were copied shows a notification, and another when they can be pasted
+  on the other one. It also says why a copy did not get there. On Linux it counts up.
+  **Settings > Notify me about copied files** and `settings notices off` turn it off.
 
 ## [0.5.0] - 2026-12-22
 

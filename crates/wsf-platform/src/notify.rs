@@ -67,10 +67,13 @@ impl Icon {
             NOTIFYICONDATAW, Shell_NotifyIconW,
         };
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, IDI_INFORMATION, LoadIconW, WINDOW_EX_STYLE, WINDOW_STYLE,
+            CreateWindowExW, HWND_MESSAGE, IDI_INFORMATION, LoadIconW, WINDOW_EX_STYLE,
+            WINDOW_STYLE,
         };
         use windows::core::{PCWSTR, w};
 
+        // Only for messages: its thread sleeps while the icon is there, and a window that gets
+        // broadcasts would make every program that sends one wait for it.
         // SAFETY: a window of a class of the system, without parameters; `Icon` destroys it
         // on this same thread.
         let window = unsafe {
@@ -83,7 +86,7 @@ impl Icon {
                 0,
                 0,
                 0,
-                None,
+                Some(HWND_MESSAGE),
                 None,
                 None,
                 None,
