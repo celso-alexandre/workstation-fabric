@@ -4,6 +4,10 @@
 //! returns a file's bytes only after they passed [`verify`]; [`install`] replaces this copy
 //! with them.
 
+#[cfg(feature = "online")]
+mod http;
+#[cfg(not(feature = "online"))]
+#[path = "offline.rs"]
 mod http;
 pub mod install;
 
@@ -19,6 +23,7 @@ pub use http::Https;
 /// The public key of the release signing key, key id D422220B8C9CB51D: the second line of
 /// minisign's `.pub` file. Made on 2026-12-19; an empty key would refuse every file.
 pub const PUBLIC_KEY: &str = "RWQdtZyMCyIi1AE5I7z77QORDulRghNpW31WWhuGKPGosuXeimWWff9m";
+pub const ONLINE: bool = cfg!(feature = "online");
 /// The running version.
 pub const INSTALLED: &str = env!("CARGO_PKG_VERSION");
 /// The target this copy was built for, as release files name it. Empty for a target the

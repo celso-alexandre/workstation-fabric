@@ -24,10 +24,14 @@ has not been audited by a third party.
 ## Trust boundaries
 
 1. The local network. Untrusted. Anyone on it can send packets, advertise
-   over mDNS, and attempt connections. The only connection beyond it is an
+   over mDNS, and attempt connections. Built with the `lan-only` feature, the
+   node's socket drops every datagram to or from an address that is not
+   loopback, private or link-local (`wsf-core/src/lan.rs`); private addresses
+   reached through a VPN still pass. The only connection beyond the local
+   network, and only in builds with the default `updates` feature, is an
    update check or download the user asks for (`wsf update`, or Check for
-   updates and Install in the app), over HTTPS to
-   GitHub only; what it returns is untrusted text until a file's signature
+   updates and Install in the app), over HTTPS to GitHub only; what it returns
+   is untrusted text until a file's signature
    verified (see "Updates").
    A theme file the user imports is untrusted as well: at most 16 KB, parsed as
    data, every value checked, and nothing in it is a path or an address (D79).

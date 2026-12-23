@@ -6,6 +6,12 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
+### Added
+
+- For those who build it themselves: the `lan-only` feature drops every packet to and from
+  addresses that are not loopback, private or link-local, and without the default feature
+  `updates` the programs hold no HTTP client.
+
 ## [0.5.0] - 2026-12-22
 
 Wake another computer's display from here, and keep it from locking while you work.
