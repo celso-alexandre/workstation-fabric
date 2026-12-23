@@ -40,11 +40,13 @@ Windows PC, key maps, locking, pairing and reconnection.
 - Windows as a source: Desktop Duplication, Media Foundation and NVENC
   encoding (3e).
 - The Windows display driver (3g): out of scope for now ([ROADMAP.md](ROADMAP.md)).
-- Linux on a real computer: anything. In virtual machines since 2026-12-22 (next
-  section): input both ways, the clipboard, the app, the tray, the packages. Not
-  even there, for want of a GPU: the viewer with NVDEC (D43) or VA-API (D47,
-  D80), and Linux as a source (3f). Not looked at: keeping the display awake
-  (D46).
+- Linux on a real computer: anything but what three Fedora 45 computers with KDE
+  Plasma ran among themselves on 2026-12-22, which the rows of
+  [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md) name. In virtual machines since
+  2026-12-22 (next section): input both ways, the clipboard, the app, the tray, the
+  packages. Not even there, for want of a GPU: the viewer with NVDEC (D43) or
+  VA-API (D47, D80), and Linux as a source (3f). Not looked at: keeping the display
+  awake (D46).
 - Waking a display and staying awake together (D84), on any OS and between any two
   machines: see "Waking and staying awake together" below.
 - The Mac as a viewer: VideoToolbox decoding and the panel per monitor (D45).
