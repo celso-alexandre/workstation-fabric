@@ -590,6 +590,16 @@ in a session.
 - On Linux a locker that tells neither its desktop nor logind (swaylock started by
   hand, for instance) is not noticed. What a peer in use holds awake there may be a lock screen.
 
+### Starting a peer's computer
+
+`wake`, and `view` and `listen` once `wol <id-prefix> on` is set, send a wake-on-LAN
+packet for a paired peer that is not connected: every 5 seconds, for at most 3 minutes, to
+UDP port 9 of the broadcast address of a network that both share. Only ever because the
+user asked; a display kept from an earlier run sends none. The packet holds nothing but the
+peer's hardware address, which comes from the system (`/proc/net/arp`, `arp` on macOS, `SendARP` on
+Windows) while the peer is connected, or from the user, and is kept in `peers.json`. Wake-on-LAN has no authentication: anyone on
+that network can send such a packet.
+
 ### Screens of X11 sessions, extra outputs (D83)
 
 - X11 gives the picture of the screen to every program and asks nobody. The

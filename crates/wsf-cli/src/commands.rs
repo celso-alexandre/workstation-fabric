@@ -23,7 +23,7 @@ use wsf_core::protocol::ScreenInfo;
 use wsf_core::video::{DisplayMode, DisplayTarget, StreamConfig};
 use wsf_core::{
     AudioRole, Capability, DeviceId, DiscoveredPeer, DisplayRole, Node, NodeEvent, PairedPeer,
-    format_mac,
+    format_mac, parse_mac,
 };
 
 use wsf_core::trust::{BAR_SIZES, USUAL_BAR};
@@ -1266,6 +1266,8 @@ pub const HELP: &str = "commands:
                             on (Wayland)
   wol <id-prefix> [on|off]  whether `view` and `listen` start its computer by
                             themselves when it is not connected
+  wol <id-prefix> <address>  its hardware address, 30:de:4b:00:00:01, if it was
+                            not learned while it was connected
   view <id-prefix> on <n> [WxH[@Hz][x2]]  show a new virtual display of the
                             device on local screen n, by default of its size at
                             60 Hz; x2: HiDPI (needs its `extend` permission)
@@ -1489,7 +1491,12 @@ pub async fn command(svc: &Service, line: &str) -> Result<String> {
                 [] => {}
                 ["on"] => node.set_wol_auto(id, true)?,
                 ["off"] => node.set_wol_auto(id, false)?,
-                _ => bail!("usage: wol <id-prefix> [on|off]"),
+                [mac] => {
+                    let mac =
+                        parse_mac(mac).context("usage: wol <id-prefix> [on|off|<address>]")?;
+                    node.set_wol_mac(id, mac)?;
+                }
+                _ => bail!("usage: wol <id-prefix> [on|off|<address>]"),
             }
             let status = node.wol(id)?;
             let mac = status.mac.map_or("address unknown".into(), format_mac);
