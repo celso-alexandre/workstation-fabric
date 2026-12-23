@@ -118,10 +118,9 @@ here and needs its `extend` permission. `view <id-prefix> on 1 screen 2` shows
 its existing screen 2 and needs `view`. `displays` lists what is shown and
 `unview 1` ends it.
 
-On Wayland the picture has a bar at the top, behind a thin tab, to minimize, restore and
-close it. Closing it is the same as `unview`.
-`bar <id-prefix> 200%` makes the bar of one device larger (50% to 400%) and `bar <id-prefix>
-off` removes it, from the next picture on.
+On Wayland, `bar <id-prefix> on` gives the pictures of that device a bar at the top, behind a
+thin tab, to minimize, restore and close them, from the next one on. Closing one is the same as
+`unview`. `bar <id-prefix> 200%` makes the bar larger (50% to 400%) and `off` removes it.
 
 A Windows PC can only create virtual displays with the driver in
 [drivers/windows-display](../drivers/windows-display/README.md).

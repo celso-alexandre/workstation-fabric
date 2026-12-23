@@ -2,7 +2,6 @@
 //! X11 behind the core's traits.
 
 use wsf_core::protocol::ScreenInfo;
-use wsf_core::trust::USUAL_BAR;
 use wsf_core::video::{
     Chroma, CodecCaps, DisplayMode, DisplayViewer, Player, StreamConfig, VideoSink, monitor_mode,
 };
@@ -70,7 +69,7 @@ impl DisplayViewer for LinuxViewer {
         monitor: &ScreenInfo,
         title: &str,
     ) -> Result<Box<dyn VideoSink>> {
-        self.open_with_bar(config, monitor, title, USUAL_BAR)
+        self.open_with_bar(config, monitor, title, 0)
     }
 
     fn open_with_bar(

@@ -58,17 +58,16 @@ pub struct PairedPeer {
     pub wol_auto: bool,
     /// The size in percent of the bar on a picture of this peer that covers a monitor; 0: none.
     #[serde(default = "usual_bar")]
+    /// The size in percent of the bar on a picture of this peer that covers a monitor; 0, as at
+    /// first: none.
+    #[serde(default)]
     pub bar_percent: u16,
 }
 
-/// The size of the bar on a picture unless the user chose another.
+/// The size of the bar on a picture once it is on, unless the user chose another.
 pub const USUAL_BAR: u16 = 100;
 /// The sizes that can be chosen, beside 0 for none.
 pub const BAR_SIZES: std::ops::RangeInclusive<u16> = 50..=400;
-
-fn usual_bar() -> u16 {
-    USUAL_BAR
-}
 
 impl PairedPeer {
     /// A peer paired now, without any permission.
@@ -90,6 +89,7 @@ impl PairedPeer {
             wol_mac: None,
             wol_auto: false,
             bar_percent: USUAL_BAR,
+            bar_percent: 0,
         }
     }
 
@@ -303,7 +303,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_peer_of_an_older_file_has_the_usual_bar() {
+    fn a_peer_of_an_older_file_has_no_bar() {
         let mut old = serde_json::to_value(peer(1)).unwrap();
         old.as_object_mut().unwrap().remove("bar_percent");
         let read: PairedPeer = serde_json::from_value(old).unwrap();

@@ -8,19 +8,20 @@ publish a version without a section in this file.
 
 ### Added
 
-- On Wayland, a picture that covers a monitor has a bar at the top, behind a thin tab, to
-  minimize, restore and close it. Restored, it is a normal window; maximizing it covers
-  the monitor again. Closing it ends the display, as `unview` does. `bar <id-prefix>` sets
-  its size for each device, or turns it off.
-- Wake-on-LAN: `wake` starts the computer of a peer that is not connected, and with
-  `wol <id-prefix> on` so do `view` and `listen`. Its hardware address is learned while it
-  is connected, on Linux.
-- On Linux, the computer where an image or files are copied shows a notification that counts
-  up while they go to the shared clipboard, and says when they can be pasted on the other
-  one, or why not.
+- `bar <id-prefix> on` gives the pictures of a device a bar on Wayland, at the top behind a
+  thin tab, to minimize, restore and close them. Restored, a picture is a normal window;
+  maximizing it covers the monitor again. Closing it ends the display, as `unview` does.
+  `bar <id-prefix> 200%` makes the bar larger. It is off at first.
 - With `WSF_LOCAL_SHORTCUTS=1` in the environment of the service, shortcuts of a Wayland
   desktop, such as Alt+Tab, stay on this computer while a peer is controlled through its
   picture.
+- Wake-on-LAN: `wake`, and **Wake** in the app, start the computer of a peer that is not
+  connected, and with `wol <id-prefix> on` so do `view` and `listen`. Its hardware address
+  is learned while it is connected, or given with `wol <id-prefix> <address>`.
+- The computer where an image or files are copied shows a notification while they go to the
+  shared clipboard, and says when they can be pasted on the other one, or why not. On Linux
+  it counts up. **Settings > Notify me about copied files** and `settings notices off` turn
+  it off.
 - For those who build it themselves: the `lan-only` feature drops every packet to and from
   addresses that are not loopback, private or link-local, and without the default feature
   `updates` the programs hold no HTTP client.
