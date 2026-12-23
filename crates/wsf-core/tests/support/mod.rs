@@ -208,6 +208,25 @@ pub async fn start_kvm_with(
     (node, recorder)
 }
 
+/// [`start_kvm`] of a node that several peers may control at once.
+pub async fn start_shared(
+    home: PathBuf,
+    name: &str,
+    trusted: &[DeviceId],
+) -> (Node, Arc<Recorder>) {
+    for id in trusted {
+        trust(&home, *id);
+    }
+    let recorder = Arc::new(Recorder::default());
+    let mut cfg = config(home, localhost(), name);
+    cfg.timeouts = timeouts();
+    cfg.shared_control = true;
+    cfg.injector = Some(Box::new(RecordingInjector(recorder.clone())));
+    let node = Node::start(cfg).await.unwrap();
+    node.set_local_screens(vec![screen()]);
+    (node, recorder)
+}
+
 /// Waits until `node` has a session to `peer` and knows its screens.
 pub async fn ready(node: &Node, peer: DeviceId) {
     let mut rx = node.subscribe();

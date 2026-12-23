@@ -193,6 +193,62 @@ async fn second_controller_gets_busy_and_chains_are_blocked() {
 }
 
 #[tokio::test]
+async fn two_peers_control_a_device_at_once_if_it_shares_control() {
+    let (a_home, a_id) = new_home("one");
+    let (b_home, b_id) = new_home("rcv");
+    let (c_home, c_id) = new_home("two");
+    let (b, recorder) = start_shared(b_home, "rcv", &[a_id, c_id]).await;
+    let (a, _) = start_kvm(a_home, "one", true, &[b_id], &[b.local_addr()]).await;
+    let (c, _) = start_kvm(c_home, "two", true, &[b_id], &[b.local_addr()]).await;
+    ready(&a, b_id).await;
+    ready(&c, b_id).await;
+    ready(&b, a_id).await;
+    ready(&b, c_id).await;
+    b.set_allow(a_id, Capability::Control, true).unwrap();
+    b.set_allow(c_id, Capability::Control, true).unwrap();
+    let (mut one, mut two) = (FakeCapture::attach(&a), FakeCapture::attach(&c));
+    take_control(&a, &b).await;
+    take_control(&c, &b).await;
+
+    one.key(SHIFT, true);
+    recorder
+        .wait_for("the first types", |_| {
+            recorder.actions() == [key(SHIFT, true)]
+        })
+        .await;
+    two.button(Button::Left, true);
+    let both = [key(SHIFT, true), button(Button::Left, true)];
+    recorder
+        .wait_for("the second clicks", |_| recorder.actions() == both)
+        .await;
+
+    // The first goes: what it held is released, and the second goes on.
+    let mut eb = b.subscribe();
+    a.stop_control().unwrap();
+    wait_for(&mut eb, "a ended", is_control_ended(a_id)).await;
+    assert_eq!(recorder.actions()[2..], [key(SHIFT, false)]);
+    assert_eq!(b.ownership().peer(), Some(c_id));
+    two.button(Button::Left, false);
+    recorder
+        .wait_for("the second goes on", |_| {
+            recorder.actions()[3..] == [button(Button::Left, false)]
+        })
+        .await;
+
+    // Without the permission it ends for one that joined, too.
+    take_control(&a, &b).await;
+    b.set_allow(a_id, Capability::Control, false).unwrap();
+    wait_for(&mut eb, "a is refused", is_control_ended(a_id)).await;
+    assert_eq!(b.ownership().peer(), Some(c_id));
+    b.release().unwrap();
+    wait_for(&mut eb, "c released", is_control_ended(c_id)).await;
+    assert_eq!(b.ownership(), Ownership::Local);
+    for n in [a, b, c] {
+        n.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn stop_releases_held_input_on_both_sides() {
     let (a, b, recorder) = pair(true).await;
     let mut capture = FakeCapture::attach(&a);

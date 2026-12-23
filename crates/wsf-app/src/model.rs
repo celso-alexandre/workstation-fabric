@@ -235,6 +235,7 @@ pub enum Setting {
     Inject,
     Discovery,
     Notices,
+    SharedControl,
 }
 
 fn capability_word(what: Capability) -> &'static str {
@@ -345,6 +346,7 @@ impl Command {
                     Setting::Inject => "inject",
                     Setting::Discovery => "discovery",
                     Setting::Notices => "notices",
+                    Setting::SharedControl => "shared-control",
                 };
                 format!("settings {what} {}", if *on { "on" } else { "off" })
             }
@@ -2050,6 +2052,13 @@ pub fn settings_rows(snapshot: &Snapshot, os: &str) -> Vec<SettingRow> {
             on: saved.notices,
             restart: saved.notices != running.notices,
         },
+        SettingRow {
+            what: Setting::SharedControl,
+            title: format!("Let several devices control this {kind} at once"),
+            detail: "Each needs the Control permission; the last one to move wins".into(),
+            on: saved.shared_control,
+            restart: saved.shared_control != running.shared_control,
+        },
     ]
 }
 
@@ -3256,11 +3265,12 @@ pub fn report(snapshot: &Snapshot, tz: &TimeZone) -> String {
     let on = |b: bool| if b { "on" } else { "off" };
     let settings = |x: ServiceSettings| {
         format!(
-            "kvm {}, inject {}, discovery {}, notices {}",
+            "kvm {}, inject {}, discovery {}, notices {}, shared-control {}",
             on(x.kvm),
             on(x.inject),
             on(x.discovery),
-            on(x.notices)
+            on(x.notices),
+            on(x.shared_control)
         )
     };
     let r = s.running;
@@ -5825,12 +5835,14 @@ pub(crate) mod tests {
             inject: false,
             discovery: true,
             notices: true,
+            shared_control: false,
         };
         s.settings = ServiceSettings {
             kvm: false,
             inject: false,
             discovery: true,
             notices: true,
+            shared_control: false,
         };
         let rows = settings_rows(&s, "windows");
         let (kvm, inject, discovery) = (&rows[0], &rows[1], &rows[2]);

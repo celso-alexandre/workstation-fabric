@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 use super::*;
 use crate::keymap::{self, KeyMap, Mapping};
 use crate::kvm::{Captured, Crossings, Held, InjectEvent, StartError};
-use crate::protocol::{Datagram, InputFrame, InputReply, StreamOpen, seq_newer};
+use crate::protocol::{Datagram, InputFrame, InputReply, RejectReason, StreamOpen, seq_newer};
 use crate::topology::{Action, clamp_to_screens};
 
 /// Moves the local cursor to absolute coordinates.
@@ -23,6 +23,9 @@ const EDGES_ONLY: &str = "push the pointer past the edge of the screen toward it
 
 /// Largest scroll step injected per frame, in 1/120 notch units.
 const MAX_SCROLL: i32 = 120 * 100;
+
+/// How many peers may control this device at once, beside the first.
+const MOST_GUESTS: usize = 7;
 
 pub(super) struct Episode {
     id: u32,
@@ -173,8 +176,8 @@ impl Node {
                         peer == id && incoming && kind == crate::clip::ClipKind::Files
                     });
             }
-            let controlled =
-                matches!(st.ownership, Ownership::ControlledBy { peer, .. } if peer == id);
+            let controlled = matches!(st.ownership, Ownership::ControlledBy { peer, .. } if peer == id)
+                || st.guests.contains_key(&id);
             if what == Capability::Control && controlled {
                 self.inner.end_episode(
                     &mut st,
@@ -288,6 +291,15 @@ impl Inner {
         reason: &'static str,
         revoke: RevokeReason,
     ) {
+        for (_, guest) in st
+            .guests
+            .iter()
+            .filter(|(id, _)| peer.is_none_or(|p| p == **id))
+        {
+            if let EpisodeTx::Receiver(tx) = &guest.tx {
+                let _ = tx.send(RcvMsg::Revoke(revoke));
+            }
+        }
         if peer.is_some() && st.ownership.peer() != peer {
             return;
         }
@@ -733,9 +745,14 @@ pub(super) async fn serve_datagrams(inner: Arc<Inner>, peer: DeviceId, conn: qui
         };
         let target = {
             let mut st = inner.lock();
-            let current = st.ownership == (Ownership::ControlledBy { peer, episode });
-            match st.episode.as_mut() {
-                Some(e) if current && e.id == episode && seq_newer(seq, e.last_seq) => {
+            let st = &mut *st;
+            let first = st.ownership == (Ownership::ControlledBy { peer, episode });
+            let current = match first {
+                true => st.episode.as_mut(),
+                false => st.guests.get_mut(&peer),
+            };
+            match current {
+                Some(e) if e.id == episode && seq_newer(seq, e.last_seq) => {
                     e.last_seq = Some(seq);
                     Some(clamp_to_screens(&st.local_screens, x, y))
                 }
@@ -785,16 +802,28 @@ pub(super) async fn serve_input(
         let verdict = st
             .ownership
             .accept(peer, episode, allowed, inner.can_inject);
-        if verdict.is_ok() {
-            st.episode = Some(Episode {
-                id: episode,
-                tx: EpisodeTx::Receiver(tx.clone()),
-                done: Some(done_rx),
-                last_seq: None,
-            });
-            inner.refresh_quiet(&mut st);
+        let entry = Episode {
+            id: episode,
+            tx: EpisodeTx::Receiver(tx.clone()),
+            done: Some(done_rx),
+            last_seq: None,
+        };
+        let joins = inner.shared_control
+            && matches!(st.ownership, Ownership::ControlledBy { peer: first, .. } if first != peer)
+            && !st.guests.contains_key(&peer)
+            && st.guests.len() < MOST_GUESTS;
+        match verdict {
+            Ok(()) => {
+                st.episode = Some(entry);
+                inner.refresh_quiet(&mut st);
+                Ok(())
+            }
+            Err(RejectReason::Busy) if joins => {
+                st.guests.insert(peer, entry);
+                Ok(())
+            }
+            rejected => rejected,
         }
-        verdict
     };
     if let Err(reason) = verdict {
         info!(peer = %peer.short(), "control request rejected: {reason}");
@@ -904,15 +933,17 @@ pub(super) async fn serve_input(
     let _ = send.finish();
     {
         let mut st = inner.lock();
-        st.ownership.end_controlled(peer, episode);
-        inner.refresh_quiet(&mut st);
-        if st
-            .episode
-            .as_ref()
-            .is_some_and(|e| e.id == episode && matches!(e.tx, EpisodeTx::Receiver(_)))
-        {
+        if st.ownership.end_controlled(peer, episode) {
             st.episode = None;
+            // Another that controls this device meanwhile is the first now.
+            if let Some((next, guest)) = st.guests.pop_first() {
+                let _ = st.ownership.accept(next, guest.id, true, true);
+                st.episode = Some(guest);
+            }
+        } else if st.guests.get(&peer).is_some_and(|g| g.id == episode) {
+            st.guests.remove(&peer);
         }
+        inner.refresh_quiet(&mut st);
     }
     info!(peer = %peer.short(), episode, "control ended (controlled): {reason}");
     inner.emit(NodeEvent::ControlEnded {

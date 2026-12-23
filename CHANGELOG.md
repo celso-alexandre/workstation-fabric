@@ -22,6 +22,8 @@ publish a version without a section in this file.
   shared clipboard, and says when they can be pasted on the other one, or why not. On Linux
   it counts up. **Settings > Notify me about copied files** and `settings notices off` turn
   it off.
+- `settings shared-control on` lets several devices with the Control permission control this one
+  at the same time, instead of telling the second that it is busy. It is off at first.
 - For those who build it themselves: the `lan-only` feature drops every packet to and from
   addresses that are not loopback, private or link-local, and without the default feature
   `updates` the programs hold no HTTP client.

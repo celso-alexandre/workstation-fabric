@@ -169,6 +169,8 @@ pub struct ServiceSettings {
     pub discovery: bool,
     /// Tell the user how far images and files copied here are on their way.
     pub notices: bool,
+    /// Let several peers with permission control this device at the same time.
+    pub shared_control: bool,
 }
 
 impl Default for ServiceSettings {
@@ -178,6 +180,7 @@ impl Default for ServiceSettings {
             inject: true,
             discovery: true,
             notices: true,
+            shared_control: false,
         }
     }
 }
