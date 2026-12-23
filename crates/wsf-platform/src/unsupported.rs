@@ -98,6 +98,11 @@ impl KeepAwake {
     }
 }
 
+/// Shows a notification.
+pub fn notify(_: u32, _: &str, _: &str, _: i32) -> Result<u32> {
+    Err(unsupported("notifications"))
+}
+
 /// Turns the display on.
 pub fn wake_display() -> Result<()> {
     Err(unsupported("waking the display"))

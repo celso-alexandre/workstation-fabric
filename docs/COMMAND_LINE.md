@@ -39,6 +39,9 @@ file, the service captures the keyboard and mouse on Windows and macOS, so that
 the pointer can move to a connected device. `wsf run` ignores the file and
 captures only with `--kvm`.
 
+`settings notices off` stops the notifications about images and files copied here. There is
+one only when a copy takes more than two seconds to reach the other devices, or fails.
+
 | Option | Effect |
 |---|---|
 | `--home <dir>` | Another home for the identity, pairings and settings; `WSF_HOME` does the same |

@@ -1400,7 +1400,7 @@ pub(super) async fn dial_media(
     stream: u32,
 ) -> Result<quinn::Connection> {
     let client = inner.media_client.clone();
-    let connecting = inner.endpoint()?.connect_with(client, addr, SERVER_NAME)?;
+    let connecting = inner.connect(client, addr)?;
     let dialed = timeout(inner.timeouts.handshake, async {
         let media = connecting.await?;
         expect_peer(&media, peer)?;

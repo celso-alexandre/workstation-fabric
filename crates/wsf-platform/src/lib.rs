@@ -65,6 +65,8 @@ pub mod mac_microphone;
 /// and `wsf` share; the plug-in's own file.
 #[path = "../../wsf-microphone/src/names.rs"]
 pub mod microphone_names;
+#[cfg(any(test, windows, target_os = "macos"))]
+mod notify;
 
 pub use accessibility::{Accessibility, accessibility};
 pub use leave::leave;
@@ -96,10 +98,12 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{
     Capture, KeepAwake, Presence, audio_host, clipboard, desktop, display_host, display_viewer,
-    injector, keep_awake, key_store, permissions, screens, wake_display, warp_cursor,
+    injector, keep_awake, key_store, notify, permissions, screens, wake_display, warp_cursor,
 };
 
 mod unsupported;
+#[cfg(any(windows, target_os = "macos"))]
+pub use notify::notify;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::audio_host;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -112,6 +116,11 @@ pub use unsupported::display_host;
 pub use unsupported::display_viewer;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::key_store;
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub use unsupported::notify;
+
+/// Whether a notification can be changed after it was shown, as one that counts up is.
+pub const NOTICES_CHANGE: bool = cfg!(target_os = "linux");
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use unsupported::{Capture, warp_cursor};
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
