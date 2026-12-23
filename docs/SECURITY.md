@@ -25,10 +25,14 @@ has not been audited by a third party.
 ## Trust boundaries
 
 1. The local network. Untrusted. Anyone on it can send packets, advertise
-   over mDNS, and attempt connections. The only connection beyond it is an
+   over mDNS, and attempt connections. Built with the `lan-only` feature, the
+   node's socket drops every datagram to or from an address that is not
+   loopback, private or link-local (`wsf-core/src/lan.rs`); private addresses
+   reached through a VPN still pass. The only connection beyond the local
+   network, and only in builds with the default `updates` feature, is an
    update check or download the user asks for (`wsf update`, or Check for
-   updates and Install in the app), over HTTPS to
-   GitHub only; what it returns is untrusted text until a file's signature
+   updates and Install in the app), over HTTPS to GitHub only; what it returns
+   is untrusted text until a file's signature
    verified (see "Updates").
    A theme file the user imports is untrusted as well: at most 16 KB, parsed as
    data, every value checked, and nothing in it is a path or an address (D79).
@@ -592,6 +596,16 @@ in a session.
   Every request is a line in the console and the app's event list.
 - On Linux a locker that tells neither its desktop nor logind (swaylock started by
   hand, for instance) is not noticed. What a peer in use holds awake there may be a lock screen.
+
+### Starting a peer's computer
+
+`wake`, and `view` and `listen` once `wol <id-prefix> on` is set, send a wake-on-LAN
+packet for a paired peer that is not connected: every 5 seconds, for at most 3 minutes, to
+UDP port 9 of the broadcast address of a network that both share. Only ever because the
+user asked; a display kept from an earlier run sends none. The packet holds nothing but the
+peer's hardware address, which comes from the system (`/proc/net/arp`, `arp` on macOS, `SendARP` on
+Windows) while the peer is connected, or from the user, and is kept in `peers.json`. Wake-on-LAN has no authentication: anyone on
+that network can send such a packet.
 
 ### Screens of X11 sessions, extra outputs (D83)
 

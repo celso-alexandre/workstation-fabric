@@ -239,6 +239,7 @@ pub enum Setting {
     Kvm,
     Inject,
     Discovery,
+    Notices,
     SharedControl,
 }
 
@@ -353,6 +354,7 @@ impl Command {
                     Setting::Kvm => "kvm",
                     Setting::Inject => "inject",
                     Setting::Discovery => "discovery",
+                    Setting::Notices => "notices",
                     Setting::SharedControl => "shared-control",
                 };
                 format!("settings {what} {}", if *on { "on" } else { "off" })
@@ -2178,6 +2180,13 @@ pub fn settings_rows(snapshot: &Snapshot, os: &str) -> Vec<SettingRow> {
             restart: saved.discovery != running.discovery,
         },
         SettingRow {
+            what: Setting::Notices,
+            title: "Notify me about copied files".into(),
+            detail: "When images and files copied here can be pasted on the other device".into(),
+            on: saved.notices,
+            restart: saved.notices != running.notices,
+        },
+        SettingRow {
             what: Setting::SharedControl,
             title: format!("Let several devices control this {kind} at once"),
             detail: "Each needs the Control permission; the last one to move wins".into(),
@@ -3402,10 +3411,11 @@ pub fn report(snapshot: &Snapshot, tz: &TimeZone) -> String {
     let on = |b: bool| if b { "on" } else { "off" };
     let settings = |x: ServiceSettings| {
         format!(
-            "kvm {}, inject {}, discovery {}, shared-control {}",
+            "kvm {}, inject {}, discovery {}, notices {}, shared-control {}",
             on(x.kvm),
             on(x.inject),
             on(x.discovery),
+            on(x.notices),
             on(x.shared_control)
         )
     };
@@ -3520,9 +3530,11 @@ fn files_permission(snapshot: &Snapshot, peer: &PeerInfo) -> PermissionRow {
 /// The permission `awake`.
 const STAY_AWAKE: &str = "Stay awake together";
 
-/// Why "Wake" is off for `peer`, or `None` when it is on.
+/// Why "Wake" is off for `peer`, or `None` when it is on: also for one that is not connected,
+/// if its computer can be started over the network.
 pub fn wake_block(peer: &PeerInfo) -> Option<&'static str> {
     match &peer.session {
+        None if peer.peer.wol_mac.is_some() => None,
         None => Some("The device is offline"),
         Some(s) if !wsf_core::protocol::awake_supported(s.protocol_minor) => {
             Some("Its version cannot be woken")
@@ -6060,12 +6072,14 @@ pub(crate) mod tests {
             kvm: true,
             inject: false,
             discovery: true,
+            notices: true,
             shared_control: false,
         };
         s.settings = ServiceSettings {
             kvm: false,
             inject: false,
             discovery: true,
+            notices: true,
             shared_control: false,
         };
         let rows = settings_rows(&s, "windows");
@@ -6077,9 +6091,11 @@ pub(crate) mod tests {
         assert_eq!(inject.toggle().line(), "settings inject on");
         assert!(discovery.on && !discovery.restart);
         assert_eq!(discovery.toggle().line(), "settings discovery off");
+        assert!(rows[3].on && !rows[3].restart);
+        assert_eq!(rows[3].toggle().line(), "settings notices off");
         // Off at first.
-        assert!(!rows[3].on && !rows[3].restart);
-        assert_eq!(rows[3].toggle().line(), "settings shared-control on");
+        assert!(!rows[4].on && !rows[4].restart);
+        assert_eq!(rows[4].toggle().line(), "settings shared-control on");
     }
 
     #[test]
@@ -7171,6 +7187,11 @@ pub(crate) mod tests {
         assert_eq!(wake(&s, "Mac ·"), Some(format!("wake {id}")));
         assert_eq!(wake_block(&s.peers[1]), Some("The device is offline"));
         assert_eq!(wake(&s, "Linux ·"), None);
+        // Its computer can be started.
+        s.peers[1].peer.wol_mac = Some([0x30, 0xde, 0x4b, 0, 0, 1]);
+        assert_eq!(wake_block(&s.peers[1]), None);
+        let id = DeviceId([LINUX; 32]);
+        assert_eq!(wake(&s, "Linux ·"), Some(format!("wake {id}")));
     }
 
     #[test]

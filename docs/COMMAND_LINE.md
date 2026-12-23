@@ -39,6 +39,9 @@ file, the service captures the keyboard and mouse on Windows and macOS, so that
 the pointer can move to a connected device. `wsf run` ignores the file and
 captures only with `--kvm`.
 
+`settings notices off` stops the notifications about images and files copied here. There is
+one only when a copy takes more than two seconds to reach the other devices, or fails.
+
 | Option | Effect |
 |---|---|
 | `--home <dir>` | Another home for the identity, pairings and settings; `WSF_HOME` does the same |
@@ -99,6 +102,12 @@ and a locked screen stays locked and may go dark.
 permission there and version 0.5.0 or later on it, and says nothing back. Taking
 control of a device turns its display on too.
 
+If the device is not connected, `wake` starts its computer with wake-on-LAN, which must be on
+in its firmware and network settings. `wol <id-prefix> on` makes `view` and `listen` do that by
+themselves. The magic packet goes to UDP port 9 of the shared network's broadcast address,
+every 5 seconds for at most 3 minutes. The computer's hardware address is learned while it is
+connected; `wol <id-prefix> 30:de:4b:00:00:01` gives it by hand.
+
 ## The lock screen of a Windows PC
 
 `wsf lock-screen install`, in a terminal of an administrator, lets devices with the
@@ -112,6 +121,13 @@ the administrator itself. What it can and cannot do is in [SECURITY.md](SECURITY
 here and needs its `extend` permission. `view <id-prefix> on 1 screen 2` shows
 its existing screen 2 and needs `view`. `displays` lists what is shown and
 `unview 1` ends it.
+
+On Wayland, `bar <id-prefix> on` gives the pictures of that device a bar at the top, behind a
+thin tab, to minimize, restore and close them, from the next one on. Closing one with the bar is
+the same as `unview`. `bar <id-prefix> 200%` makes the bar larger (50% to 400%) and `off` removes
+it. The bar stays on a restored picture where the desktop gives it no title bar, as on GNOME.
+A picture that the desktop closes, from its title bar for example or when you log out, stays
+closed until the service starts again or `view` shows it.
 
 A Windows PC can only create virtual displays with the driver in
 [drivers/windows-display](../drivers/windows-display/README.md).

@@ -785,6 +785,40 @@ fn kde_inhibit() -> Result<(ashpd::zbus::Connection, u32)> {
     })
 }
 
+/// Shows a notification for `time` milliseconds, in place of the one numbered `replaces` if
+/// that is not 0. Returns its number.
+pub fn notify(replaces: u32, title: &str, body: &str, time: i32) -> Result<u32> {
+    let body = body.replace('&', "&amp;").replace('<', "&lt;");
+    on_bus(NOTIFICATION_SERVICE, SETTLE_TIME, async || {
+        let bus = ashpd::zbus::Connection::session().await?;
+        let hints: HashMap<&str, ashpd::zbus::Variant<'_>> = HashMap::from([
+            ("desktop-entry", "wsf-viewer".into()),
+            ("transient", true.into()),
+        ]);
+        let actions: [&str; 0] = [];
+        let shown = (
+            "Workstation Fabric",
+            replaces,
+            "edit-paste",
+            title,
+            body.as_str(),
+            &actions[..],
+            hints,
+            time,
+        );
+        let reply = bus
+            .call_method(
+                Some(NOTIFICATIONS),
+                NOTIFICATIONS_PATH,
+                Some(NOTIFICATIONS),
+                "Notify",
+                &shown,
+            )
+            .await?;
+        reply.body().deserialize()
+    })
+}
+
 fn kde_uninhibit(bus: ashpd::zbus::Connection, cookie: u32) -> Result<()> {
     on_bus(NOTIFICATION_SERVICE, SETTLE_TIME, async move || {
         let body = (cookie,);

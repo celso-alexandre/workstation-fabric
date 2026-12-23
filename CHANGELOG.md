@@ -19,9 +19,33 @@ It ran on one Windows PC, not yet between two computers, in a call app or on a M
   only while the switch on the other computer is on, and the switch goes back to off when
   the program restarts.
 - A Guide topic for a webcam in a call on the other computer.
+- When an image or files take more than two seconds to reach the shared clipboard, the
+  computer where they were copied shows a notification, and another when they can be pasted
+  on the other one. It also says why a copy did not get there. On Linux it counts up.
+  **Settings > Notify me about copied files** and `settings notices off` turn it off.
+- For those who build it themselves: the `lan-only` feature drops every packet to and from
+  addresses that are not loopback, private or link-local, and without the default feature
+  `updates` the programs hold no HTTP client.
+- `bar <id-prefix> on` gives the pictures of a device a bar on Wayland, at the top behind a
+  thin tab, to minimize, restore and close them. Restored, a picture is a normal window;
+  maximizing it covers the monitor again. Closing it there ends the display, as `unview`
+  does. `bar <id-prefix> 200%` makes the bar larger. It is off at first.
+- With `WSF_LOCAL_SHORTCUTS=1` in the environment of the service, shortcuts of a Wayland
+  desktop, such as Alt+Tab, stay on this computer while a peer is controlled through its
+  picture.
+- Wake-on-LAN: `wake`, and **Wake** in the app, start the computer of a peer that is not
+  connected, and with `wol <id-prefix> on` so do `view` and `listen`. Its hardware address
+  is learned while it is connected, or given with `wol <id-prefix> <address>`.
 - **Settings > Let several devices control this PC at once**, and `settings shared-control on`:
   a second computer with the Control permission is let in while another controls this one,
   instead of being told that it is busy. Off at first.
+
+### Fixed
+
+- Pointer positions on a picture with another shape than its monitor were off by the black
+  bars, on Wayland.
+- On Wayland, a picture that you close with the desktop's own means stays closed until the
+  next start, instead of opening again after a moment.
 
 ## [0.5.0] - 2026-12-22
 

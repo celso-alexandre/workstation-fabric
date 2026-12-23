@@ -15,6 +15,7 @@ pub mod files;
 pub mod identity;
 pub mod keymap;
 pub mod kvm;
+pub mod lan;
 mod node;
 pub mod pairing;
 pub mod platform;
@@ -34,7 +35,8 @@ pub use identity::{DeviceId, Identity};
 pub use node::{
     AudioRole, AudioStats, AudioStatus, Clipboard, ContextStatus, ContextsStatus, ControlRole,
     DEFAULT_PORT, DisplayRole, DisplayState, DisplayStats, DisplayStatus, FilesStatus, Node,
-    NodeConfig, NodeEvent, PeerStatus, SessionInfo, Timeouts, device_name,
+    NodeConfig, NodeEvent, PeerStatus, SessionInfo, Timeouts, WolStatus, device_name, format_mac,
+    parse_mac,
 };
 pub use pairing::PendingPairing;
 pub use platform::PlatformInfo;
@@ -50,6 +52,11 @@ pub enum Error {
     AlreadyRunning(PathBuf),
     #[error("address {0} is already in use")]
     AddrInUse(SocketAddr),
+    #[error("{0} is not an address of the local network")]
+    NotLocal(SocketAddr),
+    /// See [`video::Presented::Dismissed`].
+    #[error("the window was closed")]
+    WindowClosed { forget: bool },
     #[error("invalid file {path}: {reason}")]
     InvalidFile { path: PathBuf, reason: String },
     #[error("identity error: {0}")]
