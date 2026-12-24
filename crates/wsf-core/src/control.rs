@@ -175,6 +175,8 @@ pub struct ServiceSettings {
     pub notices: bool,
     /// Let several peers with permission control this device at the same time.
     pub shared_control: bool,
+    /// Share the clipboard with a peer only while one shows the other's screen.
+    pub clipboard_viewing: bool,
 }
 
 impl Default for ServiceSettings {
@@ -185,6 +187,7 @@ impl Default for ServiceSettings {
             discovery: true,
             notices: true,
             shared_control: false,
+            clipboard_viewing: false,
         }
     }
 }
@@ -475,12 +478,13 @@ impl Snapshot {
         let on = |b: bool| if b { "on" } else { "off" };
         let settings = |x: ServiceSettings| {
             format!(
-                "kvm {}, inject {}, discovery {}, notices {}, shared-control {}",
+                "kvm {}, inject {}, discovery {}, notices {}, shared-control {}, clipboard-viewing {}",
                 on(x.kvm),
                 on(x.inject),
                 on(x.discovery),
                 on(x.notices),
-                on(x.shared_control)
+                on(x.shared_control),
+                on(x.clipboard_viewing)
             )
         };
         let r = self.running;

@@ -172,6 +172,9 @@ pub struct NodeConfig {
     pub injector: Option<Box<dyn InputInjector>>,
     /// Let several peers with permission control this device at the same time.
     pub shared_control: bool,
+    /// Share the clipboard with a peer only while a picture runs between the
+    /// two, in either direction.
+    pub clipboard_viewing: bool,
     /// Streams this device's displays. Without one, display requests are
     /// answered `Unsupported`.
     pub display_host: Option<Box<dyn DisplayHost>>,
@@ -213,6 +216,7 @@ impl NodeConfig {
             timeouts: Timeouts::default(),
             injector: None,
             shared_control: false,
+            clipboard_viewing: false,
             display_host: None,
             display_viewer: None,
             camera_host: None,
@@ -593,6 +597,7 @@ impl Node {
         let contexts = ContextStore::load(&cfg.home, identity.id())?;
         // The active context's clipboard pause holds from the start.
         let mut clipboard = clipboard::Sharing::default();
+        clipboard.only_viewing = cfg.clipboard_viewing;
         clipboard.paused = contexts.active().map_or_else(Default::default, |c| {
             c.clipboard_off.iter().copied().collect()
         });

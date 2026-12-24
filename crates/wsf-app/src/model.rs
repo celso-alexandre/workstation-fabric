@@ -244,6 +244,7 @@ pub enum Setting {
     Discovery,
     Notices,
     SharedControl,
+    ClipboardViewing,
 }
 
 fn capability_word(what: Capability) -> &'static str {
@@ -359,6 +360,7 @@ impl Command {
                     Setting::Discovery => "discovery",
                     Setting::Notices => "notices",
                     Setting::SharedControl => "shared-control",
+                    Setting::ClipboardViewing => "clipboard-viewing",
                 };
                 format!("settings {what} {}", if *on { "on" } else { "off" })
             }
@@ -2365,6 +2367,14 @@ pub fn settings_rows(snapshot: &Snapshot, os: &str) -> Vec<SettingRow> {
             detail: tr!("Each needs the Control permission; the last one to move wins").into(),
             on: saved.shared_control,
             restart: saved.shared_control != running.shared_control,
+        },
+        SettingRow {
+            what: Setting::ClipboardViewing,
+            title: tr!("Share the clipboard only while a screen is shown").into(),
+            detail: tr!("While this device shows the other's screen, or the other way round")
+                .into(),
+            on: saved.clipboard_viewing,
+            restart: saved.clipboard_viewing != running.clipboard_viewing,
         },
     ]
 }
@@ -6384,6 +6394,7 @@ pub(crate) mod tests {
             discovery: true,
             notices: true,
             shared_control: false,
+            clipboard_viewing: false,
         };
         s.settings = ServiceSettings {
             kvm: false,
@@ -6391,6 +6402,7 @@ pub(crate) mod tests {
             discovery: true,
             notices: true,
             shared_control: false,
+            clipboard_viewing: false,
         };
         let rows = settings_rows(&s, "windows");
         let (kvm, inject, discovery) = (&rows[0], &rows[1], &rows[2]);

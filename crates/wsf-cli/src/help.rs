@@ -619,6 +619,10 @@ pub const COMMANDS: &[(&str, &[Entry])] = &[
                         "settings shared-control on|off",
                         "Whether several devices may control this one at once.",
                     ),
+                    (
+                        "settings clipboard-viewing on|off",
+                        "Whether to share the clipboard only while a screen is shown.",
+                    ),
                 ],
                 "A change counts after `wsf restart`.",
                 "settings shared-control on",

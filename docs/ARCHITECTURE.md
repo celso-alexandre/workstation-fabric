@@ -178,7 +178,7 @@ data directory (`%LOCALAPPDATA%\workstation-fabric`,
 | `transfers.json` | The last 100 finished file transfers, sent and received, without the files: what the Clipboard page lists. Written without a sync after each one ends; a damaged one is ignored (D74) |
 | `clipboard/<n>/` | Files of received clips, one folder each, while they can still be pasted or copied again (D76). Deleted when the node stops, and at the next start after a crash. Mode 0700 on Unix |
 | `wsf.lock` | Exclusive lock held by the running node (`std::fs::File::try_lock`) |
-| `service.json` | What `wsf service` starts with: `kvm`, `inject`, `discovery`, `notices`, `shared_control` (`settings` changes it). Missing: all on but the last. `wsf run` ignores it |
+| `service.json` | What `wsf service` starts with: `kvm`, `inject`, `discovery`, `notices`, `shared_control`, `clipboard_viewing` (`settings` changes it). Missing: all on but the last two. `wsf run` ignores it |
 | `control.sock` | macOS and Linux only: the local control socket of the running node, mode 0600, removed when it stops and replaced when a node starts. On Windows the channel is a named pipe instead (see [SECURITY.md](SECURITY.md#local-control-channel)) |
 | `portal-restore-token` | Linux on Wayland only: the RemoteDesktop portal restore token, replaced after every session start. Mode 0600 |
 | `input-capture-token` | Linux on Wayland only: the InputCapture portal restore token (D80), replaced after every session start. Mode 0600 |
@@ -218,10 +218,10 @@ connected looks for a service again every second and connects.
 
 Settings: `wsf run` takes them from its flags only. `wsf service` reads
 `service.json` (`{"kvm":true,"inject":true,"discovery":true,"notices":true,
-"shared_control":false}`, these values when the file or one of them is missing; D72, D80); its
+"shared_control":false,"clipboard_viewing":false}`, these values when the file or one of them is missing; D72, D80); its
 `--kvm` can only turn capture on, `--no-inject` and `--no-discovery` only turn
 those off. The `settings` command prints the
-file and what is in effect, and `settings kvm|inject|discovery|notices|shared-control
+file and what is in effect, and `settings kvm|inject|discovery|notices|shared-control|clipboard-viewing
 on|off` rewrites the file atomically for the next start of `wsf service`.
 
 `--kvm` (or `"kvm": true`) installs local input capture; without either

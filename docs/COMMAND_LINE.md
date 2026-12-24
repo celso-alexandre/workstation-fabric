@@ -64,6 +64,9 @@ They share one pointer and one keyboard: the last one to move decides where the 
 while another drags, and a key that one holds counts for the others. `peers` names all of them,
 and `release` ends the control of all.
 
+`settings clipboard-viewing on` shares the clipboard with a device only while one of the two
+shows the other's screen. It is enough if one of them has it on.
+
 | Option | Effect |
 |---|---|
 | `--home <dir>` | Another home for the identity, pairings and settings; `WSF_HOME` does the same |
@@ -662,6 +665,7 @@ What the service may do.
 - `settings discovery on|off`: Whether to find devices on the network, and be found.
 - `settings notices on|off`: Whether to tell you when a large copy can be pasted.
 - `settings shared-control on|off`: Whether several devices may control this one at once.
+- `settings clipboard-viewing on|off`: Whether to share the clipboard only while a screen is shown.
 
 A change counts after `wsf restart`.
 

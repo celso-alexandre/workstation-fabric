@@ -6,6 +6,12 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **Settings > Share the clipboard only while a screen is shown**, off at first: a device
+  shares its clipboard with another only while one of the two shows the other's screen. It
+  is enough if one of them has it on. A camera does not count.
+
 ### Fixed
 
 - On a Mac, **Camera** said that it needs OBS Studio until Workstation Fabric was

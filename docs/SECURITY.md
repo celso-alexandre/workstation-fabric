@@ -400,6 +400,10 @@ each other: each tells the other with an announcement on the session (see
 before it writes what comes from the other. `deny` on either side stops the next
 copy at once, before the other side has heard of it, and a clip on its way.
 
+With `settings clipboard-viewing on`, off at first, a device counts the permission only while a
+picture runs between it and the peer, in either direction. When the last one ends it stops
+sending and accepting copies and announces that, so one device with the setting is enough.
+
 Files on the clipboard need a second permission on the receiving device,
 `allow_files`: they are a peer's files on this disk, which is what that
 permission is about. Each device decides that for what it receives. A peer
