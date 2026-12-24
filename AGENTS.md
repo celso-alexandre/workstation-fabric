@@ -54,7 +54,10 @@ a real display or add a virtual one need `WSF_LIVE_DISPLAY_TESTS=1`: they
 record what is on the screen and rearrange the desktop, so run them only on a
 machine nobody is using. Tests that play or record sound through real devices
 need `WSF_LIVE_AUDIO_TESTS=1`: they play a quiet tone and record what the
-machine plays and its microphone, so ask whoever uses the machine first.
+machine plays and its microphone, so ask whoever uses the machine first. Tests that
+turn the camera on, or feed the OBS Virtual Camera, need `WSF_LIVE_CAMERA_TESTS=1`: they
+store no picture, but light the camera for a few seconds and show test pictures in a
+call that has the virtual camera open, so ask first there too.
 
 On Linux, `scripts/linux-pipewire-test.sh` runs the PipeWire tests against
 private daemons: one with generated pictures, one for sound with only a null
@@ -126,6 +129,16 @@ levels and never claim more than was observed:
 
 Compiling for a platform proves nothing about screen capture, encoding,
 virtual displays or input injection on that platform.
+
+## Texts of the app
+
+- A text that a person reads in the app or in a notification goes through `tr!`, `trn!`
+  or `msg!` of `crates/wsf-text`; its `src/lib.rs` has the rules. The command line and
+  the logs stay in English.
+- Add every new text to all files in `crates/wsf-text/texts`. The crate's test names
+  what is missing and writes the list into the system's temporary folder.
+- A text of the service that the app shows is listed in `crates/wsf-text/src/service.rs`.
+  Change it in both places.
 
 ## Testing
 

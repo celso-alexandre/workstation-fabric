@@ -121,22 +121,23 @@ async fn install(
     .await?
     .map_err(failed)?;
     // Both locks are held until the files are replaced: no app and no service starts meanwhile.
-    let (home_lock, was_running) = stop_service(home).await?;
+    let stopped = stop_service(home).await.context("nothing was replaced");
+    let (home_lock, was_running) = stopped?;
     let done = tokio::task::spawn_blocking(move || install::apply(ready, false, &[])).await?;
     drop(home_lock);
     drop(app_lock);
     let mut text = done.map_err(failed)?.text;
     if was_running {
         text.push_str(
-            "\nThe background service stays stopped: open the app, or run `wsf service`, to \
+            "\nThe background service stays stopped: open the app, or run `wsf restart`, to \
              start the new version.",
         );
     }
     Ok(text)
 }
-/// Stops the background service of `home`, if one runs, and returns the home lock, held until
-/// the files are replaced, and whether a service was running.
-async fn stop_service(home: &Path) -> Result<(File, bool)> {
+/// Stops the background service of `home`, if one runs, and returns the home lock, which keeps
+/// another from starting, and whether a service was running.
+pub async fn stop_service(home: &Path) -> Result<(File, bool)> {
     match wsf_core::lock_home(home) {
         Ok(lock) => return Ok((lock, false)),
         Err(wsf_core::Error::AlreadyRunning(_)) => {}
@@ -157,7 +158,7 @@ async fn stop_service(home: &Path) -> Result<(File, bool)> {
             }
             Err(wsf_core::Error::AlreadyRunning(_)) => bail!(
                 "the background service did not stop within 10 s (is `wsf run` running in a \
-                 terminal?); nothing was replaced"
+                 terminal?)"
             ),
             Err(e) => return Err(e.into()),
         }

@@ -177,6 +177,9 @@ status=0
 WAYLAND_DISPLAY=wsf-kwin XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE KDE_SESSION_VERSION=6 WSF_KWIN_TESTS=1 \
   LD_LIBRARY_PATH= timeout 120 "$TEST" --ignored --exact --nocapture \
   linux::compositor_tests::kwin_places_windows || status=$?
+WAYLAND_DISPLAY=wsf-kwin XDG_SESSION_TYPE=wayland WSF_KWIN_TESTS=1 VK_LOADER_DRIVERS_SELECT='*lvp*' \
+  LD_LIBRARY_PATH= timeout 120 "$TEST" --ignored --exact --nocapture \
+  linux::compositor_tests::kwin_closes_a_picture_at_the_end_of_the_session || status=$?
 WAYLAND_DISPLAY=wsf-kwin XDG_SESSION_TYPE=wayland WSF_CLIPBOARD_TESTS=1 LD_LIBRARY_PATH= \
   timeout 120 "$TEST" --ignored --exact --nocapture \
   linux::clipboard::tests::two_programs_share_the_clipboard || status=$?

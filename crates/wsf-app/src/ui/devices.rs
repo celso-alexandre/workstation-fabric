@@ -5,6 +5,7 @@ use gpui::{
     AnyElement, Context, Div, FontWeight, SharedString, Stateful, div, prelude::*, relative,
 };
 use wsf_core::control::{OwnershipInfo, PeerInfo, Snapshot};
+use wsf_core::kvm::Side;
 use wsf_core::{Capability, DeviceId};
 
 use super::art::Link;
@@ -13,9 +14,10 @@ use super::kit::{Kind, MEDIUM, Tone, Type, Ui, eid, px};
 use super::shell::picture;
 use super::{Dialog, MainWindow, Page, on_run, send_files};
 use crate::model::{self, ActivityKind, Command, PermissionRow};
+use crate::{i18n, msg, tr, trn};
 
 /// What a control says while the service has not confirmed its last change.
-pub const WAITING: &str = "Waiting for the service to confirm";
+pub const WAITING: &str = msg!("Waiting for the service to confirm");
 
 pub fn permission_icon(what: Capability) -> Icon {
     match what {
@@ -28,7 +30,13 @@ pub fn permission_icon(what: Capability) -> Icon {
         Capability::Files => Icon::Receive,
         Capability::Contexts => Icon::Layers,
         Capability::Awake => Icon::Sun,
+        Capability::Camera => Icon::Camera,
     }
+}
+
+/// The link to the dialog with every permission.
+pub fn all_permissions(count: usize) -> String {
+    trn!("All {n} permissions", "All {n} permissions", n = count)
 }
 
 impl MainWindow {
@@ -40,8 +48,8 @@ impl MainWindow {
         };
         let secs_left = store.window_secs_left();
         let label = match secs_left {
-            Some(left) => format!("Accepting requests · {}", model::countdown(left)),
-            None => "Pair device".into(),
+            Some(left) => format!("{} · {}", tr!("Accepting requests"), model::countdown(left)),
+            None => tr!("Pair device").into(),
         };
         let pair = ui
             .action("pair-window", Icon::Plus, label, Kind::Normal)
@@ -51,13 +59,18 @@ impl MainWindow {
             }));
         let Some(selected) = self.select_valid(&s) else {
             let start = ui
-                .action("pair-first", Icon::Plus, "Find a device", Kind::Primary)
+                .action(
+                    "pair-first",
+                    Icon::Plus,
+                    tr!("Find a device"),
+                    Kind::Primary,
+                )
                 .mt(px(12.))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.open_dialog(Dialog::Pair, window, cx);
                 }));
             return div()
-                .child(ui.header("Devices", None, None))
+                .child(ui.header(tr!("Devices"), None, None))
                 .child(
                     self.panel(ui, false)
                         .flex()
@@ -67,14 +80,16 @@ impl MainWindow {
                         .py(px(34.))
                         .child(picture(Link::None, 300.))
                         .child(
-                            ui.heading("first-title", "Connect your first computer", 2)
+                            ui.heading("first-title", tr!("Connect your first computer"), 2)
                                 .mt(px(14.)),
                         )
                         .child(
                             ui.text(
                                 "first-text",
-                                "Open Workstation Fabric on both computers and connect them to \
-                                 the same network.",
+                                tr!(
+                                    "Open Workstation Fabric on both computers and connect them \
+                                     to the same network."
+                                ),
                             )
                             .max_w(px(400.))
                             .mt(px(6.))
@@ -114,7 +129,7 @@ impl MainWindow {
             .action(
                 "connection-details",
                 Icon::Pulse,
-                "Connection details",
+                tr!("Connection details"),
                 Kind::Quiet,
             )
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -124,12 +139,12 @@ impl MainWindow {
             .action(
                 "edit-arrangement",
                 Icon::Arrangement,
-                "Edit arrangement",
+                tr!("Edit arrangement"),
                 Kind::Link,
             )
             .on_click(cx.listener(|this, _, _, cx| this.go(Page::Arrangement, cx)));
         div()
-            .child(ui.header("Devices", None, [pair.into_any_element()]))
+            .child(ui.header(tr!("Devices"), None, [pair.into_any_element()]))
             .child(self.device_tabs(ui, &s, selected, cx))
             .child(self.connection(ui, &s, peer, cx))
             .child(columns.mt(px(if ui.low() { 18. } else { 24. })))
@@ -173,59 +188,70 @@ impl MainWindow {
         let session = peer.session.as_ref();
         let link = match s.ownership {
             OwnershipInfo::Controlling { peer } if peer == id => Link::There,
-            OwnershipInfo::ControlledBy { peer } if peer == id => Link::Here,
+            _ if model::controllers(s).contains(&id) => Link::Here,
             _ => Link::None,
         };
         let (cap, title) = match (session, link) {
-            (None, _) => ("Offline", name.clone()),
-            (_, Link::There) => ("Keyboard & mouse", format!("Controlling {name}")),
-            (_, Link::Here) => ("Keyboard & mouse", format!("{name} controls this {kind}")),
-            _ => ("Connected", name.clone()),
+            (None, _) => (tr!("Offline"), name.clone()),
+            (_, Link::There) => (tr!("Keyboard & mouse"), tr!("Controlling {name}", name)),
+            (_, Link::Here) => (
+                tr!("Keyboard & mouse"),
+                tr!("{name} controls this {kind}", name, kind),
+            ),
+            _ => (tr!("Connected"), name.clone()),
         };
         let edge = match peer.placement {
-            Some(side) => format!("{} edge", model::side_title(side)),
-            None => "No edge assigned".into(),
+            Some(Side::Left) => tr!("Left edge"),
+            Some(Side::Right) => tr!("Right edge"),
+            Some(Side::Above) => tr!("Above edge"),
+            Some(Side::Below) => tr!("Below edge"),
+            None => tr!("No edge assigned"),
         };
         let about = match session {
             Some(session) => format!(
-                "{}  ·  {} round trip  ·  {edge}",
+                "{}  ·  {}  ·  {edge}",
                 model::platform_label(&session.platform),
-                model::rtt_label(session.rtt_ms)
+                tr!("{time} round trip", time = model::rtt_label(session.rtt_ms))
             ),
-            None => format!("Open Workstation Fabric on {name} to reconnect."),
+            None => tr!("Open Workstation Fabric on {name} to reconnect.", name),
         };
 
         let store = self.store.read(cx);
         let capture = s.running.capture;
         let (label, icon, command, spoken) = match link {
             Link::There => (
-                "Stop control",
+                tr!("Stop control"),
                 Icon::Stop,
                 Command::Stop,
-                format!("Stop controlling {name}"),
+                tr!("Stop controlling {name}", name),
             ),
             Link::Here => (
-                "Release",
+                tr!("Release"),
                 Icon::Stop,
                 Command::Release,
-                format!("Take control back from {name}"),
+                tr!(
+                    "Take control back from {name}",
+                    name = model::controllers_words(s)
+                ),
             ),
             Link::None => (
-                "Control",
+                tr!("Control"),
                 Icon::Pointer,
                 Command::Control(id),
-                format!("Control {name}"),
+                tr!("Control {name}", name),
             ),
         };
         let blocked = if store.is_waiting(&command) {
-            Some(WAITING.to_string())
+            Some(i18n::text(WAITING))
         } else if link != Link::None {
             None
         } else if session.is_none() {
-            Some("The device is offline".into())
+            Some(tr!("The device is offline"))
         } else if !capture {
             // Without local capture an episode would start but carry no input.
-            Some(format!("Needs Settings: {}", model::CAPTURE_SETTING))
+            Some(tr!(
+                "Needs Settings: Control other devices from this keyboard and mouse"
+            ))
         } else {
             None
         };
@@ -238,8 +264,8 @@ impl MainWindow {
             None => control.on_click(on_run(&self.store, command)),
         };
         let send = ui
-            .action("send-file", Icon::Send, "Send file", Kind::Normal)
-            .aria_label(format!("Send a file to {name}"));
+            .action("send-file", Icon::Send, tr!("Send file"), Kind::Normal)
+            .aria_label(tr!("Send a file to {name}", name));
         let send = match model::send_file_block(s, peer) {
             Some(why) => ui.off(send, why),
             None => {
@@ -248,10 +274,10 @@ impl MainWindow {
             }
         };
         let wake = ui
-            .action("wake", Icon::Sun, "Wake", Kind::Normal)
+            .action("wake", Icon::Sun, tr!("Wake"), Kind::Normal)
             .aria_label(match peer.session {
-                Some(_) => format!("Turn the display of {name} on"),
-                None => format!("Start {name}"),
+                Some(_) => tr!("Turn the display of {name} on", name),
+                None => tr!("Start {name}", name),
             });
         let wake = match model::wake_block(peer) {
             Some(why) => ui.off(wake, why),
@@ -261,10 +287,15 @@ impl MainWindow {
         let wake = (link == Link::None).then_some(wake);
         let tight = ui.narrow() || wake.is_some();
         let show = ui
-            .action("show-display", Icon::Display, "Show display", Kind::Normal)
-            .aria_label(format!("Show a display of {name}"));
+            .action(
+                "show-display",
+                Icon::Display,
+                tr!("Show display"),
+                Kind::Normal,
+            )
+            .aria_label(tr!("Show a display of {name}", name));
         let show = match session {
-            None => ui.off(show, "The device is offline"),
+            None => ui.off(show, tr!("The device is offline")),
             Some(_) => show.on_click(cx.listener(move |this, _, window, cx| {
                 this.open_chooser(Some(id), window, cx);
             })),
@@ -278,13 +309,13 @@ impl MainWindow {
                 .mt(px(8.))
                 .child(ui.muted(
                     "control-needs-capture",
-                    format!(
-                        "To control it, turn on \u{201c}{}\u{201d}.",
-                        model::CAPTURE_SETTING
+                    tr!(
+                        "To control it, turn on \u{201c}Control other devices from this keyboard \
+                         and mouse\u{201d}."
                     ),
                 ))
                 .child(
-                    ui.button("capture-settings", "Open Settings", Kind::Link)
+                    ui.button("capture-settings", tr!("Open Settings"), Kind::Link)
                         .ml(px(-8.))
                         .on_click(cx.listener(|this, _, _, cx| this.go(Page::Settings, cx))),
                 )
@@ -357,12 +388,17 @@ impl MainWindow {
     fn activity(&self, ui: &Ui, s: &Snapshot, peer: &PeerInfo, cx: &Context<Self>) -> Div {
         let rows = model::activity_rows(s, peer, std::env::consts::OS);
         let none = match peer.session {
-            None => "No active connections. Saved permissions apply when this device returns.",
-            Some(_) => "Nothing runs with this device right now.",
+            None => {
+                tr!("No active connections. Saved permissions apply when this device returns.")
+            }
+            Some(_) => tr!("Nothing runs with this device right now."),
         };
         let empty = rows.is_empty();
         div()
-            .child(ui.heading("activity-title", "Live activity", 2).mb(px(4.)))
+            .child(
+                ui.heading("activity-title", tr!("Live activity"), 2)
+                    .mb(px(4.)),
+            )
             .when(empty, |d| {
                 d.child(
                     ui.text("activity-none", none)
@@ -376,6 +412,7 @@ impl MainWindow {
                     ActivityKind::Viewed => (Icon::Eye, Page::Displays),
                     ActivityKind::Sound => (Icon::Sound, Page::Sound),
                     ActivityKind::Microphone => (Icon::Microphone, Page::Sound),
+                    ActivityKind::Camera => (Icon::Camera, Page::Sound),
                     ActivityKind::Clipboard => (Icon::Clipboard, Page::Clipboard),
                 };
                 let tone = if row.warn { Tone::Warn } else { Tone::Muted };
@@ -393,9 +430,9 @@ impl MainWindow {
         let rows = model::permission_rows(s, peer, os);
         let count = rows.len();
         let mut access = div()
-            .child(ui.heading("access-title", format!("Access to this {kind}"), 2))
+            .child(ui.heading("access-title", tr!("Access to this {kind}", kind), 2))
             .child(
-                ui.muted("access-detail", format!("What {name} can do here"))
+                ui.muted("access-detail", tr!("What {name} can do here", name))
                     .mt(px(2.))
                     .mb(px(4.)),
             );
@@ -431,7 +468,7 @@ impl MainWindow {
         }
         access.child(
             ui.alone(
-                ui.more("all-permissions", format!("All {count} permissions"))
+                ui.more("all-permissions", all_permissions(count))
                     .debug_selector(|| "all-permissions".into())
                     .mt(px(8.))
                     .ml(px(-8.))
@@ -460,10 +497,10 @@ impl MainWindow {
         let waiting = store.is_waiting(&command);
         let live = store.live().is_some();
         let detail = match waiting {
-            true => SharedString::from(WAITING),
+            true => SharedString::from(i18n::text(WAITING)),
             false => row.detail.clone().into(),
         };
-        let label = format!("{}: {name}", row.title);
+        let label = i18n::labeled(&row.title, name);
         let off = row.locked || waiting || !live;
         // By the device's ID: the switch of one never becomes that of another.
         ui.switch(eid(format!("{key}-{id}-{i}")), label, detail, row.on, off)
@@ -484,11 +521,15 @@ impl MainWindow {
         let (id, name) = (peer.peer.id, &peer.peer.name);
         let rows = model::permission_rows(s, peer, os);
         let mut sheet = self
-            .frame(ui, format!("Access to this {kind}"), 560., cx)
+            .frame(ui, tr!("Access to this {kind}", kind), 560., cx)
             .child(
                 ui.text(
                     "access-text",
-                    format!("Allow {name} to use these features on {}.", s.device.name),
+                    tr!(
+                        "Allow {name} to use these features on {me}.",
+                        name,
+                        me = s.device.name
+                    ),
                 )
                 .text_color(ui.t.muted)
                 .mb(px(6.)),
@@ -513,7 +554,7 @@ impl MainWindow {
             );
         }
         let done = ui
-            .button("access-done", "Done", Kind::Primary)
+            .button("access-done", tr!("Done"), Kind::Primary)
             .on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)));
         sheet.child(self.dialog_buttons().child(done))
     }
@@ -533,62 +574,57 @@ impl MainWindow {
         let kind = model::device_kind(std::env::consts::OS);
         let address = session
             .map(|s| s.addr.to_string())
-            .or_else(|| p.addrs.first().map(|a| format!("{a} (last)")))
-            .unwrap_or_else(|| "Unknown".into());
+            .or_else(|| {
+                p.addrs
+                    .first()
+                    .map(|address| tr!("{address} (last)", address))
+            })
+            .unwrap_or_else(|| tr!("Unknown").into());
         let by = session.map_or("-".to_string(), |session| match session.dialed_by_self {
             true => s.device.name.clone(),
             false => p.name.clone(),
         });
         let rows = [
-            ("Name", p.name.clone(), false),
+            (tr!("Name"), p.name.clone(), false),
             (
-                "System",
-                session.map_or("Offline".into(), |s| model::platform_label(&s.platform)),
+                tr!("System"),
+                session.map_or(tr!("Offline").into(), |s| {
+                    model::platform_label(&s.platform)
+                }),
                 false,
             ),
-            ("Address", address, true),
+            (tr!("Address"), address, true),
             (
-                "Round trip",
-                session.map_or("Offline".into(), |s| model::rtt_label(s.rtt_ms)),
+                tr!("Round trip"),
+                session.map_or(tr!("Offline").into(), |s| model::rtt_label(s.rtt_ms)),
                 true,
             ),
-            ("Connected by", by, false),
-            ("Paired since", model::date_label(p.paired_at), false),
-            ("Its identity", id.to_string(), true),
-            ("Identity here", s.device.id.to_string(), true),
+            (tr!("Connected by"), by, false),
+            (tr!("Paired since"), model::date_label(p.paired_at), false),
+            (tr!("Its identity"), id.to_string(), true),
+            (tr!("Identity here"), s.device.id.to_string(), true),
         ];
         let ping = model::last_ping(&s.lines, &id).map(model::ping_summary);
         let ping_button = ui
-            .button("ping", "Ping", Kind::Normal)
-            .aria_label(format!("Ping {}", p.name));
+            .button("ping", tr!("Ping"), Kind::Normal)
+            .aria_label(tr!("Ping {name}", name = p.name));
         let ping_button = match session {
             Some(_) => ping_button.on_click(on_run(&self.store, Command::Ping(id))),
-            None => ui.off(ping_button, "The device is offline"),
+            None => ui.off(ping_button, tr!("The device is offline")),
         };
-        self.frame(ui, "Connection details", 560., cx)
+        self.frame(ui, tr!("Connection details"), 560., cx)
             .children(rows.into_iter().enumerate().map(|(i, (key, value, mono))| {
-                let spoken = SharedString::from(format!("{key}: {value}"));
-                div()
-                    .flex()
-                    .gap(px(12.))
+                let spoken = SharedString::from(i18n::labeled(key, &value));
+                let value = ui
+                    .text(eid(format!("kv-{i}")), value)
+                    .aria_label(spoken)
+                    .when(mono, |d| {
+                        d.font_family(ui.mono.clone())
+                            .text_size(ui.size(Type::Small))
+                    });
+                ui.labeled(132., key, value)
                     .py(ui.pad(6.))
                     .when(i > 0, |d| d.border_t_1().border_color(ui.t.line))
-                    .child(
-                        div()
-                            .w(px(118.))
-                            .flex_none()
-                            .text_color(ui.t.muted)
-                            .child(key),
-                    )
-                    .child(
-                        ui.text(eid(format!("kv-{i}")), value)
-                            .aria_label(spoken)
-                            .flex_1()
-                            .min_w(px(0.))
-                            .when(mono, |d| {
-                                d.font_family(ui.mono.clone()).text_size(ui.size(Type::Small))
-                            }),
-                    )
             }))
             .children(ping.map(|text| ui.muted("ping-result", text).mt(px(8.))))
             .child(
@@ -596,8 +632,8 @@ impl MainWindow {
                     .justify_start()
                     .child(ping_button)
                     .child(
-                        ui.button("keymap", "Key map…", Kind::Normal)
-                            .aria_label(format!("Key map for {}", p.name))
+                        ui.button("keymap", tr!("Key map…"), Kind::Normal)
+                            .aria_label(tr!("Key map for {name}", name = p.name))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.close_dialog(window, cx);
                                 this.selected = Some(id);
@@ -605,7 +641,7 @@ impl MainWindow {
                             })),
                     )
                     .child(
-                        ui.button("diagnostics", "Diagnostics", Kind::Normal)
+                        ui.button("diagnostics", tr!("Diagnostics"), Kind::Normal)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.close_dialog(window, cx);
                                 this.go(Page::Diagnostics, cx);
@@ -613,8 +649,8 @@ impl MainWindow {
                     )
                     .child(div().flex_1())
                     .child(
-                        ui.button("unpair", "Unpair…", Kind::Danger)
-                            .aria_label(format!("Unpair {}", p.name))
+                        ui.button("unpair", tr!("Unpair…"), Kind::Danger)
+                            .aria_label(tr!("Unpair {name}", name = p.name))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_dialog(Dialog::Unpair(id), window, cx);
                             })),
@@ -623,7 +659,11 @@ impl MainWindow {
             .child(
                 ui.muted(
                     "identity-note",
-                    format!("Two devices can have one name. The identity of this {kind} and of the other device never repeats."),
+                    tr!(
+                        "Two devices can have one name. The identity of this {kind} and of the \
+                         other device never repeats.",
+                        kind
+                    ),
                 )
                 .font_weight(FontWeight::NORMAL)
                 .mt(px(12.)),

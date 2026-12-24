@@ -12,7 +12,7 @@ priorities of 2026-12-17 the interface (Phase 5) came first: the
 background service, the tray and menu bar and the main window are built, tested
 on the Windows PC with simulated peers and compiled for Linux and macOS (Phase 5
 status below); nothing of it has met a second machine. Releases 0.1.0, 0.1.1,
-0.2.0, 0.3.0, 0.4.0 and 0.5.0 followed; since 2026-12-20 the work is Phase 3 again ([ROADMAP.md](ROADMAP.md),
+0.2.0, 0.3.0, 0.4.0, 0.5.0 and 0.6.0 followed; since 2026-12-20 the work is Phase 3 again ([ROADMAP.md](ROADMAP.md),
 D36), and Phase 4 (audio) started the same day: its core tested in
 simulation, an adapter per OS, of which macOS's system sound and Windows'
 output have run on real machines (Phase 4 status below). Phase 6 (workstation contexts) was built on 2026-12-21 as far as it
@@ -40,11 +40,13 @@ Windows PC, key maps, locking, pairing and reconnection.
 - Windows as a source: Desktop Duplication, Media Foundation and NVENC
   encoding (3e).
 - The Windows display driver (3g): out of scope for now ([ROADMAP.md](ROADMAP.md)).
-- Linux on a real computer: anything. In virtual machines since 2026-12-22 (next
-  section): input both ways, the clipboard, the app, the tray, the packages. Not
-  even there, for want of a GPU: the viewer with NVDEC (D43) or VA-API (D47,
-  D80), and Linux as a source (3f). Not looked at: keeping the display awake
-  (D46).
+- Linux on a real computer: anything but what three Fedora 45 computers with KDE
+  Plasma ran among themselves on 2026-12-22, which the rows of
+  [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md) name. In virtual machines since
+  2026-12-22 (next section): input both ways, the clipboard, the app, the tray, the
+  packages. Not even there, for want of a GPU: the viewer with NVDEC (D43) or
+  VA-API (D47, D80), and Linux as a source (3f). Not looked at: keeping the display
+  awake (D46).
 - Waking a display and staying awake together (D84), on any OS and between any two
   machines: see "Waking and staying awake together" below.
 - The Mac as a viewer: VideoToolbox decoding and the panel per monitor (D45).
@@ -66,7 +68,7 @@ Windows PC, key maps, locking, pairing and reconnection.
 - The Linux virtual microphone: the PipeWire source on a desktop with call apps
   (D55). The macOS one (D56) worked in a Slack huddle on 2026-12-22; its Update
   and Remove, other call apps and long calls have not been tried.
-- The tray's sound entries: never clicked. The Sound page was used on both the
+- The tray's sound entries: never clicked. The Sound page (now "Sound and camera") was used on both the
   PC and the Mac on 2026-12-22.
 - Contexts between two machines (D58 to D60): save, switch, rename and
   delete across devices, the clipboard pause.
@@ -95,6 +97,9 @@ Windows PC, key maps, locking, pairing and reconnection.
   never ran, nor 0.57's Lua dispatch), placement on a real KDE Plasma.
 - Media keys (D69) on every OS: captured on Windows and macOS, performed on
   Windows, macOS and Linux.
+
+- Cameras (D87): in any call app, with another webcam than the C920 of the test PC, the
+  camera of a Mac, and a picture read from the virtual camera of a Mac: see "Cameras" below.
 
 ## Linux in virtual machines (2026-12-22)
 
@@ -188,6 +193,62 @@ part of `wsf`:
 Not known: whether macOS lists no screen while its displays sleep, and how macOS 27
 treats typed passwords.
 
+## Cameras (2026-12-22)
+
+Built: `camera`, the permission `camera`, protocol minor version 6, the adapters of
+Windows and macOS, the app's rows, tray entries and Guide topic (D87).
+
+Two `wsf` programs on the test PC, both on 127.0.0.1: the webcam (Logitech C920) of one
+fed the OBS Virtual Camera (OBS Studio 33.0.3) of the other, which a hidden Chromium
+read. The state of the webcam is the power state of its USB device, read by a separate
+program.
+
+| Check | Observed |
+|---|---|
+| What the browser got | 1920x1080, upright, not mirrored, natural colors in the one still that was looked at; 22 to 29 new pictures a second over several runs, of about 30 that were fed: the camera of OBS reads at a rhythm of its own and misses some |
+| Without the permission | The webcam stayed off |
+| After `allow` | On 0.6 s later |
+| `camera off`, `deny` | Off 0.4 s later |
+| The receiving program killed | Off 8.4 s later, when the connection timed out; still off after the program was started again |
+| The cameras that Media Foundation lists | Only the webcam, not the one of OBS |
+| Encoded pictures from a camera of 30 a second | 42 a second at first: late ones were filled with repeats. Since the capture waits for the next picture, 30.3 and 30.5 |
+
+The interface of OBS, looked at with programs of its own before that:
+
+| Fed with | Chromium read | A red block |
+|---|---|---|
+| Nothing, OBS's own camera never started on this PC | An error: it could not start the camera | - |
+| 1920x1080 | 1920x1080, 29.0 new pictures a second | 181,0,0, right for BT.709 |
+| 1280x720 | 1280x720, 29.8 new pictures a second | 163,0,0: read as BT.601 |
+
+So the virtual camera always gets 1920x1080.
+
+| Item | Status | Evidence |
+|---|---|---|
+| Permission, teardown, one peer at a time, one camera at a time, retries, older peers, nothing stored | Done in simulation | Loopback tests in `tests/display.rs`, with the capture counted as gone at each end |
+| Choice of the format | Unit-tested | The largest of at least 24 pictures a second, then nearest 30 |
+| The shared memory on Windows | Unit-tested, and read by a browser | Read back in the test at the offsets of the interface; a full range 4:3 picture becomes limited range between black bars |
+| macOS: camera and virtual camera | Virtual camera: fed on a Mac, not read back. Camera: compiled | On 2026-12-23 the released 0.6.0 on a Mac (macOS 27.2.1, Apple silicon, OBS Studio 33.0.3) used the webcam of a Windows PC over the network: 1920x1080 HEVC at 30 Hz, more than 1200 pictures handed to the sink of OBS, also after OBS was closed. No program was seen reading them. Two gated tests are written (`live_camera_gives_pictures_and_goes_off`, `live_obs_camera_gives_back_what_it_gets`; `WSF_LIVE_CAMERA_TESTS=1`) and have not run |
+| macOS: OBS allowed while the service runs | Tested in simulation | 0.6.0 said "not installed" until it was restarted, while a new process saw the camera. The first look at the cameras took a test program 34 ms, later ones 12 µs: a process keeps the list of its first look. The service now looks only once `system_profiler` lists the camera. A debug service on the Mac that was told at first that it is not listed asked once, then found the real camera without a restart: 8.3 ms for the first look, 0.04 ms after it. Not tried by allowing the extension itself while it runs |
+| The app | Unit-tested | The rows, their words, the setup text, the tray and the live activity. The pages were drawn offscreen in WSL2, light, dark, narrow and with large text; no window was opened |
+
+## Languages, and pages as wide as the window (2026-12-23)
+
+The app speaks nine languages (D91) and its pages use the whole window (D90).
+
+| Item | Status | Evidence |
+|---|---|---|
+| Pages in one to four columns, rows and buttons that fold, a sidebar of icons in a compact window, 460x420 as the smallest | Tested in simulation | A GPUI test: a page ends at the window's margin at 2560, 900 and 460 px, and at 460 px with 125 % zoom; it fails with the old limit of 960 px. Every page and dialog drawn offscreen in WSL2 (lavapipe) at 2560x1400, 1100x720 and 480x900, and at 460x900 with the largest text. The program itself was opened in Windows 11 in a virtual machine, resized to 520 and 1024 px, and on sway in a private 2560x1440 desktop in WSL2, where the page fills the window. Not opened on a computer with a graphics card yet |
+| Every text of the app through `wsf-text`, also for screen readers | Tested in simulation | Unit test: the files hold every text of the source, no other, with the same places, the right forms for numbers and the same marks. Renders with every translated text in brackets show none without; the rows only macOS has, the key card and the tray were never drawn, their texts are unit-tested in English |
+| Decisions that do not depend on the shown words | Unit-tested | The same snapshot in English and with marked texts gives the same commands, switches and warnings; the test fails when a shown text is compared |
+| The service's texts in the app | Unit-tested | A list of about 320 texts; a test looks up each in the sources. Errors of systems, drivers and codecs stay English |
+| The language of the system, the menu in Settings, kept over a restart | Tested in simulation | Unit test of 11 lists of system locales; a GPUI test picks a language in the menu, reads the file again and restores the appearance. In the release program in Windows 11 in a virtual machine, Portuguese and then Japanese were picked in the menu; the page changed at once, and Portuguese was still there after a restart. The system's list has not been read on macOS |
+| The tray in a new language at once | Tested in simulation | In the same virtual machine the tray menu was in Portuguese after the pick, without a restart. Compiled for Linux, type-checked for macOS |
+| The notifications about copied files in the app's language | Unit-tested | Their texts in English and Portuguese; never seen on a desktop in the other languages |
+| Translations | Drawn offscreen | Written without native speakers. Every page drawn in each language at 2560x1400, 1100x720 and 480x900; nothing runs past the page's edge |
+| The Windows setup in nine languages | Built, not run | `xtask installers` with cargo-packager 0.11.8 on the test PC. The project's own German, Russian and Portuguese messages were read back from a small NSIS program |
+| The questions of macOS in nine languages | Unit-tested | The files in the archive's bundle and in cargo-packager's configuration; no Mac has shown one |
+
 ## The Windows programs without the Visual C++ runtime (2026-12-22)
 
 On Windows 11 (26100.1742) in a virtual machine without `VCRUNTIME140.dll`, `wsf.exe`
@@ -233,7 +294,7 @@ installed yet, and no window of them has been opened.
 | A generic icon on the taskbar and in the title bar | The program held no icon (`ExtractIconEx`: 0). `build.rs` now embeds the `.ico` as icon 1 | A test finds the 16 and 32 pixel images in the built program. Release build: `ExtractIconEx` returns 1, the DPI manifest is still there, and a window class made like GPUI's, on a window never shown, gets the 32 pixel image and, for the title bar, exactly the 16 pixel one |
 | The tray icon was blurred and too small to read | The app icon was drawn at 32 pixels and Windows shrank it to 16, where its screens are 7 pixels tall and its dark square vanishes on a dark taskbar. The tray now has a simpler drawing without the square, drawn at the size Windows shows; the 16 and 24 pixel images of the app icon, which title bars use, are the same drawing | Drawn at 16 to 40 pixels and looked at on both taskbar colours; a unit test requires that it fills at least three quarters of its height on both. Not seen in a taskbar yet |
 | A page opened scrolled down | The pages share one scrolling element. Opening a page now puts it back at the top | A test in a GPUI test window scrolls, refreshes the page and clicks another tab; it fails without the fix |
-| Pages of different widths in a wide window | Each page set its own limit: 860 px on four, 760 px in Settings, none on Devices, Arrangement and Diagnostics. The element around every page and its banners now sets one limit, `PAGE_WIDTH` in `ui.rs` | All eight pages drawn offscreen in WSL in a 2560 px wide window. A test checks that the drawing of the monitors, which computes its own width, ends where the page ends; it fails without the limit |
+| Pages of different widths in a wide window | Each page set its own limit: 860 px on four, 760 px in Settings, none on Devices, Arrangement and Diagnostics. The element around every page and its banners now sets one limit, `PAGE_WIDTH` in `ui.rs`. Replaced on 2026-12-22: pages use the whole width (D90) | All eight pages drawn offscreen in WSL in a 2560 px wide window. A test checks that the drawing of the monitors, which computes its own width, ends where the page ends; it fails without the limit |
 | Right Shift did nothing on the Mac controlled from the PC | Windows' keyboard layouts mark right Shift as an extended key, so the capture hook looked for scan code E0 36, which the key table does not have, and left the key on the PC. The hook now ignores that mark for right Shift | Reported from real use; left Shift worked. The scan code tables of six Windows layouts, read on the PC, mark 0x36 as extended. A unit test sends the hook's event for right Shift through the capture and fails without the fix. Not pressed on the PC with this fix yet |
 
 ## The installed 0.2.0 in use on a Mac (2026-12-21)
@@ -356,7 +417,7 @@ without it they stay on the controlling device, also while it controls.
 | The app's Key maps page lists the preset; `keymap <id> use media-keys` | Unit-tested | Model test of the preset rows and their console lines |
 
 Out of scope, with the reasons in D69: virtual gamepads, pen and touch,
-webcams, USB over IP.
+USB over IP. Webcams were, until D87.
 
 ### Code signing
 
@@ -913,6 +974,8 @@ macOS certificate signing job. Nothing is signed or installed yet.
 | Release 0.4.0 published (2026-12-22) | Run 51086271529 on commit `f0fcbc4` published `v0.4.0` as the latest release with 23 files. Builds on the first attempt (plan 0:19, Linux ARM 7:38, Linux 17:05, Windows 18:08, macOS 18:21), tests passed: Linux 695, Windows 694, macOS 654, Linux ARM 632. The macOS signing job got no runner four times, each cancelled by GitHub after 15 minutes ("not acquired by Runner"); the fifth attempt, about 1 h 20 min later, signed (0:57), then sign 0:58, verify 0:33, release 0:38. Checked afterwards: the published Arch package, installed with `pacman -U` on Arch with Hyprland in a virtual machine, opened its window, and its `wsf update --check` said it is the latest; an installed copy on Windows reported 0.4.0 as newer. No update was run, and nothing else was installed |
 | Release 0.5.0 | Prepared on 2026-12-22 on `development`: no `cargo update`, for the reason given for 0.3.0 the same day (tokio 1.55.0, rustix 1.1.7 and cipher 0.5.3, no advisory); the version bumped with `xtask version 0.5.0`, the notes shortened, `scripts/check.sh` on Windows, the Linux gate and the private compositor and PipeWire tests in WSL, the tests in release mode on both, the macOS type-check and a clippy run for ARM Linux. The macOS code of waking and staying awake has only been type-checked; the release run is its first real build |
 | Release 0.5.0 published (2026-12-22) | Run 51167947554 on commit `12af407` published `v0.5.0` as the latest release with 23 files. Linux ARM (6:58), Linux (21:12) and Windows (32:24) built on the first attempt; the macOS build got no runner for 15 minutes and built on the second (21:41), where `sign-macos` got none; the third attempt signed (1:05), then sign 0:50, verify 0:45, release 0:31. Tests passed: Windows 707, Linux 706, macOS 665, Linux ARM 639. It was the first real build of the macOS code of waking and staying awake (D84), which has still not been used on a Mac. Checked afterwards on the test PC: all 11 packages verify with `minisign -V` and the release key, each with the trusted comment `file:<its name>`; the bundle says 0.5.0; both programs of the Windows zip print 0.5.0; the installed 0.3.0 ran `wsf update --check --json` and reported 0.5.0 as newer with the setup to download. No update was run and nothing was installed |
+| Release 0.6.0 | Prepared on 2026-12-23 on `development`: the README brought up to date and its two pictures drawn again; no `cargo update`, for the reason given for 0.3.0 (tokio 1.55.0, rustix 1.1.7, cipher 0.5.3, thiserror 2.0.22 and uuid 1.30.0 are new, no advisory); the version bumped with `xtask version 0.6.0`, the notes shortened, `scripts/check.sh` on Windows, the Linux gate and the private compositor and PipeWire tests in WSL, the tests in release mode on both, the macOS type-check and a clippy run for ARM Linux. The macOS code of the camera (D87), of wake-on-LAN and of the notifications has only been type-checked; the release run is its first real build |
+| Release 0.6.0 published (2026-12-23) | Run 51262855303 on commit `08621b3` published `v0.6.0` as the latest release with 23 files. Two runs before it published nothing, each for a fault in a test. Run 51253059717 on `725452c`: `two_displays_of_one_peer_on_two_monitors` timed out on Linux. Its two fake captures shared a lock that each held while it waited for its next picture; in 4 s the slower display showed 96 to 219 pictures, and 238 to 240 since that is fixed. The complete starvation of that run was not reproduced on the test PC. Run 51258944349 on `7cc7271`: a demo test on Windows waited for "pairing succeeded" before "connected", which are printed in any order; with the first printed late on purpose three tests failed, and none since the fix. In the third run Linux ARM (8:12), Linux (17:02), macOS (20:05) and Windows (25:36) built; GitHub had no macOS runner three times, so the fourth attempt signed (0:57), then sign 0:57, verify 0:33, release 0:25. Tests passed: Linux 756, Windows 754, macOS 710, Linux ARM 686. It was the first real build of the macOS code of the camera, wake-on-LAN and the notifications, none of which has been used on a Mac. Checked afterwards on the test PC: all 11 packages verify with `minisign -V` and the release key, each with the trusted comment `file:<its name>`; the bundle says 0.6.0; both programs of the Windows zip print 0.6.0; the installed 0.5.0 ran `wsf update --check --json` and reported 0.6.0 as newer with the setup to download. No update was run and nothing was installed |
 | macOS certificate signing (pass 2b: `xtask mac-sign`, `xtask mac-check`, the `sign-macos` job) | Implemented; type-checked for macOS (`scripts/macos-typecheck/run.sh`), which is not compiled, and its pure parts tested on Windows and in WSL: the three macOS assets, the inside-out signing order (the bundle's `wsf`, the bundle, the archive's `wsf`), each `codesign` argument list (`--keychain`, `--timestamp=none`, the certificate, `--identifier wsf`), `tar` with owner 0, `hdiutil attach` and `create` (volume "Workstation Fabric", as cargo-packager names it), the requirement check (the certificate as leaf or root in either case; a `cdhash`, another or a second hash, a subject name alone and no requirement refused) and the owner check on bsdtar and GNU tar listings. 17 rules broken one at a time in a scratch copy, each made a test fail. The job passes actionlint 1.7.12 (without shellcheck). Nothing of it has run: `codesign`, `hdiutil`, `ditto` and `security` exist only on a Mac, so the job first runs on GitHub with the next release; whether grants survive an update and what the first open of a downloaded copy shows are unverified until the first update between two releases |
 | Install steps (pass 3: `wsf_update::install`, `prepare` and `apply`) | Implemented; compiled and tested in simulation on Windows and in WSL (Ubuntu 26.04), where the unix-only parts ran (a planted link at the AppImage's temporary name, permissions kept, the 0700 download folder). 12 tests on temporary folders, without network and without running an installer: each program's arguments (`/P /NS`, `/R` only from the app, absolute `tar` with `--no-same-owner`, the relaunch of each kind and target, none on ARM Linux), relative programs refused by `run` and `start`, the swap with each of its five renames failing and every file put back (on Windows also a `.old` still in use), the AppImage rules, the bundle and archive folders found from the program, each archive's required files against the release tool's lists, the downloads folder, nothing asked before the place is found or without a key or signature, nothing written when the download fails its check, an archive unpacked by the system's `tar` (also on Windows with `System32\tar.exe`) and a failed unpack leaving no folder, the archive and bundle replacements, and dropping a prepared file removing its folder. 34 rules of the install steps, the CLI's consent, the app lock and the card broken one at a time in a scratch copy in WSL, each made a test fail; one of them (an unchecked bundle place) at first only on a Mac, until the test checked each kind with its own target. No install step has run on a real install, and the setup has never run as an update |
 | `wsf update [--check] [--yes] [--json]` installing | Implemented; compiled and its consent rules unit-tested (only `--yes` or a clear yes on a terminal; `--json` and no terminal never ask). The refusal while the app is open, the service stop and the install itself have not run: the only release has no feed |

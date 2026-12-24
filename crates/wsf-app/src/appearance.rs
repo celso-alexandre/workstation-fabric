@@ -14,6 +14,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::i18n::{self, Language};
+use crate::{tr, trn};
+
 pub type Rgb = [u8; 3];
 
 /// The contrast normal text needs on what is behind it (WCAG 2, AA).
@@ -57,19 +60,19 @@ impl Role {
 
     pub fn title(self) -> &'static str {
         match self {
-            Role::Accent => "Accent",
-            Role::Background => "Background",
-            Role::Sidebar => "Sidebar",
-            Role::Text => "Text",
-            Role::Connected => "Connected",
-            Role::Warning => "Warning",
-            Role::Error => "Error",
+            Role::Accent => tr!("color|Accent"),
+            Role::Background => tr!("color|Background"),
+            Role::Sidebar => tr!("color|Sidebar"),
+            Role::Text => tr!("color|Text"),
+            Role::Connected => tr!("color|Connected"),
+            Role::Warning => tr!("color|Warning"),
+            Role::Error => tr!("color|Error"),
         }
     }
 
     /// Its name in a theme file.
     fn key(self) -> String {
-        self.title().to_lowercase()
+        format!("{self:?}").to_lowercase()
     }
 }
 
@@ -289,25 +292,25 @@ impl Theme {
         let tones = self.derived();
         let (field, panel) = (tones[5], tones[10]);
         if ratio(fg, side) < TEXT_CONTRAST {
-            return Some("The text is hard to read on the sidebar");
+            return Some(tr!("The text is hard to read on the sidebar"));
         }
         if [bg, panel, field]
             .iter()
             .any(|g| ratio(fg, *g) < TEXT_CONTRAST)
         {
-            return Some("The text is hard to read on the background");
+            return Some(tr!("The text is hard to read on the background"));
         }
         if ratio(accent, bg) < MARK_CONTRAST {
-            return Some("The accent is too close to the background");
+            return Some(tr!("The accent is too close to the background"));
         }
         if ratio(on(accent), accent) < TEXT_CONTRAST {
-            return Some("No text can be read on this accent");
+            return Some(tr!("No text can be read on this accent"));
         }
         if [ok, warn, bad]
             .iter()
             .any(|c| ratio(*c, bg) < MARK_CONTRAST)
         {
-            return Some("A status color is too close to the background");
+            return Some(tr!("A status color is too close to the background"));
         }
         None
     }
@@ -349,14 +352,14 @@ impl ThemeFile {
     fn check(self, id: String) -> Result<Theme, &'static str> {
         let name = clean_name(&self.name)?;
         if self.contrast > 100 {
-            return Err("The contrast is not between 0 and 100");
+            return Err(tr!("The contrast is not between 0 and 100"));
         }
         let mut colors = [[0; 3]; 7];
         for (color, role) in colors.iter_mut().zip(Role::ALL) {
             let text = self.colors.get(&role.key());
             *color = text
                 .and_then(|text| parse_hex(text))
-                .ok_or("A color is missing or not written as #rrggbb")?;
+                .ok_or(tr!("A color is missing or not written as #rrggbb"))?;
         }
         let theme = Theme {
             id,
@@ -373,10 +376,12 @@ impl ThemeFile {
 fn clean_name(name: &str) -> Result<String, &'static str> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("Enter a name");
+        return Err(tr!("Enter a name"));
     }
     if name.chars().count() > MAX_THEME_NAME || name.chars().any(char::is_control) {
-        return Err("The name is too long or has characters that cannot be shown");
+        return Err(tr!(
+            "The name is too long or has characters that cannot be shown"
+        ));
     }
     Ok(name.to_string())
 }
@@ -467,6 +472,8 @@ pub struct Appearance {
     themes: Vec<Theme>,
     pub text: TextStyle,
     pub layout: Layout,
+    /// The language picked in Settings; `None`: the system's.
+    pub language: Option<Language>,
 }
 
 impl Default for Appearance {
@@ -478,6 +485,7 @@ impl Default for Appearance {
             themes: Vec::new(),
             text: TextStyle::default(),
             layout: Layout::default(),
+            language: None,
         }
     }
 }
@@ -539,7 +547,9 @@ impl Appearance {
     /// Keeps `theme` under a new ID and a free name, and picks it.
     fn add(&mut self, mut theme: Theme) -> Result<(), &'static str> {
         if self.themes.len() >= MAX_THEMES {
-            return Err("There are 64 personal themes already. Delete one first");
+            return Err(tr!(
+                "There are 64 personal themes already. Delete one first"
+            ));
         }
         theme.name = self.unique_name(&theme.name);
         theme.id = (1..)
@@ -552,8 +562,11 @@ impl Appearance {
     }
 
     fn copy_name(name: &str) -> String {
-        let stem: String = name.chars().take(MAX_THEME_NAME - 9).collect();
-        format!("{} copy", stem.trim_end())
+        // Leaves room for the words, whatever the language, and for a number.
+        let words = tr!("{name} copy", name = "").chars().count();
+        let room = (MAX_THEME_NAME - 4).saturating_sub(words);
+        let stem: String = name.chars().take(room).collect();
+        tr!("{name} copy", name = stem.trim_end())
     }
 
     pub fn duplicate(&mut self, dark: bool) -> Result<(), &'static str> {
@@ -594,7 +607,7 @@ impl Appearance {
         let name = clean_name(name)?;
         let picked = self.theme(dark);
         if name != picked.name && self.unique_name(&name) != name {
-            return Err("Another theme has this name");
+            return Err(tr!("Another theme has this name"));
         }
         if let Some(own) = self.themes.iter_mut().find(|t| t.id == picked.id) {
             own.name = name;
@@ -614,11 +627,13 @@ impl Appearance {
         *slot = if dark { DEFAULT_DARK } else { DEFAULT_LIGHT }.into();
     }
 
-    /// Everything back to how it came, except the user's own themes.
+    /// Everything back to how it came, except the user's own themes and the
+    /// language, which is not picked on that page.
     pub fn restore(&mut self) {
         let themes = std::mem::take(&mut self.themes);
         *self = Appearance {
             themes,
+            language: self.language,
             ..Appearance::default()
         };
     }
@@ -626,12 +641,12 @@ impl Appearance {
     /// Adds a theme from an exported file, picks it and shows its scheme.
     pub fn import(&mut self, data: &[u8]) -> Result<(), &'static str> {
         if data.len() as u64 > MAX_THEME_FILE {
-            return Err("The file is too large for a theme");
+            return Err(tr!("The file is too large for a theme"));
         }
         let file: ThemeFile =
-            serde_json::from_slice(data).map_err(|_| "The file is not a theme of this app")?;
+            serde_json::from_slice(data).map_err(|_| tr!("The file is not a theme of this app"))?;
         if file.version != Some(VERSION) {
-            return Err("The theme is from another version of this app");
+            return Err(tr!("The theme is from another version of this app"));
         }
         let theme = file.check(String::new())?;
         let dark = theme.dark;
@@ -666,6 +681,7 @@ impl Appearance {
                 "zoom": self.layout.zoom,
                 "motion": self.layout.motion,
             },
+            "language": self.language,
         });
         format!("{value:#}\n")
     }
@@ -723,32 +739,42 @@ impl Appearance {
             zoom: sized(layout, "zoom", ZOOM, default.layout.zoom),
             motion: read(layout, "motion").unwrap_or(true),
         };
+        found.language = read(&file, "language");
         Some((found, lost))
     }
 
-    /// The saved choices, or the defaults. What cannot be read is copied aside
-    /// before anything can overwrite it.
+    /// The saved choices, or the defaults, and shows the language in them from now
+    /// on, so that the note is in it. What cannot be read is copied aside before
+    /// anything can overwrite it.
     pub fn load(home: &Path) -> Loaded {
         let path = home.join(FILE);
         let data = match read_bounded(&path, MAX_FILE) {
             Ok(data) => data,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::default(),
-            Err(e) => return Loaded::beside(Appearance::default(), &path, &e.to_string()),
+            Err(e) => {
+                i18n::set(None);
+                return match e.kind() {
+                    std::io::ErrorKind::NotFound => Loaded::default(),
+                    _ => Loaded::beside(Appearance::default(), &path, &e.to_string()),
+                };
+            }
         };
-        match Appearance::from_json(&data) {
+        let found = Appearance::from_json(&data);
+        i18n::set(found.as_ref().and_then(|(look, _)| look.language));
+        match found {
             Some((look, 0)) => Loaded {
                 look,
                 ..Loaded::default()
             },
             Some((look, lost)) => {
-                let why = match lost {
-                    1 => "one of your themes is damaged or cannot be read".to_string(),
-                    n => format!("{n} of your themes are damaged or cannot be read"),
-                };
+                let why = trn!(
+                    "one of your themes is damaged or cannot be read",
+                    "{n} of your themes are damaged or cannot be read",
+                    n = lost
+                );
                 Loaded::beside(look, &path, &why)
             }
             None => {
-                let why = "the file is damaged or from a later version";
+                let why = tr!("the file is damaged or from a later version");
                 Loaded::beside(Appearance::default(), &path, why)
             }
         }
@@ -756,7 +782,7 @@ impl Appearance {
 
     pub fn save(&self, home: &Path) -> Result<(), String> {
         wsf_core::write_atomic(&home.join(FILE), self.to_json().as_bytes(), false)
-            .map_err(|e| format!("Cannot save the appearance settings: {e}."))
+            .map_err(|e| tr!("Cannot save the appearance settings: {why}.", why = e))
     }
 }
 
@@ -788,7 +814,7 @@ impl Loaded {
         let now = std::fs::read(path).ok();
         let names = std::iter::once(format!("{SET_ASIDE}.json"))
             .chain((2..100).map(|n| format!("{SET_ASIDE}-{n}.json")));
-        let start = format!("Not all appearance settings could be read: {why}.");
+        let start = tr!("Not all appearance settings could be read: {why}.", why);
         for name in names.map(|name| path.with_file_name(name)) {
             if name.exists() {
                 if now.is_some() && std::fs::read(&name).ok() == now {
@@ -804,14 +830,18 @@ impl Loaded {
             }
             return Loaded {
                 look,
-                note: Some(format!("{start} The file is kept as {}.", name.display())),
+                note: Some(format!(
+                    "{start} {}",
+                    tr!("The file is kept as {path}.", path = name.display())
+                )),
                 may_save: true,
             };
         }
         Loaded {
             look,
             note: Some(format!(
-                "{start} Changes are not saved until the app starts again."
+                "{start} {}",
+                tr!("Changes are not saved until the app starts again.")
             )),
             may_save: false,
         }
@@ -825,7 +855,7 @@ pub fn read_bounded(path: &Path, most: u64) -> std::io::Result<Vec<u8>> {
         .take(most + 1)
         .read_to_end(&mut data)?;
     if data.len() as u64 > most {
-        return Err(std::io::Error::other("the file is too large"));
+        return Err(std::io::Error::other(tr!("the file is too large")));
     }
     Ok(data)
 }

@@ -2663,14 +2663,16 @@ Decided without review on 2026-12-21. Research in
      loaded by the camera service, macOS a Camera Extension, which needs a
      Developer ID (D70); a Linux PipeWire camera node would need no driver,
      but a camera stream is a new pipeline end to end for one OS.
+     (Superseded on 2026-12-22 by D87: cameras go through the virtual camera
+     of OBS Studio.)
    - USB over IP: a kernel driver on every OS.
 
 Amended on 2026-12-21 when built: Stop is also a named function that a key
 map can send; the macOS receiver skips it, since macOS has no
 system-defined event for it.
 
-Would change: a request for a camera of another device in calls; a
-user-mode virtual gamepad on Windows.
+Would change: a user-mode virtual gamepad on Windows. (The other condition, a
+request for a camera of another device in calls, came true: D87.)
 
 ## D70. Code signing: none planned, macOS stays self-signed (2026-12-21)
 
@@ -2680,6 +2682,9 @@ feature needs it. The updater trusts the project's own minisign key (D41),
 not a publisher certificate, and the features that would need one are out of
 scope for other reasons too (the Windows display driver and virtual
 microphone, D57; the macOS data protection keychain and Camera Extensions).
+Corrected on 2026-12-22: cameras are in scope since D87, which uses the Camera
+Extension of OBS Studio, so that this project still needs none of its own and
+no Developer ID.
 The cost is the question Windows and macOS ask at the first start of a
 browser download, and that a PC with Smart App Control turned on refuses
 unsigned programs. Would change: people outside the project installing it in
@@ -3233,3 +3238,154 @@ Rejected:
 
 The cost: a fix of Microsoft's in the runtime reaches users with our next release
 instead of Windows Update. The rest of the C library (`ucrtbase`) goes in with it.
+
+## D87. Cameras through the virtual camera of OBS Studio (2026-12-22)
+
+Decided on 2026-12-22. The webcam often hangs on another computer than the one the call
+runs on. Call apps only list cameras of the system, so the picture has to come out of a
+virtual camera. Making one of its own needs, on macOS, a Camera Extension with a paid
+Developer ID (D70), and on Windows a COM component that an administrator installs for
+the whole machine (D69).
+
+- **The virtual camera of OBS Studio**, on both systems. It is free, signed by its
+  makers, widely used, and takes pictures from any program. Users install it themselves,
+  once; it does not have to run.
+- **Interface facts only.** OBS Studio is under the GPL. None of its code is copied,
+  linked or shipped, and nothing is downloaded. What is used are names and a memory
+  layout, in `windows/virtual_camera.rs`, `macos/virtual_camera.rs` and `camera.rs`.
+- **The interface belongs to OBS and may change.** Its files are the same in 32.0.1 and
+  33.0.3. If it changes, cameras stop working or are reported as not installed; nothing
+  else depends on it.
+- **A camera is a display stream** with another target, not a stream kind of its own: the
+  packets, the recovery, the rate control and the teardown are the same.
+- **A permission of its own**, off for every peer, those paired before included.
+- **Not stored**, neither in the layout nor in a context: a webcam must not come on by
+  itself because a program was started. While it is on, it is asked for again after an
+  interruption.
+- **One at a time.** A device uses one camera, since there is one virtual camera to feed,
+  and gives its own to one peer.
+- **No choice of a camera yet:** the default one on macOS, the first one on Windows,
+  never OBS's own.
+- **Always 1920x1080.** Chromium reads the virtual camera on Windows as BT.709 at that
+  size but as BT.601 at 1280x720 (measured: a red of 181 came back as 163), and a call app
+  that has the camera open should not see its size change. Other sizes are scaled onto
+  black. On macOS it is the only size the camera has.
+- **The format of the webcam** is the largest of at least 24 pictures a second, then the
+  one nearest 30: many webcams give 1080p uncompressed at only 5. At most 8 Mbit/s.
+- **On macOS a process of its own looks first** (2026-12-23). A process keeps the cameras
+  that Core Media I/O found at its first use, so a service that looked before the
+  extension was allowed never saw it. The service asks `system_profiler`, at the start and
+  when the system extensions change, and uses Core Media I/O once the camera is listed.
+- **Three reasons of their own** in the protocol, no camera, busy and blocked, because the
+  user looks at the other computer and cannot see what is wrong with the webcam there.
+
+Rejected:
+
+- A virtual camera of its own on Windows through `MFCreateVirtualCamera`: it needs
+  Windows 11 and the administrator install, for one system.
+- A paid Developer ID for a Camera Extension: nothing in the release costs money (D40).
+- Turning the webcam on only while a call app reads the virtual camera: OBS's interface
+  does not tell.
+
+Linux is left out: OBS uses `v4l2loopback` there, a kernel module, and call apps read
+PipeWire cameras unevenly. New crates, for macOS only: `objc2-av-foundation` (cameras) and
+`objc2-core-media-io` (the sink of a camera extension), of the family already in use.
+
+Would change: OBS closing or changing the interface; a Developer ID for another reason,
+which would allow a camera with the project's name.
+
+## D88. Several controllers at once, if the controlled device allows it (2026-12-23)
+
+Decided on 2026-12-23. A second peer that wants control while another has it is told `Busy`.
+With two people, or two desks, an idle pointer on one computer then locks out the other.
+
+- **A setting of the controlled device**, off by default, on top of the `control` permission
+  of each peer. Up to eight at once.
+- **One pointer, one keyboard.** The last one to move decides where the pointer is, also during
+  the drag of another, and a key that one holds counts for all. What two hold goes up when the
+  last of them lets go. A pointer for each peer would need every OS to have several.
+- **An episode for each peer.** The first is the owner as before; the next takes its place when
+  it leaves. What a peer holds is released when its own episode ends.
+- **A click or a scroll is injected in one step with its position.** In two steps the move of
+  another peer came in between, and in a test up to one click in ten landed there.
+- **Everyone is named** in the app, the tray and `peers`: the user of the device must see who
+  controls it.
+- **Nothing changes on the wire**, so controllers need no update.
+
+Chains stay refused (D15).
+
+## D89. One command on the command line waits for its end (2026-12-23)
+
+Decided on 2026-12-23. Many commands are answered at once and end later: a peer refuses
+control, a display opens, a file arrives. The app and the interactive console show that as it
+happens. `wsf console <command>` printed the first answer and left, so `ping` printed nothing
+and a refused `control` looked like a success, to people and to scripts.
+
+- **The service says how it ended**, on a request of its own (`wait`), from the events of the
+  node. The reply to `run` stays immediate, so the app and older clients see no change, and a
+  file that takes long says at once that it is queued.
+- **Only looking.** Nothing depends on the client: when it leaves, the command goes on.
+- **A display, a sound or a camera that is not there yet is an error**, although it stays
+  assigned and is tried again; the text says so and names the command that ends it.
+- **`pair` and `accept` ask in the same terminal.** No answer is a no.
+
+Rejected: reading the lines that the console prints for people, which a change of a text would
+break; an option to wait, which nobody would find.
+
+## D90. Pages use the width of the window (2026-12-22)
+
+Decided on 2026-12-22, after use in a full screen window: the pages stopped at 960 px and
+left more than half of a 2560 px window empty, and no window could be narrower than 900 px.
+
+- **No widest page.** Parts of a page (a title and its rows) stand in one to four columns,
+  as many as fit at 560 px each. A part goes where the page is shortest so far, so the
+  columns end at about the same height. `Ui::flow` in `ui/kit.rs` does it for every page.
+- **Rows fold.** What stands at the end of a row (a button, a state) goes under the words
+  when they would have less than 160 px, and a button's label may take two lines. This also
+  gives room to languages with longer words (D91).
+- **A compact window**, under 760 px at the default text size: the sidebar shows icons with
+  their names under the pointer, labels stand above their fields, and the smallest window is
+  460x420 instead of 900x600.
+- **The drawing of the monitors** grows with the page, from 240 to 440 px in height.
+
+Rejected: a wider limit, which moves the problem to the next larger screen; centering the
+pages, which leaves the space empty on both sides.
+
+## D91. The app in nine languages (2026-12-22)
+
+Decided on 2026-12-22: English, Portuguese (Brazil), Spanish (Latin America), German, French,
+Russian, Simplified Chinese, Korean and Japanese, for the window, the tray, the messages, the
+service's notifications, the questions macOS asks for the app and the Windows setup.
+
+- **The English text is the key**, as in gettext: `tr!("Send file")` in the source, and
+  `crates/wsf-text/texts/<tag>.json` with the other languages, built into the programs. The code
+  stays readable and a missing text shows in English. `trn!` picks the form for a number;
+  Russian has three. `wsf-text/src/lib.rs` has the rules for writing texts. The crate is its
+  own because `wsf` writes the notifications about copied files.
+- **The system's language by default**, the first of its list that the app has. Settings >
+  Language picks another one for the app alone, at once, and keeps it in `appearance.json`.
+  Readers of Traditional Chinese get the next language of their list, not Simplified.
+- **The service keeps speaking English**, because its console does. The app translates what it
+  shows of it: `wsf-text/src/service.rs` lists the service's texts with places for names. What is
+  not listed stays English: errors of the system, of drivers and of codecs.
+- **English on purpose:** the command line, logs, the events on the Diagnostics page and the
+  copied report, so that a report can be searched and answered.
+- **A test keeps the files complete:** every text of the source is in every language with the
+  same places, no text is left over, and the texts of the service still exist in its source.
+  Renders in the language `marked` put every translated text in brackets, which shows the
+  forgotten ones.
+- **Fonts for Chinese, Japanese and Korean** are asked for by name, those of the language first:
+  the three write some characters differently.
+- **One new direct dependency,** `sys-locale`: the system's list of languages. It was in the tree
+  on Linux through GPUI and brings no crates of its own on any of the three systems.
+- **The setup** shows the language of Windows. cargo-packager has no German and no Russian
+  messages and mistakes in the Portuguese ones, so these three are in `crates/xtask/nsis`.
+
+Rejected:
+
+- Fluent or `rust-i18n`: IDs for every text, the English moved out of the code and the tests of
+  the wording rewritten, and a new tree of crates, for plurals and word order that 200 lines do.
+- Codes instead of texts in the control protocol: about 300 messages in 40 files, and the console
+  would need the English anyway.
+
+The translations were not read by native speakers.

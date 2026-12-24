@@ -3842,6 +3842,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-av-foundation"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "478ae33fcac9df0a18db8302387c666b8ef08a3e2d62b510ca4fc278a384b6c0"
+dependencies = [
+ "bitflags",
+ "block2 0.6.2",
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-core-media",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "objc2-core-audio"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3929,6 +3943,17 @@ dependencies = [
  "objc2-core-audio-types",
  "objc2-core-foundation",
  "objc2-core-video",
+]
+
+[[package]]
+name = "objc2-core-media-io"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "705c4d968c0c4ca4827d6af083648809370c2276c286fe1ec468d339a0089fc0"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-core-media",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -7541,7 +7566,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "wsf-app"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-channel",
  "embed-resource",
@@ -7557,27 +7582,30 @@ dependencies = [
  "tray-icon",
  "wsf-core",
  "wsf-platform",
+ "wsf-text",
  "wsf-update",
 ]
 
 [[package]]
 name = "wsf-cli"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "clap",
+ "jiff",
  "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "wsf-core",
  "wsf-platform",
+ "wsf-text",
  "wsf-update",
 ]
 
 [[package]]
 name = "wsf-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "bytes",
  "gethostname",
@@ -7602,7 +7630,7 @@ dependencies = [
 
 [[package]]
 name = "wsf-microphone"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "objc2-core-audio",
  "objc2-core-audio-types",
@@ -7611,7 +7639,7 @@ dependencies = [
 
 [[package]]
 name = "wsf-platform"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "ashpd 0.14.3",
  "block2 0.6.2",
@@ -7621,11 +7649,13 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-application-services",
+ "objc2-av-foundation",
  "objc2-core-audio",
  "objc2-core-audio-types",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-core-media",
+ "objc2-core-media-io",
  "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-io-surface",
@@ -7653,8 +7683,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wsf-text"
+version = "0.6.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sys-locale",
+]
+
+[[package]]
 name = "wsf-update"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "minisign-verify",
  "rustls",
@@ -7784,7 +7823,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "y4m"

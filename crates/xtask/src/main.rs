@@ -36,10 +36,10 @@ use xtask::{
     asset_names, bump_version, check_assets, check_marker, check_no_apple_double, check_owners,
     check_requirement, check_same_contents, codesign_args, current_version, dmg_attach_args,
     dmg_create_args, downloads, feed_json, find_file, find_marker, icns, ico, installer_name,
-    list_files, mac_assets, mac_sign_targets, mac_tar_args, microphone_bundle, missing_files,
-    missing_on_fresh_windows, package_name, packager_config, parse_releases, pkginfo, plan_notes,
-    png_size, release_notes, release_plan, remote_tag, rpm_spec, sign_args, stage, target,
-    usage_plist, utc_day, utc_time, version_line,
+    languages, list_files, mac_assets, mac_sign_targets, mac_tar_args, microphone_bundle,
+    missing_files, missing_on_fresh_windows, package_name, packager_config, parse_releases,
+    pkginfo, plan_notes, png_size, release_notes, release_plan, remote_tag, rpm_spec, sign_args,
+    stage, target, usage_plist, utc_day, utc_time, version_line,
 };
 
 fn main() -> ExitCode {
@@ -497,6 +497,10 @@ fn installers(root: &Path, triple: &str, out: &Path) -> Result<()> {
         }
         false => None,
     };
+    let questions = match target.app {
+        true => languages::write_usages(&work)?,
+        false => Vec::new(),
+    };
     // One run per format, each with its own install-kind marker.
     for installer in target.installers {
         let format = installer.format;
@@ -534,6 +538,7 @@ fn installers(root: &Path, triple: &str, out: &Path) -> Result<()> {
                 &marker,
                 &usage,
                 microphone.as_deref(),
+                &questions,
             ),
         )
         .map_err(|error| format!("{}: {error}", config.display()))?;

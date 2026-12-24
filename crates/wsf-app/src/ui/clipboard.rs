@@ -5,8 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, Image, ObjectFit, Role, SharedString, Stateful, div, img,
-    prelude::*,
+    AnyElement, Context, Div, FontWeight, Image, ObjectFit, Role, Stateful, div, img, prelude::*,
 };
 use wsf_core::clip::ClipKind;
 
@@ -14,6 +13,7 @@ use super::icons::Icon;
 use super::kit::{Kind, Tone, Ui, eid, px};
 use super::{MainWindow, Page, on_run, send_files};
 use crate::model::{self, ClipRow, Command, FileRow};
+use crate::{i18n, tr};
 
 impl MainWindow {
     pub(super) fn clipboard(&self, ui: &Ui, cx: &Context<Self>) -> AnyElement {
@@ -52,11 +52,14 @@ impl MainWindow {
         let in_progress = (!running.is_empty()).then(|| {
             div()
                 .mb(px(24.))
-                .child(ui.section("running-label", "In progress").mt(px(4.)))
-                .child(
-                    ui.group()
-                        .child(self.file_list(ui, "In progress", running, live)),
-                )
+                .child(ui.section("running-label", tr!("In progress")).mt(px(4.)))
+                .child(ui.group().child(self.file_list(
+                    ui,
+                    "list-running",
+                    tr!("In progress"),
+                    running,
+                    live,
+                )))
         });
         let choice = |id: &'static str, label: &'static str, files: bool| {
             ui.segment(id, label, files == list_files)
@@ -68,8 +71,8 @@ impl MainWindow {
         let clear = match list_files {
             true if ended.is_empty() => None,
             false if clips.is_empty() => None,
-            true => Some(("Clear finished", Command::ClearTransfers)),
-            false => Some(("Clear history", Command::ClearClips)),
+            true => Some((tr!("Clear finished"), Command::ClearTransfers)),
+            false => Some((tr!("Clear history"), Command::ClearClips)),
         };
         let clear = clear.map(|(label, command)| {
             ui.button("clear-list", label, Kind::Quiet)
@@ -82,40 +85,43 @@ impl MainWindow {
             .justify_between()
             .gap(px(8.))
             .child(
-                ui.segments("clipboard-list", "What the list shows")
-                    .child(choice("list-copied", "Copied", false))
-                    .child(choice("list-files", "Files", true)),
+                ui.segments("clipboard-list", tr!("What the list shows"))
+                    .child(choice("list-copied", tr!("Copied"), false))
+                    .child(choice("list-files", tr!("Files"), true)),
             )
             .children(clear);
         let note = |text: String| ui.muted("list-note", text).mt(px(10.)).mb(px(4.));
         let list = match list_files {
             true if ended.is_empty() => ui.card().p(px(20.)).mt(px(12.)).child(ui.text(
                 "no-files",
-                format!(
-                    "Files sent with \u{201c}{}\u{201d}, and files another device sent to this \
-                     {kind}, are listed here with what became of them.",
-                    model::SEND_FILE
+                tr!(
+                    "Files sent with \u{201c}Send a file…\u{201d}, and files another device sent \
+                     to this {kind}, are listed here with what became of them.",
+                    kind
                 ),
             )),
             true => div()
-                .child(note("Finished transfers stay here after a restart.".into()))
-                .child(self.file_list(ui, "Files", ended, live)),
+                .child(note(
+                    tr!("Finished transfers stay here after a restart.").into(),
+                ))
+                .child(self.file_list(ui, "list-ended", tr!("Files"), ended, live)),
             false if clips.is_empty() => ui
                 .card()
                 .p(px(20.))
                 .mt(px(12.))
                 .child(ui.text(
                     "no-clips",
-                    format!(
+                    tr!(
                         "While the clipboard is shared, what is copied on this {kind} or on the \
                          other device is listed here, and can be copied again: text, images and \
-                         files."
+                         files.",
+                        kind
                     ),
                 ))
                 .child(ui.muted("sharing", model::sharing_text(s, os)).mt(px(8.)))
                 .child(
                     ui.alone(
-                        ui.more("to-devices", "Open Devices")
+                        ui.more("to-devices", tr!("Open Devices"))
                             .ml(px(-8.))
                             .mt(px(6.))
                             .on_click(cx.listener(|this, _, _, cx| this.go(Page::Devices, cx))),
@@ -123,13 +129,14 @@ impl MainWindow {
                 ),
             false => div()
                 .child(note(format!(
-                    "Copied items stay in memory until the background service stops. {}",
+                    "{} {}",
+                    tr!("Copied items stay in memory until the background service stops."),
                     model::sharing_text(s, os)
                 )))
                 .child(self.clip_list(ui, clips, &store.thumbnails, live)),
         };
         div()
-            .child(ui.header("Clipboard", none, send))
+            .child(ui.header(tr!("Clipboard"), none, send))
             .children(in_progress)
             .child(heading)
             .child(list)
@@ -141,6 +148,7 @@ impl MainWindow {
     fn file_list(
         &self,
         ui: &Ui,
+        id: &'static str,
         label: &'static str,
         rows: Vec<FileRow>,
         live: bool,
@@ -158,13 +166,17 @@ impl MainWindow {
             let running = row.progress.is_some();
             let action = match (row.cancel, row.reveal) {
                 (Some(cancel), _) => Some(
-                    ui.button(eid(format!("{key}-cancel")), "Cancel", Kind::Link)
-                        .aria_label(SharedString::from(format!("Cancel {}", row.title)))
+                    ui.button(eid(format!("{key}-cancel")), tr!("Cancel"), Kind::Link)
+                        .aria_label(i18n::labeled(tr!("Cancel"), &row.title))
                         .when(live, |b| b.on_click(on_run(&self.store, cancel))),
                 ),
                 (None, Some(path)) => Some(
-                    ui.button(eid(format!("{key}-reveal")), "Show in folder", Kind::Normal)
-                        .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                    ui.button(
+                        eid(format!("{key}-reveal")),
+                        tr!("Show in folder"),
+                        Kind::Normal,
+                    )
+                    .on_click(move |_, _, cx| cx.reveal_path(&path)),
                 ),
                 (None, None) => None,
             };
@@ -174,7 +186,7 @@ impl MainWindow {
                     .flex_none()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ui.t.link)
-                    .child(format!("{:.0}%", (done * 100.).floor()))
+                    .child(tr!("{n}%", n = (done * 100.).floor()))
             });
             let bar = row
                 .progress
@@ -189,7 +201,7 @@ impl MainWindow {
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.))
+                        .min_w(ui.least_words() + px(30.))
                         .child(
                             div()
                                 .flex()
@@ -205,7 +217,7 @@ impl MainWindow {
                 .children(action)
         });
         div()
-            .id(eid(format!("list-{label}")))
+            .id(id)
             .role(Role::List)
             .aria_label(label)
             .children(rows)
@@ -224,9 +236,14 @@ impl MainWindow {
         let rows = rows.into_iter().enumerate().map(|(i, row)| {
             let key = format!("clip-{}", row.id);
             let copy = row.copy.map(|command| {
-                ui.action(eid(format!("{key}-copy")), Icon::Copy, "Copy", Kind::Normal)
-                    .aria_label(SharedString::from(format!("Copy again: {}", row.title)))
-                    .when(live, |b| b.on_click(on_run(&self.store, command)))
+                ui.action(
+                    eid(format!("{key}-copy")),
+                    Icon::Copy,
+                    tr!("Copy"),
+                    Kind::Normal,
+                )
+                .aria_label(tr!("Copy again: {title}", title = row.title))
+                .when(live, |b| b.on_click(on_run(&self.store, command)))
             });
             let icon = match row.kind {
                 ClipKind::Image => Icon::Image,
@@ -263,7 +280,7 @@ impl MainWindow {
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.))
+                        .min_w(ui.least_words())
                         .child(
                             ui.text(eid(format!("{key}-title")), row.title)
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -279,7 +296,7 @@ impl MainWindow {
         div()
             .id("list-copied-rows")
             .role(Role::List)
-            .aria_label("Copied")
+            .aria_label(tr!("Copied"))
             .children(rows)
     }
 }

@@ -14,6 +14,7 @@ use super::shell::device_icon;
 use super::{Dialog, MainWindow, on_run};
 use crate::bridge::ToService;
 use crate::model::{self, Command};
+use crate::{i18n, tr, trn};
 
 /// How long pairing requests are accepted, in seconds.
 const ACCEPT_SECS: u64 = 120;
@@ -44,14 +45,15 @@ impl MainWindow {
             Dialog::Unpair(id) => {
                 let (_, peer) = peer(id)?;
                 let name = &peer.peer.name;
-                let text = format!(
+                let text = tr!(
                     "{name} loses its access here, and this device loses its access there. Pair \
-                     the two again to undo it."
+                     the two again to undo it.",
+                    name
                 );
-                let action = ("Cancel", "Unpair", Kind::Danger);
+                let action = (tr!("Cancel"), tr!("Unpair"), Kind::Danger);
                 self.question(
                     ui,
-                    format!("Unpair {name}?"),
+                    tr!("Unpair {name}?", name),
                     text,
                     action,
                     cx,
@@ -64,20 +66,22 @@ impl MainWindow {
                 let (_, peer) = peer(id)?;
                 let kind = model::device_kind(std::env::consts::OS);
                 let name = &peer.peer.name;
-                let text = format!(
+                let text = tr!(
                     "{name} listens to this {kind}'s microphone. Playing its microphone here at \
                      the same time would send each back to the other. Turn off its access to this \
-                     {kind}'s microphone to hear it here."
+                     {kind}'s microphone to hear it here.",
+                    name,
+                    kind
                 );
                 let command = Command::Allow {
                     peer: id,
                     what: Capability::Microphone,
                     on: false,
                 };
-                let action = ("Keep paused", "Turn off access", Kind::Primary);
+                let action = (tr!("Keep paused"), tr!("Turn off access"), Kind::Primary);
                 self.question(
                     ui,
-                    "Why it is paused".into(),
+                    tr!("Why it is paused").into(),
                     text,
                     action,
                     cx,
@@ -131,17 +135,17 @@ impl MainWindow {
             let id = d.id;
             let status = model::discovered_status(d);
             let button = ui
-                .button(eid(format!("pair-{id}")), "Pair", Kind::Primary)
-                .aria_label(format!("Pair with {}", d.name));
+                .button(eid(format!("pair-{id}")), tr!("Pair"), Kind::Primary)
+                .aria_label(tr!("Pair with {name}", name = d.name));
             let command = Command::Pair(id);
             let button = match store.is_waiting(&command) {
-                true => ui.off(button, WAITING),
+                true => ui.off(button, i18n::text(WAITING)),
                 false => button.on_click(on_run(&self.store, command)),
             };
             ui.item(i == 0)
                 .id(eid(format!("found-{id}")))
                 .role(Role::ListItem)
-                .aria_label(SharedString::from(format!("{}, {status}", d.name)))
+                .aria_label([d.name.as_str(), &status].join(tr!("list|, ")))
                 .aria_position_in_set(i + 1)
                 .aria_size_of_set(count)
                 .child(ui.tile(device_icon(&d.name), false))
@@ -149,15 +153,18 @@ impl MainWindow {
                 .child(button)
         });
         let none = match snapshot {
-            None => "The background service is not connected.",
-            Some(s) if s.running.discovery => "No other devices found on this network yet.",
-            Some(_) => "Finding devices is off. Turn it on in Settings.",
+            None => tr!("The background service is not connected."),
+            Some(s) if s.running.discovery => tr!("No other devices found on this network yet."),
+            Some(_) => tr!("Finding devices is off. Turn it on in Settings."),
         };
         let accept = match secs_left {
             Some(left) => ui
                 .chip(
                     "accepting",
-                    format!("Accepting requests for {}", model::countdown(left)),
+                    tr!(
+                        "Accepting requests for {time}",
+                        time = model::countdown(left)
+                    ),
                 )
                 .into_any_element(),
             None => {
@@ -166,32 +173,34 @@ impl MainWindow {
                     .debug_selector(|| "pair-accept-window".into());
                 match snapshot {
                     Some(_) => button.on_click(on_run(&self.store, Command::Accept(ACCEPT_SECS))),
-                    None => ui.off(button, "The background service is not connected"),
+                    None => ui.off(button, tr!("The background service is not connected")),
                 }
                 .into_any_element()
             }
         };
-        self.frame(ui, "Pair a device", 500., cx)
+        self.frame(ui, tr!("Pair a device"), 500., cx)
             .child(
                 ui.text(
                     "pair-text",
-                    "Open Workstation Fabric on the other computer. Both then show a code to \
-                     compare.",
+                    tr!(
+                        "Open Workstation Fabric on the other computer. Both then show a code to \
+                         compare."
+                    ),
                 )
                 .text_color(ui.t.muted),
             )
-            .child(ui.label("network-label", "On this network"))
+            .child(ui.label("network-label", tr!("On this network")))
             .child(
                 div()
                     .id("discovered")
                     .role(Role::List)
-                    .aria_label("Devices on this network")
+                    .aria_label(tr!("Devices on this network"))
                     .children(rows)
                     .when(count == 0, |d| {
                         d.child(ui.muted("no-found", none).my(px(8.)))
                     }),
             )
-            .child(ui.label("accept-label", "Or let the other computer ask"))
+            .child(ui.label("accept-label", tr!("Or let the other computer ask")))
             .child(
                 div()
                     .flex()
@@ -202,8 +211,9 @@ impl MainWindow {
                     .child(
                         ui.muted(
                             "accept-text",
-                            format!(
-                                "This {kind} answers pairing requests only while you allow it."
+                            tr!(
+                                "This {kind} answers pairing requests only while you allow it.",
+                                kind
                             ),
                         )
                         .flex_1()
@@ -247,7 +257,10 @@ impl MainWindow {
         let code = div()
             .id("pair-code")
             .role(Role::Label)
-            .aria_label(SharedString::from(format!("Code {}", spoken.join(", "))))
+            .aria_label(SharedString::from(tr!(
+                "Code {digits}",
+                digits = spoken.join(", ")
+            )))
             .flex()
             .justify_center()
             .gap(px(24.))
@@ -293,7 +306,7 @@ impl MainWindow {
                 Icon::Display,
                 "pair-here",
                 here.unwrap_or_default(),
-                format!("This {kind}"),
+                tr!("This {kind}", kind),
             ))
             .child(ui.icon(Icon::Arrow, 17., t.link))
             .child(side(
@@ -323,5 +336,9 @@ impl MainWindow {
 
 /// The button that lets the other computer ask to pair.
 pub fn accept_label() -> String {
-    format!("Accept requests for {} min", ACCEPT_SECS / 60)
+    trn!(
+        "Accept requests for {n} min",
+        "Accept requests for {n} min",
+        n = ACCEPT_SECS / 60
+    )
 }

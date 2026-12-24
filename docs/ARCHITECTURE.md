@@ -36,9 +36,10 @@ describes what exists today and the boundaries later phases build on.
 | Crate | Kind | Responsibility |
 |---|---|---|
 | `crates/wsf-core` | library | Identity, trust store, protocol, TLS, pairing, discovery, node and connection lifecycle, platform detection, KVM and display streaming logic (no I/O) |
-| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays, capturing and playing audio, the clipboard, turning the display on and keeping it on, whether somebody is there (`Presence`: locked, and since when there was no input), the desktop adapter of contexts' local actions (`desktop`: launching, placing windows, DDC/CI, holding notifications), the transport of the local control channel (`ipc`), the per-user sign-in entry of the app (`autostart`), the install of the macOS virtual microphone's plug-in through the administrator prompt (`mac_microphone`), the Windows service that types on the lock screen and its install (`lock_screen`, D85). With `wsf-microphone`, the only crates with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb` on Linux; `libc` on macOS and Linux) |
+| `crates/wsf-platform` | library | OS adapters: screens, input capture, input injection, showing remote displays (Windows), streaming displays, capturing and playing audio, the camera and feeding the virtual camera of OBS Studio, the clipboard, turning the display on and keeping it on, whether somebody is there (`Presence`: locked, and since when there was no input), the desktop adapter of contexts' local actions (`desktop`: launching, placing windows, DDC/CI, holding notifications), the transport of the local control channel (`ipc`), the per-user sign-in entry of the app (`autostart`), the install of the macOS virtual microphone's plug-in through the administrator prompt (`mac_microphone`), the Windows service that types on the lock screen and its install (`lock_screen`, D85). With `wsf-microphone`, the only crates with `unsafe` and OS-specific dependencies (`windows`; the `objc2` family with `block2` and `dispatch2` on macOS; `ashpd`, `reis`, `x11rb` on Linux; `libc` on macOS and Linux) |
 | `crates/wsf-microphone` | `cdylib`, macOS only | The macOS virtual microphone (D56): an AudioServerPlugIn that `coreaudiod` loads, one loopback device whose output `wsf` plays into and whose input applications record. Its ring, clock and property table (`model`) are tested on every OS; elsewhere the library is empty. Links CoreFoundation only (`objc2-core-foundation`, `objc2-core-audio-types`); the app carries the bundle and installs it |
 | `crates/wsf-cli` | binary `wsf` | Command-line front end: the background service (`wsf service`), its client (`wsf console`), the console grammar both share, the interactive test console (`wsf run`) and the update check (`wsf update`) |
+| `crates/wsf-text` | library | The texts of the app and of the service's notifications in nine languages, one JSON file each, and the `tr!` macros that look them up (D91) |
 | `crates/wsf-app` | binary `wsf-app` and a library | The app: a client of the service with a tray icon or menu bar item and a main window (GPUI, `tray-icon` on Windows and macOS, `ksni` on Linux). Uses `wsf-platform` for the control channel, the sign-in entry and the install of the macOS virtual microphone's plug-in |
 | `crates/wsf-update` | library | The updater's trust core and its HTTPS client, the only HTTP client in the workspace (ureq with rustls and `ring`, the OS's root certificates through rustls-native-certs, `minisign-verify` for signatures): the feed, the version decision, the install kind from the package's marker, the release file for this copy, redirects limited to GitHub, size and time caps, signature checks and the download that returns only checked bytes ([SECURITY.md](SECURITY.md), "Updates"), and `install`: `prepare` (place, download, save, unpack) and `apply` (setup, AppImage file, bundle swap, archive swap with rollback) for the CLI and the app. Does not depend on `wsf-core` |
 | `crates/xtask` | binary `xtask` | The release tool: versions, release notes, the release plan, the archives and installers and their checks ([RELEASING.md](RELEASING.md)). No third-party dependencies, never shipped |
@@ -100,7 +101,7 @@ which `block2` does not.
 | `context` | Workstation contexts without network I/O: `ContextId`, this device's parts in `contexts.json` (`ContextStore`, with the bounds of a file edited by hand and name lookup), `changes` (the steps from one setup to another), the reports and the plain-word descriptions of their items |
 | `ddc` | DDC/CI and EDID without I/O (D63): the Get VCP, Set VCP and capabilities requests, replies with their checksum, capability fragments, the `vcp(...)` list of a capabilities string, MCCS input names, the EDID base block and the monitor key made from it |
 | `desktop` | The `Desktop` adapter trait for the local actions of contexts and their notification policy (launch, place, monitors, set an input, hold notifications), what an OS can do (`DesktopAbilities`) and the monitor type |
-| `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events; `node/input.rs`: control episodes; `node/display.rs`: display streams and assignments; `node/audio.rs`: audio streams, listens, destinations with their mixers and outputs, captures, the echo guard; `node/clipboard.rs`: the shared clipboard and its `Clipboard` adapter trait; `node/history.rs`: the clipboard history; `node/context.rs`: workstation contexts, applying this device's part through the per-item functions, the requests to the devices of a context and the handler of a peer's request; `node/awake.rs`: staying awake together, whether this device is in use, and waking a peer |
+| `node` | `Node`: endpoint, accept loop, dialing, reconnection, sessions, events; `node/input.rs`: control episodes; `node/display.rs`: display streams and assignments, and cameras; `node/audio.rs`: audio streams, listens, destinations with their mixers and outputs, captures, the echo guard; `node/clipboard.rs`: the shared clipboard and its `Clipboard` adapter trait; `node/history.rs`: the clipboard history; `node/context.rs`: workstation contexts, applying this device's part through the per-item functions, the requests to the devices of a context and the handler of a peer's request; `node/awake.rs`: staying awake together, whether this device is in use, and waking a peer |
 | `platform` | `PlatformInfo` detection |
 | `keymap` | USB HID usage to Windows scan code, macOS `kVK` and Linux evdev tables, generated once from Chromium, with W3C key names; the twelve Mac functions as HID usages; `keymap/map.rs`: the key map a controller applies per peer (`KeyMap`, presets, name parsing, the per-episode `Mapping`) |
 | `kvm` | Input types, the `InputInjector` trait, the suppression lease, the capture filter run inside hooks, held-input tracking, the ownership state machine, the persisted layout |
@@ -170,14 +171,14 @@ data directory (`%LOCALAPPDATA%\workstation-fabric`,
 | `identity.key.dpapi` | Windows only: the key encrypted with DPAPI for the signed-in user |
 | `identity.crt` | Self-signed certificate, DER |
 | `node.json` | Device name (`wsf run --name` changes it) |
-| `peers.json` | Paired peers: id, name, paired time, last addresses, the permissions to control, view, extend, share the clipboard, hear the sound and hear the microphone, and save, switch, rename and delete this device's parts of contexts (`allow_contexts`) |
+| `peers.json` | Paired peers: id, name, paired time, last addresses, the permissions to control, view, extend, share the clipboard, hear the sound, hear the microphone and use the camera, and save, switch, rename and delete this device's parts of contexts (`allow_contexts`) |
 | `layout.json` | Where peers sit relative to this device (left, right, above, below), and what local monitors show: slot, peer, monitor, and a virtual display mode or a screen of the peer; the key map for keys sent to each peer, by key name (`keys`); the sounds of peers played here, with volume and mute (`listens`) |
 | `contexts.json` | This device's parts of workstation contexts: per context its ID (32 hex digits), name, the other devices it names, the setup switching sets (what `layout.json` holds), the peers the clipboard is paused with while it is active (`clipboard_off`) and when it was saved; and the active context (`active`). Never another device's part |
-| `appearance.json` | The app's look: the mode, a theme for dark and one for light, the user's own themes, text and layout (D79). Only `wsf-app` reads and writes it. What cannot be read in it is reported, and the file copied to `appearance.invalid.json` first |
+| `appearance.json` | The app's look: the mode, a theme for dark and one for light, the user's own themes, text and layout (D79), and the language if one was picked (D91). Only `wsf-app` writes it; `wsf service` reads the language, for its notifications. What cannot be read in it is reported, and the file copied to `appearance.invalid.json` first |
 | `transfers.json` | The last 100 finished file transfers, sent and received, without the files: what the Clipboard page lists. Written without a sync after each one ends; a damaged one is ignored (D74) |
 | `clipboard/<n>/` | Files of received clips, one folder each, while they can still be pasted or copied again (D76). Deleted when the node stops, and at the next start after a crash. Mode 0700 on Unix |
 | `wsf.lock` | Exclusive lock held by the running node (`std::fs::File::try_lock`) |
-| `service.json` | What `wsf service` starts with: `kvm`, `inject`, `discovery` (`settings` changes it). Missing: all on. `wsf run` ignores it |
+| `service.json` | What `wsf service` starts with: `kvm`, `inject`, `discovery`, `notices`, `shared_control` (`settings` changes it). Missing: all on but the last. `wsf run` ignores it |
 | `control.sock` | macOS and Linux only: the local control socket of the running node, mode 0600, removed when it stops and replaced when a node starts. On Windows the channel is a named pipe instead (see [SECURITY.md](SECURITY.md#local-control-channel)) |
 | `portal-restore-token` | Linux on Wayland only: the RemoteDesktop portal restore token, replaced after every session start. Mode 0600 |
 | `input-capture-token` | Linux on Wayland only: the InputCapture portal restore token (D80), replaced after every session start. Mode 0600 |
@@ -202,18 +203,26 @@ contexts) happens inside it, so a single writer owns the trust store. `id`,
 same lock and refuses while a node runs, pointing to `wsf console unpair <id>`.
 
 `wsf console` connects to the service of its home. With words it runs one
-command line and prints the reply, exiting with 1 on an error; without, it is
-an interactive client that prints events and answers pairing prompts with
-y/N. `quit` leaves it; `shutdown` stops the service. With no service running
-it says to start `wsf service` or the app.
+command line, prints the reply, waits for how the command ends (`wait`, D89)
+and exits with 1 on an error; `pair` and `accept` ask about the code there.
+Without words it is an interactive client that prints events and answers
+pairing prompts with y/N. `quit` leaves it; `shutdown` stops the service. With
+no service running it says to start one. `help` needs none: its texts, and the
+list in [COMMAND_LINE.md](COMMAND_LINE.md), come from `help.rs`, and tests fail
+if a command has no help or the list is out of date.
+
+`wsf restart` stops the service of the home, if one runs, and starts `wsf
+service` detached with the options it was given, as the app does
+(`wsf_platform::start_service`), then waits until it answers. An app that was
+connected looks for a service again every second and connects.
 
 Settings: `wsf run` takes them from its flags only. `wsf service` reads
-`service.json` (`{"kvm":true,"inject":true,"discovery":true}`, these values
-when the file or one of them is missing; D72, D80); its
+`service.json` (`{"kvm":true,"inject":true,"discovery":true,"notices":true,
+"shared_control":false}`, these values when the file or one of them is missing; D72, D80); its
 `--kvm` can only turn capture on, `--no-inject` and `--no-discovery` only turn
 those off. The `settings` command prints the
-file and what is in effect, and `settings kvm|inject|discovery on|off`
-rewrites the file atomically for the next start of `wsf service`.
+file and what is in effect, and `settings kvm|inject|discovery|notices|shared-control
+on|off` rewrites the file atomically for the next start of `wsf service`.
 
 `--kvm` (or `"kvm": true`) installs local input capture; without either
 nothing hooks local input. Injection is on wherever an
@@ -224,7 +233,8 @@ and print the streams with their counters; `--test-display` replaces the
 display adapters by the synthetic ones, so that the connection between two
 machines can be tested without codecs or windows. `listen`, `unlisten`,
 `volume`, `mute`, `unmute` and `audio` do the same for sounds of peers
-(`listen` with a destination: `speakers` or `virtual-mic`);
+(`listen` with a destination: `speakers` or `virtual-mic`), and `camera` for the camera
+of one peer, whose real adapters `--test-display` keeps;
 `--test-audio` replaces the audio host by the synthetic one, which sends tones
 and only counts what it plays. `contexts` lists the workstation contexts and
 `context save|update|switch|rename|delete|show` works on one, named by ID, ID
@@ -537,6 +547,34 @@ screen. `--size` sets the window, `--only` picks files by name.
   `Receiver` and the synthetic codec over a simulated link in virtual time
   (`video/sim.rs`).
 
+### Cameras (D87)
+
+A camera is the third `DisplayTarget` and takes the same way through `node/display.rs`:
+request, media connection, `Sender`, `Receiver`, `play` and the threads of both ends.
+`Showing` says what the viewer shows and on what (`On`): a monitor, from a stored
+assignment, or the virtual camera, from `Node::use_camera`, which stores nothing and has
+no projection. Two factories stand beside those of displays: `CameraHost` (the format
+without turning the camera on, then a `VideoSource`) and `VirtualCamera` (whether it is
+there, whether it can be opened now, then a `VideoSink`).
+
+- `camera.rs` in `wsf-platform` holds what both OSes share and is tested on every one:
+  the choice of the format, the waiting times, the size limit.
+- Every picture of a camera is new, so its capture waits at least 100 ms for the next
+  one instead of one frame interval: `Pipeline` would encode the last one again.
+- Windows, camera (`windows/camera.rs`): a Media Foundation source reader on a thread
+  of its own, which keeps the newest picture as RGB; then the converter and the encoder
+  of a captured screen. `mf.dll` and `mfreadwrite.dll` are loaded at run time, like
+  `mfplat.dll`.
+- Windows, virtual camera (`windows/virtual_camera.rs`): the decoder and renderer of the
+  viewer draw into a texture instead of a window, the converter makes NV12 of it, and
+  that goes into the shared memory that the DirectShow filter of OBS reads.
+- macOS, camera (`macos/camera.rs`): an `AVCaptureSession` whose pictures go to the
+  encoder with the color description of the camera.
+- macOS, virtual camera (`macos/virtual_camera.rs`): the decoder's pictures, scaled onto
+  black where their size differs, go into the queue of the sink stream of OBS's camera
+  extension (Core Media I/O). `system_profiler` tells first whether the camera is there,
+  because a process never sees one that comes after its first look.
+
 ### Windows viewer (Phase 3c)
 
 `wsf_platform::display_viewer` opens a `Player` made of `MfDecoder` and
@@ -588,7 +626,11 @@ and `fit` (the largest area with the picture's aspect).
   thread and reads the compositor's events there without waiting.
 - `wayland`: the outputs (logical place from xdg-output, size in pixels from
   the current mode) and the window: a fullscreen xdg-shell toplevel on the
-  output that shows the monitor, the cursor hidden over it.
+  output that shows the monitor, the cursor hidden over it. A close that the
+  desktop asks for ends the display until the next start, because a Plasma
+  session closes every window when it ends.
+- `bar`: the bar on that window, a subsurface with an event queue and a thread
+  of its own. Its close button ends the display like `unview`.
 - `viewer`: the factory, and the monitor's size in pixels for
   `DisplayViewer::native_mode`.
 

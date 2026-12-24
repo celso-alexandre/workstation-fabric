@@ -22,7 +22,7 @@ default = ["updates"]
 updates = ["wsf-update/online"]
 lan-only = ["wsf-core/lan-only"]
 # Offscreen renders of the pages for review (`examples/render_pages.rs`, Linux).
-render = ["gpui/test-support", "gpui_platform/test-support", "dep:gpui_renderer_wgpu", "dep:image"]
+render = ["wsf-text/testing", "gpui/test-support", "gpui_platform/test-support", "dep:gpui_renderer_wgpu", "dep:image"]
 
 [dependencies]
 async-channel = "2.5"
@@ -36,6 +36,7 @@ serde_json = "1.0.157"
 tokio = { workspace = true, features = ["rt", "time", "macros", "io-util"] }
 wsf-core.workspace = true
 wsf-platform.workspace = true
+wsf-text.workspace = true
 wsf-update.workspace = true
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
@@ -47,6 +48,7 @@ image = { version = "0.25", default-features = false, features = ["png"], option
 ksni = { version = "0.3.9", default-features = false, features = ["blocking", "async-io"] }
 
 [dev-dependencies]
+wsf-text = { workspace = true, features = ["testing"] }
 # Windows without a screen, for the tests of `ui`.
 gpui = { version = "=0.3.0", default-features = false, features = ["test-support"] }
 # Writes the icon PNGs (`examples/icons.rs`); already in the tree through gpui.

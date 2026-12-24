@@ -14,7 +14,8 @@ has not been audited by a third party.
 - Device identity keys (whoever holds one can impersonate the device).
 - Trust relationships (which devices may connect).
 - Live input (Phase 2a), pictures of the screen (Phase 3b), clipboard text
-  (shared clipboard), sound and microphone streams (Phase 4).
+  (shared clipboard), sound and microphone streams (Phase 4), pictures of the
+  camera (D87).
 - The ability to inject input (Phase 2a) or run actions on a peer (later
   phases).
 - The Linux RemoteDesktop portal restore token (Phase 2c), which lets this
@@ -40,7 +41,7 @@ has not been audited by a third party.
    control of this device's input (Phase 2a), viewing its screens and extending
    it with virtual displays (Phase 3b), sharing the clipboard, hearing its
    sound and hearing its microphone (Phase 4), switching its contexts (Phase
-   6) and sending it files (Phase 7).
+   6), sending it files (Phase 7) and using its camera (D87).
 3. Other local users and processes on the same computer. Protected by OS
    file permissions on the node home directory, and for the running node by
    the local control channel, which only the same OS user can open (see
@@ -75,6 +76,7 @@ has not been audited by a third party.
 | A paired peer filling the disk or lying about a file | A largest file setting (4 GB by default), at least 2 GB left free after the files still arriving, one file at a time per peer and 4 in all, 30 s without data fails; more or fewer bytes than offered fail; partial files are always deleted |
 | A peer probing the receiving folder | Replies carry a small reason, never the saved name, a path or an error text |
 | A paired peer listening to this device | Hearing its system audio needs the per-peer `allow_audio` permission, its microphone `allow_microphone`. Both are off by default, never granted by pairing and independent of each other and of the rest. Requests without them are rejected `NotAllowed` |
+| A paired peer watching through this device's camera | It needs the per-peer `allow_camera` permission, off by default, never granted by pairing and independent of the rest. With it the peer can turn the camera on at any time, without a question on this device. See "Cameras" |
 | A paired peer keeping this device unlocked, or learning when it is used | Both need the per-peer `allow_awake` permission, off by default, never granted by pairing, and nothing is sent unless both devices allow each other. A message holds for 60 s; it holds nothing while the screen is locked and stops no lock by hand or policy. See "Staying awake together" |
 | A device pushing sound onto a speaker | Only the listener starts a stream; a media connection is taken only for a stream number it waits for, from the peer it asked, once |
 | Hostile audio datagrams from a paired peer | Datagrams of at most 2568 bytes, nothing after the message, packets of 1 to 1276 bytes; a packet is decoded only after its TOC byte says one 10 ms frame, and the output is bounded (see "Audio streams") |
@@ -106,9 +108,10 @@ peer) is a later refinement; a device needs no permission to control a peer
 that allows it.
 
 With `settings shared-control on`, off at first, up to eight peers that have the permission may
-control this device at once. Each keeps its own episode: what it holds is released when it ends,
-and withdrawing the permission, unpairing, `release` and the emergency hotkey end every one
-that they concern.
+control this device at once. Each keeps its own episode: what it holds is released when it ends.
+Withdrawing the permission or unpairing ends the control of that peer, `release` and the
+emergency hotkey that of all. The app, the tray and `peers` name every one of them, and a click
+is injected in one step with its position, so it cannot land where another peer points.
 
 ### Release guarantees
 
@@ -397,10 +400,6 @@ each other: each tells the other with an announcement on the session (see
 before it writes what comes from the other. `deny` on either side stops the next
 copy at once, before the other side has heard of it, and a clip on its way.
 
-With `settings clipboard-viewing on`, off at first, a device counts the permission only while a
-picture runs between it and the peer, in either direction. When the last one ends it stops
-sending and accepting copies and announces that, so one device with the setting is enough.
-
 Files on the clipboard need a second permission on the receiving device,
 `allow_files`: they are a peer's files on this disk, which is what that
 permission is about. Each device decides that for what it receives. A peer
@@ -673,6 +672,35 @@ monitors, also those of `wsf`; the driver hands out no pictures. Requests are
 checked for size and range. Installing it needs an administrator and a signature
 that Windows accepts; `wsf` never installs it. Not loaded on any machine yet.
 
+### Cameras (D87)
+
+- `allow_camera` lets a peer turn this device's camera on and see through it, whenever
+  it likes and without a question here. Give it only to devices whose user you trust
+  with that. One peer at a time gets the camera.
+- **The camera is off unless a peer uses it.** Whatever ends a stream (the switch on the
+  other device, a withdrawn permission, unpairing, a lost session, an error, the end of
+  either program) turns it off, and `ending` stays in `displays` until it is. After a
+  peer that vanished without a word this takes until the session times out: 8.4 s in the
+  one measurement.
+- **It does not come on by itself after a restart** of the program that uses it: that a
+  camera is used is stored nowhere, neither in `layout.json` nor in a context, and one
+  written there by hand is dropped. While the switch is on, the camera does come back
+  after an interruption, such as a lost connection.
+- Both ends say so: a console line, `displays`, the app's "Sound and camera" page, the
+  live activity on Devices with a warning color on the device with the camera, and the
+  tray. The light of the camera belongs to its hardware; nothing here touches it.
+- The privacy settings of the OS apply: on Windows "Let desktop apps access your
+  camera", on macOS the camera permission, asked for when a peer first uses the camera.
+  Its text is `NSCameraUsageDescription`. On macOS the program that feeds the virtual
+  camera may need the same permission, so it asks before the first use.
+- **The virtual camera is OBS Studio's.** While a peer's camera feeds it, every program
+  of the user that may use cameras can read it. On Windows it takes pictures through
+  shared memory with a fixed name, which any program of the same session could create
+  first; `wsf` then says that it is in use and turns no camera on.
+- Pictures are decoded like those of a display (see "Decoding video from peers"), at
+  most 1920x1088 in what the viewer offers, and drawn into a picture of 1920x1080
+  whatever the stream says. They are never written to a file.
+
 ### Limits
 
 - A viewed screen is sent as it is, with notifications and whatever window
@@ -704,7 +732,7 @@ streams with the peer.
 
 Only the listener starts a stream, and only one it asked for plays: no peer
 can push sound onto this device's speakers. A listener decides itself what it
-plays and where (`listen`, or the app's Sound page and tray) and keeps that in
+plays and where (`listen`, or the app's "Sound and camera" page and tray) and keeps that in
 `layout.json`; the source decides who may hear what. A compromised listener
 can record what it was sent; nothing here prevents that.
 
@@ -713,7 +741,7 @@ can record what it was sent; nothing here prevents that.
 `wsf run` prints a line when a stream starts and ends on either device, naming
 the peer and the source (`<peer> is listening to the microphone of this
 device`, `playing the sound of <peer>`). `audio` lists what runs, with
-counters. The app's Sound page shows each sound played here with its state in
+counters. The app's "Sound and camera" page shows each sound played here with its state in
 plain words (playing, refused, held back by the echo guard), each stream a
 peer hears with its counters, and the gaps of each open destination. There is
 no indicator outside the console, the app's pages and the tray yet.
@@ -1811,7 +1839,7 @@ device again.
 - No telemetry or analytics. Nothing is sent outside the local network,
   except an update check or download that you ask for: it goes to GitHub
   only, which sees your internet address and the installed version.
-- No storage of keystrokes, screen content, audio, microphone data or
+- No storage of keystrokes, screen content, camera pictures, audio, microphone data or
   clipboard history: the history of copies is in memory only and ends with the
   service, and the files of received clips are deleted with it. Audio frames live in memory for at most 2 s, in the
   listener's jitter buffer, and are never written anywhere.
@@ -1825,13 +1853,13 @@ device again.
   a session until the user grants a capability.
 - Grant permissions per peer and per capability: send input, receive input,
   view displays, create virtual displays, send audio, receive audio,
-  microphone, clipboard, switch contexts (implemented in Phase 6, see
+  microphone, camera, clipboard, switch contexts (implemented in Phase 6, see
   "Contexts"), file transfer (implemented in Phase 7, see "File transfer"),
   automation actions.
 - No arbitrary remote command execution. Automation actions are typed,
   inspectable, and individually authorized per machine.
 - Show a visible indicator whenever input forwarding, screen capture,
-  microphone forwarding or clipboard sync is active, and while a file
+  microphone or camera forwarding or clipboard sync is active, and while a file
   transfer runs (the tray dot, Phase 7).
 - Respect OS permission systems. Never bypass secure input, UAC, protected
   content or anti-cheat, and never pass a lock or login screen without its

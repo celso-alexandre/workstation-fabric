@@ -8,13 +8,16 @@
 
 mod tray;
 
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::rc::Rc;
 
 use gpui::{App, AppContext, Entity, QuitMode};
 use gpui_platform::application;
 use wsf_app::bridge::{self, Bridge, FromService, ServiceState};
+use wsf_app::i18n;
 use wsf_app::model::{self, ServiceView, TrayAction};
 use wsf_app::ui::{self, Store, open_main_window};
 use wsf_platform::autostart;
@@ -124,26 +127,39 @@ fn main() -> ExitCode {
             store.updater(home, app_lock);
             store
         });
-        let tray = Tray::start(actions);
+        let tray = Rc::new(RefCell::new(Tray::start(actions)));
         // Without a tray the window is the only way in.
-        let show = args.show || tray.is_none();
+        let show = args.show || tray.borrow().is_none();
         if show {
             open_main_window(&store, cx);
         }
 
+        // Another language reaches the tray at once, not with the service's next news.
+        let (mut language, shown) = (i18n::language(), tray.clone());
+        cx.observe(&store, move |store, cx| {
+            let now = i18n::language();
+            if std::mem::replace(&mut language, now) != now
+                && let Some(tray) = shown.borrow_mut().as_mut()
+            {
+                show_in_tray(tray, store.read(cx));
+            }
+        })
+        .detach();
+
         let events_store = store.clone();
         cx.spawn(async move |cx| {
-            let mut tray = tray;
             // In the tray, the service's first answer can still open the window.
             let mut first = !show;
             while let Ok(msg) = from_service.recv().await {
-                let quit = cx
-                    .update(|cx| service_event(&events_store, tray.as_mut(), msg, &mut first, cx));
+                let quit = cx.update(|cx| {
+                    let mut tray = tray.borrow_mut();
+                    service_event(&events_store, tray.as_mut(), msg, &mut first, cx)
+                });
                 if quit {
                     break;
                 }
             }
-            drop(tray);
+            drop(tray.take());
             cx.update(|cx| cx.quit());
         })
         .detach();
@@ -200,21 +216,24 @@ fn service_event(
         cx.notify();
     });
     if menu_changed && let Some(tray) = tray {
-        let store = store.read(cx);
-        let view = match (&store.state, store.live()) {
-            (_, Some(snapshot)) => ServiceView::Connected(snapshot),
-            (ServiceState::Connecting, None) => ServiceView::Connecting,
-            (ServiceState::Mismatch(_), None) => ServiceView::OtherVersion,
-            _ => ServiceView::Stopped,
-        };
-        tray.update(model::tray_menu(view, std::env::consts::OS));
-        let (tooltip, dot) = model::tray_status(view);
-        tray.set_status(tooltip, dot);
+        show_in_tray(tray, store.read(cx));
     }
     if open {
         open_main_window(store, cx);
     }
     false
+}
+
+fn show_in_tray(tray: &mut Tray, store: &Store) {
+    let view = match (&store.state, store.live()) {
+        (_, Some(snapshot)) => ServiceView::Connected(snapshot),
+        (ServiceState::Connecting, None) => ServiceView::Connecting,
+        (ServiceState::Mismatch(_), None) => ServiceView::OtherVersion,
+        _ => ServiceView::Stopped,
+    };
+    tray.update(model::tray_menu(view, std::env::consts::OS));
+    let (tooltip, dot) = model::tray_status(view);
+    tray.set_status(tooltip, dot);
 }
 
 fn tray_action(store: &Entity<Store>, action: TrayAction, cx: &mut App) {

@@ -4,7 +4,6 @@
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 
 use super::*;
-use crate::lan::is_local;
 
 const AGAIN: Duration = Duration::from_secs(5);
 const GIVE_UP: Duration = Duration::from_secs(180);
@@ -52,9 +51,7 @@ fn same_network(ip: Ipv4Addr, own: Ipv4Addr, mask: Ipv4Addr) -> bool {
 fn broadcast(peer: Ipv4Addr) -> Option<Ipv4Addr> {
     let interfaces = if_addrs::get_if_addrs().ok()?;
     interfaces.into_iter().find_map(|i| match i.addr {
-        if_addrs::IfAddr::V4(v4) if same_network(peer, v4.ip, v4.netmask) => {
-            v4.broadcast.filter(|b| is_local(IpAddr::V4(*b)))
-        }
+        if_addrs::IfAddr::V4(v4) if same_network(peer, v4.ip, v4.netmask) => v4.broadcast,
         _ => None,
     })
 }

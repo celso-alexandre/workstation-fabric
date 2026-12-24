@@ -10,7 +10,8 @@
 //! if not given), `--only` keeps the files whose name contains
 //! one of the texts between commas.
 //! `WSF_RENDER_FONT` names the interface font and `WSF_RENDER_FONT_DIR` a folder
-//! with its files; without them it is DejaVu Sans.
+//! with its files; without them it is DejaVu Sans. `WSF_RENDER_LANG` is the
+//! language, such as `de`, or `marked`: translated texts longer and in brackets.
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
@@ -31,6 +32,7 @@ mod linux {
     use gpui::{AppContext, HeadlessAppContext, px, size};
     use wsf_app::appearance::{Corners, Density, Mode, Role, parse_hex};
     use wsf_app::bridge::{Bridge, FromService, ServiceState};
+    use wsf_app::i18n;
     use wsf_app::model::{self, Now, Updates};
     use wsf_app::ui::{MainWindow, Page, Store};
     use wsf_core::audio::{AudioSource, Destination, VirtualMicrophone};
@@ -50,7 +52,7 @@ mod linux {
     use wsf_core::files::{Direction, Problem, TransferInfo, TransferState, queued_line};
     use wsf_core::kvm::Side;
     use wsf_core::protocol::ScreenInfo;
-    use wsf_core::video::{DisplayMode, DisplayTarget};
+    use wsf_core::video::{DisplayMode, DisplayTarget, VirtualCameraState};
     use wsf_core::{AudioRole, DeviceId, DiscoveredPeer, DisplayRole, PairedPeer};
     use wsf_update::{Asset, Feed, Kind, Latest, Report};
 
@@ -80,6 +82,7 @@ mod linux {
         macbook.allow_clipboard = true;
         macbook.allow_view = true;
         macbook.allow_microphone = true;
+        macbook.allow_camera = true;
         macbook.allow_contexts = true;
         let mut workstation = PairedPeer::new(
             linux,
@@ -110,6 +113,7 @@ mod linux {
                 clipboard: true,
                 discovery: true,
                 audio: true,
+                camera: true,
             },
             permissions: Vec::new(),
             peers: vec![
@@ -124,7 +128,7 @@ mod linux {
                         dialed_by_self: false,
                         platform: "macos/aarch64".into(),
                         os: "macos".into(),
-                        protocol_minor: 5,
+                        protocol_minor: 6,
                     }),
                 },
                 PeerInfo {
@@ -142,6 +146,7 @@ mod linux {
                 paired: false,
             }],
             ownership: OwnershipInfo::Controlling { peer: mac },
+            also_controlling: Vec::new(),
             displays: vec![
                 DisplayInfo {
                     role: DisplayRole::Viewer,
@@ -166,6 +171,8 @@ mod linux {
                     config: Some("2560x1440 at 60 Hz, H264 Yuv420".into()),
                     stats: Vec::new(),
                 },
+                camera(DisplayRole::Viewer, mac, "running"),
+                camera(DisplayRole::Source, mac, "running"),
             ],
             local_screens: vec![screen(0), screen(2560)],
             native_modes: Vec::new(),
@@ -235,6 +242,7 @@ mod linux {
             ],
             audio_capture: vec![AudioSource::System, AudioSource::Microphone],
             virtual_microphone: VirtualMicrophone::Ready,
+            virtual_camera: VirtualCameraState::Ready,
             audio_outputs: vec![AudioOutputInfo {
                 to: Destination::Speakers,
                 gaps: 2,
@@ -741,6 +749,18 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
     const LONG_NAME: &str =
         "Studio\u{2013}B \u{2022} MacBook Pro de edição e pós-produção (andar superior).local";
 
+    fn camera(role: DisplayRole, peer: DeviceId, state: &str) -> DisplayInfo {
+        DisplayInfo {
+            role,
+            peer,
+            target: DisplayTarget::Camera,
+            screen: None,
+            state: state.into(),
+            config: Some("1920x1080 at 30 Hz, H264 Yuv420".into()),
+            stats: Vec::new(),
+        }
+    }
+
     /// States of the fixture that change what several pages show.
     fn scenarios() -> Vec<(&'static str, Snapshot)> {
         let mac = DeviceId([0xaa; 32]);
@@ -772,6 +792,24 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
         let mut controlled = fixture(false);
         controlled.ownership = OwnershipInfo::ControlledBy { peer: mac };
 
+        // The Linux workstation does too.
+        let mut shared = controlled.clone();
+        shared.peers[1].session = shared.peers[0].session.clone();
+        shared.peers[1].peer.allow_control = true;
+        shared.also_controlling = vec![shared.peers[1].peer.id];
+
+        // The Mac's camera is used by a program there; this PC's is allowed.
+        let mut camera_waits = idle.clone();
+        camera_waits.displays = vec![camera(
+            DisplayRole::Viewer,
+            mac,
+            "waiting (refused: another program there is using its camera)",
+        )];
+
+        // Without OBS Studio.
+        let mut no_obs = idle.clone();
+        no_obs.virtual_camera = VirtualCameraState::NotInstalled;
+
         let mut many = fixture(false);
         for i in 0..10u8 {
             let mut peer = many.peers[1].clone();
@@ -795,6 +833,9 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
             ("offline", offline),
             ("idle", idle),
             ("controlled", controlled),
+            ("controlled-by-two", shared),
+            ("camera-waits", camera_waits),
+            ("no-obs", no_obs),
             ("many", many),
             ("first", first),
         ]
@@ -1019,6 +1060,14 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
             std::process::exit(2);
         };
         let _ = OPTIONS.set(options);
+        // A language by its tag, or "marked": every translated text in brackets.
+        match std::env::var("WSF_RENDER_LANG").as_deref() {
+            Ok("marked") => i18n::show_marked(),
+            Ok(tag) => i18n::set(Some(
+                serde_json::from_value(tag.into()).expect("a language of the app"),
+            )),
+            Err(_) => {}
+        }
         std::fs::create_dir_all(&dir).expect("create the output directory");
         let font = std::env::var("WSF_RENDER_FONT").unwrap_or("DejaVu Sans".into());
         let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new(&font));
@@ -1108,7 +1157,7 @@ estimated: network one way 1.4 ms (half the round trip), capture to presented 12
                 720.,
                 &path,
             );
-            // The whole Sound page.
+            // The whole "Sound and camera" page.
             let path = dir.join(format!("sound-full-{theme}.png"));
             render(
                 &mut cx,

@@ -227,6 +227,11 @@ which is `target/aarch64-apple-darwin/release/libwsf_microphone.dylib` from the
 release build; the release workflow builds it with the rest of the workspace.
 The app installs it from there when the user asks.
 
+Every macOS app bundle also has `Contents/Resources/<language>.lproj/InfoPlist.strings`
+for the app's nine languages, English included: the questions macOS asks for the
+microphone, the sound and the camera (D91). The Windows setup shows the language of
+Windows, with cargo-packager's texts and those of `crates/xtask/nsis`.
+
 Every installer carries `LICENSE-MIT`, `LICENSE-APACHE`,
 `THIRD_PARTY_LICENSES.md` and `THIRD_PARTY_NOTICES.md` as cargo-packager
 resources: beside the programs in

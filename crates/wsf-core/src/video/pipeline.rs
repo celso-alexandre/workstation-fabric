@@ -17,7 +17,7 @@ use crate::{Error, Result};
 const STILL_REFINEMENTS: u32 = 10;
 /// Without frames for this long the last picture is shown again: only that
 /// tells whether the window is still open.
-const STILL_PRESENT: Duration = Duration::from_millis(100);
+pub const STILL_PRESENT: Duration = Duration::from_millis(500);
 
 #[derive(Debug)]
 pub struct Captured<F> {
@@ -29,7 +29,8 @@ pub struct Captured<F> {
 pub trait Capture {
     type Frame;
 
-    /// Waits at most `timeout` for a change. `None`: nothing changed.
+    /// Waits at most `timeout` for a change. `None`: nothing changed. A camera,
+    /// where every picture is new, may wait longer than a late one takes.
     fn next_frame(&mut self, timeout: Duration) -> Result<Option<Captured<Self::Frame>>>;
 
     /// Where the captured screen is now in this device's pointer units, for
@@ -63,7 +64,8 @@ pub struct SourceFrame {
 
 /// What the node streams from. Runs on its own thread.
 pub trait VideoSource: Send {
-    /// Waits at most one frame interval. `None`: nothing to send.
+    /// Waits at most one frame interval, a camera a little longer. `None`:
+    /// nothing to send.
     fn next(&mut self, request: &EncodeRequest) -> Result<Option<SourceFrame>>;
 
     /// See [`Capture::screen`].
@@ -132,10 +134,14 @@ pub trait Decoder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Presented {
     Shown,
-    /// The user or the OS closed the window.
+    /// The window is gone. The display opens again when it can.
     Closed,
-    /// The user closed the window, and the display ends with it.
-    Dismissed,
+    /// The window was closed on purpose, and the display ends with it. `forget`: for good, as
+    /// with `unview`. Otherwise the next start shows it again: a desktop closes every window at
+    /// the end of its session, and says no more than when the user closes one.
+    Dismissed {
+        forget: bool,
+    },
 }
 
 pub trait Presenter {
@@ -146,6 +152,10 @@ pub trait Presenter {
     fn poll(&mut self) -> Result<Presented> {
         Ok(Presented::Shown)
     }
+    /// See [`VideoSink::repeat_after`].
+    fn repeat_after(&self) -> Duration {
+        STILL_PRESENT
+    }
 }
 
 /// What the node plays into. Runs on its own thread.
@@ -154,6 +164,10 @@ pub trait VideoSink: Send {
     fn decode(&mut self, frame: &EncodedFrame) -> Result<bool>;
     /// Shows the picture decoded last.
     fn present(&mut self) -> Result<Presented>;
+    /// Without frames for this long the last picture is shown again.
+    fn repeat_after(&self) -> Duration {
+        STILL_PRESENT
+    }
 }
 
 pub struct Player<D: Decoder, P> {
@@ -191,6 +205,10 @@ where
             None => self.presenter.poll(),
         }
     }
+
+    fn repeat_after(&self) -> Duration {
+        self.presenter.repeat_after()
+    }
 }
 
 /// The loop of the viewer's playing thread: decodes every frame in order and
@@ -213,12 +231,12 @@ pub fn play(
     loop {
         let ready = match next.take() {
             Some(ready) => ready,
-            None => match frames.recv_timeout(STILL_PRESENT) {
+            None => match frames.recv_timeout(sink.repeat_after()) {
                 Ok(ready) => ready,
                 Err(mpsc::RecvTimeoutError::Timeout) => match sink.present()? {
                     Presented::Shown => continue,
                     Presented::Closed => break,
-                    Presented::Dismissed => return Err(Error::WindowClosed),
+                    Presented::Dismissed { forget } => return Err(Error::WindowClosed { forget }),
                 },
                 Err(_) => break,
             },
@@ -252,7 +270,7 @@ pub fn play(
         match sink.present()? {
             Presented::Shown => {}
             Presented::Closed => break,
-            Presented::Dismissed => return Err(Error::WindowClosed),
+            Presented::Dismissed { forget } => return Err(Error::WindowClosed { forget }),
         }
         let shown = start.elapsed();
         let mut stats = stats();
@@ -285,6 +303,9 @@ pub enum DisplayTarget {
     Virtual(DisplayMode),
     /// An existing screen of the source.
     Screen(ScreenInfo),
+    /// The source's camera. Minor version 6: asked only of a peer for which
+    /// [`camera_supported`](crate::protocol::camera_supported) holds.
+    Camera,
 }
 
 /// Opens sources: the part of a platform that streams displays.
@@ -343,6 +364,56 @@ pub trait DisplayViewer: Send + Sync {
     ) -> Result<Box<dyn VideoSink>> {
         self.open(config, monitor, title)
     }
+}
+
+/// Opens this device's camera for a peer.
+pub trait CameraHost: Send {
+    fn encoders(&self) -> Vec<CodecCaps>;
+    /// The size and rate of its pictures, without turning it on. `None`:
+    /// there is no camera.
+    fn mode(&self) -> Result<Option<DisplayMode>>;
+    /// Turns the camera on. Dropping the source turns it off before the drop
+    /// returns.
+    fn open(&mut self, config: &StreamConfig) -> Result<Box<dyn VideoSource>>;
+}
+
+/// Whether there is a virtual camera that call apps can pick.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VirtualCameraState {
+    Ready,
+    /// The program that brings it can be installed.
+    NotInstalled,
+    /// Not on this device, with the reason in plain words.
+    Unsupported(String),
+}
+
+impl Default for VirtualCameraState {
+    fn default() -> VirtualCameraState {
+        VirtualCameraState::Unsupported("not available on this device".into())
+    }
+}
+
+impl std::fmt::Display for VirtualCameraState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VirtualCameraState::Ready => f.write_str("ready"),
+            VirtualCameraState::NotInstalled => f.write_str("not installed"),
+            VirtualCameraState::Unsupported(why) => write!(f, "unsupported ({why})"),
+        }
+    }
+}
+
+/// Feeds the camera of a peer to the virtual camera of this device.
+pub trait VirtualCamera: Send + Sync {
+    /// Asked for every snapshot, so it must be cheap.
+    fn state(&self) -> VirtualCameraState;
+    /// The reason in plain words if opening it now would fail. Asked before
+    /// the peer is, so that its camera does not turn on for nothing.
+    fn check(&self) -> Result<()>;
+    /// Bounds the size that a peer may send.
+    fn decoders(&self) -> Vec<CodecCaps>;
+    fn open(&self, config: &StreamConfig) -> Result<Box<dyn VideoSink>>;
 }
 
 #[cfg(test)]
@@ -495,6 +566,32 @@ mod tests {
         let stats = Mutex::new(PlayStats::default());
         play(&mut Closed, &queue, Instant::now(), &stats, |_| {}).unwrap();
         assert_eq!(stats.lock().unwrap().shown, 0);
+    }
+
+    #[test]
+    fn a_sink_chooses_how_soon_a_still_picture_is_shown_again() {
+        struct Impatient(u32);
+        impl VideoSink for Impatient {
+            fn decode(&mut self, _: &EncodedFrame) -> Result<bool> {
+                Ok(true)
+            }
+            fn present(&mut self) -> Result<Presented> {
+                self.0 += 1;
+                Ok(match self.0 {
+                    4 => Presented::Closed,
+                    _ => Presented::Shown,
+                })
+            }
+            fn repeat_after(&self) -> Duration {
+                Duration::from_millis(10)
+            }
+        }
+        let (_frames, queue) = mpsc::channel();
+        let stats = Mutex::new(PlayStats::default());
+        let start = Instant::now();
+        play(&mut Impatient(0), &queue, start, &stats, |_| {}).unwrap();
+        // Four times at the usual pace take two seconds.
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

@@ -13,7 +13,7 @@ use tokio::sync::{broadcast, watch};
 use wsf_core::control::{
     AudioInfo, AudioOutputInfo, ContextInfo, DeviceInfo, DisplayInfo, Event, EventLine, Handler,
     KeyMapInfo, LineKind, MAX_LINE_TEXT, MAX_LINES, OsPermission, OwnershipInfo, PairingInfo,
-    PairingPrompt, PeerInfo, PeerScreens, Running, ServiceSettings, SessionView, Snapshot,
+    PairingPrompt, PeerInfo, PeerScreens, Ran, Running, ServiceSettings, SessionView, Snapshot,
 };
 use wsf_core::keymap::key_name;
 use wsf_core::kvm::Ownership;
@@ -229,10 +229,10 @@ impl Service {
     }
 
     /// Runs a console command line; a success may have changed state.
-    pub async fn run_line(&self, line: &str) -> anyhow::Result<String> {
-        let text = commands::command(self, line).await?;
+    pub async fn run_line(&self, line: &str) -> anyhow::Result<Ran> {
+        let ran = commands::command(self, line).await?;
         self.changed();
-        Ok(text)
+        Ok(ran)
     }
 
     /// Turns node events into lines until the node stops.
@@ -296,6 +296,10 @@ impl Service {
         let secs_left = st
             .window_until
             .map(|until| until.saturating_duration_since(Instant::now()).as_secs());
+        // In this order: one who takes the place of another in between is still named.
+        let ownership = node.ownership();
+        let mut also_controlling = node.controllers();
+        also_controlling.retain(|id| Some(*id) != ownership.peer());
         Snapshot {
             device: DeviceInfo {
                 id,
@@ -334,11 +338,12 @@ impl Service {
                 })
                 .collect(),
             discovered: node.discovered(),
-            ownership: match node.ownership() {
+            ownership: match ownership {
                 Ownership::Local => OwnershipInfo::Local,
                 Ownership::Controlling { peer, .. } => OwnershipInfo::Controlling { peer },
                 Ownership::ControlledBy { peer, .. } => OwnershipInfo::ControlledBy { peer },
             },
+            also_controlling,
             displays: node
                 .displays()
                 .into_iter()
@@ -378,6 +383,7 @@ impl Service {
                 .collect(),
             audio_capture: node.audio_sources().to_vec(),
             virtual_microphone: node.virtual_microphone(),
+            virtual_camera: node.virtual_camera(),
             audio_outputs: node
                 .audio_outputs()
                 .into_iter()
@@ -426,7 +432,7 @@ impl Handler for Service {
         Service::snapshot(self)
     }
 
-    fn run(&self, line: String) -> impl Future<Output = Result<String, String>> + Send {
+    fn run(&self, line: String) -> impl Future<Output = Result<Ran, String>> + Send {
         let svc = self.clone();
         async move { svc.run_line(&line).await.map_err(|e| format!("{e:#}")) }
     }

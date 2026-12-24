@@ -10,13 +10,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AccessibleAction, Animation, AnimationExt, AnyElement, App, Bounds, BoxShadow, Canvas, Div,
-    ElementId, FontFeatures, FontWeight, HitboxBehavior, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Rgba, Role, ScrollHandle, SharedString, Size,
-    SpringAnimation, SpringConfig, Stateful, StyleRefinement, Svg, Toggled, canvas, div,
-    ease_out_quint, fill, linear_color_stop, linear_gradient, point, prelude::*, relative, size,
+    AccessibleAction, Animation, AnimationExt, AnyElement, AnyView, App, Bounds, BoxShadow, Canvas,
+    Context, Div, ElementId, FontFallbacks, FontFeatures, FontWeight, HitboxBehavior, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Rgba, Role, ScrollHandle,
+    SharedString, Size, SpringAnimation, SpringConfig, Stateful, StyleRefinement, Svg, Toggled,
+    Window, canvas, div, ease_out_quint, fill, linear_color_stop, linear_gradient, point,
+    prelude::*, relative, size,
 };
 
+use super::Page;
 use super::icons::Icon;
 use crate::appearance::{Appearance, Corners, Density, Rgb, Tones, mix, ratio};
 use crate::model::Status;
@@ -31,8 +33,10 @@ pub fn px(value: f32) -> Pixels {
     gpui::px(value * ZOOM.get())
 }
 
-/// The widest a page gets, the same for all of them: a page sets no width of its own.
-pub const PAGE_WIDTH: f32 = 960.;
+/// The space between columns of a page.
+const COLUMN_GAP: f32 = 28.;
+/// The least width of a column with a group of rows, for [`Ui::flow`].
+pub const COLUMN: f32 = 560.;
 pub const MEDIUM: FontWeight = FontWeight(550.);
 
 pub fn rgba([r, g, b]: Rgb) -> Rgba {
@@ -160,9 +164,14 @@ pub struct Ui {
     pub font: Option<SharedString>,
     /// The font of codes and measurements.
     pub mono: SharedString,
+    /// The installed fonts for Chinese, Japanese and Korean, in the order of the
+    /// language.
+    pub fallbacks: FontFallbacks,
     /// The window without the zoom.
     pub window: Size<f32>,
     text: f32,
+    /// The width of the sidebar at the default text size.
+    rail: f32,
     pub leading: f32,
     density: f32,
     corner: f32,
@@ -222,11 +231,23 @@ impl Ui {
             font: picked(&look.text.font).map(SharedString::from),
             mono: picked(&look.text.mono)
                 .map_or_else(|| mono.unwrap_or("monospace").into(), SharedString::from),
+            fallbacks: FontFallbacks::from_fonts(
+                (crate::i18n::fonts().into_iter())
+                    .filter(|name| installed(name))
+                    .collect(),
+            ),
             window: size(
                 f32::from(viewport.width) / zoom,
                 f32::from(viewport.height) / zoom,
             ),
             text: f32::from(look.text.size) / 14.,
+            // Room for "Sound and camera" when it is chosen, and for longer names
+            // in other languages. Those with wide characters have short names.
+            rail: {
+                let long = Page::ALL.map(|page| page.title().chars().count());
+                let long = long.into_iter().max().unwrap_or(0) as f32;
+                (214. + 7.5 * (long - 16.)).clamp(214., 264.)
+            },
             leading: f32::from(look.text.leading) / 100.,
             density: match look.layout.density {
                 Density::Compact => 0.66,
@@ -256,25 +277,91 @@ impl Ui {
         self.window.width <= 1020.
     }
 
+    /// A window so narrow that the sidebar shows its icons only and labels
+    /// stand above what they are for.
+    pub fn compact(&self) -> bool {
+        self.window.width < 760. * self.text.clamp(1., 1.2)
+    }
+
     /// A window so low that the sidebar and the pages close up.
     pub fn low(&self) -> bool {
         self.window.height <= 680.
     }
 
     pub fn rail_width(&self) -> f32 {
-        // Large text needs the room for "Arrangement" and the hotkey.
-        let base = if self.narrow() { 190. } else { 200. };
+        if self.compact() {
+            return 58.;
+        }
+        let base = if self.narrow() {
+            self.rail - 6.
+        } else {
+            self.rail
+        };
+        // With large text also for the hotkey.
         base * self.text.clamp(1., 1.2)
     }
 
-    pub fn gutter(&self) -> f32 {
-        if self.narrow() { 24. } else { 32. }
+    /// The least width of a row's words, before what stands beside them goes to a
+    /// line of its own.
+    pub fn least_words(&self) -> Pixels {
+        px(if self.compact() { 110. } else { 160. })
     }
 
-    /// The width of a page's content.
+    pub fn gutter(&self) -> f32 {
+        match (self.compact(), self.narrow()) {
+            (true, _) => 16.,
+            (_, true) => 24.,
+            _ => 32.,
+        }
+    }
+
+    /// The width of a page's content: all the window has beside the sidebar.
     pub fn page_width(&self) -> f32 {
-        let room = self.window.width - self.rail_width() - 2. * self.gutter();
-        room.clamp(300., PAGE_WIDTH)
+        (self.window.width - self.rail_width() - 2. * self.gutter()).max(100.)
+    }
+
+    /// How many columns of at least this width a page has room for.
+    pub fn columns(&self, least: f32) -> usize {
+        let fit = (self.text_room() + COLUMN_GAP) / (least + COLUMN_GAP);
+        (fit as usize).clamp(1, 4)
+    }
+
+    /// Parts of a page in as many columns as fit. A part goes where the page is
+    /// shortest so far; its number says about how many rows it has.
+    pub fn flow(&self, least: f32, parts: Vec<(usize, Div)>) -> Div {
+        let count = self.columns(least).min(parts.len()).max(1);
+        let mut columns: Vec<(usize, Vec<Div>)> = (0..count).map(|_| (0, Vec::new())).collect();
+        for (rows, part) in parts {
+            let shortest = columns.iter_mut().min_by_key(|(filled, _)| *filled);
+            if let Some((filled, column)) = shortest {
+                *filled += rows + 1;
+                column.push(part);
+            }
+        }
+        let columns = columns.into_iter().map(|(_, parts)| {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .gap(px(26.))
+                .children(parts)
+        });
+        div()
+            .flex()
+            .items_start()
+            .gap(px(COLUMN_GAP))
+            .children(columns)
+    }
+
+    /// A part of a page for [`Ui::flow`]: its title and what is under it.
+    pub fn part(
+        &self,
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        body: impl IntoElement,
+    ) -> Div {
+        div().child(self.section(id, title).mt(px(0.))).child(body)
     }
 
     /// A page's width in the lengths of the default text size, for what depends
@@ -354,6 +441,15 @@ impl Ui {
             a: 0.38,
         };
         vec![BoxShadow::new(gpui::px(0.), px(14.), shade.into()).blur_radius(px(42.))]
+    }
+
+    /// Words under the pointer, for what shows only an icon.
+    pub fn tip(&self, text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView + use<> {
+        let ui = self.clone();
+        move |_, cx| {
+            let ui = ui.clone();
+            cx.new(|_| Tip { ui, text }).into()
+        }
     }
 
     /// A surface above the page: a dialog, a menu, a message.
@@ -537,6 +633,7 @@ impl Ui {
     pub fn chip(&self, id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
         self.text(id, text)
             .flex_none()
+            .max_w_full()
             .px(px(9.))
             .py(px(2.))
             .rounded_full()
@@ -640,6 +737,8 @@ impl Ui {
         div()
             .flex()
             .flex_none()
+            // A label longer than the place it has goes over two lines.
+            .max_w_full()
             .items_center()
             .justify_center()
             .gap(px(8.))
@@ -649,7 +748,8 @@ impl Ui {
             .rounded(self.radius())
             .border_1()
             .cursor_pointer()
-            .whitespace_nowrap()
+            .text_center()
+            .line_height(relative(1.25))
             .text_size(self.size(Type::Control))
             .font_weight(MEDIUM)
             .text_color(self.ink(kind))
@@ -1100,16 +1200,21 @@ impl Ui {
 
     /// A card around rows made with [`Ui::item`].
     pub fn group(&self) -> Div {
-        self.card().px(px(20.)).py(self.pad(6.))
+        self.card()
+            .px(px(if self.compact() { 14. } else { 20. }))
+            .py(self.pad(6.))
     }
 
     /// A row of a group or list: an icon, words and an action, under a line
-    /// unless it is the first.
+    /// unless it is the first. An action that does not fit beside the words goes
+    /// under them.
     pub fn item(&self, first: bool) -> Div {
         div()
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap(px(12.))
+            .gap_x(px(12.))
+            .gap_y(px(8.))
             .py(self.pad(13.))
             .when(!first, |d| d.border_t_1().border_color(self.t.line))
     }
@@ -1126,7 +1231,7 @@ impl Ui {
         let detail: SharedString = detail.into();
         div()
             .flex_1()
-            .min_w(px(0.))
+            .min_w(self.least_words())
             .child(
                 self.text(eid(format!("{id}-title")), title)
                     .font_weight(FontWeight::SEMIBOLD),
@@ -1175,18 +1280,33 @@ impl Ui {
 
     /// A row of a form: a muted label left, the control right of it.
     pub fn field(&self, label: impl Into<SharedString>, control: impl IntoElement) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .child(
-                div()
-                    .w(px(118.))
-                    .flex_none()
-                    .text_color(self.t.muted)
-                    .child(label.into()),
-            )
-            .child(div().flex().flex_1().min_w(px(0.)).child(control))
+        let control = div().flex().child(control);
+        self.labeled(132., label, control)
+            .when(!self.compact(), |d| d.items_center())
+    }
+
+    /// A muted label of this width and what belongs to it: beside it, or under
+    /// it in a compact window.
+    pub fn labeled(
+        &self,
+        width: f32,
+        label: impl Into<SharedString>,
+        value: impl Styled + IntoElement,
+    ) -> Div {
+        let label = div().text_color(self.t.muted).child(label.into());
+        match self.compact() {
+            true => div()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .child(label)
+                .child(value.min_w(px(0.))),
+            false => div()
+                .flex()
+                .gap(px(12.))
+                .child(label.w(px(width)).flex_none())
+                .child(value.flex_1().min_w(px(0.))),
+        }
     }
 
     /// An explanation or a problem inside a page.
@@ -1269,6 +1389,26 @@ impl Ui {
         )
         .absolute()
         .inset_0()
+    }
+}
+
+struct Tip {
+    ui: Ui,
+    text: &'static str,
+}
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mut tip = self.ui.raised().px(px(10.)).py(px(5.));
+        tip.text_style().font_fallbacks = Some(self.ui.fallbacks.clone());
+        let tip = tip
+            .text_size(self.ui.size(Type::Small))
+            .text_color(self.ui.t.fg);
+        let tip = tip.child(self.text);
+        match &self.ui.font {
+            Some(font) => tip.font_family(font.clone()),
+            None => tip,
+        }
     }
 }
 

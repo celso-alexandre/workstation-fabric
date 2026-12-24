@@ -111,11 +111,6 @@ pub(super) struct Sharing {
     /// Peers the active workstation context pauses sharing with. A pause on
     /// top of the permission, never a grant.
     pub(super) paused: BTreeSet<DeviceId>,
-    /// Share only with peers in `viewed`. Like a pause, never a grant.
-    pub(super) only_viewing: bool,
-    /// Peers with a picture running in either direction, kept while
-    /// `only_viewing`.
-    viewed: BTreeSet<DeviceId>,
     history: History,
     /// Moves with every clip that a peer starts to send and with every new
     /// local copy the watcher sees: a clip that arrives under an older number
@@ -167,7 +162,7 @@ impl Sharing {
 }
 
 /// Both allow each other, the session is up, this device has an adapter and
-/// nothing here holds sharing back (see [`allowed`]).
+/// the active context does not pause it.
 fn eligible(inner: &Inner, st: &State, peer: DeviceId) -> bool {
     inner.has_clipboard
         && st.clipboard.offers.contains(&peer)
@@ -175,13 +170,9 @@ fn eligible(inner: &Inner, st: &State, peer: DeviceId) -> bool {
         && allowed(st, peer)
 }
 
-/// The permission allows `peer`, the active context does not pause it, and a
-/// picture runs with it if the clipboard is shared only then.
+/// The permission allows `peer` and the active context does not pause it.
 fn allowed(st: &State, peer: DeviceId) -> bool {
-    let sharing = &st.clipboard;
-    st.trust.get(peer).is_some_and(|p| p.allow_clipboard)
-        && !sharing.paused.contains(&peer)
-        && (!sharing.only_viewing || sharing.viewed.contains(&peer))
+    st.trust.get(peer).is_some_and(|p| p.allow_clipboard) && !st.clipboard.paused.contains(&peer)
 }
 
 impl Node {
@@ -267,24 +258,6 @@ impl Inner {
             }
         }
         self.update_clipboard(st);
-    }
-
-    /// A picture started or ended. Where the clipboard is shared only during
-    /// one, each allowed peer that this concerns is told.
-    pub(super) fn refresh_viewed(self: &Arc<Self>, st: &mut State) {
-        if !st.clipboard.only_viewing {
-            return;
-        }
-        let now = st.viewed_peers();
-        let old = std::mem::replace(&mut st.clipboard.viewed, now);
-        let changed: Vec<DeviceId> = old
-            .symmetric_difference(&st.clipboard.viewed)
-            .copied()
-            .collect();
-        for peer in changed {
-            let allow = st.trust.get(peer).is_some_and(|p| p.allow_clipboard);
-            self.clipboard_allowed(st, peer, allow);
-        }
     }
 
     /// The peer announced whether it shares its clipboard.

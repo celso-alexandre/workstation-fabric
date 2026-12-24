@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use wsf_core::audio::AudioHost;
 use wsf_core::kvm::{Captured, Crossings, InputInjector, Lease};
 use wsf_core::protocol::ScreenInfo;
-use wsf_core::video::{DisplayHost, DisplayViewer};
+use wsf_core::video::{CameraHost, DisplayHost, DisplayViewer, VirtualCamera};
 use wsf_core::{Clipboard, Error, Result};
 
 fn unsupported(what: &str) -> Error {
@@ -34,6 +34,16 @@ pub fn display_host(_home: &Path) -> Result<Box<dyn DisplayHost>> {
 /// Shows displays of peers.
 pub fn display_viewer() -> Result<Box<dyn DisplayViewer>> {
     Err(unsupported("showing a remote display"))
+}
+
+/// Gives this device's camera to peers.
+pub fn camera_host() -> Result<Box<dyn CameraHost>> {
+    Err(unsupported("sharing the camera"))
+}
+
+/// Takes the camera of a peer.
+pub fn virtual_camera() -> Result<Box<dyn VirtualCamera>> {
+    Err(unsupported("a virtual camera"))
 }
 
 /// Captures and plays sound.

@@ -6,35 +6,63 @@ publish a version without a section in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- On a Mac, **Camera** said that it needs OBS Studio until Workstation Fabric was
+  restarted, if the camera extension of OBS was allowed while it ran. It now sees the
+  camera within seconds. Where macOS still hides it, as it may after an update of OBS,
+  the app says to restart it.
+
+## [0.6.0] - 2026-12-23
+
+Use the webcam of one computer in a call on another, start a computer over the
+network, and use the app in nine languages. Install this version on each computer. The
+camera ran on one Windows PC, not yet between two computers, in a call app or on a Mac.
+
 ### Added
 
-- `bar <id-prefix> on` gives the pictures of a device a bar on Wayland, at the top behind a
-  thin tab, to minimize, restore and close them. Restored, a picture is a normal window;
-  maximizing it covers the monitor again. Closing it ends the display, as `unview` does.
-  `bar <id-prefix> 200%` makes the bar larger. It is off at first.
-- With `WSF_LOCAL_SHORTCUTS=1` in the environment of the service, shortcuts of a Wayland
-  desktop, such as Alt+Tab, stay on this computer while a peer is controlled through its
-  picture.
-- Wake-on-LAN: `wake`, and **Wake** in the app, start the computer of a peer that is not
-  connected, and with `wol <id-prefix> on` so do `view` and `listen`. Its hardware address
-  is learned while it is connected, or given with `wol <id-prefix> <address>`.
-- The computer where an image or files are copied shows a notification while they go to the
-  shared clipboard, and says when they can be pasted on the other one, or why not. On Linux
-  it counts up. **Settings > Notify me about copied files** and `settings notices off` turn
-  it off.
-- `settings shared-control on` lets several devices with the Control permission control this one
-  at the same time, instead of telling the second that it is busy. It is off at first.
-- `settings clipboard-viewing on` shares the clipboard with a device only while one of the two
-  shows the other's screen, in both directions, even if only one of them has it on. It is off
-  at first.
-- For those who build it themselves: the `lan-only` feature drops every packet to and from
-  addresses that are not loopback, private or link-local, and without the default feature
-  `updates` the programs hold no HTTP client.
+- **Camera**, on the page that is now called **Sound and camera** and in the tray, feeds
+  the webcam of another computer to the OBS Virtual Camera of this one, which call apps
+  such as Slack and Zoom can pick. It needs the free OBS Studio on the computer with the
+  call. Windows and macOS only. The Guide has a topic for it.
+- A permission for it, "Use this PC's camera", off until you allow it. The webcam is on
+  only while the switch on the other computer is on.
+- The app in English, Portuguese (Brazil), Spanish (Latin America), German, French,
+  Russian, Simplified Chinese, Korean and Japanese. It starts in the system's language;
+  **Settings > Language** picks another one. The command line stays in English.
+- **Wake** also starts a computer that is off or asleep, if wake-on-LAN is on in its
+  firmware and the two have been connected before. `wol <device> on` does so when you
+  show its screen or listen to it. Tried between two Linux computers only.
+- **Settings > Let several devices control this PC at once**, off at first: a second
+  computer is let in while another one controls this one.
+- A notification says when copied images or files that take more than two seconds can be
+  pasted on the other computer, or why they did not get there. **Settings > Notify me
+  about copied files** turns it off.
+- On Wayland, `bar <device> on` gives the pictures of another computer a bar to minimize,
+  restore and close them.
+- On Wayland, with `WSF_LOCAL_SHORTCUTS=1` set for the service, shortcuts such as Alt+Tab
+  stay on this computer while you control another one through its picture.
+- The command line does what only the app could: `wsf start-at-sign-in on`,
+  `wsf virtual-microphone install` on a Mac, `wsf console diagnostics` and `wsf restart`.
+  `wsf console help <command>` explains each command with an example.
+- Build options for those who compile it themselves: `lan-only` drops traffic outside
+  private networks, and a build without `updates` holds no HTTP client.
+
+### Changed
+
+- The window uses its whole width, and it can be as small as 460x420: rows and buttons
+  fold, and the sidebar shows only its icons.
+- `wsf console <command>` waits for the result, prints it and exits with 1 if the command
+  failed. Ctrl+C stops only the waiting.
+- `wsf console` keeps a quoted path with spaces together.
+- The app connects again by itself when the service comes back.
 
 ### Fixed
 
-- Pointer positions on a picture with another shape than its monitor were off by the black
-  bars, on Wayland.
+- On Wayland, the pointer was off by the black bars on a picture with another shape than
+  its monitor.
+- On Wayland, a picture that you closed with the desktop's own means opened again after a
+  moment. It now stays closed until the service starts again.
 
 ## [0.5.0] - 2026-12-22
 

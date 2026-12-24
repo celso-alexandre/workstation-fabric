@@ -260,6 +260,9 @@ impl DisplayHost for SyntheticHost {
                 scale_milli: mode.scale_milli,
                 primary: false,
             },
+            DisplayTarget::Camera => {
+                return Err(Error::Unsupported("a camera as a display".into()));
+            }
         };
         let capture = SyntheticCapture::new(&config.mode, self.changes);
         let encoder = SyntheticEncoder::new(&config.mode, false);

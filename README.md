@@ -31,11 +31,16 @@ them. Then you can:
   the other already has.
 - **Copy on one, paste on the other**: text, images and files.
 - **Hear one computer on the other's speakers**, or use its microphone.
+- **Use the webcam of one computer in a call on the other.**
 - **Send files** between them.
-- **Keep one from locking while you work on the other**, and turn its display on
-  from here.
+- **Keep one from locking while you work on the other**, turn its display on from
+  here, or start it over the network when it is off.
 - **Save setups as contexts**, such as Work and Gaming, and switch all the
   computers at once.
+
+The app speaks English, Portuguese, Spanish, German, French, Russian, Chinese,
+Korean and Japanese. It starts in the language of the system, and **Settings >
+Language** picks another one.
 
 It works between Windows, macOS and Linux. The computers talk directly to each
 other over an encrypted connection. There is no account, no cloud service and no
@@ -149,12 +154,15 @@ To take the keyboard and mouse back at any time, press **Ctrl+Alt+Shift+F12**
 |---|---|---|
 | Use a monitor here as an extra monitor of the other computer | Add virtual displays | **Devices > Show display > A new virtual display** |
 | See a screen the other computer already has | View this PC's screens | **Devices > Show display**, then pick the screen |
-| Share the clipboard | Share the clipboard, on both computers. For files also Send files here | Copy text, an image or files (up to 200 MB) on one, paste on the other. **Clipboard** lists the last copies |
-| Hear the other computer | Hear this PC's sound | **Sound > System sound**, with its volume and mute |
-| Use the other computer's microphone in a call | Hear this PC's microphone | Under **Sound**, on a Mac first **Install** the virtual microphone. Turn on **Microphone**, change **Speakers** to **Virtual microphone**, then pick **Workstation Fabric Microphone** in the call app. Not on Windows |
+| Share the clipboard | Share the clipboard, on both computers. For files also Send files here | Copy text, an image or files (up to 200 MB) on one, paste on the other. **Clipboard** lists the last copies, and a notification says when a large one can be pasted |
+| Hear the other computer | Hear this PC's sound | **Sound and camera > System sound**, with its volume and mute |
+| Use the other computer's microphone in a call | Hear this PC's microphone | Under **Sound and camera**, on a Mac first **Install** the virtual microphone. Turn on **Microphone**, change **Speakers** to **Virtual microphone**, then pick **Workstation Fabric Microphone** in the call app. Not on Windows |
+| Use the other computer's webcam in a call | Use this PC's camera | Once: install [OBS Studio](https://obsproject.com), open it, click **Start Virtual Camera** and **Stop Virtual Camera**, and close it. Then turn on **Sound and camera > Camera** and pick **OBS Virtual Camera** in the call app. Not on Linux. The webcam stays on until you turn the switch off |
 | Send a file | Send files here | **Clipboard > Send a file…**; it lands in Downloads. The page shows the progress and what became of each file |
 | Keep both awake while you use one | Stay awake together, on both computers | Nothing: neither locks from inactivity while the other is in use |
 | Turn its display on | Keyboard & mouse, or Stay awake together | **Devices > Wake**, or push the pointer across |
+| Start it when it is off or asleep | Wake-on-LAN, in its firmware and network settings. Also **Settings > Start when I sign in**, so that it connects after you sign in there | **Devices > Wake**, once the two have been connected |
+| Control one computer from several at the same time | Keyboard & mouse for each of them, and **Settings > Let several devices control this PC at once** | Push the pointer across from each. They share one pointer |
 | Type the password when a Windows PC is locked | Keyboard & mouse, and **Settings > Type on this PC's lock screen** on that PC | Push the pointer across and type |
 | Switch whole setups | May switch contexts here | **Contexts > Save current setup**, then switch there or from the tray |
 
@@ -163,11 +171,28 @@ Command** so that Ctrl+C and Ctrl+V copy and paste.
 
 While another computer plays a Mac's sound, the Mac's own speakers are silent.
 
+On Linux with Wayland, a screen of another computer covers the whole monitor.
+`wsf console bar <device> on` gives it a bar at the top to minimize, restore and
+close it, from the next time you show it.
+
 **Settings > Appearance** has the themes, the text size and the zoom of the app.
 
 Closing the window keeps the connections running. The tray or menu bar icon
 opens it again, and **Quit** there stops everything. To start the app with the
 computer, turn on **Settings > Start when I sign in**.
+
+### From a terminal
+
+`wsf` does the same without the app:
+
+```bash
+wsf restart                 # starts the service in the background
+wsf console help            # lists the commands
+wsf console help view       # explains one of them, with an example
+wsf console peers           # runs one
+```
+
+[Command line](docs/COMMAND_LINE.md) has the first steps and explains every command.
 
 ## Features by system
 
@@ -182,11 +207,14 @@ computer, turn on **Settings > Start when I sign in**.
 | Play another computer's sound | Yes | Yes | PipeWire |
 | Send its own sound | Windows 11 | macOS 14.2 or later | PipeWire |
 | Virtual microphone for other apps | No | Yes | PipeWire |
+| Share its webcam, use another computer's in calls | Yes | Yes, not tried yet | No |
 | Send and receive files | Yes | Yes | Yes |
+| Start another computer over the network | Yes, not tried yet | Yes, not tried yet | Yes |
 | Contexts | Yes | Yes | Yes |
 
-On Linux, screens in either direction and extra monitors have not run between two
-computers yet, and nothing here has been used on a real Linux computer.
+The results from real Linux computers so far are from Fedora with KDE Plasma, between
+Linux computers. The other desktops were tried in virtual machines. On Linux, extra
+monitors have not run between two computers yet.
 [Platform support](docs/PLATFORM_SUPPORT.md) has the details and the limits of
 each system.
 
@@ -201,8 +229,8 @@ Arch package, it shows the command to run instead.
 Turn off **Start when I sign in** and quit the app from its icon first.
 
 - **Windows:** remove Workstation Fabric in Settings > Apps.
-- **macOS:** if you installed the virtual microphone, remove it on the **Sound**
-  page before you quit. Then move the app from Applications to the Trash.
+- **macOS:** if you installed the virtual microphone, remove it on the **Sound and
+  camera** page before you quit. Then move the app from Applications to the Trash.
 - **Debian and Ubuntu:** run `sudo apt remove workstation-fabric`.
 - **Fedora:** run `sudo dnf remove workstation-fabric`. On openSUSE it is
   `sudo zypper remove workstation-fabric`.
@@ -247,6 +275,14 @@ cargo build --release
 
 The app is `target/release/wsf-app` and the command-line tool is
 `target/release/wsf`. Keep them in the same folder.
+
+Two build options limit what the programs may reach. `--features lan-only` drops
+all traffic to and from addresses outside private networks, and
+`--no-default-features` leaves out the updater's connection to GitHub:
+
+```bash
+cargo build --release --no-default-features --features lan-only
+```
 
 ## Contributing
 

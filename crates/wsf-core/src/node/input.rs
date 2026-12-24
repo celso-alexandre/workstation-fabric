@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::keymap::{self, KeyMap, Mapping};
-use crate::kvm::{Captured, Crossings, Held, InjectEvent, StartError};
+use crate::kvm::{Captured, Crossings, Held, StartError};
 use crate::protocol::{Datagram, InputFrame, InputReply, RejectReason, StreamOpen, seq_newer};
 use crate::topology::{Action, clamp_to_screens};
 
@@ -143,6 +143,19 @@ impl Node {
 
     pub fn ownership(&self) -> Ownership {
         self.inner.lock().ownership
+    }
+
+    /// Every peer that controls this device now, the one of [`ownership`](Node::ownership)
+    /// first.
+    pub fn controllers(&self) -> Vec<DeviceId> {
+        let st = self.inner.lock();
+        match st.ownership {
+            Ownership::ControlledBy { peer, .. } => {
+                let others = st.guests.keys().copied();
+                std::iter::once(peer).chain(others).collect()
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Whether this node can be controlled (has an injector).
@@ -545,17 +558,29 @@ impl Inner {
         }
     }
 
-    fn inject(&self, event: InjectEvent) {
+    fn inject(&self, peer: DeviceId, event: InjectEvent) {
+        self.inject_together(peer, &[event]);
+    }
+
+    /// Injects `events` of `peer` with nothing of another one in between, except the release of
+    /// what another still holds.
+    fn inject_together(&self, peer: DeviceId, events: &[InjectEvent]) {
         let mut injector = lock(&self.injector);
         let Some(injector) = injector.as_mut() else {
             return;
         };
         self.note_own_input();
-        if let Err(e) = injector.inject(&event) {
-            if self.inject_warned.swap(true, Ordering::Relaxed) {
-                debug!("input injection failed: {e}");
-            } else {
-                warn!("input injection failed: {e}");
+        let mut pressed = lock(&self.pressed);
+        for event in events {
+            if another_holds(&mut pressed, peer, *event) {
+                continue;
+            }
+            if let Err(e) = injector.inject(event) {
+                if self.inject_warned.swap(true, Ordering::Relaxed) {
+                    debug!("input injection failed: {e}");
+                } else {
+                    warn!("input injection failed: {e}");
+                }
             }
         }
     }
@@ -564,6 +589,25 @@ impl Inner {
     fn clamp_local(&self, x: i32, y: i32) -> (i32, i32) {
         clamp_to_screens(&self.lock().local_screens, x, y)
     }
+}
+
+/// Notes a press or a release of `peer`. Returns whether it is the release of something that
+/// another peer still holds down.
+fn another_holds(
+    pressed: &mut Vec<(DeviceId, InjectEvent)>,
+    peer: DeviceId,
+    event: InjectEvent,
+) -> bool {
+    let (press, down) = match event {
+        InjectEvent::Key { usage, down } => (InjectEvent::Key { usage, down: true }, down),
+        InjectEvent::Button { button, down } => (InjectEvent::Button { button, down: true }, down),
+        InjectEvent::Scroll { .. } | InjectEvent::MoveTo { .. } => return false,
+    };
+    pressed.retain(|held| *held != (peer, press));
+    if down {
+        pressed.push((peer, press));
+    }
+    !down && pressed.iter().any(|(_, held)| *held == press)
 }
 
 /// Writes one frame, bounded so a stalled connection cannot stop the
@@ -760,7 +804,7 @@ pub(super) async fn serve_datagrams(inner: Arc<Inner>, peer: DeviceId, conn: qui
             }
         };
         if let Some((x, y)) = target {
-            inner.inject(InjectEvent::MoveTo { x, y });
+            inner.inject(peer, InjectEvent::MoveTo { x, y });
         }
     }
 }
@@ -768,13 +812,14 @@ pub(super) async fn serve_datagrams(inner: Arc<Inner>, peer: DeviceId, conn: qui
 /// Releases everything injected in an episode, also if the task is dropped.
 struct ReleaseGuard {
     inner: Arc<Inner>,
+    peer: DeviceId,
     held: Held,
 }
 
 impl ReleaseGuard {
     fn release(&mut self) {
         for event in self.held.release() {
-            self.inner.inject(event);
+            self.inner.inject(self.peer, event);
         }
     }
 }
@@ -809,6 +854,7 @@ pub(super) async fn serve_input(
             last_seq: None,
         };
         let joins = inner.shared_control
+            && !st.closing
             && matches!(st.ownership, Ownership::ControlledBy { peer: first, .. } if first != peer)
             && !st.guests.contains_key(&peer)
             && st.guests.len() < MOST_GUESTS;
@@ -834,6 +880,7 @@ pub(super) async fn serve_input(
     inner.inject_warned.store(false, Ordering::Relaxed);
     let mut guard = ReleaseGuard {
         inner: inner.clone(),
+        peer,
         held: Held::default(),
     };
     let mut reader = None;
@@ -872,23 +919,27 @@ pub(super) async fn serve_input(
                         match frame {
                             InputFrame::Key { usage, down } => {
                                 if keymap::is_known(usage) && guard.held.key(usage, down) {
-                                    inner.inject(InjectEvent::Key { usage, down });
+                                    inner.inject(peer, InjectEvent::Key { usage, down });
                                 }
                             }
                             InputFrame::Button { button, down, x, y } => {
                                 let (x, y) = inner.clamp_local(x, y);
-                                inner.inject(InjectEvent::MoveTo { x, y });
+                                let at = InjectEvent::MoveTo { x, y };
                                 if guard.held.button(button, down) {
-                                    inner.inject(InjectEvent::Button { button, down });
+                                    let press = InjectEvent::Button { button, down };
+                                    inner.inject_together(peer, &[at, press]);
+                                } else {
+                                    inner.inject(peer, at);
                                 }
                             }
                             InputFrame::Scroll { dx, dy, x, y } => {
                                 let (x, y) = inner.clamp_local(x, y);
-                                inner.inject(InjectEvent::MoveTo { x, y });
-                                inner.inject(InjectEvent::Scroll {
+                                let at = InjectEvent::MoveTo { x, y };
+                                let scroll = InjectEvent::Scroll {
                                     dx: dx.clamp(-MAX_SCROLL, MAX_SCROLL),
                                     dy: dy.clamp(-MAX_SCROLL, MAX_SCROLL),
-                                });
+                                };
+                                inner.inject_together(peer, &[at, scroll]);
                             }
                             InputFrame::Keepalive => {}
                             InputFrame::Stop => return ("stopped by peer".to_string(), None),

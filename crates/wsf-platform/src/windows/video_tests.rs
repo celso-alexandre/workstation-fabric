@@ -59,6 +59,14 @@ pub fn media_foundation() -> Option<&'static MediaFoundation> {
     }
 }
 
+pub fn live_camera() -> bool {
+    let live = std::env::var("WSF_LIVE_CAMERA_TESTS").as_deref() == Ok("1");
+    if !live {
+        eprintln!("skipped: set WSF_LIVE_CAMERA_TESTS=1 to use the camera and the virtual camera");
+    }
+    live
+}
+
 pub fn live_gpu() -> bool {
     let live = std::env::var("WSF_LIVE_GPU_TESTS").as_deref() == Ok("1");
     if !live {
@@ -249,7 +257,7 @@ impl TestEncoder {
 
 /// An NV12 picture: a luma gradient above, a checkerboard with hard edges
 /// below, color gradients, and a bright box that moves 16 pixels a frame.
-struct Source {
+pub struct Source {
     width: usize,
     height: usize,
     still: Vec<u8>,
@@ -258,7 +266,7 @@ struct Source {
 }
 
 impl Source {
-    fn new(mode: &DisplayMode) -> Source {
+    pub fn new(mode: &DisplayMode) -> Source {
         let (width, height) = (mode.width as usize, mode.height as usize);
         let mut still = Vec::with_capacity(width * height * 3 / 2);
         for y in 0..height {
@@ -323,7 +331,12 @@ impl Source {
 
 /// `count` frames of H.264. A new encoder, and with it a keyframe, starts
 /// every 10 frames.
-fn encoded(source: &Source, mode: &DisplayMode, full_range: bool, count: u32) -> Vec<EncodedFrame> {
+pub fn encoded(
+    source: &Source,
+    mode: &DisplayMode,
+    full_range: bool,
+    count: u32,
+) -> Vec<EncodedFrame> {
     let mut encoder = TestEncoder::software(mode, full_range);
     (0..count)
         .map(|n| {
@@ -702,7 +715,7 @@ fn media_foundation_streams_plan_for_va_api() {
 
 /// An NV12 picture on the CPU rasterizer. `luma` and `chroma` get positions
 /// in their plane.
-fn warp_picture(
+pub fn warp_picture(
     gpu: &Gpu,
     (width, height): (u32, u32),
     crop: Area,

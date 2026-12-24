@@ -13,20 +13,19 @@ use std::time::Duration;
 use support::*;
 use tokio::sync::{Notify, broadcast};
 use tokio::time::timeout;
-use wsf_core::clip::Clip;
 use wsf_core::kvm::{Captured, InjectEvent, Ownership};
 use wsf_core::protocol::{
     ALPN_MEDIA, DisplayEnd, DisplayReject, DisplayReply, DisplayRequest, MediaOpen, ScreenInfo,
     StreamOpen, close, read_frame, write_frame,
 };
 use wsf_core::video::{
-    CodecCaps, CountingPresenter, DisplayHost, DisplayMode, DisplayTarget, DisplayViewer,
-    EncodeRequest, EncodedFrame, Presented, SourceFrame, StreamConfig, SyntheticHost,
-    SyntheticViewer, VideoSink, VideoSource,
+    CameraHost, CodecCaps, CountingPresenter, DisplayHost, DisplayMode, DisplayTarget,
+    DisplayViewer, EncodeRequest, EncodedFrame, Presented, SourceFrame, StreamConfig,
+    SyntheticHost, SyntheticViewer, VideoSink, VideoSource, VirtualCamera, VirtualCameraState,
 };
 use wsf_core::{
-    Capability, Clipboard, DeviceId, DisplayRole, DisplayState, DisplayStats, DisplayStatus, Error,
-    Identity, Node, NodeEvent, Result,
+    CameraProblem, Capability, DeviceId, DisplayRole, DisplayState, DisplayStats, DisplayStatus,
+    Error, Identity, Node, NodeEvent, Result,
 };
 
 /// Small pictures: the bitrate stays at the minimum of 5 Mbit/s.
@@ -37,6 +36,13 @@ const MODE: DisplayMode = DisplayMode {
     scale_milli: 1000,
 };
 const VIRTUAL: DisplayTarget = DisplayTarget::Virtual(MODE);
+/// What the test camera gives.
+const CAMERA_MODE: DisplayMode = DisplayMode {
+    width: 1920,
+    height: 1080,
+    refresh_mhz: 30_000,
+    scale_milli: 1000,
+};
 
 /// The viewer's monitors: an ordinary one, and two small ones beside it that
 /// show the peer's displays pixel for pixel.
@@ -73,12 +79,20 @@ struct Log {
     fault: Mutex<Fault>,
     /// The window reports that it was closed.
     closed: Mutex<bool>,
-    /// The window reports that the user closed it.
-    dismissed: Mutex<bool>,
+    /// The window reports that it was closed on purpose, and whether for good.
+    dismissed: Mutex<Option<bool>>,
     /// The source's `open` waits while this is true, like for a dialog.
     dialog: (Mutex<bool>, Condvar),
     /// Where the streamed screen moved.
     moved: Mutex<Option<ScreenInfo>>,
+    /// How often a camera was turned on.
+    cameras: AtomicUsize,
+    /// The source has no camera.
+    no_camera: Mutex<bool>,
+    /// What is wrong with the source's camera.
+    camera_problem: Mutex<Option<CameraProblem>>,
+    /// Why the virtual camera cannot be opened.
+    no_virtual_camera: Mutex<Option<&'static str>>,
     /// Notified after every change of the above and every captured frame.
     changed: Notify,
 }
@@ -156,6 +170,31 @@ impl DisplayHost for Host {
     }
 }
 
+struct Camera(Arc<Log>);
+
+impl CameraHost for Camera {
+    fn encoders(&self) -> Vec<CodecCaps> {
+        SyntheticHost::default().encoders()
+    }
+
+    fn mode(&self) -> Result<Option<DisplayMode>> {
+        Ok((!*self.0.no_camera.lock().unwrap()).then_some(CAMERA_MODE))
+    }
+
+    fn open(&mut self, config: &StreamConfig) -> Result<Box<dyn VideoSource>> {
+        if let Some(problem) = *self.0.camera_problem.lock().unwrap() {
+            let why = "only for the log there".into();
+            return Err(Error::Camera { problem, why });
+        }
+        let target = DisplayTarget::Virtual(config.mode);
+        let (_, inner) = SyntheticHost::default().open(&target, config, 0)?;
+        self.0.count(&self.0.cameras, true);
+        self.0.count(&self.0.captures, true);
+        let log = self.0.clone();
+        Ok(Box::new(Capture { inner, log }))
+    }
+}
+
 struct Capture {
     inner: Box<dyn VideoSource>,
     log: Arc<Log>,
@@ -163,7 +202,10 @@ struct Capture {
 
 impl VideoSource for Capture {
     fn next(&mut self, request: &EncodeRequest) -> Result<Option<SourceFrame>> {
-        match *self.log.fault.lock().unwrap() {
+        // Not in the `match`: it would hold the lock while the next picture is
+        // waited for, and two captures share it.
+        let fault = *self.log.fault.lock().unwrap();
+        match fault {
             Fault::Next => return Err(Error::Video("capture lost".into())),
             Fault::Panic => {}
             Fault::None | Fault::Open => return self.inner.next(request),
@@ -203,6 +245,25 @@ impl DisplayViewer for Viewer {
     }
 }
 
+impl VirtualCamera for Viewer {
+    fn state(&self) -> VirtualCameraState {
+        VirtualCameraState::Ready
+    }
+
+    fn check(&self) -> Result<()> {
+        let problem = *self.0.no_virtual_camera.lock().unwrap();
+        problem.map_or(Ok(()), |why| Err(Error::camera(why)))
+    }
+
+    fn decoders(&self) -> Vec<CodecCaps> {
+        SyntheticViewer::default().decoders()
+    }
+
+    fn open(&self, config: &StreamConfig) -> Result<Box<dyn VideoSink>> {
+        DisplayViewer::open(self, config, &screen(), "")
+    }
+}
+
 struct Window {
     inner: Box<dyn VideoSink>,
     log: Arc<Log>,
@@ -221,8 +282,8 @@ impl VideoSink for Window {
         if *self.log.closed.lock().unwrap() {
             return Ok(Presented::Closed);
         }
-        if *self.log.dismissed.lock().unwrap() {
-            return Ok(Presented::Dismissed);
+        if let Some(forget) = *self.log.dismissed.lock().unwrap() {
+            return Ok(Presented::Dismissed { forget });
         }
         self.log.shown.fetch_add(1, Ordering::SeqCst);
         self.log.changed.notify_waiters();
@@ -255,6 +316,7 @@ async fn start_viewer(
     let mut cfg = config(home, localhost(), "viewer");
     cfg.manual_addrs = dial.to_vec();
     cfg.display_viewer = Some(Box::new(Viewer(log.clone())));
+    cfg.virtual_camera = Some(Box::new(Viewer(log.clone())));
     let node = Node::start(cfg).await.unwrap();
     node.set_local_screens((0..3).map(monitor).collect());
     node
@@ -265,6 +327,7 @@ async fn start_source(home: PathBuf, trusted: DeviceId, log: &Arc<Log>) -> (Node
     let recorder = Arc::new(Recorder::default());
     let mut cfg = config(home, localhost(), "source");
     cfg.display_host = Some(Box::new(Host(log.clone())));
+    cfg.camera_host = Some(Box::new(Camera(log.clone())));
     cfg.injector = Some(Box::new(RecordingInjector(recorder.clone())));
     let node = Node::start(cfg).await.unwrap();
     node.set_local_screens(vec![screen()]);
@@ -872,20 +935,23 @@ async fn losing_the_picture_gives_local_input_back() {
 }
 
 #[tokio::test]
-async fn a_display_that_the_user_closes_stays_closed() {
+async fn a_display_whose_window_is_closed_on_purpose_stays_closed() {
     let pair = Pair::new(&[Capability::Extend]).await;
+    // Closed by the desktop, which is also what the end of its session looks like: the
+    // assignment is still there for the next start. Closed with the bar it is forgotten.
+    for forget in [false, true] {
+        pair.showing().await;
+        let mut ev = pair.viewer.subscribe();
+        *pair.log.dismissed.lock().unwrap() = Some(forget);
+        assert_eq!(ended(&mut ev).await, "the window was closed");
+        pair.until("the closed display is over", || {
+            pair.viewer.displays().is_empty()
+        })
+        .await;
+        *pair.log.dismissed.lock().unwrap() = None;
+        assert_eq!(pair.viewer.unview(&monitor(1)).is_err(), forget);
+    }
     pair.showing().await;
-    let mut ev = pair.viewer.subscribe();
-    *pair.log.dismissed.lock().unwrap() = true;
-    assert_eq!(ended(&mut ev).await, "the window was closed");
-    pair.until("the closed display is forgotten", || {
-        pair.viewer.displays().is_empty()
-    })
-    .await;
-    *pair.log.dismissed.lock().unwrap() = false;
-    let source = pair.source.id();
-    pair.viewer.view(source, monitor(1), VIRTUAL).unwrap();
-    pair.frames(3).await;
     pair.stop().await;
 }
 
@@ -931,6 +997,204 @@ async fn failing_adapters_end_the_stream_and_it_is_tried_again() {
         assert!(!ended, "reported again: {event:?}");
     }
     pair.stop().await;
+}
+
+#[tokio::test]
+async fn a_camera_is_used_until_it_is_stopped_and_never_starts_by_itself() {
+    let pair = Pair::new(&[Capability::Camera]).await;
+    let source = pair.source.id();
+    let camera = DisplayTarget::Camera;
+    assert!(pair.viewer.view(source, monitor(1), camera).is_err());
+    let (mut ev, mut es) = (pair.viewer.subscribe(), pair.source.subscribe());
+    pair.viewer.use_camera(source).unwrap();
+    pair.frames(3).await;
+    for node in [&pair.viewer, &pair.source] {
+        let status = only(node.displays());
+        assert_eq!((status.target, status.screen), (camera, None));
+        assert_eq!(status.state, DisplayState::Running);
+        let config = status.config.unwrap();
+        assert_eq!((config.mode, config.max_bitrate_kbps), (CAMERA_MODE, 8_000));
+    }
+    pair.viewer.stop_camera().unwrap();
+    assert_eq!(ended(&mut ev).await, "stopped");
+    assert_eq!(pair.log.windows.load(Ordering::SeqCst), 0);
+    assert_eq!(ended(&mut es).await, "stopped by the viewer");
+    assert_eq!(pair.log.captures.load(Ordering::SeqCst), 0);
+    assert!(pair.viewer.stop_camera().is_err(), "nothing is used");
+
+    // On while the viewer stops, and off when it starts again.
+    pair.viewer.use_camera(source).unwrap();
+    pair.frames(3).await;
+    pair.viewer.shutdown().await;
+    ended(&mut es).await;
+    assert_eq!(pair.log.captures.load(Ordering::SeqCst), 0);
+    let turned_on = pair.log.cameras.load(Ordering::SeqCst);
+    let stored = std::fs::read_to_string(pair.viewer_home.join("layout.json"));
+    assert!(!stored.unwrap_or_default().contains("Camera"));
+    let dial = [pair.source.local_addr()];
+    let viewer = start_viewer(pair.viewer_home.clone(), &[source], &dial, &pair.log).await;
+    pair.source
+        .set_allow(viewer.id(), Capability::Camera, true)
+        .unwrap();
+    ready(&viewer, source).await;
+    assert!(viewer.displays().is_empty());
+    assert_eq!(pair.log.cameras.load(Ordering::SeqCst), turned_on);
+    viewer.shutdown().await;
+    pair.source.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_camera_needs_its_own_permission_and_goes_off_without_it() {
+    let pair = Pair::new(&[Capability::Control, Capability::View, Capability::Extend]).await;
+    let (viewer, source) = (pair.viewer.id(), pair.source.id());
+    let (mut ev, mut es) = (pair.viewer.subscribe(), pair.source.subscribe());
+    pair.viewer.use_camera(source).unwrap();
+    assert_eq!(ended(&mut ev).await, "refused: not allowed");
+    assert_eq!(pair.log.cameras.load(Ordering::SeqCst), 0);
+    // Granted while the request keeps being repeated: it starts by itself.
+    let allow = |allow| pair.source.set_allow(viewer, Capability::Camera, allow);
+    allow(true).unwrap();
+    pair.frames(3).await;
+    allow(false).unwrap();
+    assert_eq!(ended(&mut es).await, "permission withdrawn");
+    assert_eq!(pair.log.captures.load(Ordering::SeqCst), 0);
+    assert_eq!(ended(&mut ev).await, "ended by peer: permission withdrawn");
+    assert_eq!(pair.log.windows.load(Ordering::SeqCst), 0);
+    pair.stop().await;
+}
+
+#[tokio::test]
+async fn a_camera_goes_to_one_peer_at_a_time() {
+    let log = Arc::new(Log::default());
+    let [(first_home, first), (second_home, second)] = ["first", "second"].map(new_home);
+    let (source_home, source_id) = new_home("source");
+    trust(&source_home, second);
+    let (source, _) = start_source(source_home, first, &log).await;
+    let dial = [source.local_addr()];
+    let mut viewers = Vec::new();
+    for (home, id) in [(first_home, first), (second_home, second)] {
+        let viewer = start_viewer(home, &[source_id], &dial, &log).await;
+        ready(&viewer, source_id).await;
+        source.set_allow(id, Capability::Camera, true).unwrap();
+        viewers.push(viewer);
+    }
+    let shown = || log.shown.load(Ordering::SeqCst);
+    viewers[0].use_camera(source_id).unwrap();
+    log.until("the first picture", || shown() > 0).await;
+    let mut events = viewers[1].subscribe();
+    viewers[1].use_camera(source_id).unwrap();
+    assert_eq!(
+        ended(&mut events).await,
+        "refused: another device uses its camera"
+    );
+    assert_eq!(log.cameras.load(Ordering::SeqCst), 1);
+    // It is free again, and the second one is still asking.
+    viewers[0].stop_camera().unwrap();
+    log.until("the camera of the second", || {
+        only(viewers[1].displays()).state == DisplayState::Running
+    })
+    .await;
+    assert_eq!(log.captures.load(Ordering::SeqCst), 1);
+    for node in viewers.into_iter().chain([source]) {
+        node.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn another_camera_takes_the_place_of_the_first() {
+    let log = Arc::new(Log::default());
+    let (viewer_home, viewer_id) = new_home("viewer");
+    let (first, _) = start_source(new_home("first").0, viewer_id, &log).await;
+    let (second, _) = start_source(new_home("second").0, viewer_id, &log).await;
+    let (ids, addrs) = (
+        [first.id(), second.id()],
+        [first.local_addr(), second.local_addr()],
+    );
+    let viewer = start_viewer(viewer_home, &ids, &addrs, &log).await;
+    let mut ended_there = first.subscribe();
+    for node in [&first, &second] {
+        ready(&viewer, node.id()).await;
+        node.set_allow(viewer_id, Capability::Camera, true).unwrap();
+        viewer.use_camera(node.id()).unwrap();
+        log.until("its camera", || {
+            let running = |d: &DisplayStatus| d.state == DisplayState::Running;
+            node.displays().iter().any(running)
+        })
+        .await;
+    }
+    ended(&mut ended_there).await;
+    assert_eq!(log.captures.load(Ordering::SeqCst), 1);
+    assert_eq!(only(viewer.displays()).peer, second.id());
+    for node in [viewer, first, second] {
+        node.shutdown().await;
+    }
+}
+
+/// The camera of a peer must not turn on for a picture that nobody gets.
+#[tokio::test]
+async fn a_camera_that_cannot_be_used_says_why_and_stays_off() {
+    let pair = Pair::new(&[Capability::Camera]).await;
+    let mut ev = pair.viewer.subscribe();
+    let busy = "the virtual camera is in use by another program";
+    *pair.log.no_virtual_camera.lock().unwrap() = Some(busy);
+    *pair.log.no_camera.lock().unwrap() = true;
+    pair.viewer.use_camera(pair.source.id()).unwrap();
+    assert_eq!(ended(&mut ev).await, busy);
+    *pair.log.no_virtual_camera.lock().unwrap() = None;
+    assert_eq!(ended(&mut ev).await, "refused: no camera");
+    assert_eq!(pair.log.cameras.load(Ordering::SeqCst), 0);
+    // Plugged in: it is still asked for.
+    for (problem, words) in [
+        (
+            CameraProblem::Busy,
+            "refused: another program there is using its camera",
+        ),
+        (
+            CameraProblem::Blocked,
+            "refused: its privacy settings block the camera, or its screen asks about it",
+        ),
+        (CameraProblem::Other, "refused: its camera cannot be opened"),
+    ] {
+        *pair.log.camera_problem.lock().unwrap() = Some(problem);
+        *pair.log.no_camera.lock().unwrap() = false;
+        assert_eq!(ended(&mut ev).await, words);
+    }
+    assert_eq!(pair.log.cameras.load(Ordering::SeqCst), 0);
+    *pair.log.camera_problem.lock().unwrap() = None;
+    pair.frames(3).await;
+    pair.stop().await;
+}
+
+/// A peer of minor version 5 closes its session on a target it does not know.
+#[tokio::test]
+async fn a_peer_that_does_not_know_cameras_is_never_asked() {
+    let raw_id = Identity::generate().unwrap();
+    let log = Arc::new(Log::default());
+    let (home, _) = new_home("viewer");
+    let viewer = start_viewer(home, &[raw_id.id()], &[], &log).await;
+    let raw = raw_endpoint();
+    let addr = viewer.local_addr();
+    let old = raw_session_minor(&raw, &raw_id, addr, 5).await;
+    let (old, _send, _recv, _) = old.unwrap();
+    let mut events = viewer.subscribe();
+    viewer.use_camera(raw_id.id()).unwrap();
+    let why = "the peer's version cannot share its camera";
+    assert_eq!(ended(&mut events).await, why);
+    let waiting = DisplayState::Waiting(why.into());
+    assert_eq!(only(viewer.displays()).state, waiting);
+
+    // The same device on a newer version is asked at once.
+    let new = raw_session_minor(&raw, &raw_id, addr, 6).await;
+    let (new, _send, _recv, _) = new.unwrap();
+    let (_send, mut recv) = timeout(WAIT, new.accept_bi()).await.unwrap().unwrap();
+    match read_frame(&mut recv).await.unwrap() {
+        StreamOpen::Display(request) => assert_eq!(request.target, DisplayTarget::Camera),
+        other => panic!("{other:?}"),
+    }
+    // The old session ends without having seen a stream.
+    let old_streams = timeout(WAIT, old.accept_bi()).await.unwrap();
+    assert!(old_streams.is_err(), "a stream on the old session");
+    viewer.shutdown().await;
 }
 
 /// The close code of a connection that the peer closes.
@@ -1116,97 +1380,4 @@ async fn the_source_checks_and_bounds_requests() {
     let reason = DisplayReject::Unsupported;
     assert_eq!(reply, DisplayReply::Rejected { reason });
     source.shutdown().await;
-}
-
-/// A clipboard that holds what the test copies and what the node writes.
-#[derive(Clone, Default)]
-struct Board(Arc<Mutex<(u64, Option<Clip>)>>);
-
-impl Board {
-    fn copy(&self, text: &str) {
-        let mut board = self.0.lock().unwrap();
-        *board = (board.0 + 1, Some(Clip::text(text)));
-    }
-
-    fn has(&self, text: &str) -> bool {
-        self.0.lock().unwrap().1 == Some(Clip::text(text))
-    }
-}
-
-impl Clipboard for Board {
-    fn changes(&mut self) -> u64 {
-        self.0.lock().unwrap().0
-    }
-
-    fn read(&mut self) -> Result<Option<Clip>> {
-        Ok(self.0.lock().unwrap().1.clone())
-    }
-
-    fn write(&mut self, clip: &Clip) -> Result<()> {
-        let mut board = self.0.lock().unwrap();
-        *board = (board.0 + 1, Some(clip.clone()));
-        Ok(())
-    }
-}
-
-/// The setting is on at one side only, the viewer's or the source's.
-#[tokio::test]
-async fn the_clipboard_is_shared_only_while_a_display_is_shown() {
-    for viewer_has_it in [true, false] {
-        let (viewer_home, viewer_id) = new_home("viewer");
-        let (source_home, source_id) = new_home("source");
-        trust(&viewer_home, source_id);
-        trust(&source_home, viewer_id);
-        let log = Arc::new(Log::default());
-        let (here, there) = (Board::default(), Board::default());
-
-        let mut cfg = config(source_home, localhost(), "source");
-        cfg.display_host = Some(Box::new(Host(log.clone())));
-        cfg.clipboard = Some(Box::new(there.clone()));
-        cfg.clipboard_viewing = !viewer_has_it;
-        let source = Node::start(cfg).await.unwrap();
-        source.set_local_screens(vec![screen()]);
-
-        let mut cfg = config(viewer_home, localhost(), "viewer");
-        cfg.manual_addrs = vec![source.local_addr()];
-        cfg.display_viewer = Some(Box::new(Viewer(log.clone())));
-        cfg.clipboard = Some(Box::new(here.clone()));
-        cfg.clipboard_viewing = viewer_has_it;
-        let viewer = Node::start(cfg).await.unwrap();
-        viewer.set_local_screens((0..3).map(monitor).collect());
-
-        ready(&viewer, source_id).await;
-        ready(&source, viewer_id).await;
-        source
-            .set_allow(viewer_id, Capability::Extend, true)
-            .unwrap();
-        for (node, peer) in [(&viewer, source_id), (&source, viewer_id)] {
-            node.set_allow(peer, Capability::Clipboard, true).unwrap();
-        }
-        let shared = |on: bool| {
-            let is = |n: &Node| n.peers()[0].clipboard_shared == on;
-            is(&viewer) && is(&source)
-        };
-        viewer.ping(source_id, 2).await.unwrap();
-        source.ping(viewer_id, 2).await.unwrap();
-        assert!(shared(false), "connected, but nothing is shown");
-
-        // Twice: it comes back with the next picture.
-        for round in 0..2 {
-            here.copy("copied before");
-            viewer.view(source_id, monitor(1), VIRTUAL).unwrap();
-            log.until("sharing", || shared(true)).await;
-            assert!(!there.has("copied before"));
-            let (out, back) = (format!("out {round}"), format!("back {round}"));
-            here.copy(&out);
-            log.until("a copy there", || there.has(&out)).await;
-            there.copy(&back);
-            log.until("a copy here", || here.has(&back)).await;
-
-            viewer.unview(&monitor(1)).unwrap();
-            log.until("no more sharing", || shared(false)).await;
-        }
-        viewer.shutdown().await;
-        source.shutdown().await;
-    }
 }

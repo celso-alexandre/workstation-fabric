@@ -1,6 +1,7 @@
 //! The bar at the top of a picture that covers a monitor: a thin tab that opens under the
 //! pointer and offers to minimize the window, to restore it and to close it. A subsurface of
-//! its own, so the pointer leaves the picture, and with it the peer, when it is used.
+//! its own, so the pointer leaves the picture, and with it the peer, when it is used. It stays
+//! on a restored window where the desktop gives that no title bar, as GNOME does not.
 
 use std::fs::File;
 use std::io::Write;
@@ -86,6 +87,8 @@ impl Size {
 #[derive(Debug, Default)]
 pub struct Shared {
     pub fullscreen: AtomicBool,
+    /// The desktop gives the window a title bar when it does not cover the monitor.
+    pub framed: AtomicBool,
     pub closed: AtomicBool,
 }
 
@@ -290,8 +293,9 @@ impl State {
     }
 
     fn draw(&mut self) {
+        let on = |what: &AtomicBool| what.load(Ordering::Relaxed);
         let look = match self.over {
-            _ if !self.shared.fullscreen.load(Ordering::Relaxed) => Look::Hidden,
+            _ if !on(&self.shared.fullscreen) && on(&self.shared.framed) => Look::Hidden,
             None => Look::Tab,
             Some(_) => Look::Open(self.hovered()),
         };
@@ -310,7 +314,8 @@ impl State {
     fn act(&mut self, button: usize) {
         match button {
             0 => self.toplevel.set_minimized(),
-            1 => self.toplevel.unset_fullscreen(),
+            1 if self.shared.fullscreen.load(Ordering::Relaxed) => self.toplevel.unset_fullscreen(),
+            1 => self.toplevel.set_fullscreen(None),
             _ => self.shared.closed.store(true, Ordering::Relaxed),
         }
         self.over = None;

@@ -3,9 +3,10 @@
 use gpui::{AnyElement, Context, FontWeight, Role, SharedString, div, prelude::*};
 
 use super::icons::Icon;
-use super::kit::{Kind, Tone, Type, Ui, eid, px};
+use super::kit::{COLUMN, Kind, Tone, Type, Ui, eid, px};
 use super::{MainWindow, Page, on_run};
 use crate::model::{self, Command};
+use crate::{i18n, tr};
 
 impl MainWindow {
     pub(super) fn keymaps(&mut self, ui: &Ui, cx: &mut Context<Self>) -> AnyElement {
@@ -17,11 +18,11 @@ impl MainWindow {
         let kind = model::device_kind(std::env::consts::OS);
         let Some(id) = self.select_valid(&s) else {
             return div()
-                .child(ui.header("Key maps", None, None))
-                .child(ui.text("no-paired", "Nothing is paired."))
+                .child(ui.header(tr!("Key maps"), None, None))
+                .child(ui.text("no-paired", tr!("Nothing is paired.")))
                 .child(
                     ui.alone(
-                        ui.more("go-devices", "Pair a device")
+                        ui.more("go-devices", tr!("Pair a device"))
                             .ml(px(-8.))
                             .on_click(cx.listener(|this, _, _, cx| this.go(Page::Devices, cx))),
                     ),
@@ -38,7 +39,7 @@ impl MainWindow {
                 let switch = ui
                     .switch(
                         eid(format!("preset-{i}")),
-                        format!("{}: {name}", row.title),
+                        i18n::labeled(row.title, &name),
                         row.detail,
                         row.on,
                         !live,
@@ -53,13 +54,13 @@ impl MainWindow {
         let mac = model::fkeys_mac(&s, &id);
         let fkeys = |mac: bool| Command::KeymapFkeys { peer: id, mac };
         let choice = ui
-            .segments("fkeys", "F1 to F12")
+            .segments("fkeys", tr!("F1 to F12"))
             .child(
-                ui.segment("fkeys-plain", "Plain F keys", !mac)
+                ui.segment("fkeys-plain", tr!("Plain F keys"), !mac)
                     .when(live && mac, |d| d.on_click(run(fkeys(false)))),
             )
             .child(
-                ui.segment("fkeys-mac", "Mac functions", mac)
+                ui.segment("fkeys-mac", tr!("Mac functions"), mac)
                     .when(live && !mac, |d| d.on_click(run(fkeys(true)))),
             );
         let legend = model::mac_fkey_legend();
@@ -67,7 +68,10 @@ impl MainWindow {
             div()
                 .id(eid(format!("fkey-{i}")))
                 .role(Role::Label)
-                .aria_label(SharedString::from(format!("F{}: {function}", i + 1)))
+                .aria_label(SharedString::from(i18n::labeled(
+                    &format!("F{}", i + 1),
+                    function,
+                )))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -85,16 +89,23 @@ impl MainWindow {
                     div()
                         .text_size(ui.size(Type::Caption))
                         .text_color(ui.t.muted)
-                        .child(function.clone()),
+                        .child(*function),
                 )
         });
-        let columns = if ui.wide() { 6 } else { 4 };
+        let columns = match (ui.compact(), ui.wide()) {
+            (true, _) => 3,
+            (_, true) => 6,
+            _ => 4,
+        };
         let functions = ui
             .group()
             .child(ui.setting(
                 true,
-                "F1 to F12",
-                "Mac functions sends brightness, media and volume keys. A single key below wins over it.",
+                tr!("F1 to F12"),
+                tr!(
+                    "Mac functions sends brightness, media and volume keys. A single key below \
+                     wins over it."
+                ),
                 choice,
             ))
             .when(mac, |d| {
@@ -114,15 +125,15 @@ impl MainWindow {
             .group()
             .children(rows.into_iter().enumerate().map(|(i, row)| {
                 let remove = ui
-                    .button(eid(format!("key-remove-{i}")), "Remove", Kind::Normal)
-                    .aria_label(SharedString::from(format!("Remove {}", row.from)))
+                    .button(eid(format!("key-remove-{i}")), tr!("Remove"), Kind::Normal)
+                    .aria_label(tr!("Remove {key}", key = row.from))
                     .when(live, |b| b.on_click(run(row.remove)));
                 ui.item(i == 0)
                     .py(ui.pad(7.))
                     .child(
                         ui.text(
                             eid(format!("key-{i}")),
-                            format!("{} sends {}", row.from, row.to),
+                            tr!("{key} sends {other}", key = row.from, other = row.to),
                         )
                         .flex()
                         .flex_1()
@@ -132,44 +143,48 @@ impl MainWindow {
             }))
             .when(none, |d| {
                 d.child(
-                    ui.muted("no-keys", "No single keys changed.")
+                    ui.muted("no-keys", tr!("No single keys changed."))
                         .py(ui.pad(12.)),
                 )
             });
 
-        let detail = format!(
-            "Choose how this keyboard works on {name}. Changes apply the next time control starts."
+        let presets = div().child(ui.group().children(presets)).child(
+            ui.muted(
+                "presets-note",
+                tr!(
+                    "Turning a preset on or off builds the map again from the presets that are \
+                     on, and replaces single keys changed one by one."
+                ),
+            )
+            .mt(px(10.)),
+        );
+        let keys = div().child(keys).child(
+            ui.muted(
+                "keys-add",
+                tr!(
+                    "To change a single key, use the console on this {kind}: {command}",
+                    kind,
+                    command = format!("wsf console keymap {} set <key> <key>", id.short())
+                ),
+            )
+            .mt(px(8.)),
+        );
+        let parts = vec![
+            (4, ui.part("presets-label", tr!("Presets"), presets)),
+            (2, ui.part("fkeys-label", tr!("Function keys"), functions)),
+            (4, ui.part("keys-label", tr!("Single keys"), keys)),
+        ];
+
+        let detail = tr!(
+            "Choose how this keyboard works on {name}. Changes apply the next time control starts.",
+            name
         );
         div()
-            .child(ui.header("Key maps", Some(detail), None))
+            .child(ui.header(tr!("Key maps"), Some(detail), None))
             .when(s.peers.len() > 1, |d| {
                 d.child(self.device_tabs(ui, &s, id, cx))
             })
-            .child(ui.section("presets-label", "Presets").mt(px(4.)))
-            .child(ui.group().children(presets))
-            .child(
-                ui.muted(
-                    "presets-note",
-                    "Turning a preset on or off builds the map again from the presets that are \
-                     on, and replaces single keys changed one by one.",
-                )
-                .mt(px(10.)),
-            )
-            .child(ui.section("fkeys-label", "Function keys"))
-            .child(functions)
-            .child(ui.section("keys-label", "Single keys"))
-            .child(keys)
-            .child(
-                ui.muted(
-                    "keys-add",
-                    format!(
-                        "To change a single key, use the console on this {kind}: \
-                         wsf console keymap {} set <key> <key>",
-                        id.short()
-                    ),
-                )
-                .mt(px(8.)),
-            )
+            .child(ui.flow(COLUMN, parts))
             .into_any_element()
     }
 }

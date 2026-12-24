@@ -28,9 +28,11 @@ use wsf_update::{Https, Report};
 use crate::appearance::{Appearance, Role as ColorRole};
 use crate::bridge::{Bridge, FromService, ServiceState, ToService};
 use crate::field::NameText;
+use crate::i18n::{self, Language};
 use crate::model::{
     self, Command, LineFilter, NameFor, SendNotice, SentFiles, ShowWhat, StartAtSignIn,
 };
+use crate::tr;
 
 mod arrangement;
 mod art;
@@ -220,6 +222,13 @@ impl Store {
         }
     }
 
+    /// Shows and keeps another language; `None`: the system's.
+    pub fn set_language(&mut self, language: Option<Language>) {
+        self.appearance.language = language;
+        i18n::set(language);
+        self.save_appearance();
+    }
+
     /// Keeps the appearance as it is now. In a view without a home, nothing.
     fn save_appearance(&mut self) {
         let Some(home) = self.home.as_ref().filter(|_| self.may_save_look) else {
@@ -304,13 +313,16 @@ impl Store {
                 self.autostart = Some(entry);
                 self.read_start_at_sign_in();
                 if let Some(e) = failed {
-                    self.start.error = Some(format!("Cannot make it start in the tray: {e}."));
+                    self.start.error = Some(tr!(
+                        "Cannot make it start in the tray: {why}.",
+                        why = said(e)
+                    ));
                 }
             }
             Err(e) => {
                 self.start = StartAtSignIn {
                     on: None,
-                    error: Some(format!("Not available here: {e}.")),
+                    error: Some(tr!("Not available here: {why}.", why = said(e))),
                 }
             }
         }
@@ -325,7 +337,11 @@ impl Store {
             },
             Err(e) => StartAtSignIn {
                 on: None,
-                error: Some(format!("Cannot read {}: {e}.", entry.location())),
+                error: Some(tr!(
+                    "Cannot read {path}: {why}.",
+                    path = entry.location(),
+                    why = said(e)
+                )),
             },
         };
     }
@@ -335,9 +351,9 @@ impl Store {
         let (Some(entry), Some(on)) = (&self.autostart, self.start.on) else {
             return;
         };
-        let failed = entry.set(!on).err().map(|e| {
-            let to = if on { "off" } else { "on" };
-            format!("Cannot turn it {to}: {e}.")
+        let failed = entry.set(!on).err().map(|e| match on {
+            true => tr!("Cannot turn it off: {why}.", why = said(e)),
+            false => tr!("Cannot turn it on: {why}.", why = said(e)),
         });
         self.read_start_at_sign_in();
         if failed.is_some() {
@@ -424,7 +440,7 @@ impl Store {
         self.app_lock = Some(app_lock);
         self.updates.kind = Some(
             wsf_update::running_exe()
-                .map_err(|e| format!("cannot find this program: {e}"))
+                .map_err(no_program)
                 .and_then(|exe| wsf_update::install_kind(&exe)),
         );
     }
@@ -440,15 +456,17 @@ impl Store {
             cx,
             || {
                 let https = Https::new()?;
-                let exe = wsf_update::running_exe()
-                    .map_err(|e| format!("cannot find this program: {e}"))?;
+                let exe = wsf_update::running_exe().map_err(no_program)?;
                 Ok(wsf_update::report(&https, &exe, wsf_update::PUBLIC_KEY))
             },
             |s, result: Result<_, String>, _| {
                 s.updates.checking = false;
                 match result {
                     Ok(report) => s.updates.report = Some(report),
-                    Err(why) => s.updates.error = Some(format!("The check failed: {why}.")),
+                    Err(why) => {
+                        let why = i18n::service(&why);
+                        s.updates.error = Some(tr!("The check failed: {why}.", why));
+                    }
                 }
             },
         );
@@ -471,8 +489,7 @@ impl Store {
             cx,
             move || {
                 let https = Https::new()?;
-                let this = Installed::this(kind, &home)
-                    .map_err(|e| format!("cannot find this program: {e}"))?;
+                let this = Installed::this(kind, &home).map_err(no_program)?;
                 install::prepare(&https, &feed, &this, wsf_update::PUBLIC_KEY)
             },
             |s, result, _| match result {
@@ -523,8 +540,12 @@ impl Store {
                 .and_then(|home| wsf_core::lock_app(home).ok().flatten());
             self.update_failed(
                 format!(
-                    "{} The new version did not start ({why}): start it yourself",
-                    done.text
+                    "{} {}",
+                    i18n::service(&done.text),
+                    tr!(
+                        "The new version did not start ({why}): start it yourself",
+                        why = i18n::service(&why)
+                    )
                 ),
                 true,
             );
@@ -538,7 +559,7 @@ impl Store {
     /// An install that failed; `stopped`: the service was stopped and starts again.
     fn update_failed(&mut self, why: String, stopped: bool) {
         self.updates.installing = false;
-        self.updates.error = Some(format!("The update failed: {why}."));
+        self.updates.error = Some(tr!("The update failed: {why}.", why = i18n::service(&why)));
         if stopped {
             self.bridge.send(ToService::Reconnect);
         }
@@ -614,7 +635,7 @@ impl Store {
                 let _ = self.sent.iter_mut().any(|sent| sent.answered(&line, id));
                 self.sent.retain(|sent| !sent.is_empty());
                 if let Err(why) = result {
-                    self.notice = Some(Notice::new(true, why));
+                    self.notice = Some(Notice::new(true, i18n::service(&why)));
                 }
             }
             FromService::Reply { line, result } => {
@@ -629,7 +650,7 @@ impl Store {
                 }
                 let placed = self.placing.take_if(|(placing, ..)| *placing == line);
                 self.notice = match (result, placed) {
-                    (Err(text), _) => Some(Notice::new(true, text)),
+                    (Err(text), _) => Some(Notice::new(true, i18n::service(&text))),
                     (Ok(_), Some((_, back, text))) => Some(Notice {
                         undo: Some(back),
                         ..Notice::new(false, text)
@@ -638,7 +659,7 @@ impl Store {
                     (Ok(text), _) if text.trim().is_empty() => {
                         self.notice.take().filter(|n| n.error)
                     }
-                    (Ok(text), _) => Some(Notice::new(false, text.trim())),
+                    (Ok(text), _) => Some(Notice::new(false, i18n::service(text.trim()))),
                 };
             }
             // `Raise` and `Quit` are the caller's; `StoppedForUpdate` goes to `stopped_for_update`.
@@ -759,7 +780,7 @@ pub fn open_main_window(store: &Entity<Store>, cx: &mut App) {
         focus,
         show: true,
         display_id: display,
-        window_min_size: Some(size(gpui::px(900.), gpui::px(600.))),
+        window_min_size: Some(size(gpui::px(460.), gpui::px(420.))),
         // The installers' desktop entry is `wsf-app.desktop`; docks match windows to it by name.
         app_id: Some("wsf-app".into()),
         ..Default::default()
@@ -788,7 +809,7 @@ pub fn quit(store: &Entity<Store>, cx: &mut App) {
     // Stopping midway could leave a half-replaced copy.
     if store.read(cx).updates.installing {
         store.update(cx, |s, cx| {
-            s.notice = Some(Notice::new(true, model::QUIT_WHILE_INSTALLING));
+            s.notice = Some(Notice::new(true, i18n::text(model::QUIT_WHILE_INSTALLING)));
             cx.notify();
         });
         return open_main_window(store, cx);
@@ -809,7 +830,7 @@ pub fn send_files(store: &Entity<Store>, peer: DeviceId, cx: &mut App) {
         files: true,
         directories: false,
         multiple: true,
-        prompt: Some("Send".into()),
+        prompt: Some(tr!("Send").into()),
     });
     let store = store.clone();
     cx.spawn(async move |cx| {
@@ -860,17 +881,17 @@ impl Page {
 
     pub fn title(self) -> &'static str {
         match self {
-            Page::Devices => "Devices",
-            Page::Clipboard => "Clipboard",
-            Page::Arrangement => "Arrangement",
-            Page::Displays => "Displays",
-            Page::Sound => "Sound",
-            Page::KeyMaps => "Key maps",
-            Page::Contexts => "Contexts",
-            Page::Guide => "Guide",
-            Page::Diagnostics => "Diagnostics",
-            Page::Settings => "Settings",
-            Page::Appearance => "Appearance",
+            Page::Devices => tr!("Devices"),
+            Page::Clipboard => tr!("Clipboard"),
+            Page::Arrangement => tr!("Arrangement"),
+            Page::Displays => tr!("Displays"),
+            Page::Sound => tr!("Sound and camera"),
+            Page::KeyMaps => tr!("Key maps"),
+            Page::Contexts => tr!("Contexts"),
+            Page::Guide => tr!("Guide"),
+            Page::Diagnostics => tr!("Diagnostics"),
+            Page::Settings => tr!("Settings"),
+            Page::Appearance => tr!("Appearance"),
         }
     }
 
@@ -1011,8 +1032,12 @@ impl EditFor {
     fn field(&self) -> (&'static str, &'static str, usize) {
         match self {
             EditFor::Line(name_for) => name_for.field(),
-            EditFor::ThemeName => ("Name", "Theme name", crate::appearance::MAX_THEME_NAME),
-            EditFor::Color => ("Color code", "#rrggbb", 7),
+            EditFor::ThemeName => (
+                tr!("Name"),
+                tr!("Theme name"),
+                crate::appearance::MAX_THEME_NAME,
+            ),
+            EditFor::Color => (tr!("Color code"), "#rrggbb", 7),
         }
     }
 }
@@ -1432,7 +1457,7 @@ impl MainWindow {
             files: true,
             directories: cfg!(target_os = "macos"),
             multiple: false,
-            prompt: Some("Choose".into()),
+            prompt: Some(tr!("Choose").into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = chosen.await else {
@@ -1456,7 +1481,7 @@ impl MainWindow {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Choose".into()),
+            prompt: Some(tr!("Choose").into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = chosen.await else {
@@ -1519,7 +1544,7 @@ impl MainWindow {
     }
 
     /// Asks the bridge for a snapshot every second while the Displays or the
-    /// Sound page shows counters of a running stream, or for a while after a
+    /// "Sound and camera" page shows counters of a running stream, or for a while after a
     /// change of the virtual microphone's plug-in, and stops it otherwise.
     fn poll_if_needed(&mut self, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
@@ -1604,14 +1629,14 @@ fn install_buttons(
 ) -> Vec<gpui::Stateful<gpui::Div>> {
     use kit::{Kind, eid};
     let button = |&(what, enabled): &(model::Change, bool)| {
-        let kind = match what {
-            model::Change::Install => Kind::Primary,
-            model::Change::Update => Kind::Normal,
-            model::Change::Remove => Kind::Danger,
+        let (label, kind) = match what {
+            model::Change::Install => (tr!("Install"), Kind::Primary),
+            model::Change::Update => (tr!("Update"), Kind::Normal),
+            model::Change::Remove => (tr!("Remove"), Kind::Danger),
         };
-        let button = ui.button(eid(format!("{id}-{}", what.label())), what.label(), kind);
+        let button = ui.button(eid(format!("{id}-{what:?}")), label, kind);
         match enabled {
-            false => ui.off(button, "Waiting for the administrator prompt"),
+            false => ui.off(button, tr!("Waiting for the administrator prompt")),
             true => button.on_click(cx.listener(move |this, _, _, cx| {
                 this.store.update(cx, |s, cx| {
                     change(s, what, cx);
@@ -1621,6 +1646,15 @@ fn install_buttons(
         }
     };
     row.actions.iter().map(button).collect()
+}
+
+/// An error of the platform in the words of the app's language.
+fn said(e: impl ToString) -> String {
+    i18n::service(&e.to_string())
+}
+
+fn no_program(e: impl ToString) -> String {
+    tr!("cannot find this program: {why}", why = said(e))
 }
 
 /// Runs `work` on a thread of its own, never on GPUI's, then `then` with its result on the
@@ -1820,17 +1854,22 @@ mod tests {
         store.read_with(cx, |s, _| assert_eq!(texts(s, Page::Devices, 9).len(), 0));
     }
 
-    /// The drawing of the monitors computes its own width in pixels: it must end
-    /// where the page ends, in a maximized window and in the smallest one.
+    /// A page uses the whole window beside the sidebar and never runs past it, in
+    /// a maximized window, in the smallest one and with the largest zoom. The
+    /// drawing of the monitors computes its own width in pixels: it must end
+    /// where the page ends.
     #[gpui::test]
     #[cfg_attr(
         not(debug_assertions),
         ignore = "GPUI records element bounds only in debug builds"
     )]
-    fn the_drawing_of_the_monitors_is_as_wide_as_the_page(cx: &mut TestAppContext) {
-        for width in [2560., 900.] {
+    fn a_page_is_as_wide_as_the_window_and_its_drawing_as_wide_as_the_page(
+        cx: &mut TestAppContext,
+    ) {
+        for (width, zoom) in [(2560., 100), (900., 100), (460., 100), (460., 125)] {
             let store = cx.new(|_| {
                 let mut store = Store::new(Bridge::detached(), None, true);
+                store.appearance.layout.zoom = zoom;
                 let snapshot = crate::model::tests::snapshot(Vec::new());
                 store.apply(FromService::Snapshot(Box::new(snapshot)));
                 store
@@ -1845,6 +1884,12 @@ mod tests {
             let page = cx.debug_bounds("page").unwrap();
             let canvas = cx.debug_bounds("canvas").unwrap();
             assert_eq!((canvas.left(), canvas.right()), (page.left(), page.right()));
+            let margin = gpui::px(width) - page.right();
+            assert!(
+                margin > px(0.) && margin <= px(40.),
+                "{margin:?} at {width}"
+            );
+            assert!(page.left() <= gpui::px(width) * 0.3);
         }
     }
 
@@ -1909,7 +1954,7 @@ mod tests {
         click(cx, "rail-guide");
         click(cx, "topic-4");
         click(cx, "step-0-open");
-        assert_eq!(page(cx), "Sound");
+        assert_eq!(page(cx), "Sound and camera");
         click(cx, "rail-guide");
         assert!(cx.debug_bounds("step-0-open").is_some());
         click(cx, "guide-back");
@@ -2178,6 +2223,38 @@ mod tests {
         let own = saved();
         assert_eq!(own.name, "Dracula copy");
         assert_eq!(own.color(ColorRole::Text), [0xff; 3]);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// Another language shows at once in the whole window, is there after a restart,
+    /// and stays when the appearance goes back to its defaults.
+    #[gpui::test]
+    #[cfg_attr(
+        not(debug_assertions),
+        ignore = "GPUI records element bounds only in debug builds"
+    )]
+    fn a_picked_language_shows_at_once_and_is_kept(cx: &mut TestAppContext) {
+        let home = std::env::temp_dir().join(format!("wsf-language-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let mac = crate::model::tests::online_mac();
+        let (store, _, _, cx) = connected(cx, vec![mac], Page::Settings);
+        store.update(cx, |s, _| s.load_appearance(&home));
+        assert_eq!(Page::Settings.title(), "Settings");
+        // The system's, English, Portuguese.
+        click(cx, "menu-language");
+        cx.simulate_keystrokes("down down enter");
+        assert_eq!(Page::Settings.title(), "Configurações");
+        store.update(cx, |s, _| s.appearance.restore());
+        store.read_with(cx, |s, _| {
+            assert_eq!(s.appearance.language, Some(Language::Portuguese));
+        });
+
+        i18n::set(None);
+        Appearance::load(&home);
+        assert_eq!(i18n::language(), Language::Portuguese);
+        // What the service reads for its notifications.
+        assert_eq!(Language::picked(&home), Some(Language::Portuguese));
+        i18n::set(None);
         std::fs::remove_dir_all(&home).unwrap();
     }
 

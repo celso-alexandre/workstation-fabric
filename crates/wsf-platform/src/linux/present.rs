@@ -7,12 +7,13 @@ use std::num::NonZeroU64;
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, RawDisplayHandle, RawWindowHandle,
 };
 use wsf_core::protocol::ScreenInfo;
-use wsf_core::video::{Presented, Presenter};
+use wsf_core::video::{Presented, Presenter, STILL_PRESENT};
 use wsf_core::{Error, Result};
 
 use super::{session, wayland, x11_window};
@@ -422,19 +423,15 @@ impl Window {
         }
     }
 
-    /// Reads what the desktop sent, without waiting. Returns whether the
-    /// window or its monitor is gone.
-    fn closed(&self) -> Presented {
-        match self {
-            Window::Wayland(_) => Presented::Dismissed,
-            Window::X11(_) => Presented::Closed,
-        }
-    }
-
-    fn poll(&mut self) -> Result<bool> {
+    /// Reads what the desktop sent, without waiting, and says whether the
+    /// window is still there.
+    fn poll(&mut self) -> Result<Presented> {
         match self {
             Window::Wayland(window) => window.poll(),
-            Window::X11(window) => window.poll(),
+            Window::X11(window) => Ok(match window.poll()? {
+                true => Presented::Closed,
+                false => Presented::Shown,
+            }),
         }
     }
 }
@@ -574,15 +571,21 @@ impl Presenter for WindowPresenter {
     type Frame = Picture;
 
     fn poll(&mut self) -> Result<Presented> {
-        match self.window.poll()? {
-            true => Ok(self.window.closed()),
-            false => Ok(Presented::Shown),
+        self.window.poll()
+    }
+
+    fn repeat_after(&self) -> Duration {
+        match self.window {
+            // The user can change its size, and sees it drawn anew soon.
+            Window::Wayland(_) => Duration::from_millis(100),
+            Window::X11(_) => STILL_PRESENT,
         }
     }
 
     fn present(&mut self, picture: &Picture) -> Result<Presented> {
-        if self.window.poll()? {
-            return Ok(self.window.closed());
+        let still = self.window.poll()?;
+        if still != Presented::Shown {
+            return Ok(still);
         }
         if self.window.size() != (self.config.width, self.config.height) {
             self.reconfigure();

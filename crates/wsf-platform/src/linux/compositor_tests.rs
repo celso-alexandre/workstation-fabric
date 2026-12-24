@@ -600,6 +600,41 @@ fn x11_captures_the_screen() {
     }
 }
 
+/// A Plasma session closes every window when it ends. The picture goes, and its display comes
+/// back with the next session.
+#[test]
+#[ignore = "needs the private KWin of scripts/linux-wlroots-test.sh"]
+fn kwin_closes_a_picture_at_the_end_of_the_session() {
+    if !gate("WSF_KWIN_TESTS") {
+        return;
+    }
+    let monitor = super::screens().unwrap()[0];
+    let mut window = super::present::WindowPresenter::open(&monitor, "a picture").unwrap();
+    let mut show = || {
+        std::thread::sleep(Duration::from_millis(16));
+        window.present(&grey_picture()).unwrap()
+    };
+    for _ in 0..10 {
+        assert_eq!(show(), Presented::Shown);
+    }
+    // What Plasma's logout calls. It answers once the windows are gone.
+    let mut logout = std::process::Command::new("dbus-send")
+        .args(["--session", "--print-reply", "--dest=org.kde.KWin"])
+        .args(["/Session", "org.kde.KWin.Session.closeWaylandWindows"])
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let end = loop {
+        match show() {
+            Presented::Shown => assert!(Instant::now() < deadline, "the window stayed"),
+            end => break end,
+        }
+    };
+    assert_eq!(end, Presented::Dismissed { forget: false });
+    drop(window);
+    assert!(logout.wait().unwrap().success());
+}
+
 /// Placement in an X11 session, of a window of this test. It asks for a frame
 /// of the window manager, if that makes any.
 #[test]
@@ -1179,7 +1214,8 @@ fn wlroots_sway_gives_its_input_away() {
     std::thread::sleep(Duration::from_millis(300));
     assert!(events.try_recv().is_err());
 
-    // A picture of the peer over the whole monitor.
+    // A picture of the peer over the whole monitor. It is square, so it fills the middle 720
+    // of 1280 pixels, and its left edge, at 280, is that of the peer's screen.
     let monitor = super::screens().unwrap()[0];
     let mut window = super::present::WindowPresenter::open(&monitor, "a picture").unwrap();
     let picture = grey_picture();
@@ -1192,14 +1228,15 @@ fn wlroots_sway_gives_its_input_away() {
     show(30);
     act(InjectEvent::MoveTo { x: 700, y: 400 });
     show(5);
-    await_event(&mut events, "the pointer", moved((700, 400), false));
+    await_event(&mut events, "the pointer", moved((746, 400), false));
     lease.unlatch();
     lease.renew(Duration::from_secs(60));
     super::warp_cursor(640, 360).unwrap();
     show(5);
     act(InjectEvent::MoveTo { x: 730, y: 390 });
     show(5);
-    await_event(&mut events, "its motion", moved((670, 350), true));
+    // From 746 to 800 on the peer, from the middle.
+    await_event(&mut events, "its motion", moved((694, 350), true));
     act(InjectEvent::Key {
         usage: 4,
         down: true,
